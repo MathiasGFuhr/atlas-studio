@@ -3797,4 +3797,170 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     expect(directed.plan.direction?.layerB[0]?.referenceIds).toEqual([])
     expect(directed.plan.direction?.layerB[0]?.imagePrompt).toContain('AUDIENCE REVERSE-ANGLE — STAGE BEHIND CAMERA')
   })
+
+  it('rastreia tarefas em segundo plano no processo principal, coalesce cliques duplicados, preserva Demucs paralelo e executa autoStart do Flow sem depender da aba', async () => {
+    const projectDir = path.join(tempDir, 'show-bg-tracker')
+    fs.mkdirSync(projectDir, { recursive: true })
+    const stageImg = path.join(projectDir, 'stage.jpg')
+    fs.writeFileSync(stageImg, Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+
+    const project = projectRepository.create({
+      name: 'A Estrada de Emaús',
+      projectType: 'music',
+      projectFolderPath: projectDir,
+    })
+
+    let resolveAi!: (value: string) => void
+    let markAiStarted!: () => void
+    const aiStarted = new Promise<void>((resolve) => {
+      markAiStarted = resolve
+    })
+    const runChatPrompt = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveAi = resolve
+          markAiStarted()
+        }),
+    )
+    const startFlowBatch = vi.fn().mockResolvedValue({ ok: true })
+
+    const deps: LiveDirectorRuntimeDeps = {
+      getUserDataDir: () => tempDir,
+      readMusicPlan: (pid, tid) => sampleMusicPlan(pid, tid),
+      resolveOwner: async () => 'owner-a',
+      checkDemucsAvailable: async () => false,
+      startFlowBatch,
+      runtimeManager: {
+        getStatus: () => ({ connected: true, authenticated: true, message: 'Conectado' } as never),
+      },
+      codexService: {
+        getStatus: () => ({ connected: true, authenticated: true, message: 'Conectado' } as never),
+        runChatPrompt,
+      },
+    }
+
+    // 1) Dispara `proposeLiveDirectorConcepts` — simula o usuário saindo da aba enquanto a IA pensa
+    const p1 = proposeLiveDirectorConcepts({ projectId: project.id, trackId: 'trk-1', provider: 'codex' }, deps)
+    const p2 = proposeLiveDirectorConcepts({ projectId: project.id, trackId: 'trk-1', provider: 'codex' }, deps)
+    await aiStarted
+
+    // Ao voltar para a aba enquanto ainda roda, `getLiveDirectorWorkspace` já devolve a tarefa ativa!
+    const wsDuring = await getLiveDirectorWorkspace(project.id, deps)
+    expect(wsDuring.activeTasks).toHaveLength(1)
+    expect(wsDuring.activeTasks?.[0]).toMatchObject({
+      projectId: project.id,
+      kind: 'concepts',
+      busyKey: 'concepts',
+      status: 'running',
+    })
+
+    // Simula Demucs concluindo em paralelo e salvando Áudio 2 no disco enquanto `proposeConcepts` ainda espera a IA
+    saveLiveDirectorPlan(
+      project.id,
+      {
+        ...wsDuring.plan,
+        instrumentalAudio: {
+          status: 'ready',
+          source: 'demucs_generated',
+          trackId: 'trk-1',
+          filePath: path.join(projectDir, 'no_vocals.wav'),
+          fileName: 'no_vocals.wav',
+          durationSec: 20,
+          durationDeltaSec: 0,
+          detail: 'Instrumental pronto em paralelo',
+        },
+      },
+      deps,
+    )
+    fs.writeFileSync(path.join(projectDir, 'no_vocals.wav'), Buffer.from('wav'))
+
+    // Conclui a IA dos 3 conceitos
+    resolveAi(
+      JSON.stringify({
+        proposals: [
+          {
+            title: 'Pôr do Sol na Estrada',
+            venue: 'Palco de madeira ao ar livre',
+            atmosphere: 'Dourado intimista',
+            wardrobeSummary: 'Camisa de linho escura',
+            bandLineup: 'Violão, baixo, bateria',
+            lightingPalette: 'Âmbar e ouro',
+            micRig: 'stand_fixed',
+            singerInstrument: 'none',
+            suggestedReferences: [
+              { role: 'stage', label: 'Palco com Todos', prompt: 'Wide live stage at sunset' },
+            ],
+          },
+        ],
+      }),
+    )
+
+    const [res1, res2] = await Promise.all([p1, p2])
+    expect(runChatPrompt).toHaveBeenCalledTimes(1)
+    expect(res1.plan.conceptProposals).toHaveLength(1)
+    expect(res2.plan.conceptProposals).toHaveLength(1)
+    // Instrumental salvo em paralelo NÃO foi apagado pelo término posterior de `proposeConcepts`!
+    expect(res1.plan.instrumentalAudio.status).toBe('ready')
+    expect(res1.plan.instrumentalAudio.fileName).toBe('no_vocals.wav')
+
+    const wsAfter = await getLiveDirectorWorkspace(project.id, deps)
+    expect(wsAfter.activeTasks).toEqual([])
+    expect(wsAfter.plan.conceptProposals[0]?.title).toBe('Pôr do Sol na Estrada')
+
+    // 2) `sendLiveDirectorToFlow` com `autoStart: true` dispara startBatch diretamente no processo principal
+    saveLiveDirectorPlan(
+      project.id,
+      {
+        ...wsAfter.plan,
+        references: [
+          { id: 'ref-stage', role: 'stage', label: 'Palco com Todos', prompt: 'Stage', filePath: stageImg, source: 'flow_generated', approved: true },
+        ],
+        direction: {
+          showArcSummary: 'Show',
+          layerA: [
+            {
+              id: 'a-1',
+              cutNumber: 1,
+              startSec: 0,
+              endSec: 8,
+              durationSec: 8,
+              intervalClass: 'vocal',
+              requiresLipSync: true,
+              audioSource: 'master_original',
+              framing: 'Medium',
+              cameraAngle: 'Front',
+              cameraMotion: 'Push',
+              performerAction: 'Canta',
+              stageState: 'Centro',
+              lightingCue: 'Âmbar',
+              referenceIds: ['ref-stage'],
+              imagePrompt: 'Singer performing live on stage.',
+              videoPrompt: 'Singer sings live.',
+              frameStatus: 'idle',
+              videoStatus: 'idle',
+              approved: false,
+            },
+          ],
+          layerB: [],
+          validation: { valid: true, issues: [] },
+        },
+      },
+      deps,
+    )
+
+    const sent = await sendLiveDirectorToFlow(
+      { projectId: project.id, target: 'layerA_frames', autoStart: true },
+      deps,
+    )
+    expect(sent.startedCount).toBe(1)
+    expect(sent.autoStartError).toBeNull()
+    expect(startFlowBatch).toHaveBeenCalledTimes(1)
+    expect(startFlowBatch).toHaveBeenCalledWith(
+      sent.batchId,
+      expect.objectContaining({
+        confirmedPaidRun: true,
+        onlySceneIds: expect.arrayContaining([expect.any(String)]),
+      }),
+    )
+  })
 })

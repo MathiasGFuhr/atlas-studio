@@ -95,6 +95,10 @@ import {
   ensureLiveDirectorEditorTracks,
   upsertLiveDirectorEditorClip,
 } from './liveDirectorEditorTracks'
+import {
+  listLiveDirectorActiveTasks,
+  runLiveDirectorTrackedTask,
+} from './liveDirectorTaskRegistry'
 import { getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
 import { flowVideoQueueService } from '../flow/video/FlowVideoQueueService'
 import { diagnoseMusicEnvironment, separateAudioSources } from '../musicIntelligence/SourceSeparationService'
@@ -111,6 +115,10 @@ export interface LiveDirectorRuntimeDeps extends NeuralChatRuntimeDeps {
     title: string
     entries: FlowBatchImportEntry[]
   }) => { batchId: string; sceneCount: number }
+  startFlowBatch?: (
+    batchId: string,
+    options: { onlySceneIds?: string[]; confirmedPaidRun?: boolean; bulk?: boolean },
+  ) => Promise<unknown>
   listFlowBatches?: (projectId: string) => FlowVideoBatch[]
   probeDuration?: (filePath: string) => Promise<number | null>
   separateSources?: typeof separateAudioSources
@@ -1824,6 +1832,7 @@ export async function getLiveDirectorWorkspace(
     neuralCandidateCount: neural.candidateCount,
     artistHistoryCount: history.count,
     demucsAvailable,
+    activeTasks: listLiveDirectorActiveTasks(project.id),
   }
 }
 
@@ -1878,16 +1887,41 @@ export async function importLiveDirectorTrack(
     },
     deps,
   )
+  if (input.autoSeparateInstrumental && ws.demucsAvailable && updated.instrumentalAudio.status !== 'ready') {
+    void prepareLiveDirectorInstrumental({ projectId: project.id, trackId: track.id }, deps).catch(() => undefined)
+  }
   return {
     trackId: track.id,
     trackName: track.name,
     folderPath: projectRepository.get(project.id)?.projectFolderPath ?? sourceFolder,
-    workspace: { ...ws, plan: updated, musicPlan: freshMusicPlan },
+    workspace: {
+      ...ws,
+      plan: updated,
+      musicPlan: freshMusicPlan,
+      activeTasks: listLiveDirectorActiveTasks(project.id),
+    },
   }
 }
 
 /** Análise musical própria do Live Director com teto por corte de 4s até 25s (ideal para LipSync LTX-2.3). */
 export async function analyzeLiveDirectorMusic(
+  input: LiveDirectorAnalyzeMusicInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorWorkspaceSnapshot> {
+  return runLiveDirectorTrackedTask({
+    projectId: input.projectId,
+    kind: 'analyze',
+    busyKey: 'analyze',
+    label: `Analisando áudio original e cortes (até ${Math.round(input.maxCutSec)}s)…`,
+    run: () => analyzeLiveDirectorMusicImpl(input, deps),
+    summarize: (res) =>
+      res.musicPlan
+        ? `Análise concluída (teto ${res.musicPlan.maxCutSec}s): ${res.musicPlan.cuts.length} cortes naturais (${res.musicPlan.bpm ? `${res.musicPlan.bpm} BPM` : 'BPM estimado'}).`
+        : 'Análise musical concluída.',
+  })
+}
+
+async function analyzeLiveDirectorMusicImpl(
   input: LiveDirectorAnalyzeMusicInput,
   deps: LiveDirectorRuntimeDeps = {},
 ): Promise<LiveDirectorWorkspaceSnapshot> {
@@ -1916,7 +1950,12 @@ export async function analyzeLiveDirectorMusic(
       },
       deps,
     )
-    return { ...ws, plan: updated, musicPlan: cached }
+    if (input.autoSeparateInstrumental && ws.demucsAvailable && updated.instrumentalAudio.status !== 'ready') {
+      void prepareLiveDirectorInstrumental({ projectId: input.projectId, trackId: input.trackId }, deps).catch(
+        () => undefined,
+      )
+    }
+    return { ...ws, plan: updated, musicPlan: cached, activeTasks: listLiveDirectorActiveTasks(input.projectId) }
   }
 
   const probed = await probeDurationSafe(src.originalPath, deps)
@@ -2012,7 +2051,12 @@ export async function analyzeLiveDirectorMusic(
     },
     deps,
   )
-  return { ...ws, plan: updated, musicPlan: flowPlan }
+  if (input.autoSeparateInstrumental && ws.demucsAvailable && updated.instrumentalAudio.status !== 'ready') {
+    void prepareLiveDirectorInstrumental({ projectId: input.projectId, trackId: input.trackId }, deps).catch(
+      () => undefined,
+    )
+  }
+  return { ...ws, plan: updated, musicPlan: flowPlan, activeTasks: listLiveDirectorActiveTasks(input.projectId) }
 }
 
 export function saveLiveDirectorPlan(
@@ -2076,6 +2120,21 @@ export function saveLiveDirectorPlan(
 }
 
 export async function proposeLiveDirectorConcepts(
+  input: LiveDirectorProposeConceptsInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorWorkspaceSnapshot> {
+  return runLiveDirectorTrackedTask({
+    projectId: input.projectId,
+    kind: 'concepts',
+    busyKey: 'concepts',
+    label: 'Propondo 3 conceitos de show com IA…',
+    run: () => proposeLiveDirectorConceptsImpl(input, deps),
+    summarize: (res) =>
+      `${res.plan.conceptProposals.length} conceitos de show sugeridos. Escolha um para montar o palco e as referências.`,
+  })
+}
+
+async function proposeLiveDirectorConceptsImpl(
   input: LiveDirectorProposeConceptsInput,
   deps: LiveDirectorRuntimeDeps = {},
 ): Promise<LiveDirectorWorkspaceSnapshot> {
@@ -2191,9 +2250,10 @@ export async function proposeLiveDirectorConcepts(
 
   if (!proposals.length) throw new Error('A IA não devolveu conceitos válidos de show.')
 
+  const latestPlan = readPersistedPlan(input.projectId, deps) ?? workspace.plan
   const updated = writePersistedPlan(
     {
-      ...workspace.plan,
+      ...latestPlan,
       trackId: input.trackId,
       trackName: musicPlan.trackName,
       durationSec: musicPlan.durationSec,
@@ -2208,6 +2268,21 @@ export async function proposeLiveDirectorConcepts(
 }
 
 export async function generateLiveDirectorDirection(
+  input: LiveDirectorGenerateDirectionInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorWorkspaceSnapshot> {
+  return runLiveDirectorTrackedTask({
+    projectId: input.projectId,
+    kind: 'direction',
+    busyKey: 'direction',
+    label: 'Gerando direção em duas camadas (A + B)…',
+    run: () => generateLiveDirectorDirectionImpl(input, deps),
+    summarize: (res) =>
+      `Direção criada: ${res.plan.direction?.layerA.length ?? 0} cortes na Camada A (100% LipSync) + ${res.plan.direction?.layerB.length ?? 0} cenas de show na Camada B.`,
+  })
+}
+
+async function generateLiveDirectorDirectionImpl(
   input: LiveDirectorGenerateDirectionInput,
   deps: LiveDirectorRuntimeDeps = {},
 ): Promise<LiveDirectorWorkspaceSnapshot> {
@@ -2647,13 +2722,14 @@ export async function generateLiveDirectorDirection(
   }
 
   const validation = validateLiveDirectionPlan(musicPlan.durationSec, layerA, layerB, refIds, continuity)
+  const latestPlan = readPersistedPlan(input.projectId, deps) ?? workspace.plan
   // Remove mapeamentos antigos de Camada A/B ao regerar a direção para não reaproveitar frames v1 velhos.
-  const keptRefBatchMaps = (workspace.plan.flowLinks.batchMaps ?? [])
+  const keptRefBatchMaps = (latestPlan.flowLinks.batchMaps ?? [])
     .map((m) => ({ ...m, items: m.items.filter((item) => item.target === 'ref') }))
     .filter((m) => m.items.length > 0)
   const updated = writePersistedPlan(
     {
-      ...workspace.plan,
+      ...latestPlan,
       trackId: input.trackId,
       trackName: musicPlan.trackName,
       durationSec: musicPlan.durationSec,
@@ -2661,7 +2737,7 @@ export async function generateLiveDirectorDirection(
       musicPlanId: musicPlan.id,
       musicFingerprint: musicPlan.sourceFingerprint,
       flowLinks: {
-        ...workspace.plan.flowLinks,
+        ...latestPlan.flowLinks,
         batchMaps: keptRefBatchMaps,
       },
       direction: {
@@ -2688,6 +2764,20 @@ export async function generateLiveDirectorDirection(
 }
 
 export async function refineLiveDirectorScene(
+  input: LiveDirectorRefineSceneInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorWorkspaceSnapshot> {
+  return runLiveDirectorTrackedTask({
+    projectId: input.projectId,
+    kind: 'refine',
+    busyKey: 'refine',
+    label: 'Ajustando cena selecionada com IA…',
+    run: () => refineLiveDirectorSceneImpl(input, deps),
+    summarize: () => 'Cena ajustada cirurgicamente sem alterar o restante do show.',
+  })
+}
+
+async function refineLiveDirectorSceneImpl(
   input: LiveDirectorRefineSceneInput,
   deps: LiveDirectorRuntimeDeps = {},
 ): Promise<LiveDirectorWorkspaceSnapshot> {
@@ -3222,6 +3312,32 @@ function consolidateLiveDirectorVideoBatchesIntoCanonical(
 
 /** Envia prompts de referências ou frames (somente imagem) acumulando no lote único do show (sem esconder imagens anteriores). */
 export async function sendLiveDirectorToFlow(
+  input: LiveDirectorSendToFlowInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorSendToFlowResult> {
+  const isVideoTarget = input.target === 'layerB_videos'
+  return runLiveDirectorTrackedTask({
+    projectId: input.projectId,
+    kind: 'flow_send',
+    busyKey: `flow_${input.target}`,
+    label: isVideoTarget
+      ? 'Enviando B-rolls para o Estúdio Flow (Vídeos)…'
+      : 'Enviando cenas para o Estúdio Flow…',
+    run: () => sendLiveDirectorToFlowImpl(input, deps),
+    summarize: (res) => {
+      if ((res.startedCount ?? 0) > 0) {
+        return isVideoTarget
+          ? `Animação iniciada automaticamente no Estúdio Flow (aba Vídeos) para ${res.startedCount} B-roll(s)!`
+          : `Geração iniciada automaticamente no Google Flow para ${res.startedCount} imagem(ns)!`
+      }
+      return isVideoTarget
+        ? `${res.sceneCount} B-roll(s) da Camada B enviados para o Estúdio Flow (aba Vídeos).`
+        : `${res.sceneCount} cena(s) adicionada(s) à galeria única do Estúdio Flow.`
+    },
+  })
+}
+
+async function sendLiveDirectorToFlowImpl(
   input: LiveDirectorSendToFlowInput,
   deps: LiveDirectorRuntimeDeps = {},
 ): Promise<LiveDirectorSendToFlowResult> {
@@ -3885,10 +4001,45 @@ export async function sendLiveDirectorToFlow(
     deps,
   )
 
+  let startedCount = 0
+  let autoStartError: string | null = null
+  if (input.autoStart && (!deps.sendToFlowBatch || deps.startFlowBatch)) {
+    try {
+      const freshBatch = flowVideoRepository.getBatch(batchId)
+      const expectedMode = isVideoTarget ? 'image_then_animate' : 'image_only'
+      const eligibleStatuses = new Set(['draft', 'paused', 'failed', 'cancelled'])
+      const affectedSet = affectedSceneIds.size > 0 ? affectedSceneIds : null
+      const pendingIds = (freshBatch?.scenes ?? [])
+        .filter(
+          (s) =>
+            s.mode === expectedMode &&
+            eligibleStatuses.has(s.status) &&
+            (!affectedSet || affectedSet.has(s.id)),
+        )
+        .map((s) => s.id)
+      if (pendingIds.length > 0) {
+        const startFn = deps.startFlowBatch ?? ((id, opts) => flowVideoQueueService.startBatch(id, opts))
+        await startFn(batchId, {
+          onlySceneIds: pendingIds,
+          confirmedPaidRun: true,
+          bulk: pendingIds.length > 1,
+        })
+        startedCount = pendingIds.length
+      }
+    } catch (startErr) {
+      autoStartError =
+        startErr instanceof Error && startErr.message
+          ? startErr.message.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim()
+          : 'Cenas adicionadas ao Estúdio Flow, mas não foi possível iniciar a geração automática agora.'
+    }
+  }
+
   return {
     batchId,
     sceneCount,
     affectedSceneIds: [...affectedSceneIds],
+    startedCount,
+    autoStartError,
     plan: updated,
   }
 }
@@ -4183,6 +4334,26 @@ export async function prepareLiveDirectorLipSyncQueue(
   input: LiveDirectorPrepareLipSyncInput,
   deps: LiveDirectorRuntimeDeps = {},
 ): Promise<LiveDirectorPrepareLipSyncResult> {
+  const layerLabel =
+    input.layer === 'AB'
+      ? 'Preparando fila unificada A + B (ComfyUI / RunPod)…'
+      : input.layer === 'A'
+        ? 'Preparando fila Camada A · LipSync (ComfyUI / RunPod)…'
+        : 'Preparando fila Camada B · Áudio 2 (ComfyUI / RunPod)…'
+  return runLiveDirectorTrackedTask({
+    projectId: input.projectId,
+    kind: 'lipsync_prepare',
+    busyKey: `prep_${input.layer}`,
+    label: layerLabel,
+    run: () => prepareLiveDirectorLipSyncQueueImpl(input, deps),
+    summarize: (res) => `Fila RunPod/ComfyUI pronta com ${res.preparedCount} cena(s).`,
+  })
+}
+
+async function prepareLiveDirectorLipSyncQueueImpl(
+  input: LiveDirectorPrepareLipSyncInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorPrepareLipSyncResult> {
   const synced = await syncLiveDirectorFlowOutputs(input.projectId, deps)
   const plan = synced.workspace.plan
   const direction = plan.direction
@@ -4432,6 +4603,24 @@ export async function prepareLiveDirectorInstrumental(
   input: LiveDirectorPrepareInstrumentalInput,
   deps: LiveDirectorRuntimeDeps = {},
 ): Promise<LiveDirectorWorkspaceSnapshot> {
+  return runLiveDirectorTrackedTask({
+    projectId: input.projectId,
+    kind: 'instrumental',
+    busyKey: 'instrumental',
+    label: input.clearUploaded
+      ? 'Removendo instrumental vinculado…'
+      : input.uploadedFilePath
+        ? 'Vinculando Áudio 2 instrumental…'
+        : 'Separando Áudio 2 sem vocal (Demucs)…',
+    run: () => prepareLiveDirectorInstrumentalImpl(input, deps),
+    summarize: (res) => res.plan.instrumentalAudio.detail || 'Áudio 2 (sem vocal) pronto para a Camada B.',
+  })
+}
+
+async function prepareLiveDirectorInstrumentalImpl(
+  input: LiveDirectorPrepareInstrumentalInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorWorkspaceSnapshot> {
   const workspace = await getLiveDirectorWorkspace(input.projectId, deps)
   const track = musicRepository.get(input.trackId)
   if (!track || track.projectId !== input.projectId) {
@@ -4542,6 +4731,23 @@ export async function prepareLiveDirectorInstrumental(
 
 /** Exporta os recortes WAV sincronizados das duas camadas: Áudio 1 Original (Camada A) + Áudio 2 Sem Vocal (Camada B). */
 export async function exportLiveDirectorDualAudios(
+  input: LiveDirectorExportDualAudioInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorExportDualAudioResult> {
+  return runLiveDirectorTrackedTask({
+    projectId: input.projectId,
+    kind: 'export_audios',
+    busyKey: 'export_wav',
+    label: 'Exportando recortes WAV (Camadas A + B)…',
+    run: () => exportLiveDirectorDualAudiosImpl(input, deps),
+    summarize: (res) =>
+      res.usedInstrumental
+        ? `WAVs exportados: ${res.layerACount} cortes Áudio 1 + ${res.layerBCount} cortes Áudio 2 em ${res.exportDir}`
+        : `Exportados ${res.layerACount} cortes do Áudio 1 em ${res.exportDir}.`,
+  })
+}
+
+async function exportLiveDirectorDualAudiosImpl(
   input: LiveDirectorExportDualAudioInput,
   deps: LiveDirectorRuntimeDeps = {},
 ): Promise<LiveDirectorExportDualAudioResult> {
@@ -5004,6 +5210,23 @@ function findNumberedVideoInDir(dirPath: string, sceneNumber: number): string | 
  *   - Áudio: Música Master original (todos os clipes de vídeo entram mutados).
  */
 export async function assembleLiveDirectorEditorTimeline(
+  projectId: string,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorAssembleEditorResult> {
+  return runLiveDirectorTrackedTask({
+    projectId,
+    kind: 'assemble_editor',
+    busyKey: 'assemble_editor',
+    label: 'Montando timeline em 4 faixas no Editor…',
+    run: () => assembleLiveDirectorEditorTimelineImpl(projectId, deps),
+    summarize: (res) =>
+      res.totalPlaced > 0
+        ? `Timeline montada no Editor em 4 faixas (${res.totalPlaced} clipe(s)).`
+        : 'Projeto do Editor sincronizado.',
+  })
+}
+
+async function assembleLiveDirectorEditorTimelineImpl(
   projectId: string,
   deps: LiveDirectorRuntimeDeps = {},
 ): Promise<LiveDirectorAssembleEditorResult> {

@@ -14,8 +14,14 @@ import {
   X,
 } from 'lucide-react'
 import type { LiveDirectorNeuralPanelSnapshot } from '@shared/liveDirector/contracts'
-import type { NeuralChatMemoryProposal, NeuralChatProvider } from '@shared/neural/contracts'
+import type { NeuralChatMemoryProposal } from '@shared/neural/contracts'
 import { getAtlasApi } from '../../lib/api'
+import {
+  getVisualStudyState,
+  runVisualStudyInBackground,
+  subscribeVisualStudy,
+  updateVisualStudyState,
+} from './liveDirectorVisualStudyStore'
 
 const fieldCls =
   'min-h-9 w-full rounded-lg border border-border-soft bg-input px-3 py-2 text-body-sm text-text placeholder:text-muted-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-45'
@@ -116,15 +122,27 @@ export function LiveDirectorNeuralDrawer({
   } | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
-  const [studyOpen, setStudyOpen] = useState(false)
-  const [studyImages, setStudyImages] = useState<Array<{ path: string; name: string; dataUrl: string | null }>>([])
-  const [studyNote, setStudyNote] = useState('')
-  const [studyScope, setStudyScope] = useState<'user' | 'artist'>('user')
-  const [studyProposals, setStudyProposals] = useState<NeuralChatMemoryProposal[]>([])
-  const [studySummary, setStudySummary] = useState('')
-  const [studySavedIds, setStudySavedIds] = useState<Record<string, true>>({})
+  const [studyState, setStudyState] = useState(() => getVisualStudyState(projectId))
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
+
+  useEffect(() => {
+    setStudyState(getVisualStudyState(projectId))
+    return subscribeVisualStudy(() => {
+      setStudyState(getVisualStudyState(projectId))
+    })
+  }, [projectId])
+
+  const studyOpen = studyState.open
+  const studyImages = studyState.images
+  const studyNote = studyState.note
+  const studyScope = studyState.scope
+  const studyProposals = studyState.proposals
+  const studySummary = studyState.summary
+  const studySavedIds = studyState.savedIds
+  const effectiveBusyKey = busyKey ?? (studyState.running ? 'visual-study' : null)
+  const displayError = error || studyState.error
+  const displayFeedback = feedback || studyState.feedback
   const onCountsChangedRef = useRef(onCountsChanged)
   onCountsChangedRef.current = onCountsChanged
   const requestedThumbsRef = useRef<Set<string>>(new Set())
@@ -297,7 +315,7 @@ export function LiveDirectorNeuralDrawer({
   }
 
   async function handlePickStudyImages() {
-    if (busyKey || studyImages.length >= 10) return
+    if (effectiveBusyKey || studyImages.length >= 10) return
     setError('')
     try {
       const picked = await api.dialog.selectImages({
@@ -314,53 +332,30 @@ export function LiveDirectorNeuralDrawer({
           dataUrl: await api.dialog.readImageDataUrl(filePath).catch(() => null),
         })),
       )
-      setStudyImages((prev) => [...prev, ...loaded].slice(0, 10))
-      setStudyOpen(true)
+      updateVisualStudyState(projectId, (prev) => ({
+        ...prev,
+        open: true,
+        error: '',
+        images: [...prev.images, ...loaded].slice(0, 10),
+      }))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Não foi possível selecionar imagens de exemplo.')
     }
   }
 
   async function handleRunVisualStudy() {
-    if (!panel?.accountId || studyImages.length === 0 || busyKey) return
-    setBusyKey('visual-study')
+    if (!panel?.accountId || studyImages.length === 0 || effectiveBusyKey) return
     setError('')
     setFeedback('')
-    setStudyProposals([])
-    setStudySummary('')
-    setStudySavedIds({})
-    try {
-      const chatSnap = await api.neural.getChat({ expectedAccountId: panel.accountId })
-      const readyProvider = chatSnap.providers.find((p) => p.ready)?.id as NeuralChatProvider | undefined
-      if (!readyProvider) {
-        throw new Error('Conecte Codex, Claude ou Antigravity nas Configurações para estudar imagens com Visão IA.')
-      }
-      const result = await api.neural.sendChat({
-        expectedAccountId: panel.accountId,
-        mode: 'ai',
-        provider: readyProvider,
-        scope: 'user',
-        targetId: null,
-        text: studyNote.trim(),
-        action: 'chat',
-        imagePaths: studyImages.map((img) => img.path),
-      })
-      const assistant = [...result.chat.messages].reverse().find((m) => m.role === 'assistant')
-      setStudySummary(assistant?.text ?? 'Estudo visual concluído.')
-      setStudyProposals(assistant?.proposals ?? [])
-      setStudyImages([])
-      if ((assistant?.proposals?.length ?? 0) === 0) {
-        setFeedback('A IA analisou as imagens — revise o resumo abaixo.')
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Não foi possível analisar as imagens de exemplo.')
-    } finally {
-      setBusyKey(null)
-    }
+    await runVisualStudyInBackground({
+      projectId,
+      accountId: panel.accountId,
+      api,
+    })
   }
 
   async function handleSaveStudyProposals(items: NeuralChatMemoryProposal[]) {
-    if (!projectId || busyKey || items.length === 0) return
+    if (!projectId || effectiveBusyKey || items.length === 0) return
     setBusyKey('save-study')
     setError('')
     setFeedback('')
@@ -380,7 +375,10 @@ export function LiveDirectorNeuralDrawer({
         savedNow[item.id] = true
       }
       if (latestPanel) syncPanel(latestPanel)
-      setStudySavedIds((prev) => ({ ...prev, ...savedNow }))
+      updateVisualStudyState(projectId, (prev) => ({
+        ...prev,
+        savedIds: { ...prev.savedIds, ...savedNow },
+      }))
       setFeedback(`${items.length} ideia(s) salva(s) e ativa(s) no Atlas Neural (${SCOPE_LABELS[targetScope]}).`)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Não foi possível salvar as ideias extraídas.')
@@ -430,15 +428,15 @@ export function LiveDirectorNeuralDrawer({
 
         {/* Corpo rolável */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
-          {error && (
+          {displayError && (
             <p role="alert" className="rounded-xl bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
-              {error}
+              {displayError}
             </p>
           )}
-          {feedback && (
+          {displayFeedback && (
             <p role="status" className="flex items-center gap-2 rounded-xl bg-success/10 px-3.5 py-2.5 text-xs text-text">
               <Check className="h-3.5 w-3.5 shrink-0 text-success" aria-hidden="true" />
-              <span>{feedback}</span>
+              <span>{displayFeedback}</span>
             </p>
           )}
 
@@ -535,7 +533,7 @@ export function LiveDirectorNeuralDrawer({
                   <button
                     type="button"
                     className={btnSubtleCls}
-                    disabled={Boolean(busyKey)}
+                    disabled={Boolean(effectiveBusyKey)}
                     onClick={() => void handlePickStudyImages()}
                   >
                     <ImagePlus className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
@@ -543,8 +541,14 @@ export function LiveDirectorNeuralDrawer({
                   </button>
                 </div>
 
-                {(studyOpen || studyImages.length > 0 || studyProposals.length > 0 || studySummary) && (
+                {(studyOpen || studyState.running || studyImages.length > 0 || studyProposals.length > 0 || studySummary) && (
                   <div className="space-y-2.5 rounded-xl border border-border-soft bg-card p-3">
+                    {studyState.running && (
+                      <div role="status" className="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2 text-xs text-text">
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" aria-hidden="true" />
+                        <span>Analisando imagens com Visão IA… pode fechar este painel que o estudo continua salvo.</span>
+                      </div>
+                    )}
                     {studyImages.length > 0 && (
                       <>
                         <div className="flex flex-wrap gap-1.5">
@@ -564,9 +568,12 @@ export function LiveDirectorNeuralDrawer({
                               <button
                                 type="button"
                                 aria-label={`Remover ${img.name}`}
-                                disabled={Boolean(busyKey)}
+                                disabled={Boolean(effectiveBusyKey)}
                                 onClick={() =>
-                                  setStudyImages((prev) => prev.filter((item) => item.path !== img.path))
+                                  updateVisualStudyState(projectId, (prev) => ({
+                                    ...prev,
+                                    images: prev.images.filter((item) => item.path !== img.path),
+                                  }))
                                 }
                                 className="absolute right-0.5 top-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-bg/85 text-text hover:bg-danger"
                               >
@@ -578,8 +585,10 @@ export function LiveDirectorNeuralDrawer({
                         <input
                           type="text"
                           value={studyNote}
-                          onChange={(e) => setStudyNote(e.target.value)}
-                          disabled={Boolean(busyKey)}
+                          onChange={(e) =>
+                            updateVisualStudyState(projectId, (prev) => ({ ...prev, note: e.target.value }))
+                          }
+                          disabled={Boolean(effectiveBusyKey)}
                           placeholder="Opcional: ex. plateia, baterista, guitarrista e show de luzes (separar Flow e ComfyUI)…"
                           className={fieldCls}
                         />
@@ -587,8 +596,13 @@ export function LiveDirectorNeuralDrawer({
                           <select
                             aria-label="Destino das ideias extraídas"
                             value={studyScope}
-                            onChange={(e) => setStudyScope(e.target.value as 'user' | 'artist')}
-                            disabled={Boolean(busyKey)}
+                            onChange={(e) =>
+                              updateVisualStudyState(projectId, (prev) => ({
+                                ...prev,
+                                scope: e.target.value as 'user' | 'artist',
+                              }))
+                            }
+                            disabled={Boolean(effectiveBusyKey)}
                             className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
                           >
                             <option value="user">Salvar para Todos os shows</option>
@@ -597,10 +611,10 @@ export function LiveDirectorNeuralDrawer({
                           <button
                             type="button"
                             className={btnPrimaryCls}
-                            disabled={Boolean(busyKey)}
+                            disabled={Boolean(effectiveBusyKey)}
                             onClick={() => void handleRunVisualStudy()}
                           >
-                            {busyKey === 'visual-study' ? (
+                            {effectiveBusyKey === 'visual-study' ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                             ) : (
                               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />

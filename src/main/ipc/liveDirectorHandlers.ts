@@ -1,8 +1,12 @@
-import { ipcMain } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
 import type { LiveDirectorProjectPlan } from '../../shared/liveDirector/contracts'
 import { ownerStationGate } from '../services/security/ownerStationGate'
+import {
+  listLiveDirectorActiveTasks,
+  subscribeLiveDirectorTaskEvents,
+} from '../services/liveDirector/liveDirectorTaskRegistry'
 import {
   analyzeLiveDirectorMusic,
   assembleLiveDirectorEditorTimeline,
@@ -67,6 +71,7 @@ const SendToFlowSchema = z
       'all_frames',
       'layerB_videos',
     ]),
+    autoStart: z.boolean().optional(),
   })
   .strict()
 
@@ -100,6 +105,7 @@ const AnalyzeMusicSchema = z
     trackId: z.string().min(1).max(128),
     language: z.enum(['pt', 'en', 'es', 'de', 'fr', 'auto']),
     maxCutSec: z.number().int().min(4).max(25),
+    autoSeparateInstrumental: z.boolean().optional(),
   })
   .strict()
 
@@ -107,6 +113,7 @@ const ImportTrackSchema = z
   .object({
     projectId: ProjectIdSchema,
     filePath: z.string().min(1).max(1200),
+    autoSeparateInstrumental: z.boolean().optional(),
   })
   .strict()
 
@@ -242,6 +249,24 @@ export function registerLiveDirectorHandlers(deps?: LiveDirectorRuntimeDeps): vo
     await ownerStationGate.assertAllowed()
     const cleanId = ProjectIdSchema.parse(projectId)
     return assembleLiveDirectorEditorTimeline(cleanId, runtimeDeps)
+  })
+
+  ipcMain.handle(IPC.liveDirector.listTasks, async (_e, projectId?: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const cleanId = projectId === undefined || projectId === null || projectId === '' ? null : ProjectIdSchema.parse(projectId)
+    return listLiveDirectorActiveTasks(cleanId)
+  })
+
+  subscribeLiveDirectorTaskEvents((task) => {
+    try {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send(IPC.liveDirector.taskEvent, task)
+        }
+      }
+    } catch {
+      /* ambiente headless/teste sem BrowserWindow */
+    }
   })
 
   registered = true

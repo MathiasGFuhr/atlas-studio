@@ -2599,6 +2599,52 @@ export class FlowVideoQueueService {
       return
     }
 
+    // Trava defensiva anti-roubo: impede gravar numa cena um `mediaId` já pertencente a OUTRA cena do mesmo lote.
+    if (job.step === 'image') {
+      const siblingOwnerByMediaId = new Map<string, number>()
+      for (const otherScene of batch.scenes) {
+        if (otherScene.id === scene.id) continue
+        for (const existingAsset of otherScene.assets) {
+          if (existingAsset.kind !== 'generated_image') continue
+          const existingMediaId =
+            typeof existingAsset.metadata?.mediaId === 'string'
+              ? existingAsset.metadata.mediaId.trim().toLowerCase()
+              : ''
+          if (existingMediaId) siblingOwnerByMediaId.set(existingMediaId, otherScene.sceneNumber)
+        }
+      }
+      const collided = remoteAssets.find((remote) => {
+        const mid = typeof remote.metadata?.mediaId === 'string' ? remote.metadata.mediaId.trim().toLowerCase() : ''
+        return Boolean(mid && siblingOwnerByMediaId.has(mid))
+      })
+      if (collided) {
+        const collidedId = String(collided.metadata?.mediaId ?? '').trim().toLowerCase()
+        const ownerNum = siblingOwnerByMediaId.get(collidedId)
+        logger.warn('flow_video.asset.cross_scene_media_collision', {
+          jobId: job.id,
+          externalJobId: job.externalJobId,
+          batchId: batch.id,
+          sceneId: scene.id,
+          sceneNumber: scene.sceneNumber,
+          ownerSceneNumber: ownerNum,
+          mediaId: collidedId,
+        })
+        this.scenePipelineStages.set(scene.id, 'failed')
+        flowVideoRepository.updateJob(job.id, {
+          status: 'reconciliation_required',
+          reconciliationRequired: true,
+          errorMessage: `O provedor devolveu uma imagem (mediaId) já pertencente à Cena ${String(ownerNum ?? '?').padStart(2, '0')} deste lote. Regenere esta cena para evitar duplicidade.`,
+        })
+        flowVideoRepository.updateScene(scene.id, {
+          status: 'paused',
+          activeJobId: null,
+          errorMessage: `Imagem duplicada da Cena ${String(ownerNum ?? '?').padStart(2, '0')} bloqueada automaticamente. Clique em Gerar novamente.`,
+        })
+        await this.emitSnapshot(batch.projectId, batch.id)
+        return
+      }
+    }
+
     this.scenePipelineStages.set(scene.id, 'downloading')
     await this.emitSnapshot(batch.projectId, batch.id)
 

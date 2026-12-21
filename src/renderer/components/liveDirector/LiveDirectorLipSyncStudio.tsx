@@ -17,6 +17,7 @@ import { COMFY_DOWNLOAD_SUBDIR, isComfyBatchInProgress, planComfyScenes } from '
 import type { LipSyncRef } from '@shared/lipSyncRefs'
 import type {
   LiveDirectorAssembleEditorResult,
+  LiveDirectorBackgroundTask,
   LiveDirectorProjectPlan,
   LiveDirectorWorkspaceSnapshot,
 } from '@shared/liveDirector/contracts'
@@ -60,6 +61,7 @@ export interface LiveDirectorLipSyncStudioProps {
   projectFolderPath: string | null
   trackId: string
   plan: LiveDirectorProjectPlan
+  activeTasks?: LiveDirectorBackgroundTask[]
   onWorkspaceChange: (ws: LiveDirectorWorkspaceSnapshot) => void
   onAnimateFlowBRolls?: () => Promise<void>
   onOpenFlowVideos: (batchId: string | null) => void
@@ -77,6 +79,7 @@ export function LiveDirectorLipSyncStudio({
   projectFolderPath,
   trackId,
   plan,
+  activeTasks = [],
   onWorkspaceChange,
   onAnimateFlowBRolls,
   onOpenFlowVideos,
@@ -87,7 +90,21 @@ export function LiveDirectorLipSyncStudio({
 
   const [refs, setRefs] = useState<LipSyncRef[]>([])
   const [loadingRefs, setLoadingRefs] = useState(false)
-  const [busy, setBusy] = useState<string | null>(null)
+  const [localBusy, setLocalBusy] = useState<string | null>(null)
+  const remoteBusyKey = useMemo(() => {
+    const task = activeTasks.find(
+      (t) =>
+        t.status === 'running' &&
+        (t.kind === 'lipsync_prepare' ||
+          t.kind === 'export_audios' ||
+          t.kind === 'assemble_editor' ||
+          t.kind === 'flow_send'),
+    )
+    if (!task) return null
+    return task.busyKey === 'flow_layerB_videos' ? 'flow_b_videos' : task.busyKey
+  }, [activeTasks])
+  const busy = localBusy ?? remoteBusyKey
+  const setBusy = setLocalBusy
   const [activeLayerPrepared, setActiveLayerPrepared] = useState<'A' | 'B' | 'AB' | null>(null)
   const [outputDir, setOutputDir] = useState<string | null>(
     projectFolderPath ? `${projectFolderPath.replace(/[\\/]+$/, '')}\\${COMFY_DOWNLOAD_SUBDIR}` : null,
@@ -124,6 +141,17 @@ export function LiveDirectorLipSyncStudio({
   useEffect(() => {
     void refreshRefs()
   }, [refreshRefs])
+
+  useEffect(() => {
+    const subscribe = api.liveDirector.onTaskEvent
+    if (typeof subscribe !== 'function') return
+    return subscribe((task) => {
+      if (task.projectId !== projectId) return
+      if (task.kind === 'lipsync_prepare' && task.status === 'completed') {
+        void refreshRefs()
+      }
+    })
+  }, [api, projectId, refreshRefs])
 
   const layerAReadyCount = (plan.direction?.layerA ?? []).filter((s) => Boolean(s.frameImagePath)).length
   const layerATotalCount = plan.direction?.layerA.length ?? 0
@@ -202,21 +230,13 @@ export function LiveDirectorLipSyncStudio({
         return
       }
       await api.liveDirector.syncFlowApproved(projectId)
-      const res = await api.liveDirector.sendToFlow({ projectId, target: 'layerB_videos' })
+      const res = await api.liveDirector.sendToFlow({ projectId, target: 'layerB_videos', autoStart: true })
       onOpenFlowVideos(res.batchId)
-      const flowWs = await api.flowVideo.getWorkspace({ projectId, activeBatchId: res.batchId })
-      const eligibleStatuses = new Set(['draft', 'paused', 'failed', 'cancelled'])
-      const pendingIds = (flowWs?.activeBatch?.scenes ?? [])
-        .filter((s) => s.mode === 'image_then_animate' && eligibleStatuses.has(s.status))
-        .map((s) => s.id)
-      if (pendingIds.length > 0) {
-        await api.flowVideo.startBatch({
-          batchId: res.batchId,
-          onlySceneIds: pendingIds,
-          confirmedPaidRun: true,
-          bulk: pendingIds.length > 1,
-        })
-        setNotice(`Animação iniciada automaticamente no Estúdio Flow para ${pendingIds.length} B-roll(s).`)
+      if (res.autoStartError) {
+        setError(res.autoStartError)
+      }
+      if ((res.startedCount ?? 0) > 0) {
+        setNotice(`Animação iniciada automaticamente no Estúdio Flow para ${res.startedCount} B-roll(s).`)
       } else {
         setNotice(`${res.sceneCount} B-roll(s) da Camada B sincronizados na aba Vídeos do Estúdio Flow.`)
       }

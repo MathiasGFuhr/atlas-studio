@@ -2620,7 +2620,7 @@ export async function waitForResults(page, type, before, count, timeoutMs = DEFA
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const top = (await readResults(page, type)).slice(0, count);
-        if (top.length === count && top.every((r) => !before.ids.has(r.id)))
+        if (top.length === count && top.every((r) => !before.ids.has(r.id) && !before.ids.has(String(r.id || "").toLowerCase())))
             return top;
         const failure = await readFailure(page);
         if (failure && !before.failures.has(failure.code)) {
@@ -2706,7 +2706,7 @@ export async function waitForResults(page, type, before, count, timeoutMs = DEFA
     let pollIdx = 0;
     while (Date.now() < deadline) {
         const top = (await readResults(page, type)).slice(0, count);
-        if (top.length === count && top.every((r) => !before.ids.has(r.id)))
+        if (top.length === count && top.every((r) => !before.ids.has(r.id) && !before.ids.has(String(r.id || "").toLowerCase())))
             return top;
         const failure = await readFailure(page);
         if (failure && !before.failures.has(failure.code)) {
@@ -2733,7 +2733,7 @@ export async function waitForResults(page, type, before, count, timeoutMs = DEFA
                     const limitMs = sawActiveGeneration ? disappearedGraceMs : noStartGraceMs;
                     if (idleMs >= limitMs) {
                         const finalTop = (await readResults(page, type)).slice(0, count);
-                        if (finalTop.length === count && finalTop.every((r) => !before.ids.has(r.id)))
+                        if (finalTop.length === count && finalTop.every((r) => !before.ids.has(r.id) && !before.ids.has(String(r.id || "").toLowerCase())))
                             return finalTop;
                         const finalFailure = await readFailure(page);
                         if (finalFailure && !before.failures.has(finalFailure.code)) {

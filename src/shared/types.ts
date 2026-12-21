@@ -1074,6 +1074,8 @@ export const IPC = {
     reviewNeuralRule: 'liveDirector:reviewNeuralRule',
     deleteShow: 'liveDirector:deleteShow',
     assembleEditor: 'liveDirector:assembleEditor',
+    listTasks: 'liveDirector:listTasks',
+    taskEvent: 'liveDirector:taskEvent',
   },
   teamChat: {
     listMessages: 'teamChat:listMessages',

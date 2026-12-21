@@ -331,6 +331,31 @@ export interface LiveDirectorReviewNeuralRuleInput {
   decision: 'confirmed' | 'dismissed' | 'deleted'
 }
 
+export type LiveDirectorBackgroundTaskKind =
+  | 'analyze'
+  | 'instrumental'
+  | 'concepts'
+  | 'direction'
+  | 'refine'
+  | 'flow_send'
+  | 'lipsync_prepare'
+  | 'export_audios'
+  | 'assemble_editor'
+
+export interface LiveDirectorBackgroundTask {
+  id: string
+  projectId: string
+  kind: LiveDirectorBackgroundTaskKind
+  /** Chave compatível com o estado visual `busy` da UI (ex.: 'concepts', 'direction', 'analyze', 'flow_layerA_frames'). */
+  busyKey: string
+  label: string
+  status: 'running' | 'completed' | 'failed'
+  startedAt: string
+  finishedAt?: string | null
+  message?: string | null
+  error?: string | null
+}
+
 export interface LiveDirectorWorkspaceSnapshot {
   plan: LiveDirectorProjectPlan
   musicPlan: FlowMusicPlan | null
@@ -341,6 +366,8 @@ export interface LiveDirectorWorkspaceSnapshot {
   neuralCandidateCount?: number
   artistHistoryCount: number
   demucsAvailable: boolean
+  /** Tarefas em andamento neste show dentro do processo principal (sobrevivem à troca de aba/show). */
+  activeTasks?: LiveDirectorBackgroundTask[]
 }
 
 export interface LiveDirectorAnalyzeMusicInput {
@@ -349,11 +376,15 @@ export interface LiveDirectorAnalyzeMusicInput {
   language: 'pt' | 'en' | 'es' | 'de' | 'fr' | 'auto'
   /** Teto máximo por corte da Camada A (4s a 25s, compatível com takes longos de LipSync LTX-2.3). */
   maxCutSec: number
+  /** Quando true, inicia a separação Demucs em segundo plano no processo principal após concluir a análise. */
+  autoSeparateInstrumental?: boolean
 }
 
 export interface LiveDirectorImportTrackInput {
   projectId: string
   filePath: string
+  /** Quando true, inicia a separação Demucs em segundo plano no processo principal após importar. */
+  autoSeparateInstrumental?: boolean
 }
 
 export interface LiveDirectorImportTrackResult {
@@ -440,12 +471,16 @@ export interface LiveDirectorSendToFlowInput {
     | 'layerB_frames'
     | 'all_frames'
     | 'layerB_videos'
+  /** Quando true, inicia automaticamente a fila do Estúdio Flow no processo principal (não depende da aba ficar aberta). */
+  autoStart?: boolean
 }
 
 export interface LiveDirectorSendToFlowResult {
   batchId: string
   sceneCount: number
   affectedSceneIds?: string[]
+  startedCount?: number
+  autoStartError?: string | null
   plan: LiveDirectorProjectPlan
 }
 

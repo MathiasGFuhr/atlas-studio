@@ -6,6 +6,7 @@ import {
   Clapperboard,
   FolderOpen,
   ImageOff,
+  Loader2,
   Music2,
   Plus,
   Search,
@@ -13,6 +14,7 @@ import {
   UserRound,
 } from 'lucide-react'
 import type { Project } from '@shared/types'
+import type { LiveDirectorBackgroundTask } from '@shared/liveDirector/contracts'
 import type { ProjectCatalogCover, ProjectCatalogCovers } from '@shared/projectCatalogCover'
 import { Card } from '../Card'
 import { Button } from '../Button'
@@ -27,6 +29,7 @@ export interface LiveDirectorCatalogProps {
   selectedGroupKey: string | null
   loading: boolean
   coversById: ProjectCatalogCovers
+  activeTasksByProjectId?: Record<string, LiveDirectorBackgroundTask[]>
   onSelectArtist: (groupKey: string) => void
   onBackToArtists: () => void
   onOpenShow: (project: Project, groupKey: string) => void
@@ -38,11 +41,13 @@ export interface LiveDirectorCatalogProps {
 function LiveDirectorShowCard({
   project,
   cover,
+  activeTasks = [],
   onOpen,
   onDelete,
 }: {
   project: Project
   cover?: ProjectCatalogCover | null
+  activeTasks?: LiveDirectorBackgroundTask[]
   onOpen: () => void
   onDelete?: () => void
 }) {
@@ -104,6 +109,15 @@ function LiveDirectorShowCard({
 
         <div className="project-catalog-meta text-xs text-muted">
           <StatusBadge status="rascunho" label="Live Director" />
+          {activeTasks.length > 0 && (
+            <span
+              title={activeTasks.map((t) => t.label).join(' · ')}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-accent/15 px-2.5 py-0.5 text-xs font-medium text-accent"
+            >
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+              <span>Em andamento</span>
+            </span>
+          )}
           <span className="inline-flex shrink-0 items-center gap-1.5 tabular-nums">
             <Music2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {trackCount} {trackCount === 1 ? 'faixa' : 'faixas'}
@@ -157,6 +171,7 @@ export function LiveDirectorCatalog({
   selectedGroupKey,
   loading,
   coversById,
+  activeTasksByProjectId = {},
   onSelectArtist,
   onBackToArtists,
   onOpenShow,
@@ -260,6 +275,7 @@ export function LiveDirectorCatalog({
                   key={project.id}
                   project={project}
                   cover={coversById[project.id]}
+                  activeTasks={activeTasksByProjectId[project.id]}
                   onOpen={() => onOpenShow(project, selected.key)}
                   onDelete={onDeleteShow ? () => onDeleteShow(project) : undefined}
                 />

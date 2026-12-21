@@ -137,6 +137,7 @@ export function LiveDirectorTopBar({
   const activeProvider = workspace?.providers.find((p) => p.id === provider) ?? null
   const activeTrack = tracks.find((t) => t.id === selectedTrackId) ?? null
   const completedSteps = steps.filter((s) => s.ready).length
+  const navBlocked = busy === 'create_project' || busy === 'change_channel'
 
   const nameCounts = new Map<string, number>()
   for (const p of projects) {
@@ -210,7 +211,7 @@ export function LiveDirectorTopBar({
             aria-label="Projeto musical"
             className={`${compactSelectCls} min-w-0 max-w-[11.5rem] sm:max-w-48`}
             value={selectedProjectId}
-            disabled={Boolean(busy)}
+            disabled={navBlocked}
             onChange={(e) => onSelectProject(e.target.value)}
           >
             {projects.length === 0 && <option value="">Sem projeto</option>}
@@ -243,7 +244,7 @@ export function LiveDirectorTopBar({
           <button
             type="button"
             className={btnSubtleCls}
-            disabled={Boolean(busy)}
+            disabled={navBlocked}
             onClick={onOpenCreateProject}
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />

@@ -1515,4 +1515,66 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     }
   })
 
+  it('bloqueia colisão cross-scene quando o provedor devolve mediaId já pertencente a outra cena do mesmo lote', async () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1+sAAAAASUVORK5CYII=', 'base64')
+    const DUPLICATE_MEDIA_ID = 'd9c6f8c2-af6f-4a3e-886b-2c25d0c6d7df'
+    let submittedCount = 0
+    const engine = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47827', authToken: 'test-dup-media' }), {
+      fetchImpl: async (url, init) => {
+        const route = new URL(String(url)).pathname
+        if (route === '/health') return new Response(JSON.stringify({ ok: true, version: 'test' }))
+        if (route === '/config') return new Response(JSON.stringify({ acceptUploadRights: true }))
+        if (route === '/models') return new Response(JSON.stringify([{ id: 'Nano Banana 3', type: 'image', ratios: ['16:9'] }]))
+        if (route === '/projects') return new Response(JSON.stringify([{ id: 'p-dup-media', title: 'Dup Media' }]))
+        if (route === '/jobs' && init?.method === 'POST') {
+          submittedCount += 1
+          return new Response(JSON.stringify({ id: 'dup-' + submittedCount, status: 'queued', projectId: 'p-dup-media' }))
+        }
+        if (route.endsWith('/files/0')) return new Response(png, { headers: { 'content-type': 'image/png' } })
+        if (route === '/jobs/dup-1' || route === '/jobs/dup-2') {
+          const id = route.split('/').at(-1)
+          // Ambas as cenas recebem exatamente o mesmo mediaId (simulando roubo cross-scene do provedor)
+          return new Response(JSON.stringify({
+            id,
+            status: 'done',
+            request: { project: 'p-dup-media' },
+            credits: 0,
+            results: [{ type: 'image', path: `${id}.png`, mimeType: 'image/png', mediaId: DUPLICATE_MEDIA_ID }],
+          }))
+        }
+        return new Response('{}')
+      },
+    })
+    const local = new FlowVideoQueueService({ baseOutputRoot: outRoot, flowpilotProvider: engine })
+    try {
+      await local.updateProviderConfig({ activeProviderId: 'atlas_flow', autoStartFlowPilot: false })
+      const project = projectRepository.create({ name: 'Cross-Scene Dup', projectType: 'music', projectFolderPath: projectDir })
+      const batch = local.createBatch({
+        projectId: project.id,
+        mode: 'image_only',
+        approvalPolicy: 'manual',
+        flowProjectMode: 'existing',
+        flowProjectId: 'p-dup-media',
+      })
+      local.addScene(batch.id, { mode: 'image_only', imagePrompt: 'Cena 01 Microfone isolado' })
+      local.addScene(batch.id, { mode: 'image_only', imagePrompt: 'Cena 02 Pátio vazio do show' })
+      const scenes = () => flowVideoRepository.getBatch(batch.id)!.scenes
+      // Gera Cena 1 primeiro (fica dona do DUPLICATE_MEDIA_ID)
+      await local.regenerateScene(scenes()[0]!.id, 'image', true)
+      await waitUntil(() => scenes()[0]!.status === 'completed' && scenes()[0]!.assets.length === 1)
+      expect(scenes()[0]!.assets[0]!.metadata?.mediaId).toBe(DUPLICATE_MEDIA_ID)
+
+      // Gera Cena 2 recebendo o MESMO mediaId -> DEVE ser bloqueada e pausada para reconciliação sem gravar asset duplicado
+      await local.regenerateScene(scenes()[1]!.id, 'image', true)
+      await waitUntil(() => scenes()[1]!.status === 'paused')
+      const scene2 = scenes()[1]!
+      expect(scene2.assets).toHaveLength(0)
+      expect(scene2.errorMessage).toMatch(/Cena 01/i)
+      expect(scene2.jobs[0]?.status).toBe('reconciliation_required')
+      expect(scene2.jobs[0]?.reconciliationRequired).toBe(true)
+    } finally {
+      local.stop()
+    }
+  })
+
 })

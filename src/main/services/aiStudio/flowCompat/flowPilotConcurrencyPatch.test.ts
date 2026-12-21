@@ -6,7 +6,13 @@ import { transformFlowPilotModuleSource } from '../flowPilotSelectorCompatHooks'
 import { FLOWPILOT_PROBE_TEST_TIMEOUT_MS, isolateFlowPilotProbeProfile, runFlowPilotProbe } from './flowPilotProbe.test-support'
 import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch, readRequestedFlowPilotConcurrency } from './flowPilotConcurrencyPatch'
 
-const FLOWPILOT_DIR = process.env.ATLAS_FLOWPILOT_DIR ?? 'C:\\Projetos\\FlowPilot-v015'
+const FLOWPILOT_DIR =
+  [
+    process.env.ATLAS_FLOWPILOT_DIR,
+    path.resolve(process.cwd(), '..', 'FlowPilot-v015'),
+    'C:\\Projetos\\FlowPilot-v015',
+  ].find((dir): dir is string => Boolean(dir && existsSync(path.join(dir, 'dist', 'flow', 'real-driver.js')))) ??
+  'C:\\Projetos\\FlowPilot-v015'
 const hasFlowPilot = existsSync(path.join(FLOWPILOT_DIR, 'dist', 'flow', 'real-driver.js'))
 const tmpDirs: string[] = []
 
@@ -1730,5 +1736,261 @@ console.log(JSON.stringify({
     expect(r.lastNetworkCaptureDiag?.stage).toBe('response_unrecognized')
     expect(r.lastNetworkCaptureDiag?.diag?.wrbStringCount).toBeGreaterThanOrEqual(2)
     expect(r.lastNetworkCaptureDiag?.diag?.urlHosts).toContain('example.invalid')
+  })
+
+  it('Anti-roubo (hook 6.20.0): falha 200 irreconhecível na Cena 3 após correlação comprovada mantém pipeline ativo e impede a Cena 4 de roubar o microfone órfão da grade', async () => {
+    const root = patchedFlowPilotCopy()
+    writeFileSync(
+      path.join(root, 'dist/flow/settings-apply.js'),
+      `export const ensureClassicComposer = async () => {};
+export const applySettings = async (_p, r) => ({ cost: 0, model: r.model || "Nano Banana 2.1", modelReplaced: undefined });
+export const pickReplacement = () => undefined;
+export const sameModel = (a, b) => a === b;\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/cleanup.js'), `export const clearComposer = async () => {};\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/prompt.js'),
+      `export const fillPrompt = async (page, text) => { page._lastPrompt = text; };\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/submit.js'),
+      `export const submitGeneration = async (page) => { await globalThis.__onSubmitAntiSteal?.(page); };\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/references.js'),
+      `export const planReferences = () => ({ frames: [], ingredients: [] }); export const assertFilesExist = () => {}; export const attachReferences = async () => {};\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/navigation.js'),
+      `export const openProject = async (p, id) => { p._url = "https://flow.google.com/project/" + id + "?hl=en"; return { id, name: id }; };
+export const createProject = async () => {}; export const deleteProject = async () => {};
+export const isSignedIn = async () => true; export const listProjects = async () => []; export const openHome = async () => {};\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/balance.js'), `export const readBalance = async () => 999;\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/results.js'),
+      `export const snapshotResults = async () => ({ ids: new Set(globalThis.__gridItems.map((x) => x.id)), failures: new Set() });
+export const waitForResults = async (_page, _type, before) => {
+  globalThis.__blindFallbackCalls += 1;
+  const fresh = globalThis.__gridItems.filter((x) => !before.ids.has(x.id) && !before.ids.has(x.id.toLowerCase()));
+  return fresh.length ? [fresh[0]] : [];
+};\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/download.js'),
+      `import fs from "node:fs";
+export const downloadResult = async () => { throw new Error("unexpected_viewer"); };
+export const downloadMedia = async () => ({ path: "", type: "image" });
+export const leaveViewer = async () => {};
+export const writeSummary = (fp, body) => fs.writeFileSync(fp + ".json", JSON.stringify(body));\n`,
+    )
+    const script = String.raw`
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+const { JobQueue } = await import("./dist/core/queue.js");
+const { JobStore } = await import("./dist/core/jobs.js");
+const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+
+function makePng(tag) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(1024, 0); ihdr.writeUInt32BE(576, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const sig = Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]);
+  const len = Buffer.alloc(4); len.writeUInt32BE(13, 0);
+  return Buffer.concat([sig, len, Buffer.from("IHDR"), ihdr, Buffer.alloc(4), Buffer.from("TAG:" + tag), Buffer.alloc(20_000, 0x42)]);
+}
+
+const emitter = new EventEmitter();
+const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "fp-antisteal-out-"));
+const payloads = new Map();
+globalThis.__gridItems = [];
+globalThis.__blindFallbackCalls = 0;
+
+const MEDIA_SINGER = "11111111-1111-4111-8111-111111111111";
+const MEDIA_BAND = "22222222-2222-4222-8222-222222222222";
+const MEDIA_MIC_ORPHAN = "d9c6f8c2-af6f-4a3e-886b-2c25d0c6d7df";
+const MEDIA_VENUE = "8dc1104f-7777-4777-8777-777777777777";
+const MEDIA_MIC_MULTI = "33333333-3333-4333-8333-333333333333";
+
+for (const [mid, tag] of [
+  [MEDIA_SINGER, "SINGER"],
+  [MEDIA_BAND, "BAND"],
+  [MEDIA_MIC_ORPHAN, "MIC-ORPHAN"],
+  [MEDIA_VENUE, "VENUE"],
+  [MEDIA_MIC_MULTI, "MIC-MULTI"],
+]) {
+  payloads.set("https://flow-content.google/image/" + mid, makePng(tag));
+}
+
+const context = {
+  request: {
+    get: async (url) => {
+      const buf = payloads.get(url);
+      return { ok: () => Boolean(buf), status: () => (buf ? 200 : 404), body: async () => buf };
+    },
+  },
+  pages: () => [],
+  newPage: async () => page,
+};
+const page = {
+  _url: "about:blank",
+  _lastPrompt: "",
+  isClosed: () => false,
+  url: () => page._url,
+  setDefaultTimeout: () => {},
+  goto: async (u) => { page._url = u; },
+  bringToFront: async () => {},
+  waitForTimeout: async (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 25))),
+  evaluate: async (fn, arg) => {
+    if (Array.isArray(arg)) {
+      const want = new Set(arg);
+      return globalThis.__gridItems.filter((it) => want.has(it.id.toLowerCase()));
+    }
+    return null;
+  },
+  on: (ev, fn) => emitter.on(ev, fn),
+  off: (ev, fn) => emitter.off(ev, fn),
+  context: () => context,
+};
+
+function emitBatchReq(prompt, rpcId, responseDelayMs, responseBody) {
+  const reqObj = {
+    method: () => "POST",
+    url: () => "https://flow.google.com/_/AiSandboxAngularFrontend/data/batchexecute?rpcids=" + rpcId,
+    postData: () => "f.req=" + encodeURIComponent(JSON.stringify([[[rpcId, JSON.stringify([prompt]), null, "generic"]]])),
+  };
+  emitter.emit("request", reqObj);
+  setTimeout(() => {
+    emitter.emit("response", {
+      request: () => reqObj,
+      status: () => 200,
+      url: () => reqObj.url(),
+      text: async () => responseBody,
+    });
+  }, responseDelayMs);
+}
+
+globalThis.__onSubmitAntiSteal = async (p) => {
+  const prompt = p._lastPrompt;
+  if (prompt.includes("SCENE-1-SINGER")) {
+    setTimeout(() => {
+      emitBatchReq(prompt, "genRpc", 15, JSON.stringify({ mediaId: MEDIA_SINGER, imageUrl: "https://flow-content.google/image/" + MEDIA_SINGER }));
+      globalThis.__gridItems.unshift({ id: MEDIA_SINGER, mediaId: MEDIA_SINGER, src: "https://flow-content.google/image/" + MEDIA_SINGER });
+    }, 5);
+    return;
+  }
+  if (prompt.includes("SCENE-2-BAND")) {
+    setTimeout(() => {
+      emitBatchReq(prompt, "genRpc", 90, JSON.stringify({ mediaId: MEDIA_BAND, imageUrl: "https://flow-content.google/image/" + MEDIA_BAND }));
+      setTimeout(() => globalThis.__gridItems.unshift({ id: MEDIA_BAND, mediaId: MEDIA_BAND, src: "https://flow-content.google/image/" + MEDIA_BAND }), 80);
+    }, 5);
+    return;
+  }
+  if (prompt.includes("SCENE-3-MIC-ORPHAN")) {
+    // 1) Resposta 200 irreconhecível; 2) Flow continua gerando o microfone órfão na grade 50ms depois!
+    setTimeout(() => {
+      emitBatchReq(prompt, "auxRpc", 15, ")]}'\n\n" + JSON.stringify([["wrb.fr", "auxRpc", JSON.stringify([["opaque_no_uuid"]]), null, null, null, "generic"]]));
+    }, 5);
+    setTimeout(() => {
+      globalThis.__gridItems.unshift({ id: MEDIA_MIC_ORPHAN, mediaId: MEDIA_MIC_ORPHAN, src: "https://flow-content.google/image/" + MEDIA_MIC_ORPHAN });
+    }, 65);
+    return;
+  }
+  if (prompt.includes("SCENE-4-VENUE")) {
+    setTimeout(() => {
+      // Simula retorno await_any_media_ids para garantir que espera EXATAMENTE o UUID da Cena 4 e ignora o microfone órfão no topo da grade.
+      emitBatchReq(prompt, "genRpc", 25, ")]}'\n\n" + JSON.stringify([["wrb.fr", "genRpc", JSON.stringify([MEDIA_VENUE]), null, null, null, "generic"]]));
+      setTimeout(() => {
+        globalThis.__gridItems.unshift({ id: MEDIA_VENUE, mediaId: MEDIA_VENUE, src: "https://flow-content.google/image/" + MEDIA_VENUE });
+      }, 110);
+    }, 5);
+    return;
+  }
+  if (prompt.includes("SCENE-5-MULTI-POST")) {
+    // Primeiro dispara POST auxiliar 200 OK vazio/irreconhecível, depois dispara o POST real de geração com o mesmo prompt!
+    setTimeout(() => {
+      emitBatchReq(prompt, "draftSaveRpc", 10, ")]}'\n\n" + JSON.stringify([["wrb.fr", "draftSaveRpc", JSON.stringify([["ok_no_uuid"]]), null, null, null, "generic"]]));
+    }, 5);
+    setTimeout(() => {
+      emitBatchReq(prompt, "realGenRpc", 35, JSON.stringify({ mediaId: MEDIA_MIC_MULTI, imageUrl: "https://flow-content.google/image/" + MEDIA_MIC_MULTI }));
+    }, 65);
+    return;
+  }
+  if (prompt.includes("SCENE-6-UNCAPTURED")) {
+    // Nenhum POST capturado -> tenta fallback cego de DOM, mas DEVE falhar fechado porque há geração órfã ativa na raia!
+    return;
+  }
+};
+
+const session = { attach: async () => ({ contexts: () => [context] }), page: async () => page, status: async () => ({ connected: true }) };
+const driver = new RealFlowDriver(session);
+const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), "fp-antisteal-store-")));
+const q = new JobQueue(driver, store);
+
+// 1. Cena 1 comprova correlação na raia (sameProjectNetworkCorrelated >= 1)
+const j1 = q.enqueue({ type: "image", prompt: "SCENE-1-SINGER full body turnaround", project: "proj-emaus-0001", model: "Nano Banana 2.1", outputs: 1, upscale: "original", outDir });
+await q.waitFor(j1.id);
+
+// 2. Cenas 2 (Banda), 3 (Microfone que falha 200 irreconhecível e vira órfão) e 4 (Empty Concert Site) em paralelo no mesmo projeto
+const j2 = q.enqueue({ type: "image", prompt: "SCENE-2-BAND four musicians white backdrop", project: "proj-emaus-0001", model: "Nano Banana 2.1", outputs: 1, upscale: "original", outDir });
+const j3 = q.enqueue({ type: "image", prompt: "SCENE-3-MIC-ORPHAN custom stage vocal microphone", project: "proj-emaus-0001", model: "Nano Banana 2.1", outputs: 1, upscale: "original", outDir });
+const j4 = q.enqueue({ type: "image", prompt: "SCENE-4-VENUE wide 24mm empty concert site gravel yard", project: "proj-emaus-0001", model: "Nano Banana 2.1", outputs: 1, upscale: "original", outDir });
+await Promise.all([j2, j3, j4].map((j) => q.waitFor(j.id).catch(() => undefined)));
+
+// 3. Cena 5 testa captura multi-POST (POST auxiliar 200 OK seguido do POST real com o mesmo prompt)
+const j5 = q.enqueue({ type: "image", prompt: "SCENE-5-MULTI-POST isolated stage microphone", project: "proj-emaus-0001", model: "Nano Banana 2.1", outputs: 1, upscale: "original", outDir });
+await q.waitFor(j5.id).catch(() => undefined);
+
+// 4. Cena 6 testa bloqueio de fallback cego de DOM quando há órfão recente na raia e o POST não foi capturado
+const j6 = q.enqueue({ type: "image", prompt: "SCENE-6-UNCAPTURED wide reverse shot", project: "proj-emaus-0001", model: "Nano Banana 2.1", outputs: 1, upscale: "original", outDir });
+await q.waitFor(j6.id).catch(() => undefined);
+
+await q.stop();
+
+const read = (j) => {
+  const r = store.get(j.id);
+  return { status: r.status, errorCode: r.error?.code ?? null, errorMsg: r.error?.message ?? null, mediaId: r.results?.[0]?.mediaId ?? null };
+};
+const stats = globalThis.__atlasFlowPilotConcurrency;
+console.log(JSON.stringify({
+  j1: read(j1),
+  j2: read(j2),
+  j3: read(j3),
+  j4: read(j4),
+  j5: read(j5),
+  j6: read(j6),
+  blindFallbackCalls: globalThis.__blindFallbackCalls,
+  sameProjectImageConcurrency: stats.sameProjectImageConcurrency,
+  sameProjectNetworkCorrelated: stats.sameProjectNetworkCorrelated,
+}));
+`
+    const r = await runFlowPilotProbe(root, script, {
+      ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4',
+      ATLAS_FLOWPILOT_SUBMIT_CAPTURE_MS: '250',
+      ATLAS_FLOWPILOT_SUBMIT_STAGGER_MS: '0',
+    }) as {
+      j1: { status: string; errorCode: string | null; errorMsg: string | null; mediaId: string | null }
+      j2: { status: string; errorCode: string | null; errorMsg: string | null; mediaId: string | null }
+      j3: { status: string; errorCode: string | null; errorMsg: string | null; mediaId: string | null }
+      j4: { status: string; errorCode: string | null; errorMsg: string | null; mediaId: string | null }
+      j5: { status: string; errorCode: string | null; errorMsg: string | null; mediaId: string | null }
+      j6: { status: string; errorCode: string | null; errorMsg: string | null; mediaId: string | null }
+      blindFallbackCalls: number
+      sameProjectImageConcurrency: number
+      sameProjectNetworkCorrelated: number
+    }
+    expect(r.j1).toMatchObject({ status: 'done', mediaId: '11111111-1111-4111-8111-111111111111' })
+    expect(r.j2).toMatchObject({ status: 'done', mediaId: '22222222-2222-4222-8222-222222222222' })
+    expect(r.j3).toMatchObject({ status: 'failed', errorCode: 'post_submit_uncertain', mediaId: null })
+    // Cena 4 NUNCA rouba o microfone órfão (d9c6f8c2); recebe seu próprio venue UUID!
+    expect(r.j4).toMatchObject({ status: 'done', mediaId: '8dc1104f-7777-4777-8777-777777777777' })
+    // Cena 5 ignora POST auxiliar 200 OK e captura o 2º POST real com o mesmo prompt!
+    expect(r.j5).toMatchObject({ status: 'done', mediaId: '33333333-3333-4333-8333-333333333333' })
+    // Cena 6 falha fechado sem chamar waitForResults cego quando há órfão recente na raia!
+    expect(r.j6).toMatchObject({ status: 'failed', errorCode: 'post_submit_uncertain', mediaId: null })
+    expect(r.blindFallbackCalls).toBe(0)
+    expect(r.sameProjectImageConcurrency).toBe(4)
+    expect(r.sameProjectNetworkCorrelated).toBeGreaterThanOrEqual(4)
   })
 })

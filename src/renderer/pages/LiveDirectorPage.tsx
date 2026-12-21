@@ -4,6 +4,7 @@ import { AlertTriangle, Check, Clapperboard, FolderOpen, Loader2, Plus, Trash2, 
 import type { FlowMusicPlan } from '../../shared/flowMusic'
 import {
   resolveLiveDirectorPerformanceRig,
+  type LiveDirectorBackgroundTask,
   type LiveDirectorConceptProposal,
   type LiveDirectorProjectPlan,
   type LiveDirectorReference,
@@ -118,7 +119,8 @@ export function LiveDirectorPage() {
   const [selectedScene, setSelectedScene] = useState<{ layer: 'A' | 'B'; id: string } | null>(null)
   const [refineText, setRefineText] = useState('')
   const [previews, setPreviews] = useState<Record<string, string>>({})
-  const [busy, setBusy] = useState<string | null>(null)
+  const [localBusyState, setLocalBusyState] = useState<{ projectId: string | null; key: string } | null>(null)
+  const [backgroundTasks, setBackgroundTasks] = useState<LiveDirectorBackgroundTask[]>([])
   const [separatingInstrumental, setSeparatingInstrumental] = useState(false)
   const [instrumentalError, setInstrumentalError] = useState('')
   const [neuralDrawerOpen, setNeuralDrawerOpen] = useState(false)
@@ -148,6 +150,110 @@ export function LiveDirectorPage() {
   const requestedPreviewPathsRef = useRef<Set<string>>(new Set())
   const silentSyncInFlightRef = useRef(false)
   const silentSyncQueuedRef = useRef(false)
+
+  const setBusy = useCallback((nextKey: string | null, scopedProjectId?: string | null) => {
+    const targetPid = scopedProjectId === undefined ? activeProjectIdRef.current || null : scopedProjectId
+    setLocalBusyState((curr) => {
+      if (nextKey) return { projectId: targetPid, key: nextKey }
+      if (!curr) return null
+      if (scopedProjectId !== undefined && curr.projectId !== scopedProjectId) return curr
+      return null
+    })
+  }, [])
+
+  const runningTasksForShow = useMemo(
+    () => backgroundTasks.filter((t) => t.projectId === selectedProjectId && t.status === 'running'),
+    [backgroundTasks, selectedProjectId],
+  )
+  const activeTasksByProjectId = useMemo(() => {
+    const map: Record<string, LiveDirectorBackgroundTask[]> = {}
+    for (const task of backgroundTasks) {
+      if (task.status !== 'running') continue
+      if (!map[task.projectId]) map[task.projectId] = []
+      map[task.projectId]!.push(task)
+    }
+    return map
+  }, [backgroundTasks])
+  const effectiveSeparatingInstrumental =
+    separatingInstrumental || runningTasksForShow.some((t) => t.kind === 'instrumental')
+  const primaryRemoteTask = runningTasksForShow.find((t) => t.kind !== 'instrumental') ?? null
+  const localBusyForShow =
+    localBusyState && (!localBusyState.projectId || localBusyState.projectId === selectedProjectId)
+      ? localBusyState.key
+      : null
+  const busy = localBusyForShow ?? primaryRemoteTask?.busyKey ?? null
+  const effectiveMusicProgress =
+    musicProgress ?? (runningTasksForShow.find((t) => t.kind === 'analyze')?.label ?? null)
+
+  const refreshActiveShowSilently = useCallback(
+    async (projectId: string) => {
+      if (!projectId || activeProjectIdRef.current !== projectId) return
+      try {
+        const ws = await api.liveDirector.getWorkspace(projectId)
+        if (activeProjectIdRef.current !== projectId) return
+        setWorkspace(ws)
+        if (ws.musicPlan) {
+          setMusicPlan(ws.musicPlan)
+          setMaxCutSec(ws.musicPlan.maxCutSec)
+        }
+        setSelectedScene((curr) => {
+          if (curr) return curr
+          const firstA = ws.plan.direction?.layerA[0]
+          return firstA ? { layer: 'A', id: firstA.id } : null
+        })
+      } catch {
+        /* mantém estado atual em caso de leitura concorrente */
+      }
+    },
+    [api],
+  )
+
+  // Hidrata e acompanha em tempo real TODAS as tarefas em andamento do Live Director no processo principal.
+  useEffect(() => {
+    let active = true
+    if (typeof api.liveDirector.listTasks === 'function') {
+      void api.liveDirector
+        .listTasks()
+        .then((tasks) => {
+          if (active && Array.isArray(tasks)) {
+            setBackgroundTasks(tasks.filter((t) => t.status === 'running'))
+          }
+        })
+        .catch(() => undefined)
+    }
+    const unsubscribe =
+      typeof api.liveDirector.onTaskEvent === 'function'
+        ? api.liveDirector.onTaskEvent((task) => {
+            if (!active) return
+            setBackgroundTasks((prev) => {
+              const filtered = prev.filter((item) => !(item.projectId === task.projectId && item.kind === task.kind))
+              return task.status === 'running' ? [...filtered, task] : filtered
+            })
+            if (task.projectId !== activeProjectIdRef.current) return
+            if (task.status === 'completed') {
+              if (task.kind === 'instrumental') {
+                setSeparatingInstrumental(false)
+                setInstrumentalError('')
+              }
+              if (task.kind === 'flow_send') {
+                setFlowStudioTarget((prev) => ({ ...prev, nonce: prev.nonce + 1 }))
+              }
+              void refreshActiveShowSilently(task.projectId)
+              if (task.message) setNotice(task.message)
+            } else if (task.status === 'failed') {
+              if (task.kind === 'instrumental') {
+                setSeparatingInstrumental(false)
+                if (task.error) setInstrumentalError(task.error)
+              }
+              if (task.error) setError(task.error)
+            }
+          })
+        : undefined
+    return () => {
+      active = false
+      unsubscribe?.()
+    }
+  }, [api, refreshActiveShowSilently])
 
   // Carrega lista de projetos musicais e canais/cantores disponíveis (com avatar real para a galeria).
   useEffect(() => {
@@ -227,6 +333,12 @@ export function LiveDirectorPage() {
         setProjects(refreshedProjects)
         setTracks(trackList)
         setWorkspace(ws)
+        if (Array.isArray(ws.activeTasks)) {
+          setBackgroundTasks((prev) => [
+            ...prev.filter((t) => t.projectId !== projectId),
+            ...ws.activeTasks!.filter((t) => t.status === 'running'),
+          ])
+        }
         const ready = ws.providers.find((p) => p.ready)
         if (ready) setProvider(ready.id)
         const trackId =
@@ -561,37 +673,20 @@ export function LiveDirectorPage() {
     }
   }
 
-  const runAutoInstrumentalSeparation = useCallback(
-    async (projectId: string, trackId: string) => {
-      setSeparatingInstrumental(true)
-      try {
-        const next = await api.liveDirector.prepareInstrumental({ projectId, trackId })
-        if (activeProjectIdRef.current !== projectId) return
-        setWorkspace(next)
-        if (next.plan.instrumentalAudio.status === 'ready') {
-          setNotice('Áudio 2 (sem vocal) separado automaticamente pelo Demucs e pronto para a Camada B!')
-        }
-      } catch {
-        /* Separação automática opcional: o botão manual continua disponível no bloco do Áudio 2 */
-      } finally {
-        if (activeProjectIdRef.current === projectId) {
-          setSeparatingInstrumental(false)
-        }
-      }
-    },
-    [api],
-  )
-
   async function importTrack() {
     if (!selectedProjectId || busy) return
     const targetProjectId = selectedProjectId
-    setBusy('import_track')
+    setBusy('import_track', targetProjectId)
     setError('')
     setNotice('')
     try {
       const filePath = await api.dialog.selectAudio({ projectId: targetProjectId })
       if (!filePath) return
-      const res = await api.liveDirector.importTrack({ projectId: targetProjectId, filePath })
+      const res = await api.liveDirector.importTrack({
+        projectId: targetProjectId,
+        filePath,
+        autoSeparateInstrumental: true,
+      })
       const [updatedTracks, updatedProjects] = await Promise.all([
         api.music.list({ projectId: targetProjectId }),
         api.projects.list({ workspace: 'music' }),
@@ -606,16 +701,15 @@ export function LiveDirectorPage() {
         res.workspace.demucsAvailable && res.workspace.plan.instrumentalAudio.status !== 'ready'
       setNotice(
         willAutoSeparate
-          ? `Música "${res.trackName}" importada! Separando Áudio 2 (sem vocal) automaticamente em segundo plano — você já pode analisar os cortes.`
+          ? `Música "${res.trackName}" importada! Separando Áudio 2 (sem vocal) automaticamente em segundo plano — você já pode analisar os cortes ou trocar de aba.`
           : `Música "${res.trackName}" importada! Downloads vinculados à própria pasta da música: ${res.folderPath}`,
       )
-      if (willAutoSeparate) {
-        void runAutoInstrumentalSeparation(targetProjectId, res.trackId)
-      }
     } catch (err) {
-      setError(cleanError(err, 'Não foi possível importar a música.'))
+      if (activeProjectIdRef.current === targetProjectId) {
+        setError(cleanError(err, 'Não foi possível importar a música.'))
+      }
     } finally {
-      setBusy(null)
+      setBusy(null, targetProjectId)
     }
   }
 
@@ -645,7 +739,7 @@ export function LiveDirectorPage() {
     if (!selectedProjectId || !selectedTrackId || busy) return
     const targetProjectId = selectedProjectId
     const targetTrackId = selectedTrackId
-    setBusy('analyze')
+    setBusy('analyze', targetProjectId)
     setMusicProgress(`Analisando áudio original, letra e cortes naturais (teto até ${maxCutSec}s)…`)
     setError('')
     setNotice('')
@@ -655,6 +749,7 @@ export function LiveDirectorPage() {
         trackId: targetTrackId,
         language,
         maxCutSec,
+        autoSeparateInstrumental: true,
       })
       if (activeProjectIdRef.current !== targetProjectId) return
       setWorkspace(next)
@@ -665,27 +760,20 @@ export function LiveDirectorPage() {
           ? `Análise concluída (teto ${analyzed.maxCutSec}s): ${analyzed.cuts.length} cortes naturais (${analyzed.bpm ? `${analyzed.bpm} BPM` : 'BPM estimado'}).`
           : 'Análise concluída.',
       )
-      if (
-        next.demucsAvailable &&
-        next.plan.instrumentalAudio.status !== 'ready' &&
-        !separatingInstrumental
-      ) {
-        void runAutoInstrumentalSeparation(targetProjectId, targetTrackId)
-      }
     } catch (err) {
       if (activeProjectIdRef.current === targetProjectId) {
         setError(err instanceof Error ? err.message : 'Falha na análise musical.')
       }
     } finally {
       setMusicProgress(null)
-      setBusy(null)
+      setBusy(null, targetProjectId)
     }
   }
 
   async function proposeConcepts() {
     if (!selectedProjectId || !selectedTrackId || busy) return
     const targetProjectId = selectedProjectId
-    setBusy('concepts')
+    setBusy('concepts', targetProjectId)
     setError('')
     setNotice('')
     try {
@@ -703,7 +791,7 @@ export function LiveDirectorPage() {
         setError(err instanceof Error ? err.message : 'Não foi possível propor conceitos de show.')
       }
     } finally {
-      setBusy(null)
+      setBusy(null, targetProjectId)
     }
   }
 
@@ -830,7 +918,7 @@ export function LiveDirectorPage() {
   async function generateDirection() {
     if (!selectedProjectId || !selectedTrackId || busy) return
     const targetProjectId = selectedProjectId
-    setBusy('direction')
+    setBusy('direction', targetProjectId)
     setError('')
     setNotice('')
     try {
@@ -852,30 +940,34 @@ export function LiveDirectorPage() {
         setError(err instanceof Error ? err.message : 'Não foi possível gerar a direção em duas camadas.')
       }
     } finally {
-      setBusy(null)
+      setBusy(null, targetProjectId)
     }
   }
 
   async function refineSelectedScene() {
     if (!plan || !selectedScene || !refineText.trim() || busy) return
-    setBusy('refine')
+    const targetProjectId = plan.projectId
+    setBusy('refine', targetProjectId)
     setError('')
     setNotice('')
     try {
       const next = await api.liveDirector.refineScene({
-        projectId: plan.projectId,
+        projectId: targetProjectId,
         provider,
         layer: selectedScene.layer,
         sceneId: selectedScene.id,
         instruction: refineText.trim(),
       })
+      if (activeProjectIdRef.current !== targetProjectId) return
       setWorkspace(next)
       setRefineText('')
       setNotice('Cena ajustada cirurgicamente sem alterar o restante do show.')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Não foi possível ajustar esta cena.')
+      if (activeProjectIdRef.current === targetProjectId) {
+        setError(err instanceof Error ? err.message : 'Não foi possível ajustar esta cena.')
+      }
     } finally {
-      setBusy(null)
+      setBusy(null, targetProjectId)
     }
   }
 
@@ -977,17 +1069,20 @@ export function LiveDirectorPage() {
     options?: { forceAutoStart?: boolean },
   ) {
     if (!plan || busy) return
-    setBusy(`flow_${target}`)
+    const targetProjectId = plan.projectId
+    const shouldAutoStart = Boolean(autoStartFlow || options?.forceAutoStart)
+    setBusy(`flow_${target}`, targetProjectId)
     setError('')
     setNotice('')
     try {
       const isVideoTarget = target === 'layerB_videos'
-      if (isVideoTarget) {
-        await api.liveDirector.syncFlowApproved(plan.projectId).catch(() => undefined)
-      }
-      const res = await api.liveDirector.sendToFlow({ projectId: plan.projectId, target })
+      const res = await api.liveDirector.sendToFlow({
+        projectId: targetProjectId,
+        target,
+        autoStart: shouldAutoStart,
+      })
+      if (activeProjectIdRef.current !== targetProjectId) return
       setWorkspace((prev) => (prev ? { ...prev, plan: res.plan } : prev))
-      // Abre imediatamente a Etapa 4 para o usuário ver as cenas já na galeria antes de aguardar o startBatch.
       setFlowStudioTarget((prev) => ({
         batchId: res.batchId,
         tab: isVideoTarget ? 'videos' : 'images',
@@ -995,55 +1090,9 @@ export function LiveDirectorPage() {
       }))
       setStep('frames')
 
-      let startedCount = 0
-      let autoStartErr = ''
-      if (autoStartFlow || options?.forceAutoStart) {
-        setNotice(
-          isVideoTarget
-            ? 'B-rolls enviados! Iniciando animação automática no Google Flow (aba Vídeos)…'
-            : 'Prompts enviados! Conectando ao Google Flow e iniciando a geração automática das imagens…',
-        )
-        try {
-          const flowWs = await api.flowVideo.getWorkspace({
-            projectId: plan.projectId,
-            activeBatchId: res.batchId,
-          })
-          const expectedMode = isVideoTarget ? 'image_then_animate' : 'image_only'
-          const eligibleStatuses = new Set(['draft', 'paused', 'failed', 'cancelled'])
-          const affectedSet =
-            res.affectedSceneIds && res.affectedSceneIds.length > 0 ? new Set(res.affectedSceneIds) : null
-          const pendingIds = (flowWs?.activeBatch?.scenes ?? [])
-            .filter(
-              (s) =>
-                s.mode === expectedMode &&
-                eligibleStatuses.has(s.status) &&
-                (!affectedSet || affectedSet.has(s.id)),
-            )
-            .map((s) => s.id)
-          if (pendingIds.length > 0) {
-            await api.flowVideo.startBatch({
-              batchId: res.batchId,
-              onlySceneIds: pendingIds,
-              confirmedPaidRun: true,
-              bulk: pendingIds.length > 1,
-            })
-            startedCount = pendingIds.length
-            // Atualiza in-place os cards do Estúdio Flow para refletir Na fila / Gerando imediatamente.
-            setFlowStudioTarget((prev) => ({
-              batchId: res.batchId,
-              tab: isVideoTarget ? 'videos' : 'images',
-              nonce: prev.nonce + 1,
-            }))
-          }
-        } catch (startErr) {
-          autoStartErr = cleanError(
-            startErr,
-            'Cenas adicionadas ao Estúdio Flow, mas não foi possível iniciar a geração automática agora.',
-          )
-        }
-      }
-      if (autoStartErr) {
-        setError(autoStartErr)
+      const startedCount = res.startedCount ?? 0
+      if (res.autoStartError) {
+        setError(res.autoStartError)
       }
       setNotice(
         startedCount > 0
@@ -1061,9 +1110,11 @@ export function LiveDirectorPage() {
                   : `${res.sceneCount} cena(s) adicionada(s) à galeria única do show (mantendo todas as imagens anteriores).`,
       )
     } catch (err) {
-      setError(cleanError(err, 'Não foi possível enviar para o Estúdio Flow.'))
+      if (activeProjectIdRef.current === targetProjectId) {
+        setError(cleanError(err, 'Não foi possível enviar para o Estúdio Flow.'))
+      }
     } finally {
-      setBusy(null)
+      setBusy(null, targetProjectId)
     }
   }
 
@@ -1162,7 +1213,7 @@ export function LiveDirectorPage() {
   }
 
   async function separateInstrumentalDemucs() {
-    if (!plan || !selectedTrackId || separatingInstrumental) return
+    if (!plan || !selectedTrackId || effectiveSeparatingInstrumental) return
     if (busy && busy !== 'analyze') return
     const targetProjectId = plan.projectId
     setSeparatingInstrumental(true)
@@ -1655,6 +1706,7 @@ export function LiveDirectorPage() {
             selectedGroupKey={artistKeyParam}
             loading={loadingCatalog}
             coversById={coverResults.scope === catalogScope ? coverResults.byId : {}}
+            activeTasksByProjectId={activeTasksByProjectId}
             onSelectArtist={goToArtistShows}
             onBackToArtists={goToArtistsGallery}
             onOpenShow={openShowInStudio}
@@ -1713,6 +1765,24 @@ export function LiveDirectorPage() {
             }}
             onNavigateStep={navigateStep}
           />
+
+          {/* Faixa calma de execução contínua em segundo plano no processo principal */}
+          {runningTasksForShow.length > 0 && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/25 bg-card px-4 py-2.5 text-body-sm text-text shadow-card"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" aria-hidden="true" />
+                <span className="min-w-0 break-words font-medium text-text">
+                  {runningTasksForShow.map((t) => t.label).join(' · ')}
+                </span>
+              </div>
+              <span className="text-xs text-muted">
+                Continua rodando em segundo plano se você sair desta aba ou trocar de show.
+              </span>
+            </div>
+          )}
 
           {/* Mensagens de retorno limpas e descartáveis */}
           {error && (
@@ -1784,9 +1854,9 @@ export function LiveDirectorPage() {
               language={language}
               maxCutSec={maxCutSec}
               demucsAvailable={Boolean(workspace?.demucsAvailable)}
-              separatingInstrumental={separatingInstrumental}
+              separatingInstrumental={effectiveSeparatingInstrumental}
               instrumentalError={instrumentalError}
-              musicProgress={musicProgress}
+              musicProgress={effectiveMusicProgress}
               busy={busy}
               onSelectTrack={(id) => void handleSelectTrack(id)}
               onChangeLanguage={setLanguage}
@@ -1990,6 +2060,7 @@ export function LiveDirectorPage() {
               projectFolderPath={selectedProject?.projectFolderPath ?? null}
               trackId={selectedTrackId}
               plan={plan}
+              activeTasks={runningTasksForShow}
               onWorkspaceChange={setWorkspace}
               onAnimateFlowBRolls={() => sendToFlow('layerB_videos', { forceAutoStart: true })}
               onOpenFlowVideos={(batchId) =>

@@ -1409,6 +1409,8 @@ export const mockApi = {
     reviewNeuralRule: async () => { throw new Error('Live Director disponível apenas no aplicativo.') },
     deleteShow: async () => { throw new Error('Live Director disponível apenas no aplicativo.') },
     assembleEditor: async () => { throw new Error('Live Director disponível apenas no aplicativo.') },
+    listTasks: async () => [],
+    onTaskEvent: () => () => undefined,
   },
   teamChat: {
     listRooms: async () =>
