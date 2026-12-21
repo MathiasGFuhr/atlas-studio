@@ -21,6 +21,7 @@ import { flowVideoRepository } from '../../repositories/flowVideoRepository'
 import { lipSyncRefRepository } from '../../repositories/lipSyncRefRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { setNeuralEnabled } from '../neural/NeuralAccessPolicy'
+import { saveNeuralChatMemory, sendNeuralChat } from '../neural/NeuralChatService'
 import { createNeuralMemory, reviewNeuralMemory } from '../neural/NeuralMemoryLibrary'
 import {
   applyLiveDirectorContinuityLock,
@@ -2789,5 +2790,181 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     const after2 = editorRepository.getProject(res.editorProjectId)!
     expect(after2.timeline.clips).toHaveLength(5)
     expect(after2.timeline.clips.find((c) => c.id === singerClip.id)?.start).toBe(6.12)
+  })
+
+  it('integração ponta a ponta: ideias extraídas de fotos no Atlas Neural chegam ao prompt de direção do Live Director junto das regras de plateia, baterista, guitarrista e show de luzes', async () => {
+    setNeuralEnabled('owner-a', { expectedAccountId: 'owner-a', enabled: true })
+    const imgCrowd = path.join(tempDir, 'crowd-eyes.jpg')
+    const imgGuitar = path.join(tempDir, 'guitar-neck.jpg')
+    fs.writeFileSync(imgCrowd, Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+    fs.writeFileSync(imgGuitar, Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+
+    // 1) Estudo Visual no Chat Neural extrai cartões das fotos de exemplo
+    const neuralStudy = await sendNeuralChat(
+      'owner-a',
+      {
+        expectedAccountId: 'owner-a',
+        mode: 'ai',
+        provider: 'codex',
+        scope: 'user',
+        targetId: null,
+        text: 'Extrair ideias de plateia e guitarra separando Flow e ComfyUI',
+        imagePaths: [imgCrowd, imgGuitar],
+      },
+      {
+        codexService: {
+          runChatPrompt: vi.fn().mockResolvedValue(
+            JSON.stringify({
+              reply: 'Extraí 2 ideias cinematográficas reutilizáveis.',
+              suggestions: [
+                {
+                  title: 'Macro de olhos refletindo luz do palco · Flow',
+                  category: 'Plateia',
+                  text: 'Macro nos olhos de um fã refletindo a luz do palco com sorriso ou lágrima. Adaptar ao gênero/local. Motor: Atlas Flow (Veo 3).',
+                },
+                {
+                  title: 'Over-the-shoulder no braço da guitarra · ComfyUI',
+                  category: 'Banda',
+                  text: 'Câmera pelo antebraço da palheta focado nos dedos nos trastes. Motor: ComfyUI (Áudio 2 sem vocal).',
+                },
+              ],
+            }),
+          ),
+        },
+        runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: 'Conectado' } as never) },
+        resolveOwner: async () => 'owner-a',
+      },
+    )
+
+    const assistant = neuralStudy.chat.messages.at(-1)!
+    expect(assistant.proposals).toHaveLength(2)
+
+    // 2) Diretor salva as ideias extraídas no cérebro confirmado
+    for (const prop of assistant.proposals!) {
+      saveNeuralChatMemory('owner-a', {
+        expectedAccountId: 'owner-a',
+        messageId: assistant.id,
+        proposalId: prop.id,
+        scope: 'user',
+        targetId: null,
+        title: prop.title,
+        category: prop.category,
+        text: prop.text,
+        confirmImmediately: true,
+      })
+    }
+
+    // 3) Live Director lê essas memórias e gera direção com as regras cinematográficas completas
+    const project = projectRepository.create({ name: 'Show Estudo Visual', projectType: 'music' })
+    const trackId = 'track-vis-1'
+    let capturedDirectionPrompt = ''
+    const deps: LiveDirectorRuntimeDeps = {
+      getUserDataDir: () => tempDir,
+      resolveOwner: async () => 'owner-a',
+      readMusicPlan: (pid, tid) => sampleMusicPlan(pid, tid),
+      codexService: {
+        runChatPrompt: vi.fn().mockImplementation(async (prompt: string) => {
+          capturedDirectionPrompt = prompt
+          return JSON.stringify({
+            showArcSummary: 'Show cinematográfico com plateia variada, banda e luzes.',
+            stageBlockingSummary: 'Cantor centro, baterista fundo, guitarrista esquerda.',
+            cameraRig: [
+              { id: 'CAM 1', name: 'Frontal', lensAndFraming: '50mm medium', angleAndBackground: 'Center stage' },
+            ],
+            layerA: [
+              {
+                cutNumber: 1,
+                cameraId: 'CAM 1',
+                framing: 'Wide',
+                cameraAngle: 'Front',
+                cameraMotion: 'Push-in',
+                performerAction: 'Intro instrumental',
+                stageState: 'Centro',
+                lightingCue: 'Âmbar',
+                referenceIds: [],
+                imagePrompt: 'Photorealistic wide shot of full band on stage.',
+                videoPrompt: 'Single continuous live concert shot with musicians playing on beat and closed silent lips.',
+              },
+              {
+                cutNumber: 2,
+                cameraId: 'CAM 1',
+                framing: 'Medium',
+                cameraAngle: 'Front',
+                cameraMotion: 'Hold',
+                performerAction: 'Cantor canta verso',
+                stageState: 'Centro',
+                lightingCue: 'Âmbar',
+                referenceIds: [],
+                imagePrompt: 'Photorealistic medium shot of singer at mic.',
+                videoPrompt: 'Single continuous live concert shot with jaw and mouth moving precisely in sync with the vocals.',
+              },
+              {
+                cutNumber: 3,
+                cameraId: 'CAM 1',
+                framing: 'Close',
+                cameraAngle: 'Front',
+                cameraMotion: 'Push-in',
+                performerAction: 'Refrão',
+                stageState: 'Centro',
+                lightingCue: 'Feixes',
+                referenceIds: [],
+                imagePrompt: 'Photorealistic close shot of singer.',
+                videoPrompt: 'Single continuous live concert shot with jaw and mouth moving precisely in sync with the vocals.',
+              },
+            ],
+            layerB: [
+              {
+                startSec: 7.0,
+                endSec: 10.5,
+                kind: 'fan_reaction',
+                title: 'Olhos refletindo luz do palco',
+                actionDescription: 'Macro nos olhos de um fã emocionado',
+                cameraMotion: 'Slow drift',
+                stageStateSync: 'Centro',
+                lightingCueSync: 'Âmbar',
+                engine: 'atlas_flow',
+                referenceIds: [],
+                imagePrompt: 'Photorealistic macro close-up of fan eyes reflecting amber stage lights.',
+                videoPrompt: 'Single continuous candid fan reaction in soft bokeh with glistening eyes and warm smile.',
+              },
+            ],
+          })
+        }),
+      },
+      runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: 'Conectado' } as never) },
+    }
+
+    const ws = await getLiveDirectorWorkspace(project.id, deps)
+    saveLiveDirectorPlan(
+      project.id,
+      {
+        ...ws.plan,
+        trackId,
+        concept: {
+          id: 'c-vis',
+          title: 'Show Cinema',
+          venue: 'Arena com feixes de luz',
+          atmosphere: 'Emocionante',
+          wardrobeSummary: 'Jaqueta escura',
+          bandLineup: 'Bateria, guitarra, baixo e teclado',
+          lightingPalette: 'Âmbar e azul volumétrico',
+          userBrief: '',
+          approved: true,
+        },
+      },
+      deps,
+    )
+
+    const directed = await generateLiveDirectorDirection(
+      { projectId: project.id, trackId, provider: 'codex' },
+      deps,
+    )
+
+    expect(directed.plan.direction?.neuralMemoriesUsed).toBe(2)
+    expect(capturedDirectionPrompt).toContain('Macro de olhos refletindo luz do palco · Flow')
+    expect(capturedDirectionPrompt).toContain('Over-the-shoulder no braço da guitarra · ComfyUI')
+    expect(capturedDirectionPrompt).toContain('BATERISTA')
+    expect(capturedDirectionPrompt).toContain('SHOW DE LUZES DO PALCO COM BANDA E CANTOR NO PALCO')
+    expect(capturedDirectionPrompt).toContain('ZERO PLATEIA GENÉRICA')
   })
 })
