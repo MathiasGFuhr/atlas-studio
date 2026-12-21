@@ -1158,6 +1158,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             sourceStart: placement.start,
             duration: placement.duration,
             sourceTrimStart: placement.sourceTrimStart,
+            muteVideo: false,
           })
           if (!applied) {
             unmapped += 1

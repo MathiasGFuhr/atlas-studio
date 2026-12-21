@@ -45,12 +45,16 @@ async function decodeMonoPcm(sourcePath: string, sampleRate = ALIGN_SAMPLE_RATE)
   if (!fs.existsSync(resolved)) throw new Error(`Arquivo não encontrado: ${resolved}`)
   const temp = path.join(os.tmpdir(), `atlas-align-${randomUUID()}.pcm`)
   try {
-    await runFfmpegResult(
+    // aresample=async=1:first_pts=0 normaliza atrasos de priming AAC e offsets entre stream de vídeo e áudio
+    // (sem isso, um MP4 com áudio atrasado em +80 ms desloca o alinhamento em ~57 ms).
+    const res = await runFfmpegResult(
       [
         '-y',
         '-i',
         resolved,
         '-vn',
+        '-af',
+        'aresample=async=1:first_pts=0',
         '-ac',
         '1',
         '-ar',
@@ -68,9 +72,19 @@ async function decodeMonoPcm(sourcePath: string, sampleRate = ALIGN_SAMPLE_RATE)
       },
     )
     const buffer = fs.readFileSync(temp)
-    const samples = new Int16Array(Math.floor(buffer.length / 2))
-    for (let i = 0; i < samples.length; i += 1) {
-      samples[i] = buffer.readInt16LE(i * 2)
+    const totalSamples = Math.floor(buffer.length / 2)
+    // Se o container inteiro começar após PTS 0 (ex.: TS/MP4 recortado com `start: 0.500`),
+    // remove o preenchimento inicial correspondente para que a amostra 0 coincida com o frame 0 do vídeo.
+    const startMatch = /Duration:\s*[^,]+,\s*start:\s*([0-9.]+)/i.exec(res.stderr)
+    const containerStartSec = startMatch ? Number(startMatch[1]) : 0
+    const trimSamples =
+      Number.isFinite(containerStartSec) && containerStartSec > 0.001
+        ? Math.min(Math.max(0, totalSamples - 1), Math.round(containerStartSec * sampleRate))
+        : 0
+    const count = Math.max(0, totalSamples - trimSamples)
+    const samples = new Int16Array(count)
+    for (let i = 0; i < count; i += 1) {
+      samples[i] = buffer.readInt16LE((trimSamples + i) * 2)
     }
     return samples
   } finally {

@@ -283,6 +283,7 @@ function syncMedia(
   fps: number,
   bypassEffects: boolean,
   holdLastFrameAtEnd = false,
+  hasMasterAudioClock = false,
 ) {
   const { clip, el } = entry
   const end = clipEnd(clip)
@@ -294,13 +295,15 @@ function syncMedia(
   }
   if (!active) {
     if (!el.paused) el.pause()
+    if (el.playbackRate !== 1) el.playbackRate = 1
     entry.playPending = false
     applyVisualStyle(el, clip, false, time, bypassEffects)
+    const preCueThreshold = entry.syncCritical ? 0.015 : 0.05
     if (
       clip.start > time &&
       el.readyState >= 1 &&
       !el.seeking &&
-      Math.abs(el.currentTime - clip.inPoint) > 0.05
+      Math.abs(el.currentTime - clip.inPoint) > preCueThreshold
     ) {
       el.currentTime = clip.inPoint
     }
@@ -315,8 +318,10 @@ function syncMedia(
   const tolerance = previewDriftTolerance(fps, entry.syncCritical)
   if (playing) {
     if (el.paused) {
+      if (el.playbackRate !== 1) el.playbackRate = 1
       if (el.readyState >= 2) {
-        if (!el.seeking && !entry.playPending && Math.abs(el.currentTime - target) > (entry.syncCritical ? tolerance : 0.12)) {
+        const startThreshold = entry.syncCritical ? 0.018 : 0.12
+        if (!el.seeking && !entry.playPending && Math.abs(el.currentTime - target) > startThreshold) {
           el.currentTime = target
         }
         if (!entry.playPending && (!entry.syncCritical || !el.seeking)) {
@@ -332,12 +337,35 @@ function syncMedia(
         // Evita abortar o buffer inicial a cada quadro (net::ERR_ABORTED) enquanto o vídeo decodifica
         el.currentTime = target
       }
-    } else if (!el.seeking && el.readyState >= 2 && Math.abs(el.currentTime - target) > tolerance) {
-      el.currentTime = target
+    } else if (!el.seeking && el.readyState >= 2) {
+      const drift = target - el.currentTime
+      const absDrift = Math.abs(drift)
+      if (entry.syncCritical && el instanceof HTMLVideoElement && !entry.audible) {
+        // Phase-lock suave por micro-ajuste de playbackRate (0.92..1.08): trava o vídeo mudo no relógio
+        // do áudio dentro de < 15 ms (meio quadro!) sem engasgos de seek contínuo.
+        if (absDrift >= 0.14) {
+          el.currentTime = target
+          if (el.playbackRate !== 1) el.playbackRate = 1
+        } else if (absDrift > 0.015) {
+          const nextRate = Math.max(0.92, Math.min(1.08, 1 + drift * 2.5))
+          if (Math.abs(el.playbackRate - nextRate) > 0.005) el.playbackRate = nextRate
+        } else if (el.playbackRate !== 1) {
+          el.playbackRate = 1
+        }
+      } else if (
+        absDrift >
+        (entry.syncCritical && el instanceof HTMLVideoElement && hasMasterAudioClock ? 0.025 : tolerance)
+      ) {
+        el.currentTime = target
+        if (el.playbackRate !== 1) el.playbackRate = 1
+      } else if (el.playbackRate !== 1) {
+        el.playbackRate = 1
+      }
     }
     return
   }
   if (!el.paused) el.pause()
+  if (el.playbackRate !== 1) el.playbackRate = 1
   entry.playPending = false
   if (!el.seeking && el.readyState >= 1 && Math.abs(el.currentTime - target) > 0.5 / fps) {
     el.currentTime = target
@@ -671,8 +699,43 @@ export const PreviewPlayer = forwardRef<
     const totalDur = timelineDuration(tl)
     const holdLastFrameAtEnd = !playing && totalDur > 0 && Math.abs(time - totalDur) < 0.02
 
+    // 1º: sincroniza as faixas de áudio com o relógio da timeline
     for (const entry of entries.current.values()) {
-      syncMedia(entry, time, playing, tl.fps, bypass, holdLastFrameAtEnd)
+      if (entry.el instanceof HTMLAudioElement) {
+        syncMedia(entry, time, playing, tl.fps, bypass, holdLastFrameAtEnd)
+      }
+    }
+
+    // 2º: durante o play, escraviza os vídeos ao relógio real do <audio> tocando nos alto-falantes
+    // (elimina a defasagem de 50–120 ms entre performance.now() e o buffer de áudio do Windows).
+    let videoClockTime = time
+    let hasMasterAudioClock = false
+    if (playing) {
+      let masterAudio: { clip: EditorClip; el: HTMLAudioElement; span: number } | null = null
+      for (const entry of entries.current.values()) {
+        if (!(entry.el instanceof HTMLAudioElement)) continue
+        if (!entry.audible || entry.el.paused || entry.el.seeking || entry.el.readyState < 2) continue
+        const end = clipEnd(entry.clip)
+        if (entry.clip.start > time || time >= end) continue
+        const span = end - entry.clip.start
+        if (!masterAudio || span > masterAudio.span) {
+          masterAudio = { clip: entry.clip, el: entry.el, span }
+        }
+      }
+      if (masterAudio) {
+        const audioTimelineTime = masterAudio.clip.start + (masterAudio.el.currentTime - masterAudio.clip.inPoint)
+        if (Number.isFinite(audioTimelineTime) && Math.abs(audioTimelineTime - time) <= 0.35) {
+          videoClockTime = Math.max(0, audioTimelineTime)
+          hasMasterAudioClock = true
+        }
+      }
+    }
+
+    // 3º: sincroniza vídeos e imagens contra o relógio real do áudio
+    for (const entry of entries.current.values()) {
+      if (!(entry.el instanceof HTMLAudioElement)) {
+        syncMedia(entry, videoClockTime, playing, tl.fps, bypass, holdLastFrameAtEnd, hasMasterAudioClock)
+      }
     }
 
     if (stageRef.current) {
@@ -706,7 +769,9 @@ export const PreviewPlayer = forwardRef<
       entry.visible = track.kind === 'video' && !track.hidden
       entry.audible = !track.muted && !clip.muted
       const asset = assets.get(clip.assetId)
-      entry.syncCritical = asset?.kind === 'audio' || asset?.origin === 'lipsync'
+      entry.syncCritical = Boolean(
+        asset && (asset.kind === 'audio' || asset.origin === 'lipsync' || (asset.kind === 'video' && asset.hasAudio)),
+      )
     }
     syncAll()
   }, [assets, clipById, compareMode, syncAll, timeline.watermarks, timeline.clips, trackById])
@@ -748,13 +813,15 @@ export const PreviewPlayer = forwardRef<
       if (el instanceof HTMLVideoElement || el instanceof HTMLAudioElement) {
         el.preservesPitch = true
       }
+      const asset = previewAssetsRef.current.get(clip.assetId)
       const entry: MediaEntry = {
         clip,
         el,
         visible: Boolean(track && track.kind === 'video' && !track.hidden),
         audible: Boolean(track && !track.muted && !clip.muted),
-        syncCritical: previewAssetsRef.current.get(clip.assetId)?.kind === 'audio' ||
-          previewAssetsRef.current.get(clip.assetId)?.origin === 'lipsync',
+        syncCritical: Boolean(
+          asset && (asset.kind === 'audio' || asset.origin === 'lipsync' || (asset.kind === 'video' && asset.hasAudio)),
+        ),
         playPending: false,
       }
       entries.current.set(clipId, entry)

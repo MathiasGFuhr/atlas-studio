@@ -148,6 +148,15 @@ describe('alinhamento do LipSync na janela real da música', () => {
       musicClips: [fullMusic], sourceStart: 0, duration: 8.55, videoDuration: 9, sourceTrimStart: 0.45,
     })
     expect(mappedPreRoll).toEqual({ start: 0, inPoint: 0.45, outPoint: 9 })
+
+    // Sincronização manual no Editor (`muteVideo: false`) preserva o áudio original do vídeo
+    const withAudio = applyAlignedVideoToTimeline({
+      timeline: base, asset: v1, assets: [v1], musicClips: [fullMusic],
+      sourceStart: 10, duration: 30, muteVideo: false,
+    })!
+    const audioClip = withAudio.timeline.clips.find((c) => c.id === withAudio.clipId)!
+    expect(audioClip.muted).toBe(false)
+    expect(audioClip.volume).toBe(1)
   })
 
   it('exporta o mesmo intervalo sincronizado que é apresentado na timeline', () => {

@@ -252,7 +252,53 @@ describe('busca global por candidatos comprovados', () => {
     const found = alignAudioSegmentByVerifiedPeaks({ haystack: song, needle, sampleRate: rate })
     expect(found.ok).toBe(true)
     if (found.ok) {
-      expect(Math.abs(found.offset - trueStart)).toBeLessThan(0.05)
+      expect(Math.abs(found.offset - trueStart)).toBeLessThan(0.012)
+    }
+  })
+
+  it('trava ataques em < 15 ms mesmo quando a fase da onda é completamente re-sintetizada (vocoder neural Dreamina/LTX)', () => {
+    const rate = 8000
+    const seconds = 32
+    const song = new Int16Array(rate * seconds)
+    // Padrão musical rico com ataques percussivos bem definidos e harmonia variável
+    for (let i = 0; i < song.length; i++) {
+      const t = i / rate
+      const kick = Math.exp(-((t % 0.5) * 18))
+      const snare = t % 1.0 >= 0.25 ? Math.exp(-(((t - 0.25) % 1.0) * 24)) : 0
+      const chord = 190 + 65 * Math.floor((t / 2) % 5)
+      const lead = 500 + 260 * Math.sin(t * 0.95)
+      const val =
+        kick * Math.sin(2 * Math.PI * 110 * t) * 0.45 +
+        snare * Math.sin(2 * Math.PI * 1450 * t) * 0.35 +
+        Math.sin(2 * Math.PI * chord * t) * 0.25 +
+        Math.sin(2 * Math.PI * lead * t) * (0.2 + 0.15 * Math.sin(t * 2.2))
+      song[i] = Math.max(-32000, Math.min(32000, Math.round(val * 20000)))
+    }
+
+    // Re-sintetiza o trecho em 12.634s (8s) com fases completamente aleatórias por portadora
+    // (PCM = 0 e GCC-PHAT = 0 — testa diretamente o refino Onset Flux 500 Hz / 2 ms!)
+    const trueStart = 12.634
+    const clipSec = 8
+    const needle = new Int16Array(clipSec * rate)
+    for (let i = 0; i < needle.length; i++) {
+      const t = trueStart + i / rate
+      const kick = Math.exp(-((t % 0.5) * 18))
+      const snare = t % 1.0 >= 0.25 ? Math.exp(-(((t - 0.25) % 1.0) * 24)) : 0
+      const chord = 190 + 65 * Math.floor((t / 2) % 5)
+      const lead = 500 + 260 * Math.sin(t * 0.95)
+      // Fases deslocadas aleatoriamente + leve desvio de afinação (sem coerência de fase com `song`)
+      const val =
+        kick * Math.sin(2 * Math.PI * 113 * t + 1.9) * 0.45 +
+        snare * Math.sin(2 * Math.PI * 1485 * t + 4.1) * 0.35 +
+        Math.sin(2 * Math.PI * (chord + 4) * t + 2.7) * 0.25 +
+        Math.sin(2 * Math.PI * (lead + 7) * t + 0.8) * (0.2 + 0.15 * Math.sin(t * 2.2))
+      needle[i] = Math.max(-32000, Math.min(32000, Math.round(val * 19000)))
+    }
+
+    const found = alignAudioSegmentByVerifiedPeaks({ haystack: song, needle, sampleRate: rate })
+    expect(found.ok).toBe(true)
+    if (found.ok) {
+      expect(Math.abs(found.offset - trueStart)).toBeLessThan(0.015)
     }
   })
 

@@ -105,8 +105,9 @@ export function buildSpectralMatrix(
   sampleRate: number,
   framesPerSecond = SPECTRAL_COARSE_FPS,
   numBands = SPECTRAL_BANDS,
+  fftSizeOverride?: number,
 ): SpectralMatrix {
-  const fftSize = sampleRate >= 7000 ? 512 : 256
+  const fftSize = fftSizeOverride ?? (sampleRate >= 7000 ? 512 : 256)
   const hop = Math.max(1, Math.round(sampleRate / framesPerSecond))
   const frames = samples.length >= fftSize ? Math.floor((samples.length - fftSize) / hop) + 1 : 0
   const bands = Array.from({ length: numBands }, () => new Float64Array(frames))
@@ -364,7 +365,7 @@ function spectralFrameShapeSimilarity(
   return count > 0 ? sumCos / count : 0
 }
 
-/** Refino fino a 10 ms (+ interpolação parabólica sub-frame) com 16 bandas espectrais em volta de `approxSeconds`. */
+/** Refino médio a 10 ms (janela curta 32 ms + interpolação parabólica) com 16 bandas espectrais em volta de `approxSeconds`. */
 function refineSpectralNearApprox(input: {
   haystack: Int16Array
   needleSlice: Int16Array
@@ -375,7 +376,8 @@ function refineSpectralNearApprox(input: {
   const { haystack, needleSlice, sampleRate, approxSeconds, windowSeconds } = input
   const fps = SPECTRAL_FINE_FPS
   const hop = Math.max(1, Math.round(sampleRate / fps))
-  const fftSize = sampleRate >= 7000 ? 512 : 256
+  // Janela curta (256 amostras = 32 ms a 8 kHz) evita borrar ataques de bateria e consoantes.
+  const fftSize = sampleRate >= 7000 ? 256 : 128
   if (needleSlice.length < fftSize + hop * 4) return null
 
   const loSec = Math.max(0, approxSeconds - windowSeconds)
@@ -387,8 +389,8 @@ function refineSpectralNearApprox(input: {
   const hiSample = Math.min(haystack.length, Math.ceil(hiSec * sampleRate))
   if (hiSample - loSample < needleSlice.length) return null
 
-  const hSpec = buildSpectralMatrix(haystack.subarray(loSample, hiSample), sampleRate, fps)
-  const nSpec = buildSpectralMatrix(needleSlice, sampleRate, fps)
+  const hSpec = buildSpectralMatrix(haystack.subarray(loSample, hiSample), sampleRate, fps, SPECTRAL_BANDS, fftSize)
+  const nSpec = buildSpectralMatrix(needleSlice, sampleRate, fps, SPECTRAL_BANDS, fftSize)
   if (nSpec.frames < 4 || hSpec.frames < nSpec.frames) return null
 
   const maxStart = hSpec.frames - nSpec.frames
@@ -415,7 +417,7 @@ function refineSpectralNearApprox(input: {
   const localContrast = Number.isFinite(offPeakMax) ? bestScore - Math.max(0, offPeakMax) : bestScore
   const frameShape = spectralFrameShapeSimilarity(hSpec, nSpec, bestFrame)
 
-  // Interpolação parabólica sub-frame (~3–5 ms de precisão mesmo sem PCM exato)
+  // Interpolação parabólica sub-frame (~3–5 ms de precisão)
   let frac = 0
   if (bestFrame > 0 && bestFrame < maxStart) {
     const left = scores[bestFrame - 1]
@@ -430,6 +432,7 @@ function refineSpectralNearApprox(input: {
   return { offset, score: bestScore, localContrast, frameShape }
 }
 
+/** Snap PCM amostra a amostra (±0,125 ms) — aceita também polaridade invertida (`Math.abs(pcmDot)`). */
 function trySnapPcm(input: {
   haystack: Int16Array
   needleSlice: Int16Array
@@ -442,14 +445,27 @@ function trySnapPcm(input: {
   const len = Math.min(needleSlice.length, Math.round(2.5 * sampleRate))
   if (len < minSamples) return null
   const center = Math.round(approxSeconds * sampleRate)
-  const span = Math.round((input.spanSeconds ?? 0.035) * sampleRate)
+  const span = Math.round((input.spanSeconds ?? 0.09) * sampleRate)
   const startMin = Math.max(0, center - span)
   const startMax = Math.min(haystack.length - len, center + span)
   if (startMax < startMin) return null
+
+  const coarseStep = Math.max(1, Math.round(sampleRate / 2000)) // 0,5 ms
   let bestAt = center
   let best = -Infinity
-  for (let start = startMin; start <= startMax; start += 1) {
-    const score = pcmDot(haystack, needleSlice, start, len)
+  for (let start = startMin; start <= startMax; start += coarseStep) {
+    const raw = pcmDot(haystack, needleSlice, start, len)
+    const score = Number.isFinite(raw) ? Math.abs(raw) : -Infinity
+    if (score > best) {
+      best = score
+      bestAt = start
+    }
+  }
+  const fineLo = Math.max(startMin, bestAt - coarseStep)
+  const fineHi = Math.min(startMax, bestAt + coarseStep)
+  for (let start = fineLo; start <= fineHi; start += 1) {
+    const raw = pcmDot(haystack, needleSlice, start, len)
+    const score = Number.isFinite(raw) ? Math.abs(raw) : -Infinity
     if (score > best) {
       best = score
       bestAt = start
@@ -457,6 +473,249 @@ function trySnapPcm(input: {
   }
   if (!Number.isFinite(best) || best < REFINE_MIN_PCM_SCORE) return null
   return { offset: bestAt / sampleRate, score: best }
+}
+
+/**
+ * GCC-PHAT (Generalized Cross-Correlation with Phase Transform) limitado à banda musical (100–3600 Hz).
+ * Branqüea o espectro cruzado e colapsa AAC/MP3, EQ, inversão de polaridade e reverb em um único
+ * pico agulha na chegada direta do som (precisão ±0,5 ms, sem viés de cauda de eco/reverb).
+ */
+function tryGccPhatSnap(input: {
+  haystack: Int16Array
+  needleSlice: Int16Array
+  sampleRate: number
+  approxSeconds: number
+  spanSeconds?: number
+}): { offset: number; zScore: number } | null {
+  const { haystack, needleSlice, sampleRate, approxSeconds } = input
+  const minSamples = Math.round(MIN_NEEDLE_SECONDS * sampleRate)
+  const nLen = Math.min(needleSlice.length, Math.round(4 * sampleRate))
+  if (nLen < minSamples) return null
+  const span = Math.round((input.spanSeconds ?? 0.15) * sampleRate)
+  const center = Math.round(approxSeconds * sampleRate)
+  const loSample = Math.max(0, center - span)
+  const hiSample = Math.min(haystack.length, center + nLen + span)
+  const hLen = hiSample - loSample
+  const validLags = hLen - nLen + 1
+  if (validLags < 16) return null
+
+  const fftLen = nextPowerOf2(hLen + nLen - 1)
+  const hRe = new Float64Array(fftLen)
+  const hIm = new Float64Array(fftLen)
+  const nRe = new Float64Array(fftLen)
+  const nIm = new Float64Array(fftLen)
+  for (let i = 0; i < hLen; i += 1) hRe[i] = haystack[loSample + i] / 32768
+  for (let i = 0; i < nLen; i += 1) nRe[i] = needleSlice[i] / 32768
+
+  fftInPlace(hRe, hIm, false)
+  fftInPlace(nRe, nIm, false)
+
+  const minBin = Math.max(1, Math.floor((100 * fftLen) / sampleRate))
+  const maxBin = Math.min((fftLen >> 1) - 1, Math.ceil((Math.min(3600, sampleRate * 0.45) * fftLen) / sampleRate))
+
+  // Estima magnitude média na banda para regularizar divisão do PHAT sem amplificar ruído silencioso
+  let magSum = 0
+  let magCount = 0
+  for (let k = minBin; k <= maxBin; k += 1) {
+    const r = hRe[k] * nRe[k] + hIm[k] * nIm[k]
+    const im = hIm[k] * nRe[k] - hRe[k] * nIm[k]
+    magSum += Math.hypot(r, im)
+    magCount += 1
+  }
+  const eps = Math.max(1e-12, (magSum / Math.max(1, magCount)) * 0.02)
+
+  const outRe = new Float64Array(fftLen)
+  const outIm = new Float64Array(fftLen)
+  for (let k = minBin; k <= maxBin; k += 1) {
+    const r = hRe[k] * nRe[k] + hIm[k] * nIm[k]
+    const im = hIm[k] * nRe[k] - hRe[k] * nIm[k]
+    const denom = Math.hypot(r, im) + eps
+    const wr = r / denom
+    const wi = im / denom
+    outRe[k] = wr
+    outIm[k] = wi
+    // Simetria conjugada para IFFT real
+    const mirror = fftLen - k
+    outRe[mirror] = wr
+    outIm[mirror] = -wi
+  }
+  fftInPlace(outRe, outIm, true)
+
+  let bestLag = 0
+  let bestAbs = 0
+  for (let lag = 0; lag < validLags; lag += 1) {
+    const v = Math.abs(outRe[lag])
+    if (v > bestAbs) {
+      bestAbs = v
+      bestLag = lag
+    }
+  }
+  if (!(bestAbs > 0)) return null
+
+  const guardSamples = Math.max(4, Math.round(0.004 * sampleRate)) // ±4 ms fora do pico
+  let bgSum = 0
+  let bgSq = 0
+  let bgCount = 0
+  let secondAbs = 0
+  for (let lag = 0; lag < validLags; lag += 1) {
+    if (Math.abs(lag - bestLag) <= guardSamples) continue
+    const v = Math.abs(outRe[lag])
+    bgSum += v
+    bgSq += v * v
+    bgCount += 1
+    if (v > secondAbs) secondAbs = v
+  }
+  if (bgCount < 16) return null
+  const bgMean = bgSum / bgCount
+  const bgStd = Math.sqrt(Math.max(1e-18, bgSq / bgCount - bgMean * bgMean))
+  const zScore = (bestAbs - bgMean) / Math.max(bgStd, 1e-12)
+  if (zScore < 7.5 || bestAbs < secondAbs * 1.35) return null
+
+  // Interpolação parabólica sub-amostra
+  let frac = 0
+  if (bestLag > 0 && bestLag < validLags - 1) {
+    const left = Math.abs(outRe[bestLag - 1])
+    const mid = Math.abs(outRe[bestLag])
+    const right = Math.abs(outRe[bestLag + 1])
+    const denom = left - 2 * mid + right
+    if (Math.abs(denom) > 1e-12) {
+      frac = Math.max(-0.5, Math.min(0.5, (0.5 * (left - right)) / denom))
+    }
+  }
+  return { offset: (loSample + bestLag + frac) / sampleRate, zScore }
+}
+
+/**
+ * Fluxo espectral positivo de alta resolução (500 Hz = passo de 2 ms, janela curta de 16 ms).
+ * Zera sustentação e caudas de reverb, travando nos ataques exatos de bateria, violão e voz
+ * com precisão de ±2–4 ms mesmo em vídeos com áudio re-sintetizado por IA (Dreamina / Seedance / LTX).
+ */
+function tryOnsetFluxSnap(input: {
+  haystack: Int16Array
+  needleSlice: Int16Array
+  sampleRate: number
+  approxSeconds: number
+  spanSeconds?: number
+}): { offset: number; score: number; contrast: number } | null {
+  const { haystack, needleSlice, sampleRate, approxSeconds } = input
+  const fps = 500
+  const hop = Math.max(1, Math.round(sampleRate / fps)) // 16 amostras a 8 kHz (2 ms)
+  const fftSize = sampleRate >= 7000 ? 128 : 64 // 16 ms
+  const numBands = 12
+  const nLen = Math.min(needleSlice.length, Math.round(8 * sampleRate))
+  if (nLen < fftSize + hop * 20) return null
+
+  const span = input.spanSeconds ?? 0.14
+  const loSample = Math.max(0, Math.floor((approxSeconds - span) * sampleRate))
+  const hiSample = Math.min(haystack.length, Math.ceil((approxSeconds + span) * sampleRate) + nLen + fftSize)
+  if (hiSample - loSample < nLen + fftSize) return null
+
+  const extractFlux = (samples: Int16Array): Float64Array[] => {
+    const frames = samples.length >= fftSize ? Math.floor((samples.length - fftSize) / hop) + 1 : 0
+    const fluxFrames = Math.max(0, frames - 1)
+    const out = Array.from({ length: numBands }, () => new Float64Array(fluxFrames))
+    if (fluxFrames < 8) return out
+    const hann = new Float64Array(fftSize)
+    for (let i = 0; i < fftSize; i += 1) {
+      hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (fftSize - 1)))
+    }
+    const ranges = buildLogBandRanges(fftSize, sampleRate, numBands)
+    const re = new Float64Array(fftSize)
+    const im = new Float64Array(fftSize)
+    const prevLog = new Float64Array(numBands)
+    for (let t = 0; t < frames; t += 1) {
+      const base = t * hop
+      for (let i = 0; i < fftSize; i += 1) {
+        re[i] = (samples[base + i] / 32768) * hann[i]
+        im[i] = 0
+      }
+      fftInPlace(re, im, false)
+      for (let b = 0; b < numBands; b += 1) {
+        const [lo, hi] = ranges[b]!
+        let sumSq = 0
+        for (let k = lo; k < hi; k += 1) sumSq += re[k] * re[k] + im[k] * im[k]
+        const cur = Math.log1p(Math.sqrt(sumSq / Math.max(1, hi - lo)) * 40)
+        if (t > 0) {
+          const diff = cur - prevLog[b]
+          out[b]![t - 1] = diff > 0 ? diff : 0
+        }
+        prevLog[b] = cur
+      }
+    }
+    return out
+  }
+
+  const hFlux = extractFlux(haystack.subarray(loSample, hiSample))
+  const nFlux = extractFlux(needleSlice.subarray(0, nLen))
+  const H = hFlux[0]?.length ?? 0
+  const L = nFlux[0]?.length ?? 0
+  const validLen = H - L + 1
+  if (L < 12 || validLen < 8) return null
+
+  const hMat: SpectralMatrix = { bands: hFlux, frames: H, framesPerSecond: fps, sampleRate, fftSize }
+  const nMat: SpectralMatrix = { bands: nFlux, frames: L, framesPerSecond: fps, sampleRate, fftSize }
+  const scores = spectralCrossCorrelate(hMat, nMat)
+  if (!scores || scores.length === 0) return null
+
+  let bestFrame = 0
+  let bestScore = -Infinity
+  for (let f = 0; f < scores.length; f += 1) {
+    if (scores[f] > bestScore) {
+      bestScore = scores[f]
+      bestFrame = f
+    }
+  }
+  if (!Number.isFinite(bestScore) || bestScore < 0.25) return null
+
+  const guardFrames = Math.max(4, Math.round(0.025 * fps)) // ±25 ms fora do pico
+  let offMax = -Infinity
+  for (let f = 0; f < scores.length; f += 1) {
+    if (Math.abs(f - bestFrame) <= guardFrames) continue
+    if (scores[f] > offMax) offMax = scores[f]
+  }
+  const contrast = Number.isFinite(offMax) ? bestScore - Math.max(0, offMax) : bestScore
+  if (contrast < 0.08) return null
+
+  let frac = 0
+  if (bestFrame > 0 && bestFrame < scores.length - 1) {
+    const left = scores[bestFrame - 1]
+    const mid = scores[bestFrame]
+    const right = scores[bestFrame + 1]
+    const denom = left - 2 * mid + right
+    if (Math.abs(denom) > 1e-9) {
+      frac = Math.max(-0.5, Math.min(0.5, (0.5 * (left - right)) / denom))
+    }
+  }
+  return {
+    offset: (loSample + (bestFrame + frac) * hop) / sampleRate,
+    score: bestScore,
+    contrast,
+  }
+}
+
+/**
+ * Refinamento ultrafino em cascata após trava espectral:
+ * 1) PCM amostra a amostra (±0,125 ms, aceita fase invertida)
+ * 2) GCC-PHAT banda musical (±0,5 ms — elimina viés de AAC, EQ e cauda de reverb)
+ * 3) Onset Flux positivo a 500 Hz / 2 ms (±2–4 ms — trava ataques em áudio neural de IA)
+ * 4) Fallback para o offset espectral 32 ms / 10 ms.
+ */
+function ultraFineAlignSlice(input: {
+  haystack: Int16Array
+  needleSlice: Int16Array
+  sampleRate: number
+  approxSeconds: number
+}): { offset: number; pcmScore: number | null; precision: 'pcm' | 'gcc_phat' | 'onset' | 'spectral' } {
+  const pcm = trySnapPcm({ ...input, spanSeconds: 0.09 })
+  if (pcm) return { offset: pcm.offset, pcmScore: pcm.score, precision: 'pcm' }
+
+  const gcc = tryGccPhatSnap({ ...input, spanSeconds: 0.15 })
+  if (gcc) return { offset: gcc.offset, pcmScore: null, precision: 'gcc_phat' }
+
+  const onset = tryOnsetFluxSnap({ ...input, spanSeconds: 0.14 })
+  if (onset) return { offset: onset.offset, pcmScore: null, precision: 'onset' }
+
+  return { offset: input.approxSeconds, pcmScore: null, precision: 'spectral' }
 }
 
 function formatSecondsCompact(sec: number): string {
@@ -733,20 +992,17 @@ export function refineOffsetNearApprox(input: {
     if (!spectral || spectral.score < minSpec || spectral.localContrast < 0.14 || spectral.frameShape < 0.28) {
       return { ok: false, reason: 'O áudio não confirmou o ponto do corte com precisão.' }
     }
-    // Confere que o pico espectral se destaca claramente em relação ao entorno (±0.5s fora)
-    const snapped = trySnapPcm({
+    const ultra = ultraFineAlignSlice({
       haystack,
       needleSlice: windowNeedle,
       sampleRate,
       approxSeconds: spectral.offset,
-      spanSeconds: 0.035,
     })
-    const finalCoarse = snapped ? snapped.offset : spectral.offset
     return {
       ok: true,
-      offset: Math.max(0, finalCoarse - kSeconds),
+      offset: Math.max(0, ultra.offset - kSeconds),
       envelopeScore: Math.max(match.score, spectral.score),
-      pcmScore: snapped ? snapped.score : null,
+      pcmScore: ultra.pcmScore,
     }
   }
   return { ok: true, offset: Math.max(0, offset), envelopeScore: match.score, pcmScore }
@@ -942,22 +1198,20 @@ export function alignAudioSegmentByVerifiedPeaks(input: {
         windowSeconds: 0.45,
       })
       if (!fine) continue
-      const snapped = trySnapPcm({
+      const ultra = ultraFineAlignSlice({
         haystack,
         needleSlice,
         sampleRate,
         approxSeconds: fine.offset,
-        spanSeconds: 0.035,
       })
-      const alignedSliceStart = snapped ? snapped.offset : fine.offset
-      const rawOffset = alignedSliceStart - kSeconds
+      const rawOffset = ultra.offset - kSeconds
       if (refinedList.some((prev) => Math.abs(prev.rawOffset - rawOffset) <= 0.15)) continue
       refinedList.push({
         rawOffset,
         coarseScore: cand.score,
         spectralScore: fine.score,
         frameShape: fine.frameShape,
-        pcmScore: snapped ? snapped.score : null,
+        pcmScore: ultra.pcmScore,
         zScore: (cand.score - bgMean) / Math.max(bgStd, 0.02),
       })
     }
@@ -1000,6 +1254,38 @@ export function alignAudioSegmentByVerifiedPeaks(input: {
       }
     }
 
+    // Ancoragem no início do vídeo: se o vídeo for longo (>= 14s) e a busca usou uma janela do meio/fim,
+    // refina também a primeira janela ativa perto do offset vencedor para evitar erro inicial por drift leve.
+    const anchorToStartIfLong = (rawOffset: number): number => {
+      if (win.startSample <= sampleRate * 2 || windows.length < 2) return rawOffset
+      const earliest = windows.reduce((min, cur) => (cur.startSample < min.startSample ? cur : min), windows[0]!)
+      if (earliest.startSample >= win.startSample) return rawOffset
+      const eK = earliest.startSample / sampleRate
+      const expectedSec = rawOffset + eK
+      if (expectedSec < 0 || expectedSec + earliest.lengthSamples / sampleRate > haystack.length / sampleRate) {
+        return rawOffset
+      }
+      const eSlice = needle.subarray(earliest.startSample, earliest.startSample + earliest.lengthSamples)
+      const eRef = refineSpectralNearApprox({
+        haystack,
+        needleSlice: eSlice,
+        sampleRate,
+        approxSeconds: expectedSec,
+        windowSeconds: 0.25,
+      })
+      if (!eRef || eRef.score < minSpectralThreshold(earliest.lengthSamples / sampleRate) || eRef.frameShape < 0.25) {
+        return rawOffset
+      }
+      const eUltra = ultraFineAlignSlice({
+        haystack,
+        needleSlice: eSlice,
+        sampleRate,
+        approxSeconds: eRef.offset,
+      })
+      const anchored = eUltra.offset - eK
+      return Math.abs(anchored - rawOffset) <= 0.25 ? anchored : rawOffset
+    }
+
     // Tier 1: candidatos confirmados por PCM exato (precisão sub-milissegundo)
     const pcmVerified = refinedList
       .filter((c) => c.pcmScore != null)
@@ -1013,17 +1299,18 @@ export function alignAudioSegmentByVerifiedPeaks(input: {
         continue
       }
       const winner = pcmVerified[0]!
-      const sourceTrimStart = winner.rawOffset < -0.02 ? -winner.rawOffset : 0
+      const anchoredOffset = anchorToStartIfLong(winner.rawOffset)
+      const sourceTrimStart = anchoredOffset < -0.02 ? -anchoredOffset : 0
       return {
         ok: true,
-        offset: Math.max(0, winner.rawOffset),
+        offset: Math.max(0, anchoredOffset),
         ...(sourceTrimStart > 0 ? { sourceTrimStart } : {}),
         score: winner.pcmScore!,
         method: 'pcm',
       }
     }
 
-    // Tier 2: verificação espectral 16-bandas (vídeos Dreamina, AAC/MP3, reverb, EQ, fase alterada)
+    // Tier 2: verificação espectral 16-bandas + refino GCC-PHAT / Onset Flux 500 Hz
     refinedList.sort((a, b) => b.spectralScore - a.spectralScore)
     const best = refinedList[0]!
     const second = refinedList[1]
@@ -1047,10 +1334,11 @@ export function alignAudioSegmentByVerifiedPeaks(input: {
       continue
     }
 
-    const sourceTrimStart = best.rawOffset < -0.02 ? -best.rawOffset : 0
+    const anchoredOffset = anchorToStartIfLong(best.rawOffset)
+    const sourceTrimStart = anchoredOffset < -0.02 ? -anchoredOffset : 0
     return {
       ok: true,
-      offset: Math.max(0, best.rawOffset),
+      offset: Math.max(0, anchoredOffset),
       ...(sourceTrimStart > 0 ? { sourceTrimStart } : {}),
       score: Math.min(1, best.spectralScore),
       method: 'spectral',

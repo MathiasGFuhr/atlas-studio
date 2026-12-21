@@ -228,13 +228,28 @@ export function mapMusicPlacementToTimeline(input: {
   return merged
 }
 
-/** Reposiciona apenas o clipe solicitado; respeita travas e mantém o master como áudio único. */
-export function applyMusicSyncPlacement(timeline: EditorTimeline, clipId: string, placement: MusicSyncPlacement): EditorTimeline {
+/** Reposiciona apenas o clipe solicitado; respeita travas e permite escolher se mantém ou silencia o áudio do vídeo. */
+export function applyMusicSyncPlacement(
+  timeline: EditorTimeline,
+  clipId: string,
+  placement: MusicSyncPlacement,
+  options?: { muteVideo?: boolean },
+): EditorTimeline {
   const clip = findClip(timeline, clipId)
   if (!clip || !isClipEditable(timeline, clip) || clip.aiSlot?.manuallyLockedVersion) return timeline
+  const muteVideo = options?.muteVideo ?? true
   return {
     ...timeline,
-    clips: timeline.clips.map(item => item.id === clipId ? { ...item, ...placement, muted: true } : item),
+    clips: timeline.clips.map(item =>
+      item.id === clipId
+        ? {
+            ...item,
+            ...placement,
+            muted: muteVideo,
+            ...(!muteVideo && item.volume <= 0 ? { volume: 1 } : {}),
+          }
+        : item,
+    ),
   }
 }
 
@@ -269,6 +284,8 @@ export function applyAlignedVideoToTimeline(input: {
   duration: number
   /** Pré-roll no início do vídeo antes de `sourceStart` (aparado no `inPoint`). */
   sourceTrimStart?: number
+  /** Quando `false`, preserva o áudio original do vídeo (`muted: false`, `volume >= 1`). Padrão `true` no ingest automático. */
+  muteVideo?: boolean
   /** Faixa de destino explícita (opcional; usado pelo Live Director para separar Cantor / Banda / Plateia / B-Roll). */
   trackId?: string | null
 }): { timeline: EditorTimeline; clipId: string; start: number; action: 'moved' | 'inserted' | 'replaced' } | null {
@@ -312,7 +329,7 @@ export function applyAlignedVideoToTimeline(input: {
   }
   const clip = findClip(timeline, clipId)
   if (!clip || !isClipEditable(timeline, clip) || clip.aiSlot?.manuallyLockedVersion) return null
-  let synced = applyMusicSyncPlacement(timeline, clipId, placement)
+  let synced = applyMusicSyncPlacement(timeline, clipId, placement, { muteVideo: input.muteVideo })
   if (input.trackId && clip.trackId !== input.trackId) {
     synced = {
       ...synced,

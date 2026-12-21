@@ -290,6 +290,9 @@ async function buildProxy(asset: EditorAsset, dir: string): Promise<string> {
     'veryfast',
     '-crf',
     '23',
+    // Zero B-frames: elimina atraso de reordenação no <video> do preview e garante seek exato por quadro.
+    '-bf',
+    '0',
     '-g',
     '15',
     '-keyint_min',
@@ -297,7 +300,7 @@ async function buildProxy(asset: EditorAsset, dir: string): Promise<string> {
     '-sc_threshold',
     '0',
   ]
-  if (asset.hasAudio) args.push('-c:a', 'aac', '-b:a', '128k', '-ac', '2')
+  if (asset.hasAudio) args.push('-af', 'aresample=async=1:first_pts=0', '-c:a', 'aac', '-b:a', '128k', '-ac', '2')
   else args.push('-an')
   args.push('-movflags', '+faststart', temp)
   try {

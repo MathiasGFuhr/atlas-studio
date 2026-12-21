@@ -157,7 +157,57 @@ describe('sincronização de mídia com áudio decodificado pelo FFmpeg', () => 
       expect(result.skipped).toEqual([])
       expect(result.placements).toHaveLength(1)
       expect(result.placements[0]?.assetId).toBe('v-ext')
-      expect(Math.abs((result.placements[0]?.start ?? 0) - 14.35)).toBeLessThan(0.08)
+      // Precisão de estúdio (< 15 ms = menos de meio quadro a 30 fps) mesmo com AAC 64k + EQ + eco 35ms + fase invertida!
+      expect(Math.abs((result.placements[0]?.start ?? 0) - 14.35)).toBeLessThan(0.015)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, 30000)
+
+  it('corrige offset interno entre stream de vídeo e áudio (+80 ms no container MP4) com erro < 10 ms', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-align-mp4-offset-'))
+    try {
+      const rate = 8000
+      const totalSec = 28
+      const song = new Int16Array(rate * totalSec)
+      for (let i = 0; i < song.length; i++) {
+        const t = i / rate
+        const beat = Math.exp(-((t % 0.5) * 12))
+        const bass = Math.sin(2 * Math.PI * (115 + 35 * Math.floor((t / 2.5) % 4)) * t)
+        const melody = Math.sin(2 * Math.PI * (450 + 210 * Math.sin(t * 1.1)) * t)
+        song[i] = Math.round((bass * 0.45 * beat + melody * 0.4) * 22000)
+      }
+      const master = path.join(dir, 'master.wav')
+      wav(master, song, rate)
+
+      // Vídeo começa em t=0 correspondendo a 10.350s do master; stream de áudio tem +80ms de offset no MP4 (toca 10.430s)
+      const delayedMp4 = path.join(dir, 'dreamina-delayed-audio.mp4')
+      await runFfmpegResult(
+        [
+          '-y',
+          '-f', 'lavfi', '-i', 'color=c=black:s=160x90:r=24:d=6',
+          '-itsoffset', '0.080', '-ss', '10.430', '-t', '5.92', '-i', master,
+          '-map', '0:v', '-map', '1:a',
+          '-af', 'aresample=44100',
+          '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-ar', '44100', '-b:a', '128k',
+          delayedMp4,
+        ],
+        { timeoutMs: 30_000 },
+      )
+
+      const result = await alignEditorVideosToMusic({
+        assets: [
+          { id: 'master', kind: 'audio', name: 'master.wav', sourcePath: master, duration: totalSec, origin: 'file', hasAudio: true } as EditorAsset,
+          { id: 'v-del', kind: 'video', name: 'dreamina-delayed-audio.mp4', sourcePath: delayedMp4, duration: 6, origin: 'file', hasAudio: true } as EditorAsset,
+        ],
+        videoAssetIds: ['v-del'],
+        timelineAudioAssetIds: ['master'],
+        preferredMusicAssetId: 'master',
+      })
+      expect(result.skipped).toEqual([])
+      expect(result.placements).toHaveLength(1)
+      expect(Math.abs((result.placements[0]?.start ?? 0) - 10.35)).toBeLessThan(0.01)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
