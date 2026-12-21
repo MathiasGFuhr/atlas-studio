@@ -252,6 +252,30 @@ export function LiveDirectorTopBar({
             ))}
           </select>
 
+          {channels.length > 1 && (
+            <select
+              aria-label="2º Cantor (Dueto / Participação)"
+              title="Escolher 2º cantor para gravar este show em dueto"
+              className={`${compactSelectCls} min-w-0 max-w-[11rem] sm:max-w-44 ${
+                plan?.secondaryChannelId
+                  ? 'border-track-video/55 bg-track-video-surface font-medium text-text'
+                  : ''
+              }`}
+              value={plan?.secondaryChannelId ?? ''}
+              disabled={Boolean(busy) || !selectedProjectId}
+              onChange={(e) => onChangeSecondaryChannel(e.target.value)}
+            >
+              <option value="">+ 2º cantor (Dueto)</option>
+              {channels
+                .filter((ch) => ch.id !== (plan?.channelId ?? ''))
+                .map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    Feat: {ch.name}
+                  </option>
+                ))}
+            </select>
+          )}
+
           <button
             type="button"
             className={btnSubtleCls}
