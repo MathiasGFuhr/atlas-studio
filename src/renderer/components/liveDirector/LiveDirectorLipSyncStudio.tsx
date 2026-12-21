@@ -125,14 +125,6 @@ export function LiveDirectorLipSyncStudio({
     void refreshRefs()
   }, [refreshRefs])
 
-  useEffect(() => {
-    setOutputDir(
-      projectFolderPath
-        ? `${projectFolderPath.replace(/[\\/]+$/, '')}\\${activeLayerPrepared === 'B' ? 'lipsync-broll' : COMFY_DOWNLOAD_SUBDIR}`
-        : null,
-    )
-  }, [projectFolderPath, activeLayerPrepared])
-
   const layerAReadyCount = (plan.direction?.layerA ?? []).filter((s) => Boolean(s.frameImagePath)).length
   const layerATotalCount = plan.direction?.layerA.length ?? 0
   const layerBBeatScenes = (plan.direction?.layerB ?? []).filter((s) => s.engine === 'comfy_music_broll')
@@ -154,13 +146,21 @@ export function LiveDirectorLipSyncStudio({
   const detectedQueueMode = useMemo<'A' | 'B' | 'AB' | null>(() => {
     if (activeLayerPrepared) return activeLayerPrepared
     if (refs.length === 0) return null
-    const hasA = refs.some((r) => /^A\d{2}\s*·/.test(r.label))
-    const hasB = refs.some((r) => /^B\d{2}\s*·/.test(r.label))
+    const hasA = refs.some((r) => /^A\d{2,}\s*·/i.test(r.label))
+    const hasB = refs.some((r) => /^B\d{2,}\s*·/i.test(r.label))
     if (hasA && hasB) return 'AB'
     if (hasB) return 'B'
     if (hasA) return 'A'
     return null
   }, [activeLayerPrepared, refs])
+
+  useEffect(() => {
+    setOutputDir(
+      projectFolderPath
+        ? `${projectFolderPath.replace(/[\\/]+$/, '')}\\${detectedQueueMode === 'B' ? 'lipsync-broll' : COMFY_DOWNLOAD_SUBDIR}`
+        : null,
+    )
+  }, [projectFolderPath, detectedQueueMode])
 
   async function prepareLayer(layer: 'A' | 'B' | 'AB') {
     if (!trackId || busy || projectLocked) return

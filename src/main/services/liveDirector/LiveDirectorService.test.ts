@@ -20,6 +20,8 @@ import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { flowVideoRepository } from '../../repositories/flowVideoRepository'
 import { lipSyncRefRepository } from '../../repositories/lipSyncRefRepository'
 import { projectRepository } from '../../repositories/projectRepository'
+import { planComfyScenes } from '../../../shared/comfy'
+import { isLiveDirectorLayerBBatch } from '../comfy/outputDir'
 import { setNeuralEnabled } from '../neural/NeuralAccessPolicy'
 import { saveNeuralChatMemory, sendNeuralChat } from '../neural/NeuralChatService'
 import { createNeuralMemory, reviewNeuralMemory } from '../neural/NeuralMemoryLibrary'
@@ -3437,5 +3439,34 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     expect(assembled.missingLayerACount).toBe(0)
     // Apenas B03 (atlas_flow) não tinha vídeo
     expect(assembled.missingLayerBCount).toBe(1)
+
+    // Lote unificado A+B (inclusive envio individual de 1 cena B dentro da fila A+B) permanece em `lipsync/`
+    const plannedAB = planComfyScenes(activeRefs, 1)
+    expect(isLiveDirectorLayerBBatch(plannedAB.scenes, activeRefs)).toBe(false)
+    const singleBFromAB = planComfyScenes(activeRefs, 1, { refIds: [activeRefs[2].id] })
+    expect(isLiveDirectorLayerBBatch(singleBFromAB.scenes, activeRefs)).toBe(false)
+
+    // Preparar Só Camada B depois de Camada A: mesmo com WAV copiado em `<userData>/lipsync-refs/<uuid>.wav`,
+    // `isLiveDirectorLayerBBatch` reconhece o lote como Camada B para gravar em `lipsync-broll/` sem reaproveitar 1..N da Camada A.
+    await prepareLiveDirectorLipSyncQueue(
+      { projectId: project.id, trackId, layer: 'B' },
+      {
+        ...baseDeps,
+        exportWavSlice: async ({ targetPath }) => {
+          fs.writeFileSync(targetPath, createMinimalWavBuffer())
+        },
+      },
+    )
+    const activeRefsOnlyB = lipSyncRefRepository.list({ projectId: project.id, status: 'active' })
+    expect(activeRefsOnlyB.map((r) => r.label)).toEqual([
+      'B01 · Solo guitarra',
+      'B02 · Plateia cantando',
+    ])
+    // Confirma que `setAudio` realmente reescreveu `audioPath` fora de `camada-b-audio-2-sem-vocal`
+    expect(activeRefsOnlyB.every((r) => !r.audioPath.includes('camada-b-audio-2-sem-vocal'))).toBe(true)
+    const plannedOnlyB = planComfyScenes(activeRefsOnlyB, 1)
+    expect(isLiveDirectorLayerBBatch(plannedOnlyB.scenes, activeRefsOnlyB)).toBe(true)
+    const singleBFromOnlyB = planComfyScenes(activeRefsOnlyB, 1, { refIds: [activeRefsOnlyB[0].id] })
+    expect(isLiveDirectorLayerBBatch(singleBFromOnlyB.scenes, activeRefsOnlyB)).toBe(true)
   })
 })

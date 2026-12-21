@@ -8,6 +8,42 @@ import {
 } from '../../../shared/comfy'
 
 const LEGACY_COMFY_SUBDIR = 'comfy'
+const LIVE_DIRECTOR_LAYER_A_LABEL_RE = /^A\d{2,}\s*·/i
+const LIVE_DIRECTOR_LAYER_B_LABEL_RE = /^B\d{2,}\s*·/i
+
+/**
+ * Identifica se o lote sendo disparado é exclusivamente Camada B do Live Director
+ * (Áudio 2 sem vocal), que grava em `{pasta}/lipsync-broll` para nunca colidir nem
+ * reaproveitar indevidamente os `1.mp4..N.mp4` da Camada A salvos em `{pasta}/lipsync`.
+ *
+ * `lipSyncRefRepository.setAudio` copia o WAV para `<userData>/lipsync-refs/<uuid>.wav`,
+ * removendo o subdiretório original do caminho; por isso a detecção verifica também o
+ * prefixo `B01 ·` da fila ativa (e nunca desvia lotes unificados A+B que contêm `A01 ·`).
+ */
+export function isLiveDirectorLayerBBatch(
+  scenes: ReadonlyArray<{ refId: string; audioPath?: string | null }>,
+  activeRefs: ReadonlyArray<{ id: string; label?: string | null }>,
+): boolean {
+  if (scenes.length === 0) return false
+  const labelById = new Map<string, string>()
+  let hasLayerAInActiveQueue = false
+  for (const ref of activeRefs) {
+    const trimmed = String(ref.label ?? '').trim()
+    if (ref.id) labelById.set(ref.id, trimmed)
+    if (LIVE_DIRECTOR_LAYER_A_LABEL_RE.test(trimmed)) hasLayerAInActiveQueue = true
+  }
+  if (hasLayerAInActiveQueue) return false
+  return scenes.every((scene) => {
+    const label = labelById.get(scene.refId) ?? ''
+    if (LIVE_DIRECTOR_LAYER_B_LABEL_RE.test(label)) return true
+    if (LIVE_DIRECTOR_LAYER_A_LABEL_RE.test(label)) return false
+    const normalizedAudio = String(scene.audioPath ?? '').replace(/\\/g, '/').toLowerCase()
+    return (
+      normalizedAudio.includes('/live-director-lipsync/camada-b-audio-2-sem-vocal/') ||
+      normalizedAudio.includes('/live-director-audio/layer-b/')
+    )
+  })
+}
 
 function isDirectory(folderPath: string): boolean {
   try {

@@ -41,7 +41,7 @@ import {
 } from './ltx25AutoProvisioner'
 import { validateComfyIntegrationCredentials } from './credentialValidator'
 import { sqliteComfyStore } from './comfyStore'
-import { coerceComfyDownloadDir, ensureComfyDownloadDir } from './outputDir'
+import { coerceComfyDownloadDir, ensureComfyDownloadDir, isLiveDirectorLayerBBatch } from './outputDir'
 import { createRunpodClient, listRunpodPods, resolveRunpodComfyUrl } from './runpod'
 import { RunpodLifecycleManager } from './runpod/RunpodLifecycleManager'
 import { ComfyConnectOrchestrator } from './runpod/comfyConnectOrchestrator'
@@ -888,15 +888,7 @@ export function startComfyBatch(projectId: string | null, refIds?: string[] | nu
   )
   // Live Director Camada B (Áudio 2 sem vocal) grava em subpasta separada `lipsync-broll`
   // para nunca colidir nem reaproveitar indevidamente os `1.mp4..N.mp4` da Camada A em `lipsync`.
-  const isLiveDirectorLayerB =
-    scenes.length > 0 &&
-    scenes.every((s) => {
-      const normalizedAudio = String(s.audioPath ?? '').replace(/\\/g, '/').toLowerCase()
-      return (
-        normalizedAudio.includes('/live-director-lipsync/camada-b-audio-2-sem-vocal/') ||
-        normalizedAudio.includes('/live-director-audio/layer-b/')
-      )
-    })
+  const isLiveDirectorLayerB = isLiveDirectorLayerBBatch(scenes, refs)
   const outputDir = isLiveDirectorLayerB
     ? (() => {
         const dir = path.join(folder, 'lipsync-broll')
