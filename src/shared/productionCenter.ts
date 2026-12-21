@@ -41,6 +41,11 @@ export function productionNavigationContext(pathname: string, search: string, ac
 }
 
 export type ProductionArtworkKind = 'thumbnail' | 'cover'
+/** Only the exact filenames in the linked project folder are automatic. */
+export function namedProjectArtworkKind(name: string): ProductionArtworkKind | null {
+  const match = /^(thumb|somvibe)\.(png|jpe?g|webp)$/i.exec(name)
+  return match ? (match[1]!.toLowerCase() === 'thumb' ? 'thumbnail' : 'cover') : null
+}
 export type ProductionArtwork = {
   id: string; kind: ProductionArtworkKind; name: string; filePath: string
   width: number; height: number; bytes: number; sha256: string; previewPath: string
@@ -53,6 +58,7 @@ export type ProductionCenterData = {
   flowProjectId: string | null; editorProjectId: string | null
   artworks: ProductionArtwork[]; primaryThumbnailId: string | null; primaryCoverId: string | null
   conversationLinks: ProductionConversationLink[]; publication: ProductionPublicationDraft
+  dismissedAutoArtworks?: string[]
 }
 export function emptyProductionCenter(): ProductionCenterData {
   return { flowProjectId: null, editorProjectId: null, artworks: [], primaryThumbnailId: null, primaryCoverId: null, conversationLinks: [], publication: { title: '', description: '', tags: '', notes: '' } }
@@ -103,8 +109,11 @@ export function nextArtworkSelection(data: ProductionCenterData, id: string): Pr
 }
 export function removeProductionArtwork(data: ProductionCenterData, id: string): ProductionCenterData {
   if (!data.artworks.some(a => a.id === id)) throw new Error('Arte não pertence ao projeto.')
+  const removed = data.artworks.find(a => a.id === id)!
   const artworks = data.artworks.filter(a => a.id !== id)
-  return { ...data, artworks,
+  // A removed named image must not reappear on the next automatic scan. New content can still be imported.
+  const dismissedAutoArtworks = [...new Set([...(data.dismissedAutoArtworks ?? []), removed.kind + ':' + removed.sha256])].slice(-500)
+  return { ...data, artworks, dismissedAutoArtworks,
     primaryThumbnailId: data.primaryThumbnailId === id ? artworks.find(a => a.kind === 'thumbnail')?.id ?? null : data.primaryThumbnailId,
     primaryCoverId: data.primaryCoverId === id ? artworks.find(a => a.kind === 'cover')?.id ?? null : data.primaryCoverId,
   }
