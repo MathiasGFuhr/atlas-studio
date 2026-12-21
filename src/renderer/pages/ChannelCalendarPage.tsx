@@ -16,6 +16,7 @@ import { getAtlasApi } from '../lib/api'
 import { useToast } from '../components/Toast'
 import { TitleScoreBadge, TitleScorePanel } from '../components/TitleScore'
 import { ShortPublicationRoute } from '../components/shorts/ShortPublicationRoute'
+import { PublicationDatePicker } from '../components/production/PublicationDatePicker'
 import { notifyVideosChanged, onVideosChanged } from '../lib/videoEvents'
 import { notifyChannelsChanged } from '../lib/channelEvents'
 import { notifyProjectsChanged } from '../lib/projectEvents'
@@ -959,11 +960,14 @@ export function ChannelCalendarPage() {
             />
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Input
+            <PublicationDatePicker
               label="Data"
-              type="date"
               value={form.scheduledDate}
-              onChange={(e) => setForm((f) => ({ ...f, scheduledDate: e.target.value }))}
+              onChange={(nextDate) => setForm((f) => ({ ...f, scheduledDate: nextDate }))}
+              channelId={id}
+              channelName={channel?.name}
+              currentVideoId={editing?.id}
+              currentProjectId={editing?.projectId}
             />
             <Select
               label="Status"

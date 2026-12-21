@@ -6,10 +6,10 @@ import type { Channel } from '@shared/types'
 import { channelCalendarPath, todayDateKey } from '@shared/channelVideos'
 import { buildShortPublicationDraft } from '@shared/shortsPublication'
 import { Button } from '../Button'
-import { Input } from '../Input'
 import { Textarea } from '../Textarea'
 import { Select } from '../Select'
 import { Modal } from '../Modal'
+import { PublicationDatePicker } from '../production/PublicationDatePicker'
 import { useToast } from '../Toast'
 import { getAtlasApi } from '../../lib/api'
 import { notifyVideosChanged } from '../../lib/videoEvents'
@@ -151,7 +151,15 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
             <Select label="Cantor / canal" value={channelId} disabled={disabled || Boolean(draft.channelId)}
               onChange={(event) => setChannelId(event.target.value)}
               options={[{ value: '', label: 'Selecione um cantor' }, ...channels.map((channel) => ({ value: channel.id, label: channel.name }))]} />
-            <Input label="Data de publicação" type="date" value={date} disabled={saving || published} onChange={(event) => setDate(event.target.value)} />
+            <PublicationDatePicker
+              label="Data de publicação"
+              value={date}
+              onChange={setDate}
+              channelId={channelId}
+              channelName={artist?.name ?? draft.artistName}
+              currentVideoId={draft.existing?.id}
+              disabled={saving || published}
+            />
           </div>
           {!draft.channelId && <p className="text-xs text-muted">Não foi possível identificar o cantor com segurança. Selecione o canal deste Short.</p>}
           <div className="flex items-center justify-between gap-2 pt-1">
