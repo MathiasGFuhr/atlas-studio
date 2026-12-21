@@ -70,6 +70,7 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
     items: [
       { to: '/musica', label: 'Projetos', icon: FolderKanban, end: true },
       { to: '/live-director', label: 'Live Director', icon: Clapperboard, end: true, ownerOnly: true },
+      { to: '/seedance', label: 'Seedance', icon: Film, end: true, ownerOnly: true },
       { to: '/editor', label: 'Editor', icon: Film },
     ],
   },

@@ -166,6 +166,14 @@ Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (W
 - **IPC:** canais `flowStudio:*` (`src/shared/types.ts`); handlers `src/main/ipc/flowStudioHandlers.ts`.
 - **Como verificar:** `flowCompat/flowReliabilityHardening.test.ts`, `flowPilotConcurrencyPatch.test.ts`, `flowGenerationRequestLimit.test.ts`, `ComfyClient.test.ts`. Antes de tocar o piloto real: `http://127.0.0.1:47820/health` e `%LOCALAPPDATA%\FlowPilot\jobs` (regra do AGENTS.md).
 
+### Seedance Director (estação autorizada; desenvolvimento)
+
+- Entrada global `/seedance` em `AppSidebar.tsx` e `App.tsx`, usando o mesmo `OwnerStationRouteGate` do Live Director/Neural. Todos os canais `IPC.seedance.*` passam por `ownerStationGate.assertAllowed()` no Main; a pasta de mídias também é protegida no protocolo `atlas-media`.
+- `src/main/services/seedance/SeedanceDirectorService.ts` mantém um plano independente por projeto musical em `%userData%/seedance-director/<projectId>/<planId>/`. Copia o original, decodifica master PCM 48 kHz, reaproveita análise local e cortes naturais do Live Director, exporta WAVs numerados sem fades, grava `plano.json` e `PROMPTS_SEEDANCE.txt`; revisões anteriores permanecem intactas.
+- `src/shared/seedance/director.ts`: janelas contíguas, geração de 8–15 s (para músicas muito curtas a duração editorial pode ser menor), até cinco tomadas vocais distribuídas e B-rolls variados. Cada prompt Seedance lista imagens na ordem de anexo e áudio exato. Não pressupõe LipSync garantido. Não chama ComfyUI/LTX, Veo ou API de vídeo.
+- `SeedanceDirectorPage.tsx`: etapas Música, Referências, Tomadas; catálogo por cantor, cinco referências (cantor, banda, cenário, microfone e público visto do palco), importação e geração de stills opcional em lote Flow **isolado**, somente sob confirmação e teto de 0 créditos. O cenário deve estar aprovado antes de gerar plateia; fichas oficiais são necessárias para não inventar artistas. Aprovação explícita; edição de tipo de tomada e prompt, importação manual dos takes da Dreamina. Nenhuma geração automática de vídeo/compra de créditos.
+- Testes: `src/shared/seedance/director.test.ts`, `src/main/ipc/seedanceHandlers.test.ts`, `src/main/services/seedance/SeedanceDirectorService.test.ts`.
+
 ## 6. LipSync no ComfyUI/RunPod
 
 - **Filtro de projetos na barra LipSync:** `lipSyncRefRepository.completedProjectIds()` verifica somente a pasta vinculada do projeto, via `lipSyncProjectCompletion.ts` e `readSavedLipsyncVideos` (`1..N` cenas ativas; cortes numerados da pasta quando não há referências ativas). Arquivos duplicados, vazios, parciais ou ausentes não comprovam conclusão. `ActiveProjectProvider` revalida enquanto o LipSync está aberto, preserva lotes ocupados e oculta concluídos da barra e do seletor `+ Projetos`, sem apagar projetos, referências ou mídias e sem impedir revisão pela central. Testes: `lipSyncProjectCompletion.test.ts`, `activeProjects.test.ts`, `scripts/test-project-sidebar.cjs`.

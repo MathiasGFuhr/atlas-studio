@@ -15,6 +15,7 @@ import { flowVideoRepository } from '../../repositories/flowVideoRepository'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { isInsideEditorRoot } from '../editor/editorMedia'
 import { getUserDataPath } from '../../paths'
+import { ownerStationGate } from '../security/ownerStationGate'
 import { ATLAS_MEDIA_SCHEME, isAllowedImagePath } from './localImageUrl'
 import { getImageThumbnail, parseThumbWidth } from './imageThumbnails'
 
@@ -154,6 +155,10 @@ function checkCachedDynamicMedia(resolved: string, isAudio: boolean, cache: Allo
 }
 
 function isAllowedMediaPath(resolved: string): boolean {
+  // Seedance has its own private media root; check before generic project/cache rules.
+  if (isInsideRoot(resolved, path.join(getUserDataPath(), 'seedance-director'))) {
+    return ownerStationGate.getState().allowed && Boolean(MEDIA_TYPES[path.extname(resolved).toLowerCase()])
+  }
   const norm = resolved.toLowerCase()
   const now = Date.now()
   const cachedExp = verifiedAllowedPaths.get(norm)

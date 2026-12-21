@@ -1063,6 +1063,11 @@ export const IPC = {
     exportObsidianMarkdown: 'neural:exportObsidianMarkdown',
     importObsidianMarkdown: 'neural:importObsidianMarkdown',
   },
+  seedance: {
+    getWorkspace: "seedance:getWorkspace", analyze: "seedance:analyze",
+    importReference: "seedance:importReference", generateReference: "seedance:generateReference",
+    updateScene: "seedance:updateScene", approveReference: "seedance:approveReference", importVideo: "seedance:importVideo", openFolder: "seedance:openFolder",
+  },
   liveDirector: {
     getWorkspace: 'liveDirector:getWorkspace',
     savePlan: 'liveDirector:savePlan',
