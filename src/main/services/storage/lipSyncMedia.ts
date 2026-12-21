@@ -4,7 +4,7 @@ import { getUserDataPath } from '../../paths'
 import { LIPSYNC_AUDIO_EXTENSIONS } from '../../../shared/lipSyncRefs'
 import { sanitizeWindowsFolderName } from './projectFolders'
 
-const MAX_BYTES = 12 * 1024 * 1024
+const MAX_BYTES = 50 * 1024 * 1024
 const MAX_AUDIO_BYTES = 200 * 1024 * 1024
 const ALLOWED_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
 const ARCHIVE_SUBDIR = 'Lipsync'
@@ -36,7 +36,8 @@ export function importLipSyncImage(sourcePath: string, refId: string): string {
   const size = fs.statSync(resolved).size
   if (size <= 0) throw new Error('O arquivo está vazio.')
   if (size > MAX_BYTES) {
-    throw new Error('A imagem deve ter no máximo 12 MB.')
+    const sizeMb = (size / (1024 * 1024)).toFixed(1)
+    throw new Error(`A imagem "${path.basename(resolved)}" tem ${sizeMb} MB e excede o limite de 50 MB.`)
   }
 
   const destDir = refsDir()

@@ -31,6 +31,7 @@ import {
   generateLiveDirectorDirection,
   getLiveDirectorNeuralPanel,
   getLiveDirectorWorkspace,
+  isLiveDirectorManagedProject,
   prepareLiveDirectorInstrumental,
   prepareLiveDirectorLipSyncQueue,
   proposeLiveDirectorConcepts,
@@ -2966,5 +2967,183 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     expect(capturedDirectionPrompt).toContain('BATERISTA')
     expect(capturedDirectionPrompt).toContain('SHOW DE LUZES DO PALCO COM BANDA E CANTOR NO PALCO')
     expect(capturedDirectionPrompt).toContain('ZERO PLATEIA GENÉRICA')
+  })
+
+  it('prepareLiveDirectorLipSyncQueue aceita frames Flow > 12 MB na Camada A e faz rollback atômico se uma cena falhar no meio', async () => {
+    const projectDir = path.join(tempDir, 'show-lipsync-atomic')
+    fs.mkdirSync(projectDir, { recursive: true })
+    const masterPath = path.join(projectDir, 'master.wav')
+    const frame1 = path.join(projectDir, '6.jpg')
+    const frame2Large = path.join(projectDir, '7.jpg')
+    const prevImg = path.join(projectDir, 'prev.jpg')
+    fs.writeFileSync(masterPath, Buffer.from('stub'))
+    fs.writeFileSync(frame1, Buffer.from('small-frame-1'))
+    // 13 MB — acima do antigo teto de 12 MB que derrubava a cena 2 (7.jpg = 12,16 MB)
+    fs.writeFileSync(frame2Large, Buffer.alloc(13 * 1024 * 1024, 0xaa))
+    fs.writeFileSync(prevImg, Buffer.from('prev-frame'))
+
+    const project = projectRepository.create({
+      name: 'Show Atomic LayerA',
+      projectType: 'music',
+      projectFolderPath: projectDir,
+    })
+    const trackId = 'trk-ls-atomic'
+    const now = new Date().toISOString()
+    activeDb
+      .prepare(
+        `INSERT INTO music_tracks
+          (id, project_id, channel_id, name, original_path, preview_path, duration, cut_mode, cuts_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(trackId, project.id, null, 'Master', masterPath, masterPath, 15, 'manual', '[]', now, now)
+
+    const prevRef = lipSyncRefRepository.create({
+      projectId: project.id,
+      label: 'Anterior intacta',
+      prompt: 'Previous scene',
+      lyrics: '',
+      imagePath: prevImg,
+      subject: 'singer',
+    })
+
+    const baseDeps: LiveDirectorRuntimeDeps = {
+      getUserDataDir: () => tempDir,
+      readMusicPlan: (pid, tid) => sampleMusicPlan(pid, tid),
+      checkDemucsAvailable: async () => false,
+    }
+    const base = await getLiveDirectorWorkspace(project.id, baseDeps)
+    saveLiveDirectorPlan(
+      project.id,
+      {
+        ...base.plan,
+        trackId,
+        direction: {
+          generatedAt: now,
+          provider: 'codex',
+          showArcSummary: 'Show',
+          neuralMemoriesUsed: 0,
+          antiRepetitionNote: '',
+          approved: true,
+          layerA: [
+            {
+              id: 'layerA-1',
+              cutNumber: 1,
+              section: 'Trecho 1 · Instrumental',
+              startSec: 0,
+              endSec: 5,
+              durationSec: 5,
+              requiresLipSync: false,
+              lyricExcerpt: '',
+              framing: 'Wide',
+              cameraAngle: 'Front',
+              cameraMotion: 'Hold',
+              performerAction: 'Banda toca',
+              stageState: 'Centro',
+              lightingCue: 'Âmbar',
+              referenceIds: [],
+              imagePrompt: 'Stage wide',
+              videoPrompt: 'Band plays on beat',
+              frameImagePath: frame1,
+              frameStatus: 'approved',
+              approved: true,
+            },
+            {
+              id: 'layerA-2',
+              cutNumber: 2,
+              section: 'Trecho 2 · Verso',
+              startSec: 5,
+              endSec: 12,
+              durationSec: 7,
+              requiresLipSync: true,
+              lyricExcerpt: 'Cantando ao vivo',
+              framing: 'Medium',
+              cameraAngle: 'Front',
+              cameraMotion: 'Push-in',
+              performerAction: 'Cantor canta',
+              stageState: 'Centro',
+              lightingCue: 'Âmbar',
+              referenceIds: [],
+              imagePrompt: 'Singer medium',
+              videoPrompt: 'Singer sings in sync',
+              frameImagePath: frame2Large,
+              frameStatus: 'approved',
+              approved: true,
+            },
+          ],
+          layerB: [],
+          validation: {
+            valid: true,
+            layerACount: 2,
+            layerALipSyncCount: 1,
+            layerACoveragePct: 100,
+            layerBCount: 0,
+            layerBCoveragePct: 0,
+            framesApprovedCount: 2,
+            framesTotalCount: 2,
+            warnings: [],
+          },
+        },
+      },
+      baseDeps,
+    )
+
+    const createMinimalWavBuffer = () => {
+      const sampleRate = 8000
+      const dataSize = 4000 * 2
+      const buf = Buffer.alloc(44 + dataSize)
+      buf.write('RIFF', 0)
+      buf.writeUInt32LE(36 + dataSize, 4)
+      buf.write('WAVE', 8)
+      buf.write('fmt ', 12)
+      buf.writeUInt32LE(16, 16)
+      buf.writeUInt16LE(1, 20)
+      buf.writeUInt16LE(1, 22)
+      buf.writeUInt32LE(sampleRate, 24)
+      buf.writeUInt32LE(sampleRate * 2, 28)
+      buf.writeUInt16LE(2, 32)
+      buf.writeUInt16LE(16, 34)
+      buf.write('data', 36)
+      buf.writeUInt32LE(dataSize, 40)
+      return buf
+    }
+
+    // 1) Se setAudio falhar na cena 2 (WAV corrompido/vazio), a cena 1 é desfeita e a fila anterior fica intacta!
+    await expect(
+      prepareLiveDirectorLipSyncQueue(
+        { projectId: project.id, trackId, layer: 'A' },
+        {
+          ...baseDeps,
+          exportWavSlice: async ({ targetPath }) => {
+            if (targetPath.endsWith('A001.wav')) {
+              fs.writeFileSync(targetPath, createMinimalWavBuffer())
+            } else {
+              fs.writeFileSync(targetPath, Buffer.alloc(0))
+            }
+          },
+        },
+      ),
+    ).rejects.toThrow(/Falha ao carregar cena A02/)
+    expect(lipSyncRefRepository.list({ projectId: project.id, status: 'active' }).map((r) => r.id)).toEqual([prevRef.id])
+
+    // 2) Com WAVs válidos, carrega TODAS as cenas (incluindo 7.jpg de 13 MB) e substitui a fila anterior
+    const prepared = await prepareLiveDirectorLipSyncQueue(
+      { projectId: project.id, trackId, layer: 'A' },
+      {
+        ...baseDeps,
+        exportWavSlice: async ({ targetPath }) => {
+          fs.writeFileSync(targetPath, createMinimalWavBuffer())
+        },
+      },
+    )
+    expect(prepared.preparedCount).toBe(2)
+    const activeAfter = lipSyncRefRepository.list({ projectId: project.id, status: 'active' })
+    expect(activeAfter).toHaveLength(2)
+    expect(activeAfter.map((r) => r.label)).toEqual(['A01 · Trecho 1 · Instrumental', 'A02 · Trecho 2 · Verso'])
+    expect(activeAfter.every((r) => Boolean(r.audioPath))).toBe(true)
+
+    // 3) Projeto do Live Director é identificado para bloquear auto-pull da aba LipSync legada
+    expect(isLiveDirectorManagedProject(project.id, baseDeps)).toBe(true)
+    const normalProject = projectRepository.create({ name: 'Projeto LipSync Comum', projectType: 'music' })
+    expect(isLiveDirectorManagedProject(normalProject.id, baseDeps)).toBe(false)
   })
 })

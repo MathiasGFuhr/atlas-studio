@@ -322,6 +322,29 @@ function readPersistedPlan(projectId: string, deps: LiveDirectorRuntimeDeps): Li
   }
 }
 
+/**
+ * Indica se o projeto possui um plano ativo gerenciado pelo Live Director.
+ * Evita que o auto-importador de pasta da aba LipSync legada puxe folhas de referência
+ * (1.jpg..5.jpg, fundo branco) ou frames soltos para dentro da fila RunPod do show.
+ */
+export function isLiveDirectorManagedProject(
+  projectId: string,
+  deps: LiveDirectorRuntimeDeps = {},
+): boolean {
+  const cleanId = projectId?.trim()
+  if (!cleanId) return false
+  const plan = readPersistedPlan(cleanId, deps)
+  if (!plan) return false
+  return Boolean(
+    plan.concept ||
+      plan.direction ||
+      plan.references.length > 0 ||
+      plan.flowLinks?.referencesBatchId ||
+      plan.flowLinks?.framesBatchId ||
+      plan.flowLinks?.videosBatchId,
+  )
+}
+
 function writePersistedPlan(plan: LiveDirectorProjectPlan, deps: LiveDirectorRuntimeDeps): LiveDirectorProjectPlan {
   const dir = storeDir(deps)
   fs.mkdirSync(dir, { recursive: true })
@@ -4149,24 +4172,41 @@ export async function prepareLiveDirectorLipSyncQueue(
     })
   }
 
-  // Substitui a fila LipSync ativa deste projeto pelos frames aprovados + recortes exatos da camada escolhida.
+  // Substitui a fila LipSync ativa de forma ATÔMICA: cria todos os novos itens antes de apagar os anteriores,
+  // e faz rollback em caso de erro no meio (evita deixar a fila quebrada com apenas 1/24 cenas).
   const existing = lipSyncRefRepository.list({ projectId: input.projectId, status: 'active' })
-  for (const old of existing) {
-    lipSyncRefRepository.remove(old.id)
+  const refIds: string[] = []
+  try {
+    for (const item of ready) {
+      try {
+        const created = lipSyncRefRepository.create({
+          projectId: input.projectId,
+          label: item.label,
+          prompt: item.prompt,
+          lyrics: item.lyrics,
+          imagePath: item.imagePath,
+          subject: item.subject,
+        })
+        refIds.push(created.id)
+        await lipSyncRefRepository.setAudio(created.id, item.wavFile)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        throw new Error(`Falha ao carregar cena ${item.label} (${path.basename(item.imagePath)}): ${msg}`)
+      }
+    }
+  } catch (err) {
+    for (const createdId of refIds) {
+      try {
+        lipSyncRefRepository.remove(createdId)
+      } catch {
+        /* melhor esforço no rollback */
+      }
+    }
+    throw err
   }
 
-  const refIds: string[] = []
-  for (const item of ready) {
-    const created = lipSyncRefRepository.create({
-      projectId: input.projectId,
-      label: item.label,
-      prompt: item.prompt,
-      lyrics: item.lyrics,
-      imagePath: item.imagePath,
-      subject: item.subject,
-    })
-    await lipSyncRefRepository.setAudio(created.id, item.wavFile)
-    refIds.push(created.id)
+  for (const old of existing) {
+    lipSyncRefRepository.remove(old.id)
   }
 
   return {
