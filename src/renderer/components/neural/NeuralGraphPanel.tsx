@@ -3,6 +3,7 @@ import { ChevronDown, MessageSquare, RefreshCw, RotateCcw, Settings2, X } from '
 import type { NeuralGraphSnapshot, NeuralMemoryScope } from '../../../shared/neural/contracts'
 import { getAtlasApi } from '../../lib/api'
 import { NeuralGraph3DErrorBoundary } from './NeuralGraph3DErrorBoundary'
+import { computeBrainFormationPercent } from './neuralBrainGrowth'
 import './neuralWorkspace.css'
 import brainPreview from './assets/brain-preview.webp?url&inline'
 
@@ -62,6 +63,7 @@ export function NeuralGraphPanel({ accountId, refreshVersion, learningEnabled = 
   const visibleNodes = graph?.nodes.filter(n => n.kind !== 'root') ?? []
   const showDetail = selected !== 'root' && !!node
   const actualCount = graph?.totalScopedMemories ?? 0
+  const formationPct = computeBrainFormationPercent(actualCount)
   return <section className="neural-workspace" aria-labelledby="neural-workspace-title">
     <div className="neural-workspace-stage">
       {!failed && <NeuralGraph3DErrorBoundary onUnavailable={unavailable}>
@@ -95,10 +97,10 @@ export function NeuralGraphPanel({ accountId, refreshVersion, learningEnabled = 
     <footer className="neural-workspace-footer">
       <div className="neural-workspace-counts">
         {accountId ? <button type="button" aria-expanded={inspect} disabled={!graph} className="neural-count-button" onClick={() => { setInspect(v => !v); setSelected('root') }}>
-          <span className="neural-memory-dot"/><span><strong>{loading && !graph ? '—' : actualCount}</strong> {actualCount === 1 ? 'memória' : 'memórias'}{graph && graph.shownMemories < actualCount ? ' neste foco' : ''}</span><ChevronDown size={15} aria-hidden="true"/>
+          <span className="neural-memory-dot"/><span><strong>{loading && !graph ? '—' : actualCount}</strong> {actualCount === 1 ? 'memória' : 'memórias'}{graph && graph.shownMemories < actualCount ? ' neste foco' : ''}{actualCount > 0 ? ` · ${formationPct}% tecido` : ''}</span><ChevronDown size={15} aria-hidden="true"/>
         </button> : onActivate ? <button type="button" className="neural-activate-button" onClick={onActivate}>Ativar Neural automático</button> : null}
         {accountId && onActivate && !learningEnabled && <button className="neural-activate-button" type="button" onClick={onActivate}>Ativar aprendizado automático</button>}
-        {graph && actualCount === 0 && <span className="neural-empty-caption">Estrutura visual. As memórias aparecem conforme o Atlas aprende.</span>}
+        {graph && actualCount === 0 && <span className="neural-empty-caption">As linhas vão desenhando o cérebro conforme você salva memórias.</span>}
       </div>
       <div className="neural-workspace-footer-right">
         {error && <span role="alert">{error}</span>}
