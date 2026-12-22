@@ -12,6 +12,8 @@ import { AutomaticProduction } from '../components/atlasPreview/AutomaticProduct
 import { StageLayoutEditor } from '../components/atlasPreview/StageLayoutEditor'
 import { usePreviewTimelineNavigation } from '../components/atlasPreview/usePreviewTimelineNavigation'
 import { PREVIEW_TIMELINE_HEADER } from '../components/atlasPreview/timelineNavigation'
+import { canEditPreviewClip,usePreviewClipEditing,type ClipEditCommit } from '../components/atlasPreview/usePreviewClipEditing'
+import { sceneWithClipTiming } from '../components/atlasPreview/timelineClipEditing'
 import { automationRunning, displayImage, PREVIEW_TRACKS, sceneLabel, trackLabel, toSceneDraft, type PreviewAutomaticConfig, type PreviewCaption, type PreviewCatalog, type PreviewEdit, type PreviewProject, type PreviewScene, type PreviewTrack, type SceneDraft } from '../../shared/atlasPreview/contracts'
 import { captionAtTime, captionsInRange } from '../../shared/atlasPreview/captions'
 import type { EditorWaveform } from '../../shared/editor/types'
@@ -27,8 +29,9 @@ const timelineLabel=(p:PreviewProject,s:PreviewScene)=>!s.generation&&!displayIm
 const pending=(s:PreviewScene)=>['queued','running','uncertain'].includes(s.generation?.status??'')
 const modes=[['manual','Manual'],['assisted','Assistido'],['automatic','Planejamento automático']] as const
 const sceneDraft=toSceneDraft
-export function PreviewTimeline({p,store,selected,onPick,onCreate}:{p:PreviewProject;store:PlaybackStore;selected:string|null;onPick:(s:PreviewScene)=>void;onCreate:(track:PreviewTrack,t:number)=>void}){
+export function PreviewTimeline({p,store,selected,onPick,onCreate,editBusy,onRetime}:{p:PreviewProject;store:PlaybackStore;selected:string|null;onPick:(s:PreviewScene)=>void;onCreate:(track:PreviewTrack,t:number)=>void;editBusy:boolean;onRetime:ClipEditCommit}){
   const {scrollerRef,zoom,limits,width:w,changeZoom,fit}=usePreviewTimelineNavigation(p.duration)
+  const clipEdit=usePreviewClipEditing(scrollerRef,p,editBusy,()=>store.pause(),onRetime)
   const [waveform,setWaveform]=useState<EditorWaveform|null>(null)
   useEffect(()=>{let current=true;api().waveform(p.id).then(w=>{if(current)setWaveform(w)}).catch(()=>{/* Audio playback remains independent of waveform cache. */});return()=>{current=false}},[p.id])
   const wavePath=useMemo(()=>{
@@ -48,11 +51,19 @@ export function PreviewTimeline({p,store,selected,onPick,onCreate}:{p:PreviewPro
   const step=[1,2,5,10,15,30,60,120,300,600,1800,3600].find(s=>s*zoom>=82)??3600
   const cursor=(e:React.MouseEvent<HTMLElement>)=>Math.min(p.duration-.05,Math.max(0,(e.clientX-e.currentTarget.getBoundingClientRect().left)/w*p.duration))
   return <section className="ap-panel ap-timeline">
-    <div className="ap-panel-head"><div className="ap-stage-toolbar"><Button secondary onClick={()=>store.toggle()}>{playing?<Pause size={16}/>:<Play size={16}/>} {playing?'Pausar':'Reproduzir'}</Button><span className="ap-time">{clock(time)} / {clock(p.duration)}</span></div><div className="ap-zoom"><Button secondary aria-label="Diminuir zoom" title="Diminuir zoom" disabled={zoom<=limits.min} onClick={()=>changeZoom(z=>z/1.25)}><Minus size={15}/></Button><label>Zoom <input aria-label="Zoom da timeline" type="range" min={limits.min} max={limits.max} step="any" value={zoom} onChange={e=>changeZoom(Number(e.target.value))}/></label><Button secondary aria-label="Aumentar zoom" title="Aumentar zoom" disabled={zoom>=limits.max} onClick={()=>changeZoom(z=>z*1.25)}><Plus size={15}/></Button><Button secondary title="Mostrar a música inteira" onClick={fit}><Maximize2 size={15}/> Ajustar</Button></div></div>
+    <div className="ap-panel-head"><div className="ap-stage-toolbar"><Button secondary onClick={()=>store.toggle()}>{playing?<Pause size={16}/>:<Play size={16}/>} {playing?'Pausar':'Reproduzir'}</Button><span className="ap-time">{clipEdit?`${clock(clipEdit.timing.start)} – ${clock(clipEdit.timing.end)} · ${(clipEdit.timing.end-clipEdit.timing.start).toFixed(2)} s`:`${clock(time)} / ${clock(p.duration)}`}</span></div><div className="ap-zoom"><Button secondary aria-label="Diminuir zoom" title="Diminuir zoom" disabled={zoom<=limits.min} onClick={()=>changeZoom(z=>z/1.25)}><Minus size={15}/></Button><label>Zoom <input aria-label="Zoom da timeline" type="range" min={limits.min} max={limits.max} step="any" value={zoom} onChange={e=>changeZoom(Number(e.target.value))}/></label><Button secondary aria-label="Aumentar zoom" title="Aumentar zoom" disabled={zoom>=limits.max} onClick={()=>changeZoom(z=>z*1.25)}><Plus size={15}/></Button><Button secondary title="Mostrar a música inteira" onClick={fit}><Maximize2 size={15}/> Ajustar</Button></div></div>
     <div className="ap-timeline-scroll" ref={scrollerRef}><div className="ap-timeline-grid" style={{gridTemplateColumns:`${PREVIEW_TIMELINE_HEADER}px ${w}px`}}>
       <div className="ap-track-label ap-ruler-label">TEMPO</div><div className="ap-ruler" onClick={e=>store.seek(cursor(e))} title="Clique para navegar">{Array.from({length:Math.floor(p.duration/step)+1},(_,i)=><span key={i} style={{left:i*step/p.duration*100+'%'}}>{clock(i*step).slice(0,5)}</span>)}</div>
       {PREVIEW_TRACKS.map(t=><div key={t.id} className="ap-track-row"><div className="ap-track-label">{t.name}</div><div className={'ap-track ap-track-'+t.id} onClick={e=>{const start=cursor(e);store.seek(start);onCreate(t.id,start)}} aria-label={'Adicionar cena em '+t.name}>
-        {p.scenes.filter(s=>s.track===t.id).map(s=>{const image=displayImage(s);return <button type="button" key={s.id} className={'ap-clip '+(s.id===selected?'ap-clip-selected':'')} style={{left:s.start/p.duration*100+'%',width:(s.end-s.start)/p.duration*100+'%',backgroundImage:image?`linear-gradient(0deg,#111a,#1113),url("${image.url}")`:undefined}} title={s.title+' · '+timelineLabel(p,s)} onClick={e=>{e.stopPropagation();store.seek(s.start);onPick(s)}}><span>{s.title}</span><small>{pending(s)&&s.generation?.status!=='uncertain'&&<Loader2 size={11} className="ap-spin"/>}{timelineLabel(p,s)}</small></button>})}
+        {p.scenes.filter(s=>s.track===t.id).map(s=>{
+          const image=displayImage(s),editing=clipEdit?.id===s.id,timing=editing?clipEdit.timing:s,editable=canEditPreviewClip(s,editBusy)
+          const roomy=(timing.end-timing.start)/p.duration*w>=45
+          return <button type="button" key={s.id} data-preview-clip-id={s.id} className={'ap-clip '+(s.id===selected||editing?' ap-clip-selected':'')+(editable?' ap-clip-editable':'')+(roomy?' ap-clip-roomy':'')+(editing?' ap-clip-dragging ap-clip-gesture-'+clipEdit.kind:'')} style={{left:timing.start/p.duration*100+'%',width:(timing.end-timing.start)/p.duration*100+'%',backgroundImage:image?`linear-gradient(0deg,#111a,#1113),url("${image.url}")`:undefined}} title={`${s.title} · ${timelineLabel(p,s)} · ${clock(timing.start)}–${clock(timing.end)}${editable?' · Arraste para mover; bordas para ajustar a duração':''}`} onClick={e=>{e.stopPropagation();store.seek(s.start);onPick(s)}}>
+            {editable&&<span className="ap-clip-trim ap-clip-trim-start" data-clip-edge="start" aria-hidden="true" title="Ajustar início"/>}
+            <span className="ap-clip-title">{s.title}</span><small>{pending(s)&&s.generation?.status!=='uncertain'&&<Loader2 size={11} className="ap-spin"/>}{editing?`${(timing.end-timing.start).toFixed(2)} s`:timelineLabel(p,s)}</small>
+            {editable&&<span className="ap-clip-trim ap-clip-trim-end" data-clip-edge="end" aria-hidden="true" title="Ajustar fim"/>}
+          </button>
+        })}
       </div></div>)}
       <div className="ap-track-row"><div className="ap-track-label ap-captions-label">Legenda</div><div className="ap-captions-track" onClick={e=>store.seek(cursor(e))} title="Legenda sincronizada da música — clique para ir ao tempo">
         {captions.length===0&&<span className="ap-captions-empty">Sem legenda sincronizada ainda — analise a música para exibir a letra na timeline</span>}
@@ -61,7 +72,7 @@ export function PreviewTimeline({p,store,selected,onPick,onCreate}:{p:PreviewPro
       <div className="ap-track-label">Música</div><div className="ap-master" onClick={e=>store.seek(cursor(e))}>{wavePath&&<svg className="ap-waveform" viewBox="0 0 1000 34" preserveAspectRatio="none" aria-hidden="true"><path d={wavePath} stroke="currentColor" strokeWidth=".5" fill="none"/></svg>}<span>{p.name}</span></div>
       <div className="ap-playhead" style={{left:PREVIEW_TIMELINE_HEADER+time/p.duration*w}}/>
     </div></div>
-    <p className="ap-caption">Role ↑/↓ para subir ou descer. Clique e arraste para navegar no tempo; Ctrl + roda para zoom; Shift + roda para os lados. Clique sem arrastar para selecionar ou criar uma cena.</p>
+    <p className="ap-caption">Arraste a cena para mover; puxe as bordas para ajustar a duração. Arraste o espaço vazio (ou Alt + arraste) para navegar. Ctrl + roda: zoom; Shift + roda: lados. Esc cancela a edição.</p>
   </section>
 }
 
@@ -138,6 +149,17 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
     const s=next?.scenes.find(s=>selected?s.id===selected:!oldIds.has(s.id));if(s)pick(s)
     return next
   }
+  const retime:ClipEditCommit=async(id,timing,revision,kind)=>{
+    if(editBusy||active.current||p.revision!==revision)return false
+    const target=p.scenes.find(s=>s.id===id)
+    if(!target||!canEditPreviewClip(target,editBusy)||!canDiscard())return false
+    const next=await patch({kind:'updateScene',sceneId:id,scene:sceneWithClipTiming(target,timing)})
+    const saved=next?.scenes.find(s=>s.id===id)
+    if(!saved)return false
+    pick(saved)
+    store.seek(kind==='trim-end'?Math.max(saved.start,saved.end-.01):saved.start)
+    return true
+  }
   function generate(ids:string[]){
     if(!ids.length)return
     if(!window.confirm(`Gerar ${ids.length} imagem(ns) pelo Flow? O serviço pode consumir créditos conforme o modelo ativo. Confirme também que tem direito de enviar as referências vinculadas. Nenhum vídeo será gerado.`))return
@@ -160,7 +182,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
     {tab==='production'?<AutomaticProduction p={p} busy={busy} onStart={startAuto} onPause={()=>void run(()=>api().pauseAutomatic(p.id,p.revision))} onResume={resumeAuto} onFinish={()=>{if(window.confirm('Encerrar a automação e conservar os resultados disponíveis para edição manual?'))void run(()=>api().finishAutomatic(p.id,p.revision))}} onTimeline={()=>setTab('edit')}/>:tab==='stage'?<StageLayoutEditor key={p.layoutId} layout={p.layouts.find(l=>l.id===p.layoutId)!} references={p.references} busy={editBusy} onSave={async(layout,applyToUnlocked)=>{await patch({kind:'layout',layout,applyToUnlocked})}} onImport={role=>void run(()=>api().importReference(p.id,p.revision,role))}/>:<>
       <div className="ap-edit-grid"><section className="ap-panel ap-monitor"><div className="ap-panel-head"><h2>Pré-visualização</h2><div className="ap-stage-toolbar">{(p.captions?.length??0)>0&&<Button secondary aria-pressed={showCaptions} title="Mostrar ou ocultar legenda da música sobre o vídeo" onClick={()=>setShowCaptions(v=>!v)}><Captions size={14}/> {showCaptions?'Legenda ativa':'Legenda oculta'}</Button>}<span className="ap-tag">Montagem de imagens · 16:9</span></div></div><div className="ap-player"><PreviewPlayer timeline={data.timeline} assets={data.assets} store={store}/><PreviewCaptionOverlay captions={p.captions??[]} store={store} enabled={showCaptions}/></div><div className="ap-stage-toolbar"><Button secondary disabled={editBusy||p.scenes.length>0} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,false))}>Importar cortes musicais</Button><Button secondary disabled={editBusy||p.scenes.length>0} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,true))}>Analisar música e criar cortes</Button><Button disabled={editBusy||!candidates.length} onClick={()=>generate(candidates.map(s=>s.id))}><RefreshCw size={14}/> Gerar frames pendentes ({candidates.length})</Button></div>{productionLocked&&<p className="ap-caption">{automationRunning(p.automation)?'Produção automática em andamento. Os frames serão incorporados à timeline.':'Produção pausada ou interrompida. Retome ou encerre pela aba Produção automática.'}</p>}{!productionLocked&&p.scenes.length>0&&p.scenes.every(s=>displayImage(s)?.inputRevision===s.inputRevision&&!pending(s))&&!montageReady(p)&&<Button secondary onClick={()=>{if(window.confirm('Você revisou a montagem? Aprovar todos os frames atualmente exibidos? Nenhum vídeo será gerado.'))void patch({kind:'approveDisplayed'})}} disabled={editBusy}><Check size={15}/> Aprovar frames exibidos</Button>}</section>
       {draft?<SceneInspector key={selected??'new'} p={p} draft={draft} scene={scene} busy={editBusy} onChange={setDraft} onSave={saveScene} onCancel={()=>{if(canDiscard()){setSelected(null);setDraft(null)}}} onGenerate={()=>selected&&generate([selected])} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onDelete={()=>{if(selected&&window.confirm('Excluir esta cena da montagem?'))void patch({kind:'deleteScene',sceneId:selected}).then(next=>{if(next){setDraft(null);setSelected(null)}})}} onPlay={()=>store.playRange(draft.start,draft.end)}/>:<aside className="ap-panel ap-empty"><Clapperboard size={28}/><h2>Direção da cena</h2><p>Selecione um clipe ou clique numa faixa da timeline para criar uma nova abertura, um close da banda, uma reação da plateia ou um B-roll.</p></aside>}</div>
-      <PreviewTimeline p={p} store={store} selected={selected} onPick={s=>{if(canDiscard())pick(s)}} onCreate={create}/>
+      <PreviewTimeline p={p} store={store} selected={selected} editBusy={editBusy} onRetime={retime} onPick={s=>{if(canDiscard())pick(s)}} onCreate={create}/>
     </>}
   </div>
 }

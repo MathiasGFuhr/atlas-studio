@@ -21,9 +21,9 @@ const fixture=[
   "import {createPlaybackStore} from './src/renderer/lib/editor/playbackStore'",
   "window.atlas={atlasPreview:{waveform:async()=>({peaks:[.1,.4,.8,.3]})}}",
   "const store=createPlaybackStore();store.setDuration(247.56)",
-  "const p={id:'navigation-fixture',name:'Música de teste',duration:247.56,scenes:[{id:'clip',title:'Corte 1',track:'band',start:1,end:18,images:[],inputRevision:0,selectedImageId:null}]}",
-  "window.fixture={store,picks:0,creates:0}",
-  "function Fixture(){const [selected,setSelected]=useState(null);return <main id=\"page\" className=\"ap-shell\" style={{height:'100%',overflowY:'auto',padding:'12px',boxSizing:'border-box'}}><div style={{height:120}}/><PreviewTimeline p={p} store={store} selected={selected} onPick={s=>{window.fixture.picks++;setSelected(s.id)}} onCreate={()=>window.fixture.creates++}/><div style={{height:850}}/></main>}",
+  "const p={id:'navigation-fixture',name:'Música de teste',duration:247.56,revision:1,scenes:[{id:'clip',title:'Corte 1',track:'band',start:1,end:18,images:[],inputRevision:0,selectedImageId:null,locked:false,motion:[]}]}",
+  "window.fixture={store,picks:0,creates:0,edits:0,project:p}",
+  "function Fixture(){const [selected,setSelected]=useState(null);const [project,setProject]=useState(p);return <main id=\"page\" className=\"ap-shell\" style={{height:'100%',overflowY:'auto',padding:'12px',boxSizing:'border-box'}}><div style={{height:120}}/><PreviewTimeline p={project} store={store} selected={selected} editBusy={false} onRetime={async(id,timing,revision)=>{if(project.revision!==revision)return false;const next={...project,revision:revision+1,scenes:project.scenes.map(s=>s.id===id?{...s,...timing}:s)};window.fixture.edits++;window.fixture.project=next;setProject(next);setSelected(id);return true}} onPick={s=>{window.fixture.picks++;setSelected(s.id)}} onCreate={()=>window.fixture.creates++}/><div style={{height:850}}/></main>}",
   "createRoot(document.getElementById('root')).render(<Fixture/>)",
 ].join('\n')
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
@@ -43,7 +43,7 @@ async function verify(){
   const js=source=>wc.executeJavaScript(source)
   const state=()=>js(`(()=>{const n=document.querySelector('.ap-timeline-scroll'),grid=document.querySelector('.ap-timeline-grid'),pg=document.querySelector('#page'),clip=document.querySelector('.ap-clip'),empty=document.querySelector('.ap-track-broll');if(!n||!clip||!window.fixture)return null;
     const r=n.getBoundingClientRect(),c=clip.getBoundingClientRect(),b=empty.getBoundingClientRect();
-    return {left:n.scrollLeft,maxX:n.scrollWidth-n.clientWidth,pageTop:pg.scrollTop,w:n.clientWidth,contentWidth:grid.getBoundingClientRect().width-104,x:r.left+n.clientLeft,y:r.top,clipX:c.left+Math.min(c.width/2,80),clipY:c.top+20,blankX:r.left+280,blankY:b.top+20,picks:window.fixture.picks,creates:window.fixture.creates,time:window.fixture.store.getTime()}})()`)
+    return {left:n.scrollLeft,maxX:n.scrollWidth-n.clientWidth,pageTop:pg.scrollTop,w:n.clientWidth,contentWidth:grid.getBoundingClientRect().width-104,x:r.left+n.clientLeft,y:r.top,clipX:c.left+Math.min(c.width/2,80),clipY:c.top+20,clipStartX:c.left+3,clipEndX:c.right-3,start:window.fixture.project.scenes[0].start,end:window.fixture.project.scenes[0].end,edits:window.fixture.edits,blankX:r.left+280,blankY:b.top+20,picks:window.fixture.picks,creates:window.fixture.creates,time:window.fixture.store.getTime()}})()`)
   async function check(predicate,label){
     let s
     for(let i=0;i<40;i++){s=await state();if(s&&predicate(s))return s;await sleep(50)}
@@ -52,11 +52,12 @@ async function verify(){
   const mouse=(type,args)=>wc.debugger.sendCommand('Input.dispatchMouseEvent',{type,pointerType:'mouse',...args})
   const wheel=(x,y,deltaX,deltaY,modifiers=0)=>mouse('mouseWheel',{x:Math.round(x),y:Math.round(y),deltaX,deltaY,modifiers})
   const click=async(x,y)=>{x=Math.round(x);y=Math.round(y);await mouse('mousePressed',{x,y,button:'left',buttons:1,clickCount:1});await mouse('mouseReleased',{x,y,button:'left',buttons:0,clickCount:1})}
-  const drag=async(x,y,dx)=>{
+  const drag=async(x,y,dx,button='left')=>{
     x=Math.round(x);y=Math.round(y)
-    await mouse('mousePressed',{x,y,button:'left',buttons:1,clickCount:1})
-    await mouse('mouseMoved',{x:x+dx,y,button:'left',buttons:1})
-    await mouse('mouseReleased',{x:x+dx,y,button:'left',buttons:0,clickCount:1})
+    const buttons=button==='middle'?4:1
+    await mouse('mousePressed',{x,y,button,buttons,clickCount:1})
+    await mouse('mouseMoved',{x:x+dx,y,button,buttons})
+    await mouse('mouseReleased',{x:x+dx,y,button,buttons:0,clickCount:1})
   }
   let s=await check(s=>s.w>500&&s.maxX>1000,'long timeline should overflow horizontally')
   await wheel(s.blankX,s.blankY,0,80)
@@ -78,8 +79,8 @@ async function verify(){
   await js("document.querySelector('.ap-timeline-scroll').scrollLeft=0")
   s=await check(s=>s.left===0,'reset time')
   const before={picks:s.picks,creates:s.creates,time:s.time}
-  await drag(s.clipX,s.clipY,-110)
-  s=await check(s=>s.left>=95,'drag from clip pans right')
+  await drag(s.clipX,s.clipY,-110,'middle')
+  s=await check(s=>s.left>=95,'middle drag from clip pans right')
   assert.equal(s.picks,before.picks,'drag does not select')
   assert.equal(s.time,before.time,'drag does not seek')
   await drag(s.blankX,s.blankY,85)
@@ -91,6 +92,25 @@ async function verify(){
   s=await check(s=>s.picks===before.picks+1&&s.time===1,'ordinary clip click still picks and seeks')
   await click(s.blankX,s.blankY)
   s=await check(s=>s.creates===before.creates+1,'ordinary empty track click creates a scene')
+  const initialLength=s.end-s.start,initialStart=s.start,initialEnd=s.end,edits=s.edits
+  await drag(s.clipX,s.clipY,48)
+  s=await check(s=>s.edits===edits+1&&s.start>initialStart&&s.left===0,'left-drag moves scene rather than viewport')
+  assert.ok(Math.abs(s.end-s.start-initialLength)<.001,'move preserves clip length')
+  assert.equal(s.picks,before.picks+1,'drag must not trigger a separate click')
+  assert.equal(s.creates,before.creates+1,'drag must not create a scene')
+  const movedEnd=s.end,movedStart=s.start
+  await drag(s.clipStartX,s.clipY,24)
+  s=await check(s=>s.edits===edits+2&&s.start>movedStart&&s.end===movedEnd,'left edge changes start only')
+  const trimmedStart=s.start
+  await drag(s.clipEndX,s.clipY,24)
+  s=await check(s=>s.edits===edits+3&&s.start===trimmedStart&&s.end>movedEnd,'right edge changes end only')
+  const cancelStart=s.start,cancelEnd=s.end
+  await mouse('mousePressed',{x:Math.round(s.clipX),y:Math.round(s.clipY),button:'left',buttons:1,clickCount:1})
+  await mouse('mouseMoved',{x:Math.round(s.clipX)+60,y:Math.round(s.clipY),button:'left',buttons:1})
+  await wc.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+  await mouse('mouseReleased',{x:Math.round(s.clipX)+60,y:Math.round(s.clipY),button:'left',buttons:0,clickCount:1})
+  s=await check(s=>s.edits===edits+3&&s.start===cancelStart&&s.end===cancelEnd,'Escape cancels without saving')
+  if(process.env.ATLAS_PREVIEW_TIMELINE_SCREENSHOT)fs.writeFileSync(process.env.ATLAS_PREVIEW_TIMELINE_SCREENSHOT,(await wc.capturePage()).toPNG())
   await js("document.querySelector('[title=\"Mostrar a música inteira\"]').click()")
   s=await check(s=>s.maxX<=2&&s.left===0,'fit displays entire song')
   await js("document.querySelector('[aria-label=\"Aumentar zoom\"]').click()")
