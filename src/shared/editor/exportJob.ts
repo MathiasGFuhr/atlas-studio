@@ -8,6 +8,8 @@ export interface EditorExportJob {
   projectId: string
   projectName: string
   mode: EditorExportMode
+  /** Indica exportação de trecho parcial da timeline (não substitui o status de vídeo completo exportado). */
+  isRange?: boolean
   status: EditorExportJobStatus
   percent: number | null
   message: string
@@ -44,6 +46,7 @@ export function applyEditorExportProgress(
         projectId: event.projectId,
         projectName,
         mode,
+        ...(existing?.isRange ? { isRange: true } : {}),
         status: 'rendering',
         percent: clampExportPercent(event.percent),
         message: event.message,
@@ -61,6 +64,7 @@ export function applyEditorExportProgress(
         projectId: event.projectId,
         projectName,
         mode,
+        ...(existing?.isRange ? { isRange: true } : {}),
         status: 'done',
         percent: 100,
         message: event.message,
@@ -77,6 +81,7 @@ export function applyEditorExportProgress(
       projectId: event.projectId,
       projectName,
       mode,
+      ...(existing?.isRange ? { isRange: true } : {}),
       status: 'failed',
       percent: existing?.percent ?? null,
       message: event.message,
@@ -120,13 +125,16 @@ export function pickPrimaryExportBarJob(jobs: Record<string, EditorExportJob>): 
 
 export function formatExportBarLabel(job: EditorExportJob): string {
   if (job.status === 'rendering') {
-    return job.mode === 'clips' ? 'Exportando cenas' : 'Exportando vídeo'
+    if (job.mode === 'clips') return 'Exportando cenas'
+    return job.isRange ? 'Exportando trecho' : 'Exportando vídeo'
   }
   if (job.status === 'done') {
-    return job.mode === 'clips' ? 'Cenas exportadas' : 'Vídeo exportado'
+    if (job.mode === 'clips') return 'Cenas exportadas'
+    return job.isRange ? 'Trecho exportado' : 'Vídeo exportado'
   }
   if (job.status === 'failed') {
-    return job.mode === 'clips' ? 'Falha ao exportar cenas' : 'Falha ao exportar vídeo'
+    if (job.mode === 'clips') return 'Falha ao exportar cenas'
+    return job.isRange ? 'Falha ao exportar trecho' : 'Falha ao exportar vídeo'
   }
   return 'Preparando exportação'
 }

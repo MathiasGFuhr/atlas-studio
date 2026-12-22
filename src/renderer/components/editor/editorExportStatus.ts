@@ -42,7 +42,7 @@ export function mergeLiveEditorExportStatus(
   current: EditorExportStatus,
   job: EditorExportJob | null | undefined,
 ): EditorExportStatus {
-  if (job?.status === 'done' && job.mode === 'single' && job.outputPath?.trim()) {
+  if (job?.status === 'done' && job.mode === 'single' && !job.isRange && job.outputPath?.trim()) {
     return {
       exported: true,
       outputPath: job.outputPath.trim(),

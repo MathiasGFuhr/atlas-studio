@@ -33,6 +33,7 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
+  Monitor,
   Music2,
   Pause,
   Play,
@@ -131,6 +132,7 @@ import {
   resetShortRange,
   resolveDefaultShortRange,
   type ShortSelectionRange,
+  type TimelineRangeExportFormat,
 } from '@shared/editor/shortSelection'
 import type { MusicCaptionLanguage } from '@shared/musicAnalysis'
 import { editorAnimationById, type EditorAnimationKind } from '@shared/editor/animationsCatalog'
@@ -352,11 +354,15 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [shortRange, setShortRange] = useState<ShortSelectionRange | null>(null)
   const shortRangeRef = useRef<ShortSelectionRange | null>(null)
   shortRangeRef.current = shortRange
+  const [rangeFormat, setRangeFormat] = useState<TimelineRangeExportFormat>('9:16')
+  const rangeFormatRef = useRef<TimelineRangeExportFormat>('9:16')
+  rangeFormatRef.current = rangeFormat
   const [shortBusy, setShortBusy] = useState(false)
   const [automaticShortsOpen,setAutomaticShortsOpen]=useState(false)
   const [shortPercent, setShortPercent] = useState<number | null>(null)
   const [captionBusy, setCaptionBusy] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
+  const [exportModalDefaultScope, setExportModalDefaultScope] = useState<'full' | 'range'>('full')
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const [assetToRemove, setAssetToRemove] = useState<EditorAsset | null>(null)
   const [searchParams] = useSearchParams()
@@ -1045,25 +1051,47 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     setShortRange(null)
   }, [shortBusy, store])
 
-  const toggleShortMode = useCallback(() => {
-    if (shortBusy) return
-    if (shortRangeRef.current) {
-      cancelShortMode()
-      return
-    }
-    const initial = resolveDefaultShortRange(
-      timelineRef.current,
-      selectedIds,
-      store.getTime(),
-    )
-    if (!initial) {
-      push('Adicione mídia na timeline antes de selecionar um Short.', 'error')
-      return
-    }
+  const toggleRangeSelectionMode = useCallback(
+    (targetFormat: TimelineRangeExportFormat) => {
+      if (shortBusy) return
+      if (shortRangeRef.current) {
+        if (rangeFormatRef.current === targetFormat) {
+          cancelShortMode()
+        } else {
+          setRangeFormat(targetFormat)
+        }
+        return
+      }
+      const initial = resolveDefaultShortRange(
+        timelineRef.current,
+        selectedIds,
+        store.getTime(),
+      )
+      if (!initial) {
+        push(
+          targetFormat === '16:9'
+            ? 'Adicione mídia na timeline antes de selecionar um trecho.'
+            : 'Adicione mídia na timeline antes de selecionar um Short.',
+          'error',
+        )
+        return
+      }
+      store.pause()
+      setRangeFormat(targetFormat)
+      setShortRange(initial)
+      store.seek(initial.start)
+    },
+    [cancelShortMode, push, selectedIds, shortBusy, store],
+  )
+
+  const openExportRangeModal = useCallback(() => {
+    const activeRange = shortRangeRef.current
+    if (!activeRange || activeRange.end - activeRange.start < 0.1 || shortBusy) return
     store.pause()
-    setShortRange(initial)
-    store.seek(initial.start)
-  }, [cancelShortMode, push, selectedIds, shortBusy, store])
+    store.clearPlayRange()
+    setExportModalDefaultScope('range')
+    setExportOpen(true)
+  }, [shortBusy, store])
 
   const handleShortRangeChange = useCallback(
     (next: ShortSelectionRange, seekTo?: number) => {
@@ -2384,6 +2412,9 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             disabled={!isExportingProject && duration <= 0}
             onClick={() => {
               store.pause()
+              setExportModalDefaultScope(
+                shortRangeRef.current && rangeFormatRef.current === '16:9' ? 'range' : 'full',
+              )
               setExportOpen(true)
             }}
             className="inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3.5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-40"
@@ -3035,17 +3066,19 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           <button
             type="button"
             title={
-              shortRange
+              shortRange && rangeFormat === '9:16'
                 ? 'Fechar régua de seleção de Shorts (Esc)'
                 : 'Abrir régua dedicada para selecionar intervalo e criar Short 9:16'
             }
-            aria-pressed={Boolean(shortRange)}
+            aria-pressed={Boolean(shortRange && rangeFormat === '9:16')}
             className={cn(
               tlBtn,
-              shortRange && 'border-accent/60 bg-accent-subtle text-accent hover:bg-accent-subtle/80 hover:text-accent',
+              shortRange &&
+                rangeFormat === '9:16' &&
+                'border-accent/60 bg-accent-subtle text-accent hover:bg-accent-subtle/80 hover:text-accent',
             )}
             disabled={(duration < 0.1 && !shortRange) || shortBusy || busy}
-            onClick={toggleShortMode}
+            onClick={() => toggleRangeSelectionMode('9:16')}
           >
             {shortBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -3059,6 +3092,28 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
                   : 'Gerando Short...'
                 : 'Fazer Shorts'}
             </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="editor-toggle-range-16x9"
+            title={
+              shortRange && rangeFormat === '16:9'
+                ? 'Fechar régua de seleção de trecho 16:9 (Esc)'
+                : 'Selecionar um trecho da timeline para exportar em vídeo horizontal 16:9'
+            }
+            aria-pressed={Boolean(shortRange && rangeFormat === '16:9')}
+            className={cn(
+              tlBtn,
+              shortRange &&
+                rangeFormat === '16:9' &&
+                'border-accent/60 bg-accent-subtle text-accent hover:bg-accent-subtle/80 hover:text-accent',
+            )}
+            disabled={(duration < 0.1 && !shortRange) || shortBusy || busy}
+            onClick={() => toggleRangeSelectionMode('16:9')}
+          >
+            <Monitor className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Trecho 16:9</span>
           </button>
 
           <button type="button" title="Gerar 2 ou 3 Shorts automáticos" className={tlBtn}
@@ -3113,15 +3168,20 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         {shortRange ? (
           <ShortSelectionBar
             range={shortRange}
+            format={rangeFormat}
             totalDuration={duration}
             fps={timeline.fps}
             store={store}
             busy={shortBusy}
             percent={shortPercent}
+            exportingRange={Boolean(isExportingProject && exportJob?.isRange)}
+            exportRangePercent={exportJob?.isRange ? exportJob.percent : null}
+            onChangeFormat={setRangeFormat}
             onChangeRange={handleShortRangeChange}
             onReset={resetShortSelection}
             onCancel={cancelShortMode}
             onCreateShort={() => void makeShort()}
+            onExportRange16x9={openExportRangeModal}
           />
         ) : null}
 
@@ -3141,6 +3201,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               shortRange
                 ? {
                     range: shortRange,
+                    format: rangeFormat,
                     onChange: setShortRange,
                   }
                 : null
@@ -3202,8 +3263,12 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         projectName={name.trim() || project.name}
         aspect={timeline.aspect}
         duration={duration}
+        fps={timeline.fps}
         videoClipCount={timelineVideoClipCount}
         selectedVideoClipIds={selectedVideoClipIds}
+        selectedRange={shortRange}
+        defaultScope={exportModalDefaultScope}
+        rangeAspect="16:9"
         lastExportPath={exportStatus.outputPath}
         lastExportAt={exportStatus.exportedAt}
         onBeforeExport={flush}

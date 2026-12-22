@@ -15,6 +15,7 @@ import {
   Film,
   GripVertical,
   Lock,
+  Monitor,
   Music2,
   Smartphone,
   Sparkles,
@@ -41,6 +42,7 @@ import {
   dragShortStartHandle,
   timelineRangePixelBox,
   type ShortSelectionRange,
+  type TimelineRangeExportFormat,
 } from '@shared/editor/shortSelection'
 import {
   addTrack,
@@ -355,6 +357,7 @@ function TrackHeader({
 
 export type TimelineShortSelectionProps = {
   range: ShortSelectionRange
+  format?: TimelineRangeExportFormat
   onChange: (next: ShortSelectionRange) => void
 }
 
@@ -1461,8 +1464,13 @@ export function Timeline({
           )
         })}
 
-        {/* Régua dedicada de seleção de Shorts (controle temporal — não é faixa de mídia) */}
-        {shortSelection && shortBox ? (
+        {/* Régua dedicada de seleção de trecho (controle temporal — não é faixa de mídia) */}
+        {shortSelection && shortBox ? (() => {
+          const isWidescreenRange = shortSelection.format === '16:9'
+          const rangeLabel = isWidescreenRange ? 'Trecho 16:9' : 'Seleção Short'
+          const rangeBadge = isWidescreenRange ? '16:9' : '9:16'
+          const rangeNoun = isWidescreenRange ? 'trecho 16:9' : 'Short'
+          return (
           <div
             ref={shortRulerRowRef}
             data-testid="short-selection-ruler"
@@ -1470,21 +1478,25 @@ export function Timeline({
             style={{ height: SHORT_RULER_HEIGHT, width: TIMELINE_HEADER_WIDTH + laneWidth }}
           >
             <div
-              className="sticky left-0 z-50 flex h-full shrink-0 items-center justify-between gap-1.5 border-r border-accent/35 border-l-2 border-l-accent bg-[#0f1f1e] px-2 shadow-[3px_0_10px_rgba(0,0,0,0.32)]"
+              className="sticky left-0 z-50 flex h-full shrink-0 items-center justify-between gap-1.5 border-r border-accent/35 border-l-2 border-l-accent bg-sidebar px-2 shadow-[3px_0_10px_rgba(0,0,0,0.32)]"
               style={{ width: TIMELINE_HEADER_WIDTH }}
-              title="Régua temporal de seleção de Shorts (não é faixa de mídia)"
+              title={`Régua temporal de seleção de ${rangeNoun} (não é faixa de mídia)`}
             >
               <div className="flex min-w-0 items-center gap-1.5">
-                <Smartphone className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden />
+                {isWidescreenRange ? (
+                  <Monitor className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden />
+                ) : (
+                  <Smartphone className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden />
+                )}
                 <div className="min-w-0 leading-tight">
-                  <div className="truncate text-[10px] font-semibold text-accent">Seleção Short</div>
+                  <div className="truncate text-[10px] font-semibold text-accent">{rangeLabel}</div>
                   <div className="truncate font-mono text-[9px] tabular-nums text-muted">
                     {formatTimecode(shortDurationSec, view.fps)}
                   </div>
                 </div>
               </div>
               <span className="shrink-0 rounded-[3px] border border-accent/35 bg-accent/15 px-1 py-0.5 text-[8px] font-bold tracking-wide text-accent">
-                9:16
+                {rangeBadge}
               </span>
             </div>
 
@@ -1518,7 +1530,7 @@ export function Timeline({
               <div
                 data-testid="short-selection-region"
                 role="slider"
-                aria-label="Região selecionada para Short"
+                aria-label={`Região selecionada para ${rangeNoun}`}
                 aria-valuemin={0}
                 aria-valuemax={duration}
                 aria-valuenow={shortSelection.range.start}
@@ -1550,11 +1562,11 @@ export function Timeline({
               <div
                 data-testid="short-handle-start"
                 role="slider"
-                aria-label="Marcador de início do Short"
+                aria-label={`Marcador de início do ${rangeNoun}`}
                 aria-valuemin={0}
                 aria-valuemax={shortSelection.range.end}
                 aria-valuenow={shortSelection.range.start}
-                title={`Arrastar início do Short (${formatTimecode(shortSelection.range.start, view.fps)})`}
+                title={`Arrastar início do ${rangeNoun} (${formatTimecode(shortSelection.range.start, view.fps)})`}
                 onPointerDown={(event) => startShortDrag(event, 'start')}
                 className="group/handle absolute bottom-0 top-0 z-20 flex w-[20px] -translate-x-1/2 cursor-ew-resize items-center justify-center"
                 style={{ left: shortBox.leftPx }}
@@ -1583,11 +1595,11 @@ export function Timeline({
               <div
                 data-testid="short-handle-end"
                 role="slider"
-                aria-label="Marcador de fim do Short"
+                aria-label={`Marcador de fim do ${rangeNoun}`}
                 aria-valuemin={shortSelection.range.start}
                 aria-valuemax={duration}
                 aria-valuenow={shortSelection.range.end}
-                title={`Arrastar fim do Short (${formatTimecode(shortSelection.range.end, view.fps)})`}
+                title={`Arrastar fim do ${rangeNoun} (${formatTimecode(shortSelection.range.end, view.fps)})`}
                 onPointerDown={(event) => startShortDrag(event, 'end')}
                 className="group/handle absolute bottom-0 top-0 z-20 flex w-[20px] -translate-x-1/2 cursor-ew-resize items-center justify-center"
                 style={{ left: shortBox.rightPx }}
@@ -1613,7 +1625,8 @@ export function Timeline({
               </div>
             </div>
           </div>
-        ) : null}
+          )
+        })() : null}
 
         <div
           className={cn(

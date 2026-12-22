@@ -122,9 +122,43 @@ describe('editor exportJob helpers', () => {
 
   it('gera rótulos claros por status e modo', () => {
     expect(formatExportBarLabel(makeJob({ status: 'rendering', mode: 'single' }))).toBe('Exportando vídeo')
+    expect(formatExportBarLabel(makeJob({ status: 'rendering', mode: 'single', isRange: true }))).toBe('Exportando trecho')
     expect(formatExportBarLabel(makeJob({ status: 'rendering', mode: 'clips' }))).toBe('Exportando cenas')
     expect(formatExportBarLabel(makeJob({ status: 'done', mode: 'single' }))).toBe('Vídeo exportado')
+    expect(formatExportBarLabel(makeJob({ status: 'done', mode: 'single', isRange: true }))).toBe('Trecho exportado')
     expect(formatExportBarLabel(makeJob({ status: 'failed', mode: 'clips' }))).toBe('Falha ao exportar cenas')
+    expect(formatExportBarLabel(makeJob({ status: 'failed', mode: 'single', isRange: true }))).toBe('Falha ao exportar trecho')
+  })
+
+  it('preserva isRange durante eventos de progresso até a conclusão', () => {
+    const initial = { 'proj-1': makeJob({ mode: 'single', isRange: true }) }
+    const rendering = applyEditorExportProgress(
+      initial,
+      {
+        projectId: 'proj-1',
+        kind: 'video',
+        stage: 'rendering',
+        percent: 55,
+        message: 'Exportando trecho... 55%',
+      },
+      200,
+    )
+    expect(rendering['proj-1']?.isRange).toBe(true)
+
+    const done = applyEditorExportProgress(
+      rendering,
+      {
+        projectId: 'proj-1',
+        kind: 'video',
+        stage: 'done',
+        percent: 100,
+        message: 'Trecho exportado.',
+        outputPath: 'C:/videos/clipe - trecho 00m15s-01m33s.mp4',
+      },
+      300,
+    )
+    expect(done['proj-1']?.isRange).toBe(true)
+    expect(formatExportBarLabel(done['proj-1']!)).toBe('Trecho exportado')
   })
 })
 

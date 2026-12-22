@@ -1,5 +1,5 @@
 import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { Loader2, Pause, Play, RotateCcw, Smartphone, X } from 'lucide-react'
+import { Download, Loader2, Monitor, Pause, Play, RotateCcw, Smartphone, X } from 'lucide-react'
 import { formatTimecode } from '@shared/editor/types'
 import {
   SHORT_DURATION_PRESETS,
@@ -9,6 +9,7 @@ import {
   applyShortDurationPreset,
   matchingShortPreset,
   type ShortSelectionRange,
+  type TimelineRangeExportFormat,
 } from '@shared/editor/shortSelection'
 import type { PlaybackStore } from '../../lib/editor/playbackStore'
 import { cn } from '../../lib/utils'
@@ -103,26 +104,36 @@ function TimecodeInput({
 
 export function ShortSelectionBar({
   range,
+  format,
   totalDuration,
   fps,
   store,
   busy,
   percent,
+  exportingRange = false,
+  exportRangePercent = null,
+  onChangeFormat,
   onChangeRange,
   onReset,
   onCancel,
   onCreateShort,
+  onExportRange16x9,
 }: {
   range: ShortSelectionRange
+  format: TimelineRangeExportFormat
   totalDuration: number
   fps: number
   store: PlaybackStore
   busy: boolean
   percent: number | null
+  exportingRange?: boolean
+  exportRangePercent?: number | null
+  onChangeFormat: (next: TimelineRangeExportFormat) => void
   onChangeRange: (next: ShortSelectionRange, seekTo?: number) => void
   onReset: () => void
   onCancel: () => void
   onCreateShort: () => void
+  onExportRange16x9: () => void
 }) {
   const [playingRange, setPlayingRange] = useState(
     () => store.isPlaying() && store.getActivePlayRange() !== null,
@@ -139,6 +150,8 @@ export function ShortSelectionBar({
 
   const durationSec = Math.max(0, range.end - range.start)
   const activePreset = matchingShortPreset(range, fps)
+  const isWidescreen = format === '16:9'
+  const selectionKindLabel = isWidescreen ? 'trecho 16:9' : 'Short'
 
   const handleTogglePlayInterval = () => {
     if (playingRange) {
@@ -153,12 +166,52 @@ export function ShortSelectionBar({
       data-testid="short-selection-bar"
       className="flex min-h-[40px] shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-accent/30 bg-accent-subtle/55 px-3 py-1.5"
     >
-      <div className="flex shrink-0 items-center gap-1.5">
-        <span className="inline-flex h-2 w-2 rounded-full bg-accent" />
-        <span className="text-xs font-semibold text-accent">Seleção de Short</span>
-        <span className="rounded-[4px] border border-accent/30 bg-accent/12 px-1.5 py-0.5 font-mono text-xs font-semibold text-accent">
-          9:16
-        </span>
+      <div className="flex shrink-0 items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <span className="inline-flex h-2 w-2 rounded-full bg-accent" aria-hidden />
+          <span className="text-xs font-semibold text-accent">
+            {isWidescreen ? 'Trecho 16:9' : 'Seleção de Short'}
+          </span>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Proporção da exportação do trecho"
+          className="inline-flex h-[26px] items-center rounded-[5px] border border-border bg-card p-0.5"
+        >
+          <button
+            type="button"
+            disabled={busy}
+            aria-pressed={!isWidescreen}
+            title="Exportar trecho como Short vertical 9:16"
+            onClick={() => onChangeFormat('9:16')}
+            className={cn(
+              'inline-flex h-[20px] items-center gap-1 rounded-[4px] px-1.5 font-mono text-xs font-semibold transition-colors disabled:opacity-50',
+              !isWidescreen
+                ? 'bg-accent text-on-accent'
+                : 'text-muted hover:text-text',
+            )}
+          >
+            <Smartphone className="h-3 w-3" aria-hidden />
+            <span>9:16</span>
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            aria-pressed={isWidescreen}
+            title="Exportar trecho em vídeo horizontal 16:9"
+            onClick={() => onChangeFormat('16:9')}
+            className={cn(
+              'inline-flex h-[20px] items-center gap-1 rounded-[4px] px-1.5 font-mono text-xs font-semibold transition-colors disabled:opacity-50',
+              isWidescreen
+                ? 'bg-accent text-on-accent'
+                : 'text-muted hover:text-text',
+            )}
+          >
+            <Monitor className="h-3 w-3" aria-hidden />
+            <span>16:9</span>
+          </button>
+        </div>
       </div>
 
       <span className="h-3.5 w-px shrink-0 bg-accent/25" aria-hidden />
@@ -169,7 +222,7 @@ export function ShortSelectionBar({
           valueSec={range.start}
           fps={fps}
           disabled={busy}
-          ariaLabel="Timecode inicial do Short"
+          ariaLabel={`Timecode inicial do ${selectionKindLabel}`}
           onCommitText={(raw) => {
             const next = applyManualStartTimecode(range, raw, totalDuration, fps)
             if (!next) return false
@@ -183,7 +236,7 @@ export function ShortSelectionBar({
           valueSec={range.end}
           fps={fps}
           disabled={busy}
-          ariaLabel="Timecode final do Short"
+          ariaLabel={`Timecode final do ${selectionKindLabel}`}
           onCommitText={(raw) => {
             const next = applyManualEndTimecode(range, raw, totalDuration, fps)
             if (!next) return false
@@ -197,7 +250,7 @@ export function ShortSelectionBar({
           valueSec={durationSec}
           fps={fps}
           disabled={busy}
-          ariaLabel="Duração do Short"
+          ariaLabel={`Duração do ${selectionKindLabel}`}
           onCommitText={(raw) => {
             const next = applyManualDurationTimecode(range, raw, totalDuration, fps)
             if (!next) return false
@@ -210,7 +263,7 @@ export function ShortSelectionBar({
 
       <span className="h-3.5 w-px shrink-0 bg-accent/25" aria-hidden />
 
-      <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Presets de duração de Short">
+      <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Presets de duração do trecho">
         {SHORT_DURATION_PRESETS.map((preset) => {
           const isActive = activePreset === preset
           const exceedsProject = preset > totalDuration + 0.05
@@ -274,7 +327,7 @@ export function ShortSelectionBar({
         <button
           type="button"
           disabled={busy}
-          title="Cancelar modo de seleção de Shorts (Esc)"
+          title="Fechar régua de seleção de trecho (Esc)"
           onClick={onCancel}
           className="inline-flex h-[26px] items-center gap-1 rounded-[5px] border border-border bg-card px-2.5 text-xs font-medium text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-text disabled:opacity-40"
         >
@@ -282,26 +335,49 @@ export function ShortSelectionBar({
           <span>Cancelar</span>
         </button>
 
-        <button
-          type="button"
-          disabled={busy || durationSec <= 0}
-          title="Exportar a composição final do intervalo selecionado em Short 9:16"
-          onClick={onCreateShort}
-          className="inline-flex h-[26px] items-center gap-1.5 rounded-[5px] bg-accent px-3 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover active:bg-accent-pressed disabled:bg-hover disabled:text-disabled"
-        >
-          {busy ? (
-            <Loader2 className="h-3 w-3 animate-spin" />
-          ) : (
-            <Smartphone className="h-3 w-3" />
-          )}
-          <span>
-            {busy
-              ? percent != null
-                ? `Criando ${percent}%`
-                : 'Criando Short...'
-              : 'Criar Short'}
-          </span>
-        </button>
+        {isWidescreen ? (
+          <button
+            type="button"
+            disabled={busy || durationSec <= 0}
+            title="Exportar o intervalo selecionado em vídeo horizontal 16:9"
+            onClick={onExportRange16x9}
+            className="inline-flex h-[26px] items-center gap-1.5 rounded-[5px] bg-accent px-3 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover active:bg-accent-pressed disabled:bg-hover disabled:text-disabled"
+          >
+            {exportingRange ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Download className="h-3 w-3" />
+            )}
+            <span>
+              {exportingRange
+                ? exportRangePercent != null
+                  ? `Exportando ${exportRangePercent}%`
+                  : 'Exportando...'
+                : 'Exportar 16:9'}
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={busy || durationSec <= 0}
+            title="Exportar a composição final do intervalo selecionado em Short 9:16"
+            onClick={onCreateShort}
+            className="inline-flex h-[26px] items-center gap-1.5 rounded-[5px] bg-accent px-3 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover active:bg-accent-pressed disabled:bg-hover disabled:text-disabled"
+          >
+            {busy ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Smartphone className="h-3 w-3" />
+            )}
+            <span>
+              {busy
+                ? percent != null
+                  ? `Criando ${percent}%`
+                  : 'Criando Short...'
+                : 'Criar Short'}
+            </span>
+          </button>
+        )}
       </div>
     </div>
   )

@@ -5,6 +5,7 @@ import {
   clipEnd,
   createEmptyTimeline,
   extractShortTimelineByRange,
+  extractTimelineRange,
   insertAssetClip,
   insertEffectClip,
   insertTextClip,
@@ -29,6 +30,7 @@ import {
   dragShortEndHandle,
   dragShortRegion,
   dragShortStartHandle,
+  formatExportRangeTag,
   matchingShortPreset,
   parseShortTimecode,
   quantizeTimeToFrame,
@@ -496,6 +498,72 @@ describe('shortSelection — Régua dedicada de seleção de Shorts', () => {
       const videoTrackId = tl.tracks.find((tr) => tr.kind === 'video')!.id
       const hiddenAndMuted = updateTrack(tl, videoTrackId, { hidden: true, muted: true })
       expect(extractShortTimelineByRange(hiddenAndMuted, 0, 5)).toBeNull()
+    })
+  })
+
+  describe('Exportação de trecho selecionado em 16:9 sem alterar a timeline original', () => {
+    it('extrai trecho em 16:9 preservando fit original, marca d’água horizontal, efeitos, legendas e áudio', () => {
+      const original = buildMultiTrackProject(30)
+      const originalSnapshot = JSON.stringify(original)
+
+      const rangeTimeline = extractTimelineRange(original, 15.133, 93.733, { aspect: '16:9' })
+      expect(rangeTimeline).not.toBeNull()
+      expect(rangeTimeline!.aspect).toBe('16:9')
+      expect(rangeTimeline!.fps).toBe(30)
+      expect(timelineDuration(rangeTimeline!)).toBeCloseTo(78.6, 2)
+
+      // Timeline original permanece 100% intacta
+      expect(JSON.stringify(original)).toBe(originalSnapshot)
+
+      // Diferente do Short 9:16, preserva o fit original dos clipes em vez de forçar cover
+      const mainVideo = rangeTimeline!.clips.find((c) => c.assetId === 'vid-1')!
+      expect(mainVideo.start).toBe(0)
+      expect(mainVideo.inPoint).toBeCloseTo(15.133, 3)
+      expect(mainVideo.fit).toBe('contain')
+
+      // Marca d'água horizontal preservada no canto original
+      expect(rangeTimeline!.watermarks).toHaveLength(1)
+      expect(rangeTimeline!.watermarks[0]!.corner).toBe('top-right')
+
+      // Gera plano FFmpeg 1920x1080 (16:9) válido com vídeo, áudio, legendas e marca d'água
+      const exportAssets = {
+        'vid-1': { path: '/media/vid-1.mp4', kind: 'video' as const, hasAudio: true },
+        'vid-2': { path: '/media/vid-2.mp4', kind: 'video' as const, hasAudio: false },
+        'vid-overlay': { path: '/media/vid-overlay.mp4', kind: 'video' as const, hasAudio: false },
+        'vid-hidden': { path: '/media/vid-hidden.mp4', kind: 'video' as const, hasAudio: false },
+        'music-main': { path: '/media/music-main.mp3', kind: 'audio' as const, hasAudio: true },
+        'sfx-muted': { path: '/media/sfx-muted.mp3', kind: 'audio' as const, hasAudio: true },
+        'wm-logo': { path: '/media/wm-logo.png', kind: 'image' as const, hasAudio: false },
+      }
+      const plan = buildEditorExportPlan({
+        timeline: rangeTimeline!,
+        assets: exportAssets,
+        width: 1920,
+        height: 1080,
+        outputPath: '/out/clipe - trecho 00m15s-01m33s.mp4',
+      })
+      expect(plan.duration).toBeCloseTo(78.6, 2)
+      expect(plan.visualClipCount).toBe(3) // vid-1 + vid-2 + vid-overlay (vid-hidden ignorado)
+      expect(plan.audioClipCount).toBe(2) // vid-1 + music-main (sfx-muted ignorado)
+      expect(plan.filterGraph).toContain('scale=1920:1080')
+      expect(plan.filterGraph).toContain('drawtext=')
+      expect(plan.filterGraph).toContain('[wm0]')
+    })
+
+    it('permite forçar saída 16:9 mesmo quando o projeto está em outra proporção', () => {
+      let vertical = createEmptyTimeline('9:16', 30)
+      vertical = insertAssetClip(vertical, makeAsset('v1', 'video', 40), { start: 0 }).timeline
+      const extracted = extractTimelineRange(vertical, 5, 25, { aspect: '16:9' })
+      expect(extracted).not.toBeNull()
+      expect(extracted!.aspect).toBe('16:9')
+      expect(timelineDuration(extracted!)).toBeCloseTo(20, 3)
+      expect(vertical.aspect).toBe('9:16')
+    })
+
+    it('formata sufixos de intervalo seguros para nomes de arquivo Windows', () => {
+      expect(formatExportRangeTag(15.133, 93.733)).toBe('00m15s-01m33s')
+      expect(formatExportRangeTag(0, 60)).toBe('00m00s-01m00s')
+      expect(formatExportRangeTag(3665, 3725)).toBe('1h01m05s-1h02m05s')
     })
   })
 })

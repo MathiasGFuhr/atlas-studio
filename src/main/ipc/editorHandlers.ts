@@ -14,7 +14,12 @@ import { IPC } from '../../shared/types'
 import { registerEditorShortPublication } from '../services/shorts/editorShortPublication'
 import { ensurePublicationProjectForEditor } from '../services/editor/editorPublicationLink'
 import { transcribeLocalAudio } from '../services/shorts/transcribeLocal'
-import { extractShortTimeline, extractShortTimelineByRange } from '../../shared/editor/timelineOps'
+import {
+  extractShortTimeline,
+  extractShortTimelineByRange,
+  extractTimelineRange,
+} from '../../shared/editor/timelineOps'
+import { formatExportRangeTag } from '../../shared/editor/shortSelection'
 import type { EditorAiDirectorRequest } from '../../shared/editor/aiDirector'
 import {
   EDITOR_ASPECTS,
@@ -734,14 +739,49 @@ export function registerEditorHandlers(
     const project = await ensureEditorWatermark(requireProject(request?.projectId))
     const variant = request?.cinematicVariant
     if (variant && !['opening', 'ending', 'credits', 'youtube', 'composition'].includes(variant)) throw new Error('Versão cinematográfica inválida.')
-    const timelineOverride = variant ? cinematicDeliveryTimeline(project.timeline, variant) : undefined
+    const hasRangeInput = request?.startSec !== undefined || request?.endSec !== undefined
+    const hasExplicitRange =
+      typeof request?.startSec === 'number' &&
+      typeof request?.endSec === 'number' &&
+      Number.isFinite(request.startSec) &&
+      Number.isFinite(request.endSec)
+    if (variant && hasRangeInput) {
+      throw new Error('Não é possível combinar versão cinematográfica com intervalo manual.')
+    }
+    if (hasRangeInput && (!hasExplicitRange || request.startSec! < 0 || request.endSec! <= request.startSec!)) {
+      throw new Error('Selecione um intervalo válido para exportar o trecho.')
+    }
+    if (request?.aspect !== undefined && !EDITOR_ASPECTS.includes(request.aspect)) {
+      throw new Error('Proporção de exportação inválida.')
+    }
+    const targetAspect: EditorAspect = request?.aspect ?? project.timeline.aspect
+    let timelineOverride: EditorTimeline | undefined
+    if (variant) {
+      timelineOverride = cinematicDeliveryTimeline(project.timeline, variant)
+    } else if (hasExplicitRange) {
+      const extracted = extractTimelineRange(project.timeline, request.startSec!, request.endSec!, {
+        aspect: targetAspect,
+        forceMediaCover: targetAspect === '9:16' && project.timeline.aspect !== '9:16',
+      })
+      if (!extracted) {
+        throw new Error('Nenhum conteúdo ativo encontrado no intervalo selecionado para exportar.')
+      }
+      timelineOverride = extracted
+    } else if (targetAspect !== project.timeline.aspect) {
+      timelineOverride = { ...project.timeline, aspect: targetAspect }
+    }
     const resolution = isEditorExportResolution(request?.resolution) ? request.resolution : 1080
     const format: EditorExportFormat = request?.format === 'mov-alpha' ? 'mov-alpha' : 'mp4'
     const videoOnly = Boolean(request?.videoOnly)
     const maxQuality = Boolean(request?.maxQuality)
     const win = getMainWindow()
     const ext = variant === 'composition' ? 'json' : format === 'mov-alpha' ? 'mov' : 'mp4'
-    const suffix = variant ? ` - ${variant}` : format === 'mov-alpha' ? ' - alpha' : videoOnly ? ' - video' : ''
+    const rangeSuffix = hasExplicitRange
+      ? ` - trecho ${formatExportRangeTag(request.startSec!, request.endSec!)}`
+      : ''
+    const suffix = variant
+      ? ` - ${variant}`
+      : `${rangeSuffix}${format === 'mov-alpha' ? ' - alpha' : videoOnly ? ' - video' : ''}`
     const fileName = editorExportFileName(project.name + suffix, ext, request?.outputPath)
     const reserved = reserveDeliveryPath(resolveEditorExportFolder(project), fileName)
     const targetFilePath = reserved.filePath
@@ -761,7 +801,11 @@ export function registerEditorHandlers(
         win.webContents.send(IPC.editor.exportProgress, { projectId: project.id, kind: 'video', ...event })
       }
     }
-    send({ stage: 'rendering', percent: 0, message: 'Preparando exportação...' })
+    send({
+      stage: 'rendering',
+      percent: 0,
+      message: hasExplicitRange ? 'Preparando exportação do trecho...' : 'Preparando exportação...',
+    })
     try {
       const outputPath = await exportEditorProject({
         projectId: project.id,
@@ -771,12 +815,14 @@ export function registerEditorHandlers(
         videoOnly,
         maxQuality,
         timelineOverride,
-        skipSetLastExport: Boolean(variant),
+        skipSetLastExport: Boolean(variant || hasExplicitRange),
         onProgress: (percent, detailMessage) =>
           send({
             stage: 'rendering',
             percent,
-            message: detailMessage || `Exportando... ${percent}%`,
+            message:
+              detailMessage ||
+              (hasExplicitRange ? `Exportando trecho... ${percent}%` : `Exportando... ${percent}%`),
           }),
       })
       const exportedTimeline = timelineOverride ?? project.timeline
@@ -788,7 +834,12 @@ export function registerEditorHandlers(
           instructions: 'Use o guia para posicionar os elementos interativos no YouTube Studio. As coordenadas são relativas ao quadro.',
         }, null, 2))
       }
-      send({ stage: 'done', percent: 100, message: 'Vídeo exportado.', outputPath })
+      send({
+        stage: 'done',
+        percent: 100,
+        message: hasExplicitRange ? 'Trecho exportado.' : 'Vídeo exportado.',
+        outputPath,
+      })
       return outputPath
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
