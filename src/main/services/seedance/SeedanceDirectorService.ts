@@ -17,7 +17,7 @@ import { createExactReferenceSelection } from '../../../shared/flowVideo'
 import { bumpAtlasMediaCacheGeneration } from '../media/atlasMediaCacheSignal'
 import {
   availableSeedanceRoles, directSeedanceScenes, directSeedanceShot, isDuo, partitionSeedanceWindows, profileSeedanceWindows, seedanceReferencePrompts, seedanceRoleLabel, seedanceVisualDirection, seedanceVocalistLabel,
-  type SeedanceAnalyzeInput, type SeedanceArtContext, type SeedancePlan, type SeedanceRole, type SeedanceShot, type SeedanceUpdateConfigInput, type SeedanceVocalistFocus, type SeedanceWindow, type SeedanceWorkspace,
+  type SeedanceAnalyzeInput, type SeedanceArtContext, type SeedancePlan, type SeedanceRole, type SeedanceSendToFlowInput, type SeedanceSendToFlowResult, type SeedanceShot, type SeedanceSyncFlowResult, type SeedanceUpdateConfigInput, type SeedanceVocalistFocus, type SeedanceWindow, type SeedanceWorkspace,
 } from '../../../shared/seedance/director'
 
 const progress = new Map<string, string>()
@@ -243,10 +243,13 @@ export function getSeedanceWorkspace(projectId: string): SeedanceWorkspace {
     references: (plan?.references ?? []).map(ref => {
       const scene = ref.sceneId ? flowVideoRepository.getScene(ref.sceneId) : null
       const validScene = scene && scene.batchId === plan?.flowBatchId && scene.projectId === plan?.flowProjectId ? scene : null
-      const asset = validScene?.assets.filter(a => a.kind === 'generated_image' && a.approvalStatus === 'pending' && !a.isMock && fs.existsSync(a.filePath)).at(-1)
+      const pendingAsset = validScene?.assets.filter(a => a.kind === 'generated_image' && a.approvalStatus === 'pending' && !a.isMock && fs.existsSync(a.filePath)).at(-1)
+      const approvedFlowAsset = validScene?.assets.filter(a => a.kind === 'generated_image' && a.approvalStatus === 'approved' && !a.isMock && fs.existsSync(a.filePath)).at(-1)
+      const asset = pendingAsset ?? approvedFlowAsset
       const approved = ref.filePath && fs.existsSync(ref.filePath)
-      return { ...ref, filePath: approved ? ref.filePath : null, previewPath: asset?.filePath ?? null, assetId: asset?.id ?? null,
-        status: validScene && ['queued', 'generating_image'].includes(validScene.status) ? validScene.status : asset ? 'waiting_image_approval' : approved ? 'approved' : validScene?.status ?? 'pending', error: validScene?.errorMessage ?? (validScene?.assets.some(a => a.isMock) ? 'O Flow está em modo simulado. Conecte a conta real ou importe a referência.' : null) }
+      const effectiveApprovedPath = approved ? ref.filePath : approvedFlowAsset?.filePath ?? null
+      return { ...ref, filePath: effectiveApprovedPath, previewPath: pendingAsset?.filePath ?? effectiveApprovedPath ?? null, assetId: pendingAsset?.id ?? asset?.id ?? null,
+        status: validScene && ['queued', 'generating_image'].includes(validScene.status) ? validScene.status : pendingAsset ? 'waiting_image_approval' : effectiveApprovedPath ? 'approved' : validScene?.status ?? 'pending', error: validScene?.errorMessage ?? (validScene?.assets.some(a => a.isMock) ? 'O Flow está em modo simulado. Conecte a conta real ou importe a referência.' : null) }
     }),
   }
 }
@@ -428,45 +431,323 @@ export async function importSeedanceReference(projectId: string, role: SeedanceR
     return getSeedanceWorkspace(projectId)
   })
 }
+function roleToFlowImageMeta(role: SeedanceRole, artContext: SeedanceArtContext): { type: 'cantor' | 'banda' | 'microfone' | 'cenario' | 'outro'; tagKey: string; label: string } {
+  if (role === 'singer') return { type: 'cantor', tagKey: 'cantor', label: seedanceRoleLabel(role, artContext) }
+  if (role === 'co_singer') return { type: 'cantor', tagKey: 'cantor_2', label: seedanceRoleLabel(role, artContext) }
+  if (role === 'band') return { type: 'banda', tagKey: 'banda', label: seedanceRoleLabel(role, artContext) }
+  if (role === 'microphone') return { type: 'microfone', tagKey: 'microfone', label: 'Microfone' }
+  if (role === 'stage') return { type: 'cenario', tagKey: 'cenario', label: 'Cenário' }
+  return { type: 'outro', tagKey: 'plateia', label: seedanceRoleLabel(role, artContext) }
+}
+
+/**
+ * Replica a lógica do Live Director (`ensureLiveDirectorFlowBatchTargets`):
+ * reaproveita projeto Flow `existing` se já vinculado ou usa `create_new` (nunca `automatic`,
+ * que bloqueia `startBatch` aguardando sincronização assíncrona), reparando lotes legados.
+ */
+function ensureSeedanceFlowBatchTargets(
+  flowProjectId: string,
+  fallbackTitle: string,
+): {
+  flowProjectMode: 'existing' | 'create_new'
+  flowProjectId: string | null
+  flowProjectTitle: string
+} {
+  try {
+    const batches = flowVideoRepository.listBatches?.(flowProjectId) ?? []
+    const linked = batches.find(b => b.flowProjectMode === 'existing' && Boolean(b.flowProjectId?.trim()))
+    const target = linked
+      ? {
+          flowProjectMode: 'existing' as const,
+          flowProjectId: linked.flowProjectId!,
+          flowProjectTitle: linked.flowProjectTitle?.trim() || fallbackTitle,
+        }
+      : {
+          flowProjectMode: 'create_new' as const,
+          flowProjectId: null,
+          flowProjectTitle: fallbackTitle,
+        }
+    for (const batch of batches) {
+      if (
+        !batch.flowProjectId &&
+        (batch.flowProjectMode === 'automatic' ||
+          batch.flowProjectMode === 'automatic_review' ||
+          batch.flowProjectMode === 'unspecified' ||
+          (batch.flowProjectMode === 'create_new' && target.flowProjectMode === 'existing'))
+      ) {
+        flowVideoRepository.updateBatch?.(batch.id, target)
+      }
+    }
+    return target
+  } catch {
+    return {
+      flowProjectMode: 'create_new',
+      flowProjectId: null,
+      flowProjectTitle: fallbackTitle,
+    }
+  }
+}
+
+function ensureSeedanceFlowProjectAndBatch(plan: SeedancePlan): { flowProjectId: string; batchId: string } {
+  const flowTitle = `Seedance · ${plan.artist} · ${plan.title}`
+  let flowProject = plan.flowProjectId ? projectRepository.get(plan.flowProjectId) : null
+  if (!flowProject) {
+    flowProject = projectRepository.create({
+      name: flowTitle,
+      projectType: 'music',
+      workspace: 'flow',
+      projectFolderPath: plan.directory,
+    })
+    plan.flowProjectId = flowProject.id
+    plan.flowBatchId = null
+  } else if (!flowProject.projectFolderPath?.trim() || path.resolve(flowProject.projectFolderPath).toLowerCase() !== path.resolve(plan.directory).toLowerCase()) {
+    projectRepository.update?.(flowProject.id, { projectFolderPath: plan.directory })
+  }
+  const targetFlow = ensureSeedanceFlowBatchTargets(flowProject.id, flowTitle)
+  let batch = plan.flowBatchId ? flowVideoRepository.getBatch(plan.flowBatchId) : null
+  if (batch && batch.projectId !== flowProject.id) batch = null
+  if (!batch) {
+    batch = flowVideoQueueService.createBatch({
+      projectId: flowProject.id,
+      title: `Seedance — ${plan.title}`,
+      mode: 'image_only',
+      concurrency: 3,
+      approvalPolicy: 'manual',
+      flowProjectMode: targetFlow.flowProjectMode,
+      flowProjectId: targetFlow.flowProjectId,
+      flowProjectTitle: targetFlow.flowProjectTitle,
+    })
+    plan.flowBatchId = batch.id
+  } else if (
+    !batch.flowProjectId &&
+    (batch.flowProjectMode === 'automatic' || batch.flowProjectMode === 'automatic_review' || batch.flowProjectMode === 'unspecified')
+  ) {
+    flowVideoRepository.updateBatch?.(batch.id, targetFlow)
+  }
+  return { flowProjectId: flowProject.id, batchId: batch.id }
+}
+
+function registerSeedanceOfficialTagsInFlow(plan: SeedancePlan) {
+  if (!plan.flowProjectId) return
+  const tagEntries: Array<{ name: string; normalizedName: string; imagePaths: string[] }> = []
+  for (const ref of plan.references) {
+    const meta = roleToFlowImageMeta(ref.role, plan.artContext)
+    const paths = [ref.filePath, ref.sourcePath].filter((p): p is string => Boolean(p && fs.existsSync(p)))
+    for (const localPath of paths) {
+      flowImagesRegistry.registerImage({
+        projectId: plan.flowProjectId,
+        localPath,
+        name: localPath === ref.filePath ? `${meta.label} · Aprovada` : `${meta.label} · Ficha Oficial`,
+        tagKey: meta.tagKey,
+        type: meta.type,
+        origin: 'flow_tag',
+        approvalStatus: 'approved',
+        reusable: true,
+        uploadRightsConsented: true,
+      })
+    }
+    if (paths.length > 0) {
+      tagEntries.push({ name: meta.label, normalizedName: meta.tagKey, imagePaths: [...new Set(paths)] })
+    }
+  }
+  if (tagEntries.length > 0) {
+    try {
+      flowImagesRegistry.registerExplicitTagReferences?.(plan.flowProjectId, tagEntries)
+    } catch {
+      /* registro auxiliar na aba Refs do Estúdio Flow */
+    }
+  }
+}
+
+async function syncSeedanceFlowApprovedInternal(plan: SeedancePlan): Promise<number> {
+  if (!plan.flowBatchId || !plan.flowProjectId) return 0
+  let syncedCount = 0
+  for (const ref of plan.references) {
+    if (!ref.sceneId) continue
+    const scene = flowVideoRepository.getScene(ref.sceneId)
+    if (!scene || scene.batchId !== plan.flowBatchId || scene.projectId !== plan.flowProjectId) continue
+    const approvedAssets = scene.assets
+      .filter(a => a.kind === 'generated_image' && a.approvalStatus === 'approved' && !a.isMock && fs.existsSync(a.filePath))
+      .sort((a, b) => (b.version ?? 0) - (a.version ?? 0))
+    const chosen = approvedAssets[0]
+    if (!chosen) continue
+    const alreadySynced = ref.approvedAssetId === chosen.id && Boolean(ref.filePath && fs.existsSync(ref.filePath))
+    if (alreadySynced) continue
+    try {
+      await verifyImage(chosen.filePath)
+      if (ref.role === 'stage') invalidateAudienceWhenStageChanges(plan)
+      const saved = copyMedia(chosen.filePath, path.join(plan.directory, 'referencias'), ref.role, imageExtensions)
+      ref.filePath = saved
+      ref.approvedAssetId = chosen.id
+      syncedCount += 1
+    } catch {
+      /* mantém estado anterior se arquivo ainda não estiver íntegro */
+    }
+  }
+  if (syncedCount > 0) {
+    savePlan(plan)
+    bumpAtlasMediaCacheGeneration()
+  }
+  return syncedCount
+}
+
+export async function syncSeedanceFlowApproved(projectId: string): Promise<SeedanceSyncFlowResult> {
+  return exclusive(projectId, async () => {
+    const plan = requirePlan(projectId)
+    const syncedCount = await syncSeedanceFlowApprovedInternal(plan)
+    return { workspace: getSeedanceWorkspace(projectId), syncedCount }
+  })
+}
+
+async function sendSeedanceReferencesToFlowInternal(plan: SeedancePlan, input: SeedanceSendToFlowInput): Promise<SeedanceSendToFlowResult> {
+  await syncSeedanceFlowApprovedInternal(plan)
+
+  const stagePath = plan.references.find(r => r.role === 'stage')?.filePath
+  const targetRoles = input.role ? [input.role] : plan.references.map(r => r.role)
+  const skippedNotes: string[] = []
+  const eligible: Array<{ ref: SeedancePlan['references'][number]; inputs: string[] }> = []
+
+  // Valida todas as referências ANTES de criar projeto/lote Flow (fail-closed: nunca cria lote à toa).
+  for (const role of targetRoles) {
+    const ref = plan.references.find(r => r.role === role)
+    if (!ref) {
+      if (input.role) throw new Error('Esta referência não pertence à configuração de produção.')
+      continue
+    }
+    const label = seedanceRoleLabel(role, plan.artContext)
+    if (!input.role && ref.filePath && fs.existsSync(ref.filePath)) continue
+    if (!ref.prompt.trim()) continue
+    if ((role === 'singer' || role === 'co_singer' || role === 'band') && !ref.sourcePath) {
+      if (input.role) throw new Error('Anexe primeiro a ficha oficial do artista/banda para preservar a identidade.')
+      skippedNotes.push(`${label}: anexe a ficha oficial antes de gerar.`)
+      continue
+    }
+    if (role === 'audience' && !stagePath) {
+      if (input.role) throw new Error('Aprove o cenário antes de gerar a plateia.')
+      skippedNotes.push('Plateia: aprove o cenário primeiro.')
+      continue
+    }
+    const prior = ref.sceneId ? flowVideoRepository.getScene(ref.sceneId) : null
+    const validPrior = prior && prior.batchId === plan.flowBatchId && prior.projectId === plan.flowProjectId ? prior : null
+    if (validPrior?.jobs.some(j => j.status === 'queued' || j.status === 'running' || j.reconciliationRequired)) {
+      if (input.role) throw new Error('A geração anterior está em andamento ou precisa de reconciliação no Flow.')
+      skippedNotes.push(`${label}: já está em geração.`)
+      continue
+    }
+    const inputs = [ref.sourcePath, role === 'audience' ? stagePath : null].filter((p): p is string => Boolean(p))
+    for (const fileItem of inputs) await verifyImage(fileItem)
+    eligible.push({ ref, inputs })
+  }
+
+  if (eligible.length === 0 && input.autoStart !== false && !plan.flowBatchId) {
+    throw new Error(
+      skippedNotes.length > 0
+        ? skippedNotes.join(' ')
+        : 'Todas as referências desta produção já estão aprovadas.',
+    )
+  }
+
+  const { flowProjectId, batchId } = ensureSeedanceFlowProjectAndBatch(plan)
+  savePlan(plan)
+  registerSeedanceOfficialTagsInFlow(plan)
+
+  const sceneIdsToStart: string[] = []
+  for (const { ref, inputs } of eligible) {
+    const meta = roleToFlowImageMeta(ref.role, plan.artContext)
+    const items = inputs.map(localPath => flowImagesRegistry.registerImage({
+      projectId: flowProjectId,
+      localPath,
+      name: `${meta.label} · referência autorizada`,
+      tagKey: meta.tagKey,
+      type: meta.type,
+      origin: 'flow_tag',
+      approvalStatus: 'approved',
+      reusable: true,
+      uploadRightsConsented: true,
+    }))
+    const refOverrides = items.length > 0 ? createExactReferenceSelection(items) : undefined
+    const prior = ref.sceneId ? flowVideoRepository.getScene(ref.sceneId) : null
+    const validPrior = prior && prior.batchId === batchId && prior.projectId === flowProjectId ? prior : null
+
+    if (validPrior) {
+      // Atualiza o mesmo card in-place no Estúdio Flow (mesmo comportamento do Live Director).
+      for (const asset of validPrior.assets) {
+        if (asset.kind === 'generated_image' && asset.approvalStatus === 'approved') {
+          flowVideoRepository.updateAssetApproval?.(asset.id, 'pending')
+        }
+      }
+      flowVideoRepository.updateScene?.(validPrior.id, {
+        imagePrompt: ref.prompt,
+        ...(refOverrides ? { refOverrides } : {}),
+        useApprovedImageId: null,
+        selectedImageAssetId: null,
+        selectedVideoAssetId: null,
+        status: 'draft',
+        errorMessage: null,
+      })
+      ref.approvedAssetId = null
+      sceneIdsToStart.push(validPrior.id)
+    } else {
+      const previousIds = new Set(flowVideoRepository.getBatch(batchId)?.scenes.map(s => s.id))
+      const updated = flowVideoQueueService.addScene(batchId, {
+        mode: 'image_only',
+        imagePrompt: ref.prompt,
+        ...(refOverrides ? { refOverrides } : {}),
+        settings: { aspectRatio: '16:9' },
+      })
+      const scene = updated?.scenes.find(s => !previousIds.has(s.id))
+      if (!scene) throw new Error('Não foi possível preparar a referência.')
+      ref.sceneId = scene.id
+      ref.approvedAssetId = null
+      sceneIdsToStart.push(scene.id)
+    }
+  }
+
+  savePlan(plan)
+  writeActivePointer(plan.projectId, plan)
+
+  let startedCount = 0
+  let autoStartError: string | null = null
+  if (input.autoStart !== false && sceneIdsToStart.length > 0) {
+    try {
+      await flowVideoQueueService.startBatch(batchId, {
+        onlySceneIds: sceneIdsToStart,
+        confirmedPaidRun: true,
+        bulk: sceneIdsToStart.length > 1,
+      })
+      startedCount = sceneIdsToStart.length
+    } catch (err) {
+      autoStartError = err instanceof Error && err.message
+        ? err.message.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim()
+        : 'Cenas preparadas no Estúdio Flow, mas não foi possível iniciar a geração automática agora.'
+    }
+  }
+
+  return {
+    workspace: getSeedanceWorkspace(plan.projectId),
+    batchId,
+    flowProjectId,
+    sceneCount: sceneIdsToStart.length,
+    startedCount,
+    autoStartError,
+    skippedNotes,
+  }
+}
+
+export async function sendSeedanceReferencesToFlow(input: SeedanceSendToFlowInput): Promise<SeedanceSendToFlowResult> {
+  return exclusive(input.projectId, async () => {
+    const plan = requirePlan(input.projectId)
+    return sendSeedanceReferencesToFlowInternal(plan, input)
+  })
+}
+
 /** Only still-image reference generation uses the existing Flow engine. The video pipeline remains manual Seedance. */
 export async function generateSeedanceReference(projectId: string, role: SeedanceRole) {
   return exclusive(projectId, async () => {
     const plan = requirePlan(projectId)
-    const ref = plan.references.find(r => r.role === role)
-    if (!ref) throw new Error('Esta referência não pertence à configuração de produção.')
-    if ((role === 'singer' || role === 'co_singer' || role === 'band') && !ref.sourcePath) throw new Error('Anexe primeiro a ficha oficial do artista/banda para preservar a identidade.')
-    const stagePath = plan.references.find(r => r.role === 'stage')?.filePath
-    if (role === 'audience' && !stagePath) throw new Error('Aprove o cenário antes de gerar a plateia.')
-    const prior = ref.sceneId ? flowVideoRepository.getScene(ref.sceneId) : null
-    if (prior?.jobs.some(j => j.status === 'queued' || j.status === 'running' || j.reconciliationRequired)) throw new Error('A geração anterior está em andamento ou precisa de reconciliação no Flow.')
-    if (!plan.flowProjectId) {
-      const flowProject = projectRepository.create({ name: `Seedance · ${plan.artist} · ${plan.title}`, projectType: 'music', workspace: 'flow' })
-      plan.flowProjectId = flowProject.id
-      savePlan(plan)
-    }
-    if (!plan.flowBatchId) {
-      const batch = flowVideoQueueService.createBatch({ projectId: plan.flowProjectId, title: 'Seedance · Referências', mode: 'image_only', concurrency: 3, approvalPolicy: 'manual', flowProjectMode: 'automatic' })
-      plan.flowBatchId = batch.id
-      savePlan(plan)
-    }
-    const inputs = [ref.sourcePath, role === 'audience' ? stagePath : null].filter((p): p is string => Boolean(p))
-    for (const input of inputs) await verifyImage(input)
-    const items = inputs.map(localPath => flowImagesRegistry.registerImage({
-      projectId: plan.flowProjectId!, localPath, name: `Seedance ${role} · referência autorizada`,
-      type: role === 'singer' || role === 'co_singer' ? 'cantor' : role === 'band' ? 'banda' : 'cenario',
-      origin: 'flow_tag', approvalStatus: 'approved', reusable: true, uploadRightsConsented: true,
-    }))
-    const previousIds = new Set(flowVideoRepository.getBatch(plan.flowBatchId)?.scenes.map(s => s.id))
-    const updated = flowVideoQueueService.addScene(plan.flowBatchId, {
-      mode: 'image_only', imagePrompt: ref.prompt, refOverrides: { ...createExactReferenceSelection(items), editorReferenceLock: true },
-      settings: { aspectRatio: '16:9', imageVariants: 1, maxCreditsPerJob: 0 },
-    })
-    const scene = updated?.scenes.find(s => !previousIds.has(s.id))
-    if (!scene) throw new Error('Não foi possível preparar a referência.')
-    ref.sceneId = scene.id
-    savePlan(plan)
-    await flowVideoQueueService.startBatch(plan.flowBatchId, { onlySceneIds: [scene.id], confirmedPaidRun: true, editorZeroCreditOnly: true })
-    return getSeedanceWorkspace(projectId)
+    const result = await sendSeedanceReferencesToFlowInternal(plan, { projectId, role, autoStart: true })
+    if (result.autoStartError) throw new Error(result.autoStartError)
+    return result.workspace
   })
 }
 export async function approveSeedanceReference(projectId: string, role: SeedanceRole, assetId: string) {
@@ -483,7 +764,9 @@ export async function approveSeedanceReference(projectId: string, role: Seedance
     const saved = copyMedia(asset.filePath, path.join(plan.directory, 'referencias'), role, imageExtensions)
     await flowVideoQueueService.approveSceneImage(scene.id, asset.id)
     ref.filePath = saved
+    ref.approvedAssetId = asset.id
     savePlan(plan)
+    bumpAtlasMediaCacheGeneration()
     return getSeedanceWorkspace(projectId)
   })
 }

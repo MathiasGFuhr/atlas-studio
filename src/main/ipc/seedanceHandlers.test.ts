@@ -13,7 +13,8 @@ vi.mock('electron', () => ({
 vi.mock('../services/security/ownerStationGate', () => ({ ownerStationGate: { assertAllowed: spies.assertAllowed } }))
 vi.mock('../services/seedance/SeedanceDirectorService', () => ({
   getSeedanceWorkspace: spies.service, analyzeSeedanceMusic: spies.service, updateSeedanceConfig: spies.service, importSeedanceReference: spies.service,
-  generateSeedanceReference: spies.service, approveSeedanceReference: spies.service, importSeedanceVideo: spies.service, updateSeedanceScene: spies.service,
+  generateSeedanceReference: spies.service, sendSeedanceReferencesToFlow: spies.service, syncSeedanceFlowApproved: spies.service,
+  approveSeedanceReference: spies.service, importSeedanceVideo: spies.service, updateSeedanceScene: spies.service,
 }))
 import { registerSeedanceHandlers } from './seedanceHandlers'
 import { IPC } from '../../shared/types'
@@ -63,6 +64,14 @@ describe('Seedance IPC owner station enforcement', () => {
     })).rejects.toThrow()
     await spies.handlers.get(IPC.seedance.generateReference)!(null, { projectId: 'proj-1', role: 'co_singer', confirmed: true })
     expect(spies.service).toHaveBeenCalledWith('proj-1', 'co_singer')
+    await spies.handlers.get(IPC.seedance.sendToFlow)!(null, { projectId: 'proj-1', role: 'band', autoStart: true })
+    expect(spies.service).toHaveBeenCalledWith({ projectId: 'proj-1', role: 'band', autoStart: true })
+    await spies.handlers.get(IPC.seedance.sendToFlow)!(null, { projectId: 'proj-1' })
+    expect(spies.service).toHaveBeenCalledWith({ projectId: 'proj-1' })
+    await expect(spies.handlers.get(IPC.seedance.sendToFlow)!(null, { projectId: 'proj-1', role: 'invalid' })).rejects.toThrow()
+    await spies.handlers.get(IPC.seedance.syncFlow)!(null, 'proj-1')
+    expect(spies.service).toHaveBeenCalledWith('proj-1')
+    await expect(spies.handlers.get(IPC.seedance.syncFlow)!(null, '../bad')).rejects.toThrow()
     await spies.handlers.get(IPC.seedance.updateScene)!(null, { projectId: 'proj-1', sceneId: '001', shot: 'vocal', vocalist: 'secondary' })
     expect(spies.service).toHaveBeenCalledWith('proj-1', '001', { shot: 'vocal', vocalist: 'secondary', prompt: undefined })
     await expect(spies.handlers.get(IPC.seedance.updateScene)!(null, { projectId: 'proj-1', sceneId: '001', vocalist: 'third' })).rejects.toThrow()

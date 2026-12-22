@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { IPC } from '../../shared/types'
 import { SEEDANCE_FORMATS, SEEDANCE_ROLES, SEEDANCE_SHOTS, SEEDANCE_VOCALIST_FOCUSES } from '../../shared/seedance/director'
 import { ownerStationGate } from '../services/security/ownerStationGate'
-import { analyzeSeedanceMusic, approveSeedanceReference, generateSeedanceReference, getSeedanceWorkspace, importSeedanceReference, importSeedanceVideo, updateSeedanceConfig, updateSeedanceScene } from '../services/seedance/SeedanceDirectorService'
+import { analyzeSeedanceMusic, approveSeedanceReference, generateSeedanceReference, getSeedanceWorkspace, importSeedanceReference, importSeedanceVideo, sendSeedanceReferencesToFlow, syncSeedanceFlowApproved, updateSeedanceConfig, updateSeedanceScene } from '../services/seedance/SeedanceDirectorService'
 
 const project = z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/)
 const file = z.string().trim().min(1).max(2000)
@@ -46,6 +46,19 @@ export function registerSeedanceHandlers() {
     await ownerStationGate.assertAllowed()
     const data = ref.extend({ confirmed: z.literal(true) }).parse(input)
     return generateSeedanceReference(data.projectId, data.role)
+  })
+  ipcMain.handle(IPC.seedance.sendToFlow, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const data = z.object({
+      projectId: project,
+      role: role.optional(),
+      autoStart: z.boolean().optional(),
+    }).strict().parse(input)
+    return sendSeedanceReferencesToFlow(data)
+  })
+  ipcMain.handle(IPC.seedance.syncFlow, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    return syncSeedanceFlowApproved(project.parse(input))
   })
   ipcMain.handle(IPC.seedance.approveReference, async (_e, input: unknown) => {
     await ownerStationGate.assertAllowed()

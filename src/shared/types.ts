@@ -1066,6 +1066,7 @@ export const IPC = {
   seedance: {
     getWorkspace: "seedance:getWorkspace", analyze: "seedance:analyze", updateConfig: "seedance:updateConfig",
     importReference: "seedance:importReference", generateReference: "seedance:generateReference",
+    sendToFlow: "seedance:sendToFlow", syncFlow: "seedance:syncFlow",
     updateScene: "seedance:updateScene", approveReference: "seedance:approveReference", importVideo: "seedance:importVideo", openFolder: "seedance:openFolder",
   },
   liveDirector: {

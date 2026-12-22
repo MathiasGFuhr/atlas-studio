@@ -35,6 +35,7 @@ export type SeedanceReference = {
   sourcePath: string | null
   filePath: string | null
   sceneId: string | null
+  approvedAssetId?: string | null
 }
 export type SeedanceReferenceState = SeedanceReference & {
   previewPath: string | null
@@ -84,6 +85,24 @@ export type SeedancePlan = {
   createdAt: string
 }
 export type SeedanceWorkspace = { plan: SeedancePlan | null; references: SeedanceReferenceState[]; progress: string | null }
+export type SeedanceSendToFlowInput = {
+  projectId: string
+  role?: SeedanceRole
+  autoStart?: boolean
+}
+export type SeedanceSendToFlowResult = {
+  workspace: SeedanceWorkspace
+  batchId: string
+  flowProjectId: string
+  sceneCount: number
+  startedCount: number
+  autoStartError: string | null
+  skippedNotes: string[]
+}
+export type SeedanceSyncFlowResult = {
+  workspace: SeedanceWorkspace
+  syncedCount: number
+}
 export type SeedanceProductionOptions = {
   audience?: boolean
   withBand?: boolean

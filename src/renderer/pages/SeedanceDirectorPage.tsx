@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Check, ChevronRight, Clapperboard, Copy, Film, FolderOpen, ImagePlus, Loader2, Music2, Plus, RefreshCw, Upload } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Check, ChevronRight, Clapperboard, Copy, Film, FolderOpen, ImagePlus, Loader2, Music2, Plus, RefreshCw, Sparkles, Upload } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import {
   availableSeedanceShots, hasAudience, hasBand, isDuo,
@@ -11,6 +11,7 @@ import type { Channel, Project } from '../../shared/types'
 import { getAtlasApi } from '../lib/api'
 import { PageShell } from '../components/PageShell'
 import { toLocalAtlasMediaUrl } from '../components/aiStudio/AiStudioMediaPreview'
+import { LiveDirectorFlowStudio } from '../components/liveDirector/LiveDirectorFlowStudio'
 
 const primary = 'inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent'
 const secondary = 'inline-flex items-center justify-center gap-2 rounded-lg bg-elevated px-3 py-2 text-sm font-medium text-text hover:bg-hover disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent'
@@ -41,7 +42,8 @@ export function SeedanceDirectorPage() {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [tab, setTab] = useState<'music' | 'references' | 'scenes'>('music')
+  const [tab, setTab] = useState<'music' | 'references' | 'flow' | 'scenes'>('music')
+  const [flowReloadNonce, setFlowReloadNonce] = useState(0)
   const [sceneId, setSceneId] = useState('')
   const [promptDraft, setPromptDraft] = useState('')
   const active = useRef(projectId)
@@ -126,10 +128,40 @@ export function SeedanceDirectorPage() {
     if (!filePath) return
     update(await api.seedance.importReference({ projectId, role, filePath, asSource }))
   })
-  const generateRef = (role: SeedanceRole) => void run(role, async () => {
-    if (!window.confirm('Gerar somente esta imagem pelo Atlas Flow? O teto será de 0 créditos; se a conta não permitir, a operação não deve prosseguir.')) return
-    update(await api.seedance.generateReference({ projectId, role, confirmed: true }))
+  const sendToFlow = (role?: SeedanceRole, autoStart = true) => void run(role ?? 'flow_send', async () => {
+    const res = await api.seedance.sendToFlow({ projectId, ...(role ? { role } : {}), autoStart })
+    update(res.workspace)
+    setFlowReloadNonce(n => n + 1)
+    setTab('flow')
+    if (res.autoStartError) {
+      setError(res.autoStartError)
+    } else if (res.startedCount > 0) {
+      const skipped = res.skippedNotes.length > 0 ? ` (${res.skippedNotes.join(' ')})` : ''
+      setNotice(`Geração iniciada no Estúdio Flow para ${res.startedCount} referência(s)!${skipped}`)
+    } else if (res.sceneCount > 0) {
+      setNotice(`${res.sceneCount} referência(s) preparada(s) no Estúdio Flow.`)
+    } else {
+      setNotice('Estúdio Flow aberto.')
+    }
   })
+  const syncFlowApproved = useCallback(async (silent = false) => {
+    if (!projectId) return
+    try {
+      const res = await api.seedance.syncFlow(projectId)
+      if (active.current === projectId) {
+        setWorkspace(res.workspace)
+        if (!silent) {
+          setNotice(res.syncedCount > 0 ? `${res.syncedCount} imagem(ns) aprovada(s) sincronizada(s) para a pasta do projeto.` : 'Nenhuma nova imagem aprovada para sincronizar.')
+        } else if (res.syncedCount > 0) {
+          setNotice(`${res.syncedCount} referência(s) aprovada(s) sincronizada(s) automaticamente.`)
+        }
+      }
+    } catch (err) {
+      if (!silent && active.current === projectId) {
+        setError((err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, ''))
+      }
+    }
+  }, [api, projectId])
   const createProject = () => void run('create', async () => {
     const created = await api.projects.create({ name: newName.trim(), channelId: newArtist || null, projectType: 'music' })
     await loadProjects(); chooseProject(created.id); setCreating(false); setNewName('')
@@ -154,6 +186,20 @@ export function SeedanceDirectorPage() {
       brief.trim() !== plan.brief.trim()
     ),
   )
+  const curatedReferencePaths = useMemo(
+    () => (plan?.references ?? []).flatMap(r => [r.filePath, r.sourcePath].filter((p): p is string => Boolean(p))),
+    [plan],
+  )
+  const pendingReadyToGenerateCount = useMemo(() => {
+    if (!workspace?.references) return 0
+    const stageApproved = Boolean(workspace.references.find(r => r.role === 'stage')?.filePath)
+    return workspace.references.filter(ref => {
+      if (ref.filePath || !ref.prompt.trim() || activeStatuses.has(ref.status)) return false
+      if ((ref.role === 'singer' || ref.role === 'co_singer' || ref.role === 'band') && !ref.sourcePath) return false
+      if (ref.role === 'audience' && !stageApproved) return false
+      return true
+    }).length
+  }, [workspace])
   const briefPlaceholder = format === 'acoustic'
     ? duo
       ? 'Ex.: gravação acústica intimista em sala de madeira quente, dupla com violões, luz de filamento âmbar; preserve a identidade dos dois artistas…'
@@ -200,7 +246,7 @@ export function SeedanceDirectorPage() {
         {notice && <div role="status" className="rounded-lg bg-success-subtle px-4 py-3 text-sm text-success">{notice}</div>}
         {projectId && <>
           <nav aria-label="Etapas da produção Seedance" className="flex flex-wrap gap-1 rounded-xl bg-card p-1.5">
-            {([{id:'music', label:'Música e cortes', meta: plan ? `${plan.scenes.length} cortes` : '', icon: Music2}, {id:'references', label:'Referências', meta: plan ? `${approved}/${plan.references.length}` : '', icon: ImagePlus}, {id:'scenes', label:'Tomadas Seedance', meta: plan ? `${videos}/${plan.scenes.length}` : '', icon: Film}] as const).map(t => {
+            {([{id:'music', label:'Música e cortes', meta: plan ? `${plan.scenes.length} cortes` : '', icon: Music2}, {id:'references', label:'Referências', meta: plan ? `${approved}/${plan.references.length}` : '', icon: ImagePlus}, {id:'flow', label:'Estúdio Flow', meta: plan?.flowBatchId ? 'Ativo' : '', icon: Sparkles}, {id:'scenes', label:'Tomadas Seedance', meta: plan ? `${videos}/${plan.scenes.length}` : '', icon: Film}] as const).map(t => {
               const Icon = t.icon
               return <button key={t.id} aria-current={tab === t.id ? 'step' : undefined} disabled={!plan && t.id !== 'music'} className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-3 py-3 text-left text-sm font-semibold focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 ${tab === t.id ? 'bg-elevated text-text' : 'text-muted hover:bg-hover'}`} onClick={() => setTab(t.id)}><Icon className="h-4 w-4 shrink-0" /><span className="flex-1">{t.label}</span><span className="text-xs font-normal text-muted">{t.meta}</span></button>
             })}
@@ -271,7 +317,23 @@ export function SeedanceDirectorPage() {
             </section>
           </div>}
           {tab === 'references' && plan && <section className={panel}>
-            <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold text-text">{plan.artContext.format === 'acoustic' ? 'Referências da gravação acústica' : plan.artContext.format === 'clip' ? 'Referências do clipe' : 'Referências do show'}</h2><p className="mt-1 text-sm text-muted">Aprove as imagens da produção. Cada tomada usa as referências necessárias, respeitando a identidade e o cenário.</p></div><button className={secondary} onClick={() => setTab('scenes')}>Ver tomadas <ChevronRight className="h-4 w-4" /></button></div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div><h2 className="text-xl font-semibold text-text">{plan.artContext.format === 'acoustic' ? 'Referências da gravação acústica' : plan.artContext.format === 'clip' ? 'Referências do clipe' : 'Referências do show'}</h2><p className="mt-1 text-sm text-muted">Gere pelo mesmo Estúdio Flow do Live Director ou importe imagens prontas. Aprovar no Estúdio Flow sincroniza automaticamente aqui.</p></div>
+              <div className="flex flex-wrap gap-2">
+                {pendingReadyToGenerateCount > 0 && (
+                  <button className={primary} disabled={isBusy} onClick={() => sendToFlow(undefined, true)}>
+                    {busy === 'flow_send' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                    Gerar pendentes no Estúdio Flow ({pendingReadyToGenerateCount})
+                  </button>
+                )}
+                {plan.flowBatchId && (
+                  <button className={secondary} disabled={isBusy} onClick={() => void run('sync', () => syncFlowApproved(false))}>
+                    <RefreshCw className="h-4 w-4" /> Sincronizar aprovadas
+                  </button>
+                )}
+                <button className={secondary} onClick={() => setTab('scenes')}>Ver tomadas <ChevronRight className="h-4 w-4" /></button>
+              </div>
+            </div>
             {configDirty && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-warning-subtle px-4 py-3 text-sm text-text"><span>Há alterações de formato, formação ou 2º cantor ainda não aplicadas a este plano.</span><button className={primary} disabled={isBusy} onClick={applyConfig}>{busy === 'config' ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}Aplicar configurações agora</button></div>}
             <details className="mt-4 rounded-lg bg-elevated p-3 text-sm text-text"><summary className="cursor-pointer font-medium">Direção visual da produção</summary><p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-muted">{seedanceVisualDirection(plan.artContext)}</p></details>
             <div className="mt-5 grid gap-5 lg:grid-cols-2 2xl:grid-cols-3">
@@ -289,7 +351,7 @@ export function SeedanceDirectorPage() {
                     <div className="flex flex-wrap gap-2">
                       {requiresSheet && <button className={secondary} disabled={isBusy || inFlight} onClick={() => importRef(ref.role, true)}>{ref.sourcePath ? 'Trocar ficha oficial' : 'Anexar ficha oficial'}</button>}
                       <button className={secondary} disabled={isBusy || inFlight} onClick={() => importRef(ref.role, false)}>Importar imagem pronta</button>
-                      <button className={primary} disabled={isBusy || inFlight || needsSource || needsStage} onClick={() => generateRef(ref.role)}>{inFlight ? 'Gerando…' : ref.filePath || ref.previewPath ? 'Gerar outra' : 'Gerar imagem'}</button>
+                      <button className={primary} disabled={isBusy || inFlight || needsSource || needsStage} onClick={() => sendToFlow(ref.role, true)}>{inFlight ? 'Gerando…' : ref.filePath || ref.previewPath ? 'Gerar outra no Flow' : 'Gerar no Estúdio Flow'}</button>
                       {ref.assetId && ref.previewPath && <button className={primary} disabled={isBusy || inFlight} onClick={() => void run(ref.role, async () => update(await api.seedance.approveReference({ projectId, role: ref.role, assetId: ref.assetId! })))}><Check className="h-4 w-4" /> Aprovar</button>}
                       <button className={secondary} onClick={() => void copy(ref.prompt)}><Copy className="h-4 w-4" /> Prompt</button>
                     </div>
@@ -300,8 +362,47 @@ export function SeedanceDirectorPage() {
                 </article>
               })}
             </div>
-            <p className="mt-4 text-xs text-muted">As imagens podem ser geradas no Atlas Flow com teto de 0 créditos, ou importadas prontas. A produção de vídeo será feita exclusivamente no Seedance.</p>
+            <p className="mt-4 text-xs text-muted">A geração de imagens usa o mesmo Estúdio Flow embutido do Live Director (aprovar lá sincroniza direto para a pasta do projeto). A geração dos vídeos permanece manual no Seedance.</p>
           </section>}
+          {tab === 'flow' && plan && (
+            plan.flowProjectId ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-card px-4 py-3">
+                  <p className="text-sm text-muted">Estúdio Flow embutido — aprove as imagens aqui para sincronizar automaticamente na aba <strong>Referências</strong> e em <strong>Seedance/referencias</strong>.</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button className={secondary} disabled={isBusy} onClick={() => void run('sync', () => syncFlowApproved(false))}><RefreshCw className="h-4 w-4" /> Sincronizar aprovadas</button>
+                    <button className={secondary} onClick={() => setTab('references')}>Voltar às referências</button>
+                  </div>
+                </div>
+                <LiveDirectorFlowStudio
+                  projectId={plan.flowProjectId}
+                  activeBatchId={plan.flowBatchId}
+                  initialTab="images"
+                  reloadNonce={flowReloadNonce}
+                  curatedReferencePaths={curatedReferencePaths}
+                  onBack={() => setTab('references')}
+                  onApprovedImagesChanged={() => void syncFlowApproved(true)}
+                />
+              </div>
+            ) : (
+              <section className={`${panel} grid min-h-72 place-items-center text-center`}>
+                <div className="max-w-md space-y-4">
+                  <Sparkles className="mx-auto h-9 w-9 text-accent" aria-hidden="true" />
+                  <h2 className="text-lg font-semibold text-text">Estúdio Flow desta produção</h2>
+                  <p className="text-sm text-muted">Envie as referências pendentes para abrir o mesmo Estúdio Flow embutido do Live Director (com FlowPilot, fila ao vivo, versões e aprovação em 1 clique).</p>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <button className={primary} disabled={isBusy} onClick={() => sendToFlow(undefined, true)}>
+                      {busy === 'flow_send' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                      Enviar referências e iniciar no Flow
+                    </button>
+                    <button className={secondary} disabled={isBusy} onClick={() => sendToFlow(undefined, false)}>
+                      Abrir Estúdio Flow sem iniciar
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )
+          )}
           {tab === 'scenes' && plan && scene && <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(250px,0.7fr)_minmax(0,1.3fr)]">
             <section className={panel}>
               <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold text-text">Roteiro · {plan.scenes.length} cenas</h2><button className={secondary} onClick={() => void copy(plan.scenes.map(s => `Cena ${s.id} · ${s.generationSec}s\n${s.prompt}`).join('\n\n'), 'Todos os prompts copiados.')}><Copy className="h-4 w-4" /> Todos</button></div>

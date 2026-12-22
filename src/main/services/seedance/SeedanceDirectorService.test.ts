@@ -5,23 +5,84 @@ import { execFile, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
-const mocked = vi.hoisted(() => ({ root: '', musicDir: '', partnerSheet: '', projectFolderPath: null as string | null, create: vi.fn(), createBatch: vi.fn(), startBatch: vi.fn(), updateProject: vi.fn() }))
+const mocked = vi.hoisted(() => ({
+  root: '', musicDir: '', partnerSheet: '', projectFolderPath: null as string | null,
+  flowProject: null as { id: string; name: string; projectFolderPath?: string | null; workspace: string } | null,
+  flowBatch: null as { id: string; projectId: string; flowProjectMode: string; flowProjectId: string | null; flowProjectTitle: string | null; scenes: Array<{ id: string; batchId: string; projectId: string; status: string; errorMessage: string | null; jobs: Array<{ status: string; reconciliationRequired?: boolean }>; assets: Array<{ id: string; kind: string; approvalStatus: string; isMock: boolean; filePath: string; version: number }> }> } | null,
+  create: vi.fn(), createBatch: vi.fn(), addScene: vi.fn(), startBatch: vi.fn(), updateBatch: vi.fn(), updateScene: vi.fn(), updateProject: vi.fn(), registerImage: vi.fn(), registerTags: vi.fn(),
+}))
 vi.mock('../../paths', () => ({ getUserDataPath: () => mocked.root }))
 vi.mock('../../repositories/projectRepository', () => ({
   projectRepository: {
-    get: (id: string) => id === 'project' ? { id, name: 'Música teste', channelName: 'Artista', channelId: null, songLyrics: '', projectFolderPath: mocked.projectFolderPath } : null,
+    get: (id: string) => {
+      if (id === 'project') return { id, name: 'Música teste', channelName: 'Artista', channelId: null, songLyrics: '', projectFolderPath: mocked.projectFolderPath }
+      if (mocked.flowProject && id === mocked.flowProject.id) return mocked.flowProject
+      return null
+    },
     getByFolderPath: () => null,
     update: (id: string, patch: { projectFolderPath?: string | null }) => {
       mocked.updateProject(id, patch)
       if (id === 'project' && patch.projectFolderPath !== undefined) mocked.projectFolderPath = patch.projectFolderPath
+      if (mocked.flowProject && id === mocked.flowProject.id && patch.projectFolderPath !== undefined) mocked.flowProject.projectFolderPath = patch.projectFolderPath
       return null
     },
-    create: mocked.create,
+    create: (input: { name: string; projectFolderPath?: string | null; workspace?: string }) => {
+      mocked.create(input)
+      mocked.flowProject = { id: 'flow-proj-1', name: input.name, projectFolderPath: input.projectFolderPath ?? null, workspace: input.workspace ?? 'flow' }
+      return mocked.flowProject
+    },
   },
 }))
-vi.mock('../../repositories/flowVideoRepository', () => ({ flowVideoRepository: { getScene: () => null, getBatch: () => null } }))
-vi.mock('../../repositories/flowImagesRegistry', () => ({ flowImagesRegistry: {} }))
-vi.mock('../flow/video/FlowVideoQueueService', () => ({ flowVideoQueueService: { createBatch: mocked.createBatch, startBatch: mocked.startBatch } }))
+vi.mock('../../repositories/flowVideoRepository', () => ({
+  flowVideoRepository: {
+    getScene: (id: string) => mocked.flowBatch?.scenes.find(s => s.id === id) ?? null,
+    getBatch: (id: string) => (mocked.flowBatch && mocked.flowBatch.id === id ? mocked.flowBatch : null),
+    listBatches: (projectId: string) => (mocked.flowBatch && mocked.flowBatch.projectId === projectId ? [mocked.flowBatch] : []),
+    updateBatch: (id: string, patch: Record<string, unknown>) => {
+      mocked.updateBatch(id, patch)
+      if (mocked.flowBatch && mocked.flowBatch.id === id) Object.assign(mocked.flowBatch, patch)
+    },
+    updateScene: (id: string, patch: Record<string, unknown>) => {
+      mocked.updateScene(id, patch)
+      const sc = mocked.flowBatch?.scenes.find(s => s.id === id)
+      if (sc) Object.assign(sc, patch)
+    },
+    updateAssetApproval: () => {},
+  },
+}))
+vi.mock('../../repositories/flowImagesRegistry', () => ({
+  flowImagesRegistry: {
+    registerImage: (input: { localPath: string; name: string }) => {
+      mocked.registerImage(input)
+      return { id: `img-${Math.abs(input.localPath.length)}`, ...input }
+    },
+    registerExplicitTagReferences: (...args: unknown[]) => mocked.registerTags(...args),
+  },
+}))
+vi.mock('../flow/video/FlowVideoQueueService', () => ({
+  flowVideoQueueService: {
+    createBatch: (input: { projectId: string; flowProjectMode?: string; flowProjectId?: string | null; flowProjectTitle?: string | null }) => {
+      mocked.createBatch(input)
+      mocked.flowBatch = {
+        id: 'flow-batch-1', projectId: input.projectId, flowProjectMode: input.flowProjectMode ?? 'unspecified',
+        flowProjectId: input.flowProjectId ?? null, flowProjectTitle: input.flowProjectTitle ?? null, scenes: [],
+      }
+      return mocked.flowBatch
+    },
+    addScene: (batchId: string, _input: unknown) => {
+      mocked.addScene(batchId, _input)
+      if (mocked.flowBatch && mocked.flowBatch.id === batchId) {
+        const sc = { id: `scene-${mocked.flowBatch.scenes.length + 1}`, batchId, projectId: mocked.flowBatch.projectId, status: 'draft', errorMessage: null, jobs: [], assets: [] }
+        mocked.flowBatch.scenes.push(sc)
+      }
+      return mocked.flowBatch
+    },
+    startBatch: async (batchId: string, opts: unknown) => {
+      mocked.startBatch(batchId, opts)
+      return mocked.flowBatch
+    },
+  },
+}))
 vi.mock('../liveDirector/LiveDirectorService', () => ({
   readArtistCastForChannel: (channelId: string | null) =>
     channelId === 'partner'
@@ -51,7 +112,7 @@ vi.mock('../audio/ffmpeg', () => ({
   },
   runFfmpegResult: vi.fn(),
 }))
-import { analyzeSeedanceMusic, generateSeedanceReference, getSeedanceWorkspace, importSeedanceReference, updateSeedanceConfig, updateSeedanceScene } from './SeedanceDirectorService'
+import { analyzeSeedanceMusic, generateSeedanceReference, getSeedanceWorkspace, importSeedanceReference, sendSeedanceReferencesToFlow, syncSeedanceFlowApproved, updateSeedanceConfig, updateSeedanceScene } from './SeedanceDirectorService'
 
 const ffmpegAvailable = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0
 mocked.root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-seedance-test-'))
@@ -147,5 +208,24 @@ describe('Seedance workspace integration (local media, no provider)', () => {
     expect(mocked.create).not.toHaveBeenCalled()
     expect(mocked.createBatch).not.toHaveBeenCalled()
     expect(mocked.startBatch).not.toHaveBeenCalled()
+    // Sending stage + microphone uses Live Director's create_new target (never 'automatic') and syncs approved images back.
+    const sent = await sendSeedanceReferencesToFlow({ projectId: 'project', autoStart: true })
+    expect(sent.sceneCount).toBe(2)
+    expect(sent.startedCount).toBe(2)
+    expect(sent.autoStartError).toBeNull()
+    expect(mocked.createBatch).toHaveBeenCalledWith(expect.objectContaining({ mode: 'image_only', flowProjectMode: 'create_new' }))
+    expect(mocked.startBatch).toHaveBeenCalledWith('flow-batch-1', expect.objectContaining({ confirmedPaidRun: true, bulk: true }))
+    expect(mocked.startBatch.mock.calls[0]![1]).not.toHaveProperty('editorZeroCreditOnly')
+    // Legacy batch stuck in flowProjectMode='automatic' gets repaired automatically to 'create_new'.
+    mocked.flowBatch!.flowProjectMode = 'automatic'
+    await sendSeedanceReferencesToFlow({ projectId: 'project', role: 'stage', autoStart: true })
+    expect(mocked.updateBatch).toHaveBeenCalledWith('flow-batch-1', expect.objectContaining({ flowProjectMode: 'create_new' }))
+    // Approving an image inside the embedded Flow Studio syncs it back into Seedance/referencias/.
+    const stageSceneId = sent.workspace.plan!.references.find(r => r.role === 'stage')!.sceneId!
+    const stageScene = mocked.flowBatch!.scenes.find(s => s.id === stageSceneId)!
+    stageScene.assets.push({ id: 'asset-approved-1', kind: 'generated_image', approvalStatus: 'approved', isMock: false, filePath: image, version: 1 })
+    const synced = await syncSeedanceFlowApproved('project')
+    expect(synced.syncedCount).toBe(1)
+    expect(synced.workspace.references.find(r => r.role === 'stage')?.status).toBe('approved')
   }, 30000)
 })
