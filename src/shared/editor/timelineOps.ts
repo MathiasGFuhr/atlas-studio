@@ -921,13 +921,45 @@ export function moveTrack(
 export function insertAssetClip(
   timeline: EditorTimeline,
   asset: Pick<EditorAsset, 'id' | 'kind' | 'duration'>,
-  options: { trackId?: string | null; start?: number | null; exactStart?: boolean } = {},
+  options: {
+    trackId?: string | null
+    start?: number | null
+    exactStart?: boolean
+    /**
+     * Quando `trackId` não é informado e há um `start` desejado (ex.: posição da agulha),
+     * escolhe uma faixa desbloqueada livre em `[start, start + duration]` — de baixo para cima em vídeo
+     * (`Vídeo 1` → `Vídeo 2`…) e de cima para baixo em áudio — ou cria uma nova faixa se todas estiverem
+     * ocupadas nesse instante, mantendo o clipe exatamente na agulha.
+     */
+    preferFreeTrack?: boolean
+  } = {},
 ): { timeline: EditorTimeline; clipId: string } {
   const kind = trackKindForAsset(asset.kind)
+  const isImage = asset.kind === 'image'
+  const duration = isImage ? EDITOR_DEFAULT_IMAGE_DURATION : Math.max(MIN_CLIP_DURATION, asset.duration)
+  const explicitStart =
+    options.start != null && Number.isFinite(options.start)
+      ? roundTime(Math.max(0, options.start))
+      : null
+
   let next = timeline
   let track = options.trackId
     ? next.tracks.find((item) => item.id === options.trackId && item.kind === kind && !item.locked)
     : undefined
+
+  if (!track && options.preferFreeTrack && explicitStart != null) {
+    const unlocked = next.tracks.filter((item) => item.kind === kind && !item.locked)
+    const ordered = kind === 'video' ? [...unlocked].reverse() : unlocked
+    track = ordered.find(
+      (candidate) => !clipOverlapsRange(clipsInTrack(next, candidate.id), explicitStart, duration),
+    )
+    if (!track) {
+      const created = addTrack(next, kind)
+      next = created.timeline
+      track = findTrack(next, created.trackId)
+    }
+  }
+
   if (!track) track = next.tracks.find((item) => item.kind === kind && !item.locked)
   if (!track) {
     const created = makeTrack(kind, nextTrackName(next, kind))
@@ -938,12 +970,10 @@ export function insertAssetClip(
     track = created
   }
 
-  const isImage = asset.kind === 'image'
-  const duration = isImage ? EDITOR_DEFAULT_IMAGE_DURATION : Math.max(MIN_CLIP_DURATION, asset.duration)
   const existing = clipsInTrack(next, track.id)
   const desired =
-    options.start != null && Number.isFinite(options.start)
-      ? options.start
+    explicitStart != null
+      ? explicitStart
       : existing.length > 0
         ? clipEnd(existing[existing.length - 1])
         : 0

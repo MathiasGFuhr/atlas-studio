@@ -733,26 +733,35 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   )
 
   const insertAssets = useCallback(
-    (list: EditorAsset[], target: { trackId?: string | null; time?: number | null; newTrack?: boolean } = {}) => {
+    (
+      list: EditorAsset[],
+      target: { trackId?: string | null; time?: number | null; newTrack?: boolean; preferFreeTrack?: boolean } = {},
+    ) => {
       if (list.length === 0) return
       let next = timelineRef.current
       let trackId = target.trackId ?? null
-      let time = target.time ?? null
+      const defaultStart = target.time ?? store.getTime()
+      let time: number | null = defaultStart
       let lastKind: string | null = null
       let lastId: string | null = null
+      const useFreeTrack = target.preferFreeTrack ?? (target.trackId == null && target.newTrack !== true)
       for (const asset of list) {
         if (asset.available === false) continue
         const kind = trackKindForAsset(asset.kind)
         if (lastKind && kind !== lastKind) {
           trackId = null
-          time = target.time ?? null
+          time = defaultStart
         }
         if (target.newTrack && !trackId) {
           const created = addTrack(next, kind)
           next = created.timeline
           trackId = created.trackId
         }
-        const inserted = insertAssetClip(next, asset, { trackId, start: time })
+        const inserted = insertAssetClip(next, asset, {
+          trackId,
+          start: time,
+          preferFreeTrack: useFreeTrack && !trackId,
+        })
         next = inserted.timeline
         const clip = findClip(next, inserted.clipId)
         trackId = clip?.trackId ?? trackId
@@ -763,7 +772,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       commit(next)
       if (lastId) setSelectedIds([lastId])
     },
-    [commit],
+    [commit, store],
   )
 
   const importPaths = useCallback(

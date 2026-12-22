@@ -1120,6 +1120,14 @@ export function Timeline({
     event.dataTransfer.types.includes(EDITOR_MOTION_PRESET_DRAG_TYPE) ||
     event.dataTransfer.types.includes('Files')
 
+  const dropTimeFromClientX = (clientX: number) => {
+    const raw = timeFromClientX(clientX)
+    if (!snappingRef.current) return raw
+    const threshold = SNAP_PX / zoomRef.current
+    const candidates = snapCandidates(timelineRef.current, null, [store.getTime()])
+    return snapTime(raw, candidates, threshold)
+  }
+
   const handleDragOver = (
     event: ReactDragEvent,
     trackId: string | null,
@@ -1128,7 +1136,7 @@ export function Timeline({
     if (!acceptsDrop(event)) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'copy'
-    const time = timeFromClientX(event.clientX)
+    const time = dropTimeFromClientX(event.clientX)
     setDropHint((current) =>
       current &&
       current.trackId === trackId &&
@@ -1143,7 +1151,7 @@ export function Timeline({
     if (!acceptsDrop(event)) return
     event.preventDefault()
     setDropHint(null)
-    const time = timeFromClientX(event.clientX)
+    const time = dropTimeFromClientX(event.clientX)
     const presetJson = event.dataTransfer.getData(EDITOR_MOTION_PRESET_DRAG_TYPE)
     if (presetJson) {
       try {

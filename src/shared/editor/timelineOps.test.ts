@@ -79,6 +79,76 @@ describe('insertAssetClip', () => {
     const dropped = insertAssetClip(timeline, video('asset-c', 4), { start: 3 })
     expect(findClip(dropped.timeline, dropped.clipId)!.start).toBe(16)
   })
+
+  it('preferFreeTrack insere na posição da agulha usando a faixa de vídeo base livre primeiro', () => {
+    let { timeline } = withClips()
+    const baseTrackId = timeline.tracks.find((track) => track.kind === 'video')!.id
+    const overlay = addTrack(timeline, 'video')
+    timeline = overlay.timeline
+    timeline = insertAssetClip(timeline, video('crowd', 4), { trackId: overlay.trackId, start: 3 }).timeline
+
+    // Agulha em 23s (livre nas duas faixas): deve ir exatamente para 23s na faixa base (Vídeo 1).
+    const atPlayhead = insertAssetClip(timeline, video('broll-23', 4), {
+      start: 23,
+      preferFreeTrack: true,
+    })
+    const clip = findClip(atPlayhead.timeline, atPlayhead.clipId)!
+    expect(clip.start).toBe(23)
+    expect(clip.trackId).toBe(baseTrackId)
+  })
+
+  it('preferFreeTrack sobe para faixa livre ou cria nova faixa quando há clipe na agulha', () => {
+    let { timeline } = withClips() // Vídeo 1 ocupada em 0..16
+    const overlay = addTrack(timeline, 'video')
+    timeline = overlay.timeline
+    timeline = insertAssetClip(timeline, video('crowd', 4), { trackId: overlay.trackId, start: 3 }).timeline
+
+    // Agulha em 8s: Vídeo 1 ocupada, Vídeo 2 livre → entra em 8s na Vídeo 2.
+    const onOverlay = insertAssetClip(timeline, video('broll-8', 3), {
+      start: 8,
+      preferFreeTrack: true,
+    })
+    const clipOnOverlay = findClip(onOverlay.timeline, onOverlay.clipId)!
+    expect(clipOnOverlay.start).toBe(8)
+    expect(clipOnOverlay.trackId).toBe(overlay.trackId)
+
+    // Agulha em 4s: Vídeo 1 e Vídeo 2 ocupadas → cria Vídeo 3 no topo e entra exatamente em 4s.
+    const onNewTrack = insertAssetClip(onOverlay.timeline, video('broll-4', 3), {
+      start: 4,
+      preferFreeTrack: true,
+    })
+    const clipOnNew = findClip(onNewTrack.timeline, onNewTrack.clipId)!
+    expect(clipOnNew.start).toBe(4)
+    expect(onNewTrack.timeline.tracks.filter((track) => track.kind === 'video')).toHaveLength(3)
+    expect(onNewTrack.timeline.tracks[0].id).toBe(clipOnNew.trackId)
+  })
+
+  it('preferFreeTrack encaixa áudio na agulha criando faixa abaixo quando Áudio 1 está ocupada', () => {
+    const base = insertAssetClip(createEmptyTimeline(), audio('original', 60)).timeline
+    const audio1Id = base.tracks.find((track) => track.kind === 'audio')!.id
+
+    const inserted = insertAssetClip(base, audio('sfx', 4), {
+      start: 23,
+      preferFreeTrack: true,
+    })
+    const sfxClip = findClip(inserted.timeline, inserted.clipId)!
+    expect(sfxClip.start).toBe(23)
+    expect(sfxClip.trackId).not.toBe(audio1Id)
+    expect(inserted.timeline.tracks.filter((track) => track.kind === 'audio')).toHaveLength(2)
+  })
+
+  it('preferFreeTrack reaproveita a mesma faixa quando a agulha está exatamente no fim do clipe anterior', () => {
+    const { timeline } = withClips() // Vídeo 1: 0..10 e 10..16
+    const baseTrackId = timeline.tracks.find((track) => track.kind === 'video')!.id
+    const inserted = insertAssetClip(timeline, video('next', 4), {
+      start: 16,
+      preferFreeTrack: true,
+    })
+    const clip = findClip(inserted.timeline, inserted.clipId)!
+    expect(clip.start).toBe(16)
+    expect(clip.trackId).toBe(baseTrackId)
+    expect(inserted.timeline.tracks.filter((track) => track.kind === 'video')).toHaveLength(1)
+  })
 })
 
 describe('findFreeStart', () => {

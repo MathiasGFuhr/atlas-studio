@@ -335,7 +335,7 @@ const AssetCard = memo(function AssetCard({
         {!unavailable ? (
           <button
             type="button"
-            title="Adicionar à timeline"
+            title="Adicionar à timeline na posição da agulha"
             onClick={(event) => {
               event.stopPropagation()
               onAdd()
