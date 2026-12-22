@@ -14,7 +14,7 @@ import {
   isExportJobInFlight,
   type EditorExportJob,
 } from '@shared/editor/exportJob'
-import type { EditorExportFormat, EditorExportResolution } from '@shared/editor/types'
+import type { EditorAspect, EditorExportFormat, EditorExportResolution } from '@shared/editor/types'
 import { getAtlasApi } from '../lib/api'
 import { useToast } from '../components/Toast'
 
@@ -27,6 +27,9 @@ export type StartEditorExportInput =
       format?: EditorExportFormat
       videoOnly: boolean
       maxQuality: boolean
+      startSec?: number
+      endSec?: number
+      aspect?: EditorAspect
       onBeforeExport: () => Promise<void>
     }
   | {
@@ -164,6 +167,10 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
 
       clearDismissTimer(input.projectId)
       const label = input.projectName.trim()
+      const isRange =
+        input.mode === 'single' &&
+        typeof input.startSec === 'number' &&
+        typeof input.endSec === 'number'
 
       setJobs((current) => ({
         ...current,
@@ -171,6 +178,7 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
           projectId: input.projectId,
           projectName: label,
           mode: input.mode,
+          ...(isRange ? { isRange: true } : {}),
           status: 'picking',
           percent: null,
           message: 'Preparando pasta de exportação...',
@@ -185,7 +193,7 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
           await input.onBeforeExport()
 
           let outputPath: string | null = null
-          let doneMessage = 'Vídeo exportado.'
+          let doneMessage = isRange ? 'Trecho exportado.' : 'Vídeo exportado.'
 
           if (input.mode === 'clips') {
             const exported = await api.editor.exportClips({
@@ -211,6 +219,10 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
               format: input.format,
               videoOnly: input.videoOnly,
               maxQuality: input.maxQuality,
+              ...(isRange
+                ? { startSec: input.startSec, endSec: input.endSec }
+                : {}),
+              ...(input.aspect ? { aspect: input.aspect } : {}),
             })
             if (!exportedPath) {
               setJobs((current) => {
@@ -229,6 +241,7 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
               projectId: input.projectId,
               projectName: label || current[input.projectId]?.projectName || '',
               mode: input.mode,
+              ...(isRange ? { isRange: true } : {}),
               status: 'done',
               percent: 100,
               message: doneMessage,
@@ -244,9 +257,13 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
                 ? label
                   ? `Cenas de “${label}” exportadas.`
                   : 'Cenas exportadas.'
-                : label
-                  ? `Vídeo “${label}” exportado.`
-                  : 'Vídeo exportado.'
+                : isRange
+                  ? label
+                    ? `Trecho de “${label}” exportado.`
+                    : 'Trecho exportado.'
+                  : label
+                    ? `Vídeo “${label}” exportado.`
+                    : 'Vídeo exportado.'
             push(toastText, 'success')
             scheduleAutoDismiss(input.projectId, AUTO_DISMISS_DONE_MS)
           }
@@ -262,6 +279,7 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
                 projectId: input.projectId,
                 projectName: label || prev?.projectName || '',
                 mode: input.mode,
+                ...(isRange ? { isRange: true } : {}),
                 status: 'failed',
                 percent: prev?.percent ?? null,
                 message,
@@ -273,7 +291,11 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
           })
           pushError(
             error,
-            input.mode === 'clips' ? 'Falha ao exportar as cenas cortadas' : 'Falha ao exportar o vídeo',
+            input.mode === 'clips'
+              ? 'Falha ao exportar as cenas cortadas'
+              : isRange
+                ? 'Falha ao exportar o trecho'
+                : 'Falha ao exportar o vídeo',
           )
           if (!modalOpenProjectsRef.current.has(input.projectId)) {
             scheduleAutoDismiss(input.projectId, AUTO_DISMISS_FAILED_MS)

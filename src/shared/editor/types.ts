@@ -406,6 +406,11 @@ export type EditorExportRequest = {
   videoOnly?: boolean
   maxQuality?: boolean
   format?: EditorExportFormat
+  /** Intervalo opcional [startSec, endSec] (em segundos) para exportar apenas um trecho sem mutar a timeline. */
+  startSec?: number
+  endSec?: number
+  /** Proporção de saída opcional (ex.: '16:9' ao exportar trecho horizontal). */
+  aspect?: EditorAspect
   /** Compatibilidade com automações/MCP: somente o nome do arquivo é aproveitado; o destino é Exportação do projeto. */
   outputPath?: string
 }

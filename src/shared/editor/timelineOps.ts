@@ -1231,21 +1231,32 @@ export function adjacentEditPoint(
   return sorted[sorted.length - 1] ?? 0
 }
 
+export type ExtractTimelineRangeOptions = {
+  /** Proporção da timeline extraída. Padrão: preserva `timeline.aspect`. */
+  aspect?: EditorAspect
+  /** Força `fit: 'cover'` em clipes de mídia (ex.: recorte de vídeo horizontal para Short 9:16). */
+  forceMediaCover?: boolean
+}
+
 /**
- * Extrai um intervalo temporal explícito `[rangeStart, rangeEnd]` em uma nova timeline 9:16
+ * Extrai um intervalo temporal explícito `[rangeStart, rangeEnd]` em uma nova timeline
  * iniciando em 0s, preservando todas as faixas ativas (visibilidade, sobreposições, áudio,
  * transições, efeitos, títulos, legendas, ajustes de cor e marca d'água) sem jamais mutar
  * a timeline original.
  */
-export function extractShortTimelineByRange(
+export function extractTimelineRange(
   timeline: EditorTimeline,
   rawRangeStart: number,
   rawRangeEnd: number,
+  options?: ExtractTimelineRangeOptions,
 ): EditorTimeline | null {
   if (!Number.isFinite(rawRangeStart) || !Number.isFinite(rawRangeEnd)) return null
   const rangeStart = roundTime(Math.max(0, rawRangeStart))
   const rangeEnd = roundTime(Math.max(rangeStart, rawRangeEnd))
   if (rangeEnd - rangeStart < MIN_CLIP_DURATION - EPS) return null
+
+  const targetAspect = options?.aspect ?? timeline.aspect
+  const forceMediaCover = Boolean(options?.forceMediaCover)
 
   const trackById = new Map(timeline.tracks.map((track) => [track.id, track]))
   const clips: EditorClip[] = []
@@ -1310,7 +1321,7 @@ export function extractShortTimelineByRange(
             },
           }
         : {}),
-      fit: isEffectClip(clip) || isTextClip(clip) ? clip.fit : 'cover',
+      fit: forceMediaCover && !isEffectClip(clip) && !isTextClip(clip) ? 'cover' : clip.fit,
     }
 
     clips.push(sliced)
@@ -1331,11 +1342,28 @@ export function extractShortTimelineByRange(
   if (clips.length === 0 || !hasActiveContent) return null
   return {
     ...timeline,
-    aspect: '9:16',
+    aspect: targetAspect,
     tracks: timeline.tracks.map((track) => ({ ...track })),
     watermarks: timeline.watermarks.map((wm) => ({ ...wm, animation: { ...wm.animation } })),
     clips,
   }
+}
+
+/**
+ * Extrai um intervalo temporal explícito `[rangeStart, rangeEnd]` em uma nova timeline 9:16
+ * iniciando em 0s, preservando todas as faixas ativas (visibilidade, sobreposições, áudio,
+ * transições, efeitos, títulos, legendas, ajustes de cor e marca d'água) sem jamais mutar
+ * a timeline original.
+ */
+export function extractShortTimelineByRange(
+  timeline: EditorTimeline,
+  rawRangeStart: number,
+  rawRangeEnd: number,
+): EditorTimeline | null {
+  return extractTimelineRange(timeline, rawRangeStart, rawRangeEnd, {
+    aspect: '9:16',
+    forceMediaCover: true,
+  })
 }
 
 /**

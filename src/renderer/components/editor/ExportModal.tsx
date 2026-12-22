@@ -6,10 +6,12 @@ import {
   EDITOR_EXPORT_RESOLUTION_LABEL,
   editorOutputSize,
   formatDuration,
+  formatTimecode,
   type EditorAspect,
   type EditorExportFormat,
   type EditorExportResolution,
 } from '@shared/editor/types'
+import type { ShortSelectionRange } from '@shared/editor/shortSelection'
 import { Button } from '../Button'
 import { Modal } from '../Modal'
 import { getAtlasApi } from '../../lib/api'
@@ -19,6 +21,7 @@ import { useEditorExport } from '../../hooks/useEditorExport'
 import { cn } from '../../lib/utils'
 
 type ExportMode = 'single' | 'clips'
+type ExportScope = 'full' | 'range'
 
 export function ExportModal({
   open,
@@ -26,8 +29,12 @@ export function ExportModal({
   projectName,
   aspect,
   duration,
+  fps = 30,
   videoClipCount,
   selectedVideoClipIds,
+  selectedRange = null,
+  defaultScope = 'full',
+  rangeAspect = '16:9',
   lastExportPath,
   lastExportAt,
   onBeforeExport,
@@ -38,8 +45,12 @@ export function ExportModal({
   projectName: string
   aspect: EditorAspect
   duration: number
+  fps?: number
   videoClipCount: number
   selectedVideoClipIds: string[]
+  selectedRange?: ShortSelectionRange | null
+  defaultScope?: ExportScope
+  rangeAspect?: EditorAspect
   lastExportPath?: string | null
   lastExportAt?: string | null
   /** Garante que a timeline atual está salva antes de renderizar. */
@@ -49,6 +60,7 @@ export function ExportModal({
   const api = getAtlasApi()
   const editorExport = useEditorExport()
   const [mode, setMode] = useState<ExportMode>('single')
+  const [scope, setScope] = useState<ExportScope>('full')
   const [resolution, setResolution] = useState<EditorExportResolution>(1080)
   const [format, setFormat] = useState<EditorExportFormat>('mp4')
   const [videoOnly, setVideoOnly] = useState(false)
@@ -67,6 +79,12 @@ export function ExportModal({
   const failed = status === 'failed'
   const outputPath = done ? (job?.outputPath ?? null) : null
   const activeMode = running || done || failed ? (job?.mode ?? mode) : mode
+  const hasSelectedRange = Boolean(selectedRange && selectedRange.end - selectedRange.start >= 0.1)
+  const activeScope: ExportScope = hasSelectedRange && scope === 'range' ? 'range' : 'full'
+  const isRangeExport = activeMode === 'single' && activeScope === 'range' && Boolean(selectedRange)
+  const effectiveAspect: EditorAspect = isRangeExport ? rangeAspect : aspect
+  const effectiveDuration =
+    isRangeExport && selectedRange ? Math.max(0, selectedRange.end - selectedRange.start) : duration
 
   useEffect(() => {
     editorExport.setModalOpen(projectId, open)
@@ -86,10 +104,28 @@ export function ExportModal({
       if (selectedVideoClipIds.length === 0 || selectedVideoClipIds.length >= videoClipCount) {
         setOnlySelectedClips(false)
       }
+      if (hasSelectedRange && defaultScope === 'range') {
+        setMode('single')
+        setScope('range')
+      } else {
+        setScope('full')
+      }
     } else if (job) {
       setMode(job.mode)
+      if (job.mode === 'single') {
+        setScope(job.isRange && hasSelectedRange ? 'range' : 'full')
+      }
     }
-  }, [editorExport, job, open, projectId, selectedVideoClipIds.length, videoClipCount])
+  }, [
+    defaultScope,
+    editorExport,
+    hasSelectedRange,
+    job,
+    open,
+    projectId,
+    selectedVideoClipIds.length,
+    videoClipCount,
+  ])
 
   useEffect(() => {
     if (!open || !autoCloseArmedRef.current) return
@@ -133,6 +169,13 @@ export function ExportModal({
       format,
       videoOnly,
       maxQuality: maxQuality || videoOnly,
+      ...(isRangeExport && selectedRange
+        ? {
+            startSec: selectedRange.start,
+            endSec: selectedRange.end,
+            aspect: effectiveAspect,
+          }
+        : {}),
       onBeforeExport,
     })
   }
@@ -204,14 +247,16 @@ export function ExportModal({
               Cancelar
             </Button>
             <Button
-              disabled={mode === 'clips' ? clipsToExportCount <= 0 : duration <= 0}
+              disabled={mode === 'clips' ? clipsToExportCount <= 0 : effectiveDuration <= 0}
               onClick={() => void start()}
             >
               {mode === 'clips'
                 ? 'Exportar cenas'
-                : lastExportPath
-                  ? 'Exportar nova versão'
-                  : 'Exportar vídeo'}
+                : isRangeExport
+                  ? `Exportar trecho ${effectiveAspect}`
+                  : lastExportPath
+                    ? 'Exportar nova versão'
+                    : 'Exportar vídeo'}
             </Button>
           </>
         )
@@ -255,7 +300,7 @@ export function ExportModal({
           </button>
         </div>
 
-        {lastExportPath && !done && !running && !failed ? (
+        {lastExportPath && !isRangeExport && !done && !running && !failed ? (
           <div
             data-testid="export-modal-already-exported"
             className="space-y-2.5 rounded-xl border border-success/35 bg-success-subtle/70 px-3.5 py-3"
@@ -305,6 +350,50 @@ export function ExportModal({
 
         {activeMode === 'single' ? (
           <>
+            {hasSelectedRange && selectedRange ? (
+              <div data-testid="export-modal-scope">
+                <p className="mb-2 text-xs font-semibold text-muted-2">Escopo</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => setScope('full')}
+                    className={cn(
+                      'rounded-xl border px-3 py-2.5 text-left transition-colors disabled:opacity-60',
+                      activeScope === 'full'
+                        ? 'border-accent/60 bg-accent-subtle'
+                        : 'border-border-soft bg-surface hover:border-border-strong',
+                    )}
+                  >
+                    <p className={cn('text-xs font-semibold', activeScope === 'full' ? 'text-accent' : 'text-ivory')}>
+                      Vídeo completo
+                    </p>
+                    <p className="mt-0.5 text-xs tabular-nums text-muted-2">
+                      {formatDuration(duration)} · {aspect}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => setScope('range')}
+                    className={cn(
+                      'rounded-xl border px-3 py-2.5 text-left transition-colors disabled:opacity-60',
+                      activeScope === 'range'
+                        ? 'border-accent/60 bg-accent-subtle'
+                        : 'border-border-soft bg-surface hover:border-border-strong',
+                    )}
+                  >
+                    <p className={cn('text-xs font-semibold', activeScope === 'range' ? 'text-accent' : 'text-ivory')}>
+                      Trecho selecionado · {rangeAspect}
+                    </p>
+                    <p className="mt-0.5 font-mono text-xs tabular-nums text-muted-2">
+                      {formatTimecode(selectedRange.start, fps)} → {formatTimecode(selectedRange.end, fps)}
+                    </p>
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             <div>
               <p className="mb-2 text-xs font-semibold text-muted-2">Formato</p>
               <div className="grid grid-cols-2 gap-2">
@@ -347,7 +436,7 @@ export function ExportModal({
               <p className="mb-2 text-xs font-semibold text-muted-2">Resolução</p>
               <div className="grid grid-cols-2 gap-2">
                 {EDITOR_EXPORT_RESOLUTIONS.map((value) => {
-                  const size = editorOutputSize(aspect, value)
+                  const size = editorOutputSize(effectiveAspect, value)
                   return (
                     <button
                       key={value}
@@ -416,8 +505,21 @@ export function ExportModal({
             </div>
 
             <p className="text-xs text-muted">
-              Duração: <span className="tabular-nums text-ivory">{formatDuration(duration)}</span> · formato {aspect}. O
-              render usa os arquivos originais, não os proxies.
+              {isRangeExport && selectedRange ? (
+                <>
+                  Trecho:{' '}
+                  <span className="font-mono tabular-nums text-ivory">
+                    {formatTimecode(selectedRange.start, fps)} → {formatTimecode(selectedRange.end, fps)}
+                  </span>{' '}
+                  (<span className="tabular-nums text-ivory">{formatDuration(effectiveDuration)}</span>) · formato{' '}
+                  {effectiveAspect}. O render usa os arquivos originais, não os proxies.
+                </>
+              ) : (
+                <>
+                  Duração: <span className="tabular-nums text-ivory">{formatDuration(duration)}</span> · formato{' '}
+                  {aspect}. O render usa os arquivos originais, não os proxies.
+                </>
+              )}
             </p>
           </>
         ) : (
@@ -509,7 +611,11 @@ export function ExportModal({
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
             <div className="min-w-0">
               <p className="text-sm font-semibold text-text">
-                {activeMode === 'clips' ? job?.message || 'Cenas exportadas' : 'Vídeo exportado'}
+                {activeMode === 'clips'
+                  ? job?.message || 'Cenas exportadas'
+                  : job?.isRange
+                    ? 'Trecho exportado'
+                    : 'Vídeo exportado'}
               </p>
               <p className="truncate text-xs text-muted" title={outputPath ?? ''}>
                 {outputPath}

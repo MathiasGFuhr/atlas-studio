@@ -10,6 +10,8 @@ import type { EditorTimeline } from './types'
 export const SHORT_DURATION_PRESETS = [15, 30, 45, 60, 90, 180] as const
 export type ShortDurationPreset = (typeof SHORT_DURATION_PRESETS)[number]
 
+export type TimelineRangeExportFormat = '9:16' | '16:9'
+
 export type ShortSelectionRange = {
   start: number
   end: number
@@ -464,4 +466,17 @@ export function matchingShortPreset(
     if (Math.abs(dur - preset) <= tolerance) return preset
   }
   return null
+}
+
+/** Formata um intervalo [startSec, endSec] em sufixo seguro para nome de arquivo (ex.: `00m15s-01m33s`). */
+export function formatExportRangeTag(startSec: number, endSec: number): string {
+  const formatPoint = (seconds: number): string => {
+    const safe = Math.max(0, Math.floor((Number.isFinite(seconds) ? seconds : 0) + 1e-6))
+    const h = Math.floor(safe / 3600)
+    const m = Math.floor((safe % 3600) / 60)
+    const s = safe % 60
+    const pad = (value: number) => String(value).padStart(2, '0')
+    return h > 0 ? `${h}h${pad(m)}m${pad(s)}s` : `${pad(m)}m${pad(s)}s`
+  }
+  return `${formatPoint(startSec)}-${formatPoint(endSec)}`
 }

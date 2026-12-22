@@ -56,6 +56,20 @@ describe('editorExportStatus', () => {
     })
     expect(clipsDone.exported).toBe(false)
 
+    const rangeDone = mergeLiveEditorExportStatus(empty, {
+      projectId: 'p1',
+      projectName: 'Clipe',
+      mode: 'single',
+      isRange: true,
+      status: 'done',
+      percent: 100,
+      message: 'Trecho exportado.',
+      outputPath: 'D:/Music/Exportação/Clipe - trecho 00m15s-01m33s.mp4',
+      error: null,
+      updatedAt: Date.UTC(2026, 11, 21, 11, 40, 0),
+    })
+    expect(rangeDone.exported).toBe(false)
+
     const singleDone = mergeLiveEditorExportStatus(empty, {
       projectId: 'p1',
       projectName: 'Clipe',
