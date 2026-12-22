@@ -1,4 +1,7 @@
 import { z } from 'zod'
+import type { PreviewCaption } from './captions'
+
+export type { PreviewCaption } from './captions'
 
 export const PreviewTrackSchema = z.enum(['broll', 'audience', 'band', 'singer'])
 export type PreviewTrack = z.infer<typeof PreviewTrackSchema>
@@ -83,6 +86,7 @@ export interface PreviewProject {
   schemaVersion: 1; id: string; sourceProjectId: string; trackId: string; name: string; channelName: string|null;
   masterPath: string; masterUrl: string; duration: number; mode: z.infer<typeof PreviewModeSchema>;
   revision: number; layoutId: string; layouts: StageLayout[]; references: PreviewReference[]; scenes: PreviewScene[];
+  captions?: PreviewCaption[];
   automation?: PreviewAutomation; sourceChannelId?: string|null;
   approvedRevision: number|null; flowProjectId: string|null; flowBatchId: string|null; createdAt: string; updatedAt: string
 }

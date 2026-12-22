@@ -98,6 +98,7 @@ export interface VideoProbeInfo {
   aspectRatio: string
   format: string
   hasAudio: boolean
+  hasAlpha?: boolean
   fileSize?: number | null
   mtimeMs?: number | null
 }

@@ -9,8 +9,10 @@ import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
 import { isMusicQcBlocking } from '../../../shared/aiStudio/musicQualityControl'
 import { runRobustMusicTranscriptionAndAlignment } from '../aiStudio/MusicAnalysisPipelineService'
 import { probeAudioDuration } from '../audio/audioProbe'
+import { filterHallucinatedPreviewCaptions } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../../../shared/flowMusic'
 
+const FLOW_MUSIC_PLAN_VERSION = 2
 const jobs = new Map<string, FlowMusicSnapshot>()
 const exporting = new Set<string>()
 function context(projectId: string, trackId: string) {
@@ -20,7 +22,7 @@ function context(projectId: string, trackId: string) {
   const stat = fs.statSync(track.originalPath)
   if (!stat.isFile()) throw new Error('O áudio original não está disponível.')
   const key = createHash('sha256').update(JSON.stringify([projectId, trackId])).digest('hex')
-  const sourceFingerprint = createHash('sha256').update(JSON.stringify([track.originalPath, stat.size, stat.mtimeMs, project.songLyrics])).digest('hex')
+  const sourceFingerprint = createHash('sha256').update(JSON.stringify([FLOW_MUSIC_PLAN_VERSION, track.originalPath, stat.size, stat.mtimeMs, project.songLyrics])).digest('hex')
   const root = path.join(getUserDataPath(), 'flow-music', key)
   return { project, track, key, root, sourceFingerprint }
 }
@@ -62,9 +64,11 @@ export async function analyzeFlowMusic(input: FlowMusicRequest): Promise<FlowMus
       ? { duration, sampleRate: acoustic.sampleRate, energy: acoustic.rmsEnvelope, frameDuration: acoustic.frameDurationSec,
           silence: acoustic.silences.map(s => ({ start: s.startSec, end: s.endSec })), onsets: acoustic.onsets.map(o => o.timeSec) }
       : { ...inspection.analysis, duration }
+    const rawCaptions = analysis.alignment.captions.length ? analysis.alignment.captions : analysis.cues
+    const cleanedCaptions = filterHallucinatedPreviewCaptions(rawCaptions, duration)
     const result = planNaturalMusicCuts({
       analysis: measured, masterDurationSec: duration,
-      captions: analysis.alignment.captions.length ? analysis.alignment.captions : analysis.cues,
+      captions: cleanedCaptions,
       alignedLines: analysis.alignment.lines, acousticVocalRegions: analysis.acousticVocalRegions, samples: inspection.isMeasuredMasterPcm ? inspection.samples : null,
       minCutSec: Math.min(3, input.maxCutSec - 1), targetCutSec: input.maxCutSec - 1, maxCutSec: input.maxCutSec,
       cutDurationMode: 'custom', generationMarginSec: 0,
@@ -73,7 +77,7 @@ export async function analyzeFlowMusic(input: FlowMusicRequest): Promise<FlowMus
     if (context(input.projectId, input.trackId).sourceFingerprint !== ctx.sourceFingerprint) throw new Error('O áudio ou a letra mudou durante a análise. Analise novamente.')
     const plan: FlowMusicPlan = {
       id: randomUUID(), projectId: input.projectId, trackId: input.trackId, trackName: ctx.track.name,
-      durationSec: duration, cuts: result.cuts, bpm: analysis.estimatedBpm, language: input.language,
+      durationSec: duration, cuts: result.cuts, captions: cleanedCaptions, bpm: analysis.estimatedBpm, language: input.language,
       maxCutSec: input.maxCutSec, sourceFingerprint: ctx.sourceFingerprint, createdAt: new Date().toISOString(),
       modelUsed: analysis.modelUsed, detail: analysis.detail,
       ...(inspection.isMeasuredMasterPcm ? { sampleRate: inspection.masterSampleRateHz } : {}),

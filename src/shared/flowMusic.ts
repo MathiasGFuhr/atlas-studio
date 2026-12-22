@@ -1,11 +1,12 @@
 import type { PlannedMusicCut } from './aiStudio/cutPlanner'
 import type { AiStudioIntervalClass } from './aiStudio/types'
+import type { PreviewCaption } from './atlasPreview/captions'
 import type { FlowBatchImportEntry } from './flowVideo'
 
 export type FlowMusicTiming = { trackId: string; planId: string; cutNumber: number; startSec: number; endSec: number; intervalClass: AiStudioIntervalClass }
 export type FlowMusicPlan = {
   id: string; projectId: string; trackId: string; trackName: string; durationSec: number
-  cuts: PlannedMusicCut[]; bpm: number | null; language: string; maxCutSec: number; sourceFingerprint: string; createdAt: string
+  cuts: PlannedMusicCut[]; captions?: PreviewCaption[]; bpm: number | null; language: string; maxCutSec: number; sourceFingerprint: string; createdAt: string
   modelUsed: string; detail: string | null; sampleRate?: number; qcWarning?: string | null
 }
 export type FlowMusicRequest = { projectId: string; trackId: string; language: string; maxCutSec: number }

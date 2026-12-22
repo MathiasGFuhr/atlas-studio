@@ -195,6 +195,28 @@ function stemCacheDir(audioHash: string): string {
 }
 
 /**
+ * Reamostra linearmente o stem decodificado (ex.: Demucs 44.1 kHz -> 14.7 kHz) para a taxa exata de
+ * análise do master (ex.: 48 kHz -> 16 kHz), evitando deriva temporal progressiva ao cruzar stems e master.
+ */
+function alignStemSampleRate(samples: Float32Array, fromRate: number, toRate: number): Float32Array {
+  if (samples.length === 0 || fromRate <= 0 || toRate <= 0 || Math.abs(fromRate - toRate) <= 1) {
+    return samples
+  }
+  const targetLen = Math.max(1, Math.round((samples.length * toRate) / fromRate))
+  if (Math.abs(targetLen - samples.length) <= 4) return samples
+  const out = new Float32Array(targetLen)
+  const ratio = (samples.length - 1) / Math.max(1, targetLen - 1)
+  for (let i = 0; i < targetLen; i += 1) {
+    const pos = i * ratio
+    const lo = Math.floor(pos)
+    const hi = Math.min(samples.length - 1, lo + 1)
+    const frac = pos - lo
+    out[i] = samples[lo]! * (1 - frac) + samples[hi]! * frac
+  }
+  return out
+}
+
+/**
  * Tenta obter stems separados (voz + acompanhamento) a partir do cache em disco ou do Demucs local.
  * Nunca baixa modelos pesados automaticamente se Demucs não estiver instalado; cai de forma limpa
  * e transparente para separação DSP estéreo/mono.
@@ -217,8 +239,8 @@ export async function separateAudioSources(input: {
       const aDec = decodeWavPcmStereoAndMono(fs.readFileSync(accompPath), input.analysisSampleRate)
       return {
         mode: 'demucs_stems',
-        vocalStem: vDec.mono,
-        accompanimentStem: aDec.mono,
+        vocalStem: alignStemSampleRate(vDec.mono, vDec.analysisSampleRate, input.analysisSampleRate),
+        accompanimentStem: alignStemSampleRate(aDec.mono, aDec.analysisSampleRate, input.analysisSampleRate),
         cacheHit: true,
         detail: 'Stems vocais/instrumentais reaproveitados do cache local.',
       }
@@ -253,8 +275,8 @@ export async function separateAudioSources(input: {
           const aDec = decodeWavPcmStereoAndMono(fs.readFileSync(accompPath), input.analysisSampleRate)
           return {
             mode: 'demucs_stems',
-            vocalStem: vDec.mono,
-            accompanimentStem: aDec.mono,
+            vocalStem: alignStemSampleRate(vDec.mono, vDec.analysisSampleRate, input.analysisSampleRate),
+            accompanimentStem: alignStemSampleRate(aDec.mono, aDec.analysisSampleRate, input.analysisSampleRate),
             cacheHit: false,
             detail: `Stems separados via Demucs (${device.toUpperCase()}).`,
           }

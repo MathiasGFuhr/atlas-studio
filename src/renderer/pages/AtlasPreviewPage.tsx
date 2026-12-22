@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowLeft, Camera, Check, Clapperboard, Loader2, Minus, Maximize2, Pause, Play, Plus, RefreshCw, Trash2, Upload, Sparkles } from 'lucide-react'
+import { ArrowLeft, Camera, Captions, Check, Clapperboard, Loader2, Minus, Maximize2, Pause, Play, Plus, RefreshCw, Trash2, Upload, Sparkles } from 'lucide-react'
 import { getAtlasApi } from '../lib/api'
 import { notifyProjectsChanged } from '../lib/projectEvents'
 import { createPreviewSource, importPreviewSourceTrack, upsertPreviewSource } from '../lib/atlasPreviewSources'
@@ -12,7 +12,8 @@ import { AutomaticProduction } from '../components/atlasPreview/AutomaticProduct
 import { StageLayoutEditor } from '../components/atlasPreview/StageLayoutEditor'
 import { usePreviewTimelineNavigation } from '../components/atlasPreview/usePreviewTimelineNavigation'
 import { PREVIEW_TIMELINE_HEADER } from '../components/atlasPreview/timelineNavigation'
-import { automationRunning, displayImage, PREVIEW_TRACKS, sceneLabel, trackLabel, toSceneDraft, type PreviewAutomaticConfig, type PreviewCatalog, type PreviewEdit, type PreviewProject, type PreviewScene, type PreviewTrack, type SceneDraft } from '../../shared/atlasPreview/contracts'
+import { automationRunning, displayImage, PREVIEW_TRACKS, sceneLabel, trackLabel, toSceneDraft, type PreviewAutomaticConfig, type PreviewCaption, type PreviewCatalog, type PreviewEdit, type PreviewProject, type PreviewScene, type PreviewTrack, type SceneDraft } from '../../shared/atlasPreview/contracts'
+import { captionAtTime, captionsInRange } from '../../shared/atlasPreview/captions'
 import type { EditorWaveform } from '../../shared/editor/types'
 import { montageReady, projectTimeline } from '../../shared/atlasPreview/timeline'
 import './atlasPreview.css'
@@ -43,6 +44,7 @@ export function PreviewTimeline({p,store,selected,onPick,onCreate}:{p:PreviewPro
 
   const time=useSyncExternalStore(store.subscribe,store.getTime,store.getTime)
   const playing=useSyncExternalStore(store.subscribe,store.isPlaying,store.isPlaying)
+  const captions=p.captions??[]
   const step=[1,2,5,10,15,30,60,120,300,600,1800,3600].find(s=>s*zoom>=82)??3600
   const cursor=(e:React.MouseEvent<HTMLElement>)=>Math.min(p.duration-.05,Math.max(0,(e.clientX-e.currentTarget.getBoundingClientRect().left)/w*p.duration))
   return <section className="ap-panel ap-timeline">
@@ -52,6 +54,10 @@ export function PreviewTimeline({p,store,selected,onPick,onCreate}:{p:PreviewPro
       {PREVIEW_TRACKS.map(t=><div key={t.id} className="ap-track-row"><div className="ap-track-label">{t.name}</div><div className={'ap-track ap-track-'+t.id} onClick={e=>{const start=cursor(e);store.seek(start);onCreate(t.id,start)}} aria-label={'Adicionar cena em '+t.name}>
         {p.scenes.filter(s=>s.track===t.id).map(s=>{const image=displayImage(s);return <button type="button" key={s.id} className={'ap-clip '+(s.id===selected?'ap-clip-selected':'')} style={{left:s.start/p.duration*100+'%',width:(s.end-s.start)/p.duration*100+'%',backgroundImage:image?`linear-gradient(0deg,#111a,#1113),url("${image.url}")`:undefined}} title={s.title+' · '+timelineLabel(p,s)} onClick={e=>{e.stopPropagation();store.seek(s.start);onPick(s)}}><span>{s.title}</span><small>{pending(s)&&s.generation?.status!=='uncertain'&&<Loader2 size={11} className="ap-spin"/>}{timelineLabel(p,s)}</small></button>})}
       </div></div>)}
+      <div className="ap-track-row"><div className="ap-track-label ap-captions-label">Legenda</div><div className="ap-captions-track" onClick={e=>store.seek(cursor(e))} title="Legenda sincronizada da música — clique para ir ao tempo">
+        {captions.length===0&&<span className="ap-captions-empty">Sem legenda sincronizada ainda — analise a música para exibir a letra na timeline</span>}
+        {captions.map((c,i)=>{const active=c.start<=time&&time<=c.end;return <button type="button" key={`${c.start}-${i}`} className={'ap-caption-cue '+(active?'ap-caption-cue-active':'')} style={{left:c.start/p.duration*100+'%',width:Math.max((c.end-c.start)/p.duration*100,.4)+'%'}} title={`${clock(c.start).slice(0,5)} – ${clock(c.end).slice(0,5)} · ${c.text}`} onClick={e=>{e.stopPropagation();store.seek(c.start)}}>{c.text}</button>})}
+      </div></div>
       <div className="ap-track-label">Música</div><div className="ap-master" onClick={e=>store.seek(cursor(e))}>{wavePath&&<svg className="ap-waveform" viewBox="0 0 1000 34" preserveAspectRatio="none" aria-hidden="true"><path d={wavePath} stroke="currentColor" strokeWidth=".5" fill="none"/></svg>}<span>{p.name}</span></div>
       <div className="ap-playhead" style={{left:PREVIEW_TIMELINE_HEADER+time/p.duration*w}}/>
     </div></div>
@@ -59,13 +65,27 @@ export function PreviewTimeline({p,store,selected,onPick,onCreate}:{p:PreviewPro
   </section>
 }
 
+function PreviewCaptionOverlay({captions,store,enabled}:{captions:PreviewCaption[];store:PlaybackStore;enabled:boolean}){
+  const time=useSyncExternalStore(store.subscribe,store.getTime,store.getTime)
+  if(!enabled||!captions.length)return null
+  const cue=captionAtTime(captions,time)
+  if(!cue)return null
+  return <div className="ap-player-subtitle" aria-live="polite"><span>{cue.text}</span></div>
+}
+
 function SceneInspector({p,draft,scene,busy,onChange,onSave,onCancel,onGenerate,onChoose,onDelete,onPlay}:{p:PreviewProject;draft:SceneDraft;scene:PreviewScene|undefined;busy:boolean;onChange:(d:SceneDraft)=>void;onSave:()=>Promise<PreviewProject|undefined>;onCancel:()=>void;onGenerate:()=>void;onChoose:(id:string)=>void;onDelete:()=>void;onPlay:()=>void}){
   const layout=p.layouts.find(l=>l.id===draft.layoutId)??p.layouts[0]
   const upd=(patch:Partial<SceneDraft>)=>onChange({...draft,...patch})
   const dirty=scene?JSON.stringify(sceneDraft(scene))!==JSON.stringify(draft):true
+  const sceneCaptions=captionsInRange(p.captions,draft.start,draft.end)
+  const hasCaptionsCatalog=Boolean(p.captions?.length)
   return <aside className="ap-panel ap-inspector">
     <div className="ap-panel-head"><h2>{scene?'Direção da cena':'Nova cena'}</h2><Button secondary onClick={onCancel}>Fechar</Button></div>
     <div className="ap-stage-toolbar"><span className="ap-tag">{trackLabel(draft.track)}</span>{scene&&<span className="ap-caption">{timelineLabel(p,scene)}</span>}</div>
+    {hasCaptionsCatalog&&<div className="ap-scene-lyric">
+      <span className="ap-scene-lyric-label">{sceneCaptions.length?'Legenda neste trecho':'Sem canto na legenda (instrumental)'}</span>
+      {sceneCaptions.length?<p>{sceneCaptions.map(c=>c.text).join(' ')}</p>:draft.track==='singer'?<p className="ap-scene-lyric-warn">Não há voz cantada na legenda neste intervalo. Prefira Banda, Plateia ou B-roll em vez de LipSync.</p>:null}
+    </div>}
     {scene?.generation?.error&&<p className="ap-error">{scene.generation.error}</p>}
     <label className="ap-check"><input type="checkbox" checked={draft.locked} disabled={busy} onChange={e=>upd({locked:e.target.checked})}/> Travar cena</label>
     <fieldset disabled={draft.locked||!!scene?.locked||busy} className="ap-fieldset">
@@ -90,6 +110,7 @@ function SceneInspector({p,draft,scene,busy,onChange,onSave,onCancel,onGenerate,
 function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   const [p,setP]=useState(initial),[tab,setTab]=useState<'production'|'stage'|'edit'>(initial.automation||initial.mode==='automatic'&&!initial.scenes.some(s=>s.imagePrompt||s.images.length)?'production':'stage')
   const [draft,setDraft]=useState<SceneDraft|null>(null),[selected,setSelected]=useState<string|null>(null)
+  const [showCaptions,setShowCaptions]=useState(true)
   const [busy,setBusy]=useState(false),[error,setError]=useState('')
   const active=useRef(false);const snapshot=useRef(p);snapshot.current=p
   const store=useMemo(createPlaybackStore,[])
@@ -137,7 +158,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
     <div className="ap-tabs"><button className={tab==='production'?'active':''} onClick={()=>{if(canDiscard()){setDraft(null);setSelected(null);store.pause();setTab('production')}}}><Sparkles size={17}/> Produção automática</button><button className={tab==='stage'?'active':''} onClick={()=>{if(canDiscard()){setDraft(null);setSelected(null);store.pause();setTab('stage')}}}><Camera size={17}/> Cenário e câmeras</button><button className={tab==='edit'?'active':''} onClick={()=>setTab('edit')}><Clapperboard size={17}/> Montagem</button></div>
     {error&&<div role="alert" className="ap-error">{error} <button onClick={()=>setError('')}>Fechar</button></div>}
     {tab==='production'?<AutomaticProduction p={p} busy={busy} onStart={startAuto} onPause={()=>void run(()=>api().pauseAutomatic(p.id,p.revision))} onResume={resumeAuto} onFinish={()=>{if(window.confirm('Encerrar a automação e conservar os resultados disponíveis para edição manual?'))void run(()=>api().finishAutomatic(p.id,p.revision))}} onTimeline={()=>setTab('edit')}/>:tab==='stage'?<StageLayoutEditor key={p.layoutId} layout={p.layouts.find(l=>l.id===p.layoutId)!} references={p.references} busy={editBusy} onSave={async(layout,applyToUnlocked)=>{await patch({kind:'layout',layout,applyToUnlocked})}} onImport={role=>void run(()=>api().importReference(p.id,p.revision,role))}/>:<>
-      <div className="ap-edit-grid"><section className="ap-panel ap-monitor"><div className="ap-panel-head"><h2>Pré-visualização</h2><span className="ap-tag">Montagem de imagens · 16:9</span></div><div className="ap-player"><PreviewPlayer timeline={data.timeline} assets={data.assets} store={store}/></div><div className="ap-stage-toolbar"><Button secondary disabled={editBusy||p.scenes.length>0} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,false))}>Importar cortes musicais</Button><Button secondary disabled={editBusy||p.scenes.length>0} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,true))}>Analisar música e criar cortes</Button><Button disabled={editBusy||!candidates.length} onClick={()=>generate(candidates.map(s=>s.id))}><RefreshCw size={14}/> Gerar frames pendentes ({candidates.length})</Button></div>{productionLocked&&<p className="ap-caption">{automationRunning(p.automation)?'Produção automática em andamento. Os frames serão incorporados à timeline.':'Produção pausada ou interrompida. Retome ou encerre pela aba Produção automática.'}</p>}{!productionLocked&&p.scenes.length>0&&p.scenes.every(s=>displayImage(s)?.inputRevision===s.inputRevision&&!pending(s))&&!montageReady(p)&&<Button secondary onClick={()=>{if(window.confirm('Você revisou a montagem? Aprovar todos os frames atualmente exibidos? Nenhum vídeo será gerado.'))void patch({kind:'approveDisplayed'})}} disabled={editBusy}><Check size={15}/> Aprovar frames exibidos</Button>}</section>
+      <div className="ap-edit-grid"><section className="ap-panel ap-monitor"><div className="ap-panel-head"><h2>Pré-visualização</h2><div className="ap-stage-toolbar">{(p.captions?.length??0)>0&&<Button secondary aria-pressed={showCaptions} title="Mostrar ou ocultar legenda da música sobre o vídeo" onClick={()=>setShowCaptions(v=>!v)}><Captions size={14}/> {showCaptions?'Legenda ativa':'Legenda oculta'}</Button>}<span className="ap-tag">Montagem de imagens · 16:9</span></div></div><div className="ap-player"><PreviewPlayer timeline={data.timeline} assets={data.assets} store={store}/><PreviewCaptionOverlay captions={p.captions??[]} store={store} enabled={showCaptions}/></div><div className="ap-stage-toolbar"><Button secondary disabled={editBusy||p.scenes.length>0} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,false))}>Importar cortes musicais</Button><Button secondary disabled={editBusy||p.scenes.length>0} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,true))}>Analisar música e criar cortes</Button><Button disabled={editBusy||!candidates.length} onClick={()=>generate(candidates.map(s=>s.id))}><RefreshCw size={14}/> Gerar frames pendentes ({candidates.length})</Button></div>{productionLocked&&<p className="ap-caption">{automationRunning(p.automation)?'Produção automática em andamento. Os frames serão incorporados à timeline.':'Produção pausada ou interrompida. Retome ou encerre pela aba Produção automática.'}</p>}{!productionLocked&&p.scenes.length>0&&p.scenes.every(s=>displayImage(s)?.inputRevision===s.inputRevision&&!pending(s))&&!montageReady(p)&&<Button secondary onClick={()=>{if(window.confirm('Você revisou a montagem? Aprovar todos os frames atualmente exibidos? Nenhum vídeo será gerado.'))void patch({kind:'approveDisplayed'})}} disabled={editBusy}><Check size={15}/> Aprovar frames exibidos</Button>}</section>
       {draft?<SceneInspector key={selected??'new'} p={p} draft={draft} scene={scene} busy={editBusy} onChange={setDraft} onSave={saveScene} onCancel={()=>{if(canDiscard()){setSelected(null);setDraft(null)}}} onGenerate={()=>selected&&generate([selected])} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onDelete={()=>{if(selected&&window.confirm('Excluir esta cena da montagem?'))void patch({kind:'deleteScene',sceneId:selected}).then(next=>{if(next){setDraft(null);setSelected(null)}})}} onPlay={()=>store.playRange(draft.start,draft.end)}/>:<aside className="ap-panel ap-empty"><Clapperboard size={28}/><h2>Direção da cena</h2><p>Selecione um clipe ou clique numa faixa da timeline para criar uma nova abertura, um close da banda, uma reação da plateia ou um B-roll.</p></aside>}</div>
       <PreviewTimeline p={p} store={store} selected={selected} onPick={s=>{if(canDiscard())pick(s)}} onCreate={create}/>
     </>}

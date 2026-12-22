@@ -7,6 +7,7 @@ import { runFfmpegResult } from '../audio/ffmpeg'
 import { ffmpegProgressPercent, parseFfmpegProgressTime } from '../media/ffmpegParse'
 import { logger } from '../logging/logger'
 import { editorRepository } from '../../repositories/editorRepository'
+import { resolveEditorAssetHasAlphaSync } from './editorMediaAlpha'
 import { buildEditorExportPlan, type EditorExportAssetInput } from '../../../shared/editor/exportPlan'
 import {
   buildClipCutExportItems,
@@ -143,10 +144,7 @@ export async function exportEditorProject(input: {
       continue
     }
     const isWebmAlpha =
-      /\.webm$/i.test(asset.sourcePath) &&
-      /alpha|hyperframes|codelab|code_lab|compositions|creative-runtime|creativeruntime/i.test(
-        asset.sourcePath,
-      )
+      /\.webm$/i.test(asset.sourcePath) && resolveEditorAssetHasAlphaSync(asset)
     assets[asset.id] = {
       path: asset.sourcePath,
       kind: asset.kind,

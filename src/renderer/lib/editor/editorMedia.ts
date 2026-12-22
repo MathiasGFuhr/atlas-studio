@@ -8,13 +8,19 @@ export const EDITOR_MOTION_PRESET_DRAG_TYPE = 'application/x-atlas-editor-motion
 
 /**
  * Preview de vídeo prioriza o proxy faststart 720p (moov no início, keyframes a cada 0,5s)
- * para abertura instantânea e scrub fluido sem tela preta; overlays WebM alpha não geram
- * proxy H.264 e usam `asset.url` diretamente. A exportação final sempre usa `sourcePath`.
+ * para abertura instantânea e scrub fluido sem tela preta; vídeos com canal alpha ignoram
+ * qualquer proxy `.mp4` legado (opaco) e reproduzem o WebM transparente diretamente.
+ * A exportação final sempre usa `sourcePath`.
  */
-export function assetPlaybackUrl(asset: EditorAsset | undefined): string | null {
+export function assetPlaybackUrl(
+  asset: EditorAsset | undefined,
+  clipHasAlpha = false,
+): string | null {
   if (!asset) return null
   if (asset.kind === 'video') {
-    return asset.proxyUrl || asset.url || null
+    const isAlpha = Boolean(asset.hasAlpha || clipHasAlpha)
+    const proxyIsOpaqueMp4 = Boolean(isAlpha && asset.proxyUrl && /\.mp4(?:[?#]|$)/i.test(asset.proxyUrl))
+    return (!proxyIsOpaqueMp4 && asset.proxyUrl) || asset.url || null
   }
   if (asset.kind === 'image' && asset.url) {
     // Monitor de preview renderiza em até 1080p; evita decodificar 4K bruto no preview.
@@ -25,10 +31,14 @@ export function assetPlaybackUrl(asset: EditorAsset | undefined): string | null 
 }
 
 /** URL alternativa (original) caso o proxy/miniatura de preview falhe na decodificação. */
-export function assetFallbackPlaybackUrl(asset: EditorAsset | undefined): string | null {
+export function assetFallbackPlaybackUrl(
+  asset: EditorAsset | undefined,
+  clipHasAlpha = false,
+): string | null {
   if (!asset) return null
   if (asset.kind === 'video') {
-    if (asset.proxyUrl && asset.url && asset.url !== asset.proxyUrl) {
+    const primary = assetPlaybackUrl(asset, clipHasAlpha)
+    if (primary && asset.url && asset.url !== primary) {
       return asset.url
     }
     return null

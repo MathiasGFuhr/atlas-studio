@@ -1,12 +1,28 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { nativeImage } from 'electron'
-import { getUserDataPath } from '../../paths'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import { parseFfmpegProbe } from '../media/ffmpegParse'
 import { toAtlasMediaUrl } from '../media/localImageUrl'
 import { logger } from '../logging/logger'
 import { editorRepository } from '../../repositories/editorRepository'
+import {
+  editorAssetDir,
+  editorMediaRoot,
+  isAlphaCapableVideoPath,
+  isKnownAlphaWebmPath,
+  isOpaqueMp4Path,
+  readCachedVideoAlpha,
+  resolveEditorAssetHasAlphaSync,
+  writeCachedVideoAlpha,
+} from './editorMediaAlpha'
+
+export {
+  isKnownAlphaWebmPath,
+  readCachedVideoAlpha,
+  resolveEditorAssetHasAlphaSync,
+  writeCachedVideoAlpha,
+} from './editorMediaAlpha'
 import {
   editorAssetKindFromPath,
   inferEditorAssetOrigin,
@@ -23,11 +39,11 @@ const WAVEFORM_RATE = 4000
 const PEAKS_PER_SECOND = 50
 
 export function editorRoot(): string {
-  return path.join(getUserDataPath(), 'editor')
+  return editorMediaRoot()
 }
 
 function assetDir(asset: Pick<EditorAsset, 'projectId' | 'id'>): string {
-  return path.join(editorRoot(), asset.projectId, asset.id)
+  return editorAssetDir(asset)
 }
 
 export function isInsideEditorRoot(resolved: string): boolean {
@@ -52,11 +68,18 @@ function coverFilePath(asset: Pick<EditorAsset, 'projectId' | 'id'>): string {
 export function presentEditorAsset(asset: EditorAsset): EditorAsset {
   const available = fileExists(asset.sourcePath)
   const coverPath = coverFilePath(asset)
+  const hasAlpha = resolveEditorAssetHasAlphaSync(asset)
+  // Proxy H.264 (.mp4 yuv420p) achata transparência para preto sólido: nunca servir proxy .mp4 para vídeo alpha.
+  const proxyBlockedForAlpha = hasAlpha && isOpaqueMp4Path(asset.proxyPath)
   return {
     ...asset,
+    hasAlpha,
     available,
     url: available ? toAtlasMediaUrl(asset.sourcePath) : null,
-    proxyUrl: asset.proxyStatus === 'ready' && fileExists(asset.proxyPath) ? toAtlasMediaUrl(asset.proxyPath) : null,
+    proxyUrl:
+      !proxyBlockedForAlpha && asset.proxyStatus === 'ready' && fileExists(asset.proxyPath)
+        ? toAtlasMediaUrl(asset.proxyPath)
+        : null,
     thumbsUrl: fileExists(asset.thumbsPath) ? toAtlasMediaUrl(asset.thumbsPath) : null,
     coverUrl: fileExists(coverPath) ? toAtlasMediaUrl(coverPath) : null,
   }
@@ -70,6 +93,7 @@ type ProbedMedia = {
   height: number
   fps: number
   hasAudio: boolean
+  hasAlpha: boolean
 }
 
 export async function probeEditorMedia(filePath: string): Promise<ProbedMedia> {
@@ -81,7 +105,16 @@ export async function probeEditorMedia(filePath: string): Promise<ProbedMedia> {
   if (kind === 'image') {
     const size = nativeImage.createFromPath(resolved).getSize()
     if (!size.width || !size.height) throw new Error(`Não foi possível ler a imagem ${path.basename(resolved)}.`)
-    return { kind, name: path.basename(resolved), duration: 0, width: size.width, height: size.height, fps: 0, hasAudio: false }
+    return {
+      kind,
+      name: path.basename(resolved),
+      duration: 0,
+      width: size.width,
+      height: size.height,
+      fps: 0,
+      hasAudio: false,
+      hasAlpha: /\.(png|webp|gif|svg|avif)$/i.test(resolved),
+    }
   }
 
   const result = await runFfmpegResult(['-hide_banner', '-i', resolved], {
@@ -100,6 +133,7 @@ export async function probeEditorMedia(filePath: string): Promise<ProbedMedia> {
     height: info.height,
     fps: info.fps,
     hasAudio: kind === 'audio' ? true : info.hasAudio,
+    hasAlpha: kind === 'video' ? Boolean(info.hasAlpha) : false,
   }
 }
 
@@ -131,6 +165,9 @@ export async function importEditorMedia(input: {
         fps: probe.fps,
         hasAudio: probe.hasAudio,
       })
+      if (probe.kind === 'video' && isAlphaCapableVideoPath(sourcePath)) {
+        writeCachedVideoAlpha(created, probe.hasAlpha)
+      }
       assets.push(presentEditorAsset(created))
       enqueueAssetProcessing(created.id)
     } catch (error) {
@@ -164,15 +201,42 @@ export function enqueueAssetProcessing(assetId: string) {
   void drainQueue()
 }
 
-/** Reprocessa assets que ficaram sem proxy/miniaturas (app fechado no meio). */
+/** Reprocessa assets que ficaram sem proxy/miniaturas (app fechado no meio) ou com proxy opaco em vídeo alpha. */
 export function resumePendingEditorAssets(projectId: string) {
   for (const asset of editorRepository.listAssets(projectId)) {
     if (!fileExists(asset.sourcePath)) continue
     const needsThumbs = asset.kind !== 'audio' && !fileExists(asset.thumbsPath)
     const needsWave = asset.kind !== 'image' && asset.hasAudio && !fileExists(asset.waveformPath)
-    const needsProxy = asset.kind === 'video' && asset.proxyStatus !== 'failed' && !(asset.proxyStatus === 'ready' && fileExists(asset.proxyPath))
+    const needsAlphaProbe =
+      asset.kind === 'video' &&
+      isAlphaCapableVideoPath(asset.sourcePath) &&
+      readCachedVideoAlpha(asset) === null
+    const hasAlpha = resolveEditorAssetHasAlphaSync(asset)
+    const hasStaleOpaqueAlphaProxy =
+      asset.kind === 'video' && hasAlpha && isOpaqueMp4Path(asset.proxyPath)
+    const needsAlphaWebmProxy =
+      asset.kind === 'video' &&
+      hasAlpha &&
+      !/\.webm$/i.test(asset.sourcePath) &&
+      asset.proxyStatus !== 'failed' &&
+      !(asset.proxyStatus === 'ready' && !isOpaqueMp4Path(asset.proxyPath) && fileExists(asset.proxyPath))
+    const needsProxy =
+      asset.kind === 'video' &&
+      !hasAlpha &&
+      asset.proxyStatus !== 'failed' &&
+      !(asset.proxyStatus === 'ready' && fileExists(asset.proxyPath))
     const needsCover = asset.kind === 'video' && !fileExists(coverFilePath(asset))
-    if (needsThumbs || needsWave || needsProxy || needsCover) enqueueAssetProcessing(asset.id)
+    if (
+      needsThumbs ||
+      needsWave ||
+      needsAlphaProbe ||
+      hasStaleOpaqueAlphaProxy ||
+      needsAlphaWebmProxy ||
+      needsProxy ||
+      needsCover
+    ) {
+      enqueueAssetProcessing(asset.id)
+    }
   }
 }
 
@@ -232,12 +296,54 @@ async function processAsset(assetId: string) {
 
   if (asset.kind !== 'video') return
 
-  const isAlphaWebmOverlay =
-    /\.webm$/i.test(asset.sourcePath) &&
-    /alpha|hyperframes|codelab|creative_code_lab/i.test(asset.sourcePath)
+  let hasAlpha = resolveEditorAssetHasAlphaSync(asset)
+  if (isAlphaCapableVideoPath(asset.sourcePath) && readCachedVideoAlpha(asset) === null) {
+    try {
+      const probed = await probeEditorMedia(asset.sourcePath)
+      hasAlpha = Boolean(probed.hasAlpha) || isKnownAlphaWebmPath(asset.sourcePath)
+      writeCachedVideoAlpha(asset, hasAlpha)
+      if (hasAlpha) emit(asset.id)
+    } catch {
+      /* mantém fallback síncrono se o probe falhar */
+    }
+  }
+
+  const isNativeAlphaWebm = hasAlpha && /\.webm$/i.test(asset.sourcePath)
+  const isNonWebmAlpha = hasAlpha && !isNativeAlphaWebm
 
   let proxyPath = asset.proxyStatus === 'ready' && fileExists(asset.proxyPath) ? asset.proxyPath : null
-  if (!proxyPath && !isAlphaWebmOverlay && asset.proxyStatus !== 'failed') {
+
+  if (isNativeAlphaWebm) {
+    // WebM com alpha é decodificado nativamente com transparência no Chromium; limpa proxy .mp4 opaco legado.
+    if (isOpaqueMp4Path(asset.proxyPath)) {
+      if (asset.proxyPath && isInsideEditorRoot(asset.proxyPath)) {
+        fs.rmSync(asset.proxyPath, { force: true })
+      }
+      editorRepository.updateAssetMedia(asset.id, { proxyStatus: 'none', proxyPath: null })
+      emit(asset.id)
+    }
+    proxyPath = null
+  } else if (isNonWebmAlpha) {
+    // .mov com canal alpha (ex.: ProRes 4444 / RGBA) precisa de proxy WebM VP9 (yuva420p) para transparência no preview.
+    const hasReadyAlphaProxy = Boolean(proxyPath && /\.webm$/i.test(proxyPath))
+    if (!hasReadyAlphaProxy && asset.proxyStatus !== 'failed') {
+      const staleMp4 = isOpaqueMp4Path(asset.proxyPath) ? asset.proxyPath : null
+      editorRepository.updateAssetMedia(asset.id, { proxyStatus: 'pending' })
+      emit(asset.id)
+      try {
+        proxyPath = await buildAlphaWebmProxy(asset, dir)
+        if (staleMp4 && isInsideEditorRoot(staleMp4)) {
+          fs.rmSync(staleMp4, { force: true })
+        }
+        editorRepository.updateAssetMedia(asset.id, { proxyStatus: 'ready', proxyPath })
+      } catch (error) {
+        logger.warn('editor.asset.alpha_proxy_failed', { assetId, error: String(error) })
+        editorRepository.updateAssetMedia(asset.id, { proxyStatus: 'failed', proxyPath: null })
+        proxyPath = null
+      }
+      emit(asset.id)
+    }
+  } else if (!proxyPath && asset.proxyStatus !== 'failed') {
     editorRepository.updateAssetMedia(asset.id, { proxyStatus: 'pending' })
     emit(asset.id)
     try {
@@ -310,6 +416,60 @@ async function buildProxy(asset: EditorAsset, dir: string): Promise<string> {
       failMessage: 'Falha ao gerar o proxy de edição.',
     })
     if (!fileExists(temp) || fs.statSync(temp).size < 64) throw new Error('Proxy vazio.')
+    fs.rmSync(output, { force: true })
+    fs.renameSync(temp, output)
+    return output
+  } catch (error) {
+    fs.rmSync(temp, { force: true })
+    throw error
+  }
+}
+
+/**
+ * Gera proxy WebM VP9 com canal alpha real (`yuva420p`) para vídeos `.mov` transparentes
+ * (ex.: ProRes 4444 / PNG RGBA) que o Chromium não reproduz nativamente.
+ */
+export async function buildAlphaWebmProxy(
+  asset: Pick<EditorAsset, 'sourcePath' | 'duration' | 'hasAudio'>,
+  dir: string,
+): Promise<string> {
+  const output = path.join(dir, 'proxy-alpha.webm')
+  const temp = path.join(dir, 'proxy-alpha.tmp.webm')
+  fs.rmSync(temp, { force: true })
+  const scale = `scale=w='if(gt(iw,ih),-2,min(${PROXY_SHORT_SIDE},iw))':h='if(gt(iw,ih),min(${PROXY_SHORT_SIDE},ih),-2)'`
+  const args = [
+    '-y',
+    '-i',
+    asset.sourcePath,
+    '-vf',
+    `${scale},format=yuva420p`,
+    '-c:v',
+    'libvpx-vp9',
+    '-pix_fmt',
+    'yuva420p',
+    '-auto-alt-ref',
+    '0',
+    '-deadline',
+    'realtime',
+    '-cpu-used',
+    '6',
+    '-crf',
+    '28',
+    '-b:v',
+    '0',
+    '-g',
+    '15',
+  ]
+  if (asset.hasAudio) args.push('-c:a', 'libopus', '-b:a', '96k')
+  else args.push('-an')
+  args.push(temp)
+  try {
+    await runFfmpegResult(args, {
+      timeoutMs: Math.min(60 * 60_000, Math.max(2 * 60_000, Math.round(asset.duration * 6000))),
+      timeoutMessage: 'O FFmpeg demorou demais para gerar o proxy transparente de edição.',
+      failMessage: 'Falha ao gerar o proxy transparente de edição.',
+    })
+    if (!fileExists(temp) || fs.statSync(temp).size < 64) throw new Error('Proxy transparente vazio.')
     fs.rmSync(output, { force: true })
     fs.renameSync(temp, output)
     return output

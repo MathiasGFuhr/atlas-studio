@@ -155,3 +155,16 @@
 .ap-zoom>label{display:flex;align-items:center;gap:8px}
 .ap-zoom input{width:clamp(80px,12vw,160px)}
 .ap-zoom .ap-button{min-height:32px;padding:6px 8px}
+
+/* Faixa de legenda sincronizada e legenda ao vivo no monitor do Atlas Preview */
+.ap-captions-track{position:relative;height:36px;border-bottom:1px solid var(--ap-line);background:#1b1a24;overflow:hidden;cursor:pointer;display:flex;align-items:center}
+.ap-captions-empty{padding:0 10px;font-size:11px;opacity:.62;white-space:nowrap;pointer-events:none}
+.ap-caption-cue{position:absolute;top:4px;height:28px;padding:0 7px;border-radius:4px;border:1px solid rgba(241,191,108,.32);background:rgba(241,191,108,.14);color:#f7ead1;font-size:11px;line-height:26px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;cursor:pointer;min-width:4px}
+.ap-caption-cue:hover{background:rgba(241,191,108,.24);border-color:rgba(241,191,108,.6)}
+.ap-caption-cue-active{background:rgba(241,191,108,.32);border-color:#f1bf6c;color:#fff;font-weight:650;z-index:2}
+.ap-player-subtitle{position:absolute;left:12px;right:12px;bottom:14px;z-index:25;display:flex;justify-content:center;pointer-events:none}
+.ap-player-subtitle span{max-width:92%;padding:6px 12px;border-radius:6px;background:rgba(10,12,16,.84);border:1px solid rgba(255,255,255,.14);color:#faf6ee;font-size:13px;font-weight:600;line-height:1.35;text-align:center;text-shadow:0 1px 2px rgba(0,0,0,.8)}
+.ap-scene-lyric{display:grid;gap:4px;padding:8px 10px;border:1px solid var(--ap-line);border-radius:7px;background:var(--color-elevated)}
+.ap-scene-lyric-label{font-size:10px;font-weight:700;letter-spacing:.04em;opacity:.75;text-transform:uppercase}
+.ap-scene-lyric p{font-size:12px;line-height:1.4}
+.ap-scene-lyric-warn{color:#f1bf6c}

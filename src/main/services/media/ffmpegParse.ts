@@ -23,6 +23,21 @@ export function ffmpegProgressPercent(currentSeconds: number, durationSeconds: n
   return Math.max(0, Math.min(99, Math.round((currentSeconds / durationSeconds) * 100)))
 }
 
+/**
+ * Detecta canal alfa real na saída do FFmpeg (`alpha_mode : 1` em WebM VP8/VP9 ou
+ * pixel format com alfa explícito como `yuva420p`, `yuva444p10le`, `rgba`, `bgra`, `argb`, `gbrap`).
+ */
+export function detectProbeHasAlpha(stderr: string): boolean {
+  if (/\balpha_mode\s*:\s*1\b/i.test(stderr)) return true
+  for (const line of stderr.split(/\r?\n/)) {
+    if (!/Stream #.*Video:/i.test(line)) continue
+    if (/\b(?:yuva\w*|rgba\w*|bgra\w*|argb\w*|abgr\w*|gbrap\w*|ya8|ya16\w*)\b/i.test(line)) {
+      return true
+    }
+  }
+  return false
+}
+
 export function parseFfmpegProbe(stderr: string, filePath: string): VideoProbeInfo {
   const durationMatch = stderr.match(/Duration:\s*(\d+:\d+:\d+(?:\.\d+)?)/i)
   const videoMatch = stderr.match(/Stream #.*Video:[\s\S]*?(\d{2,5})x(\d{2,5})/i)
@@ -43,6 +58,7 @@ export function parseFfmpegProbe(stderr: string, filePath: string): VideoProbeIn
     aspectRatio: darMatch?.[1] || (width && height ? formatAspectRatio(width, height) : '—'),
     format: (formatMatch?.[1] || path.extname(filePath).replace('.', '') || 'vídeo').trim(),
     hasAudio: /Stream #.*Audio:/i.test(stderr),
+    hasAlpha: detectProbeHasAlpha(stderr),
   }
 }
 

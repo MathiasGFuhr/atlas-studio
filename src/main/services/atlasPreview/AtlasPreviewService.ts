@@ -14,7 +14,9 @@ import type { EditorWaveform } from '../../../shared/editor/types'
 import { probeAudioDuration } from '../audio/audioProbe'
 import type { LiveDirectorProjectPlan } from '../../../shared/liveDirector/contracts'
 import { getFlowMusicSnapshot,analyzeFlowMusic } from '../flow/FlowMusicPlanService'
-import { StageLayoutSchema,automationRunning,displayImage,toSceneDraft,type PreviewAutomaticConfig,type PreviewReferenceJob,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
+import { StageLayoutSchema,automationRunning,displayImage,toSceneDraft,type PreviewAutomaticConfig,type PreviewCaption,type PreviewReferenceJob,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
+import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
+import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage,spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { ensureSceneTiming,montageReady,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
@@ -82,6 +84,32 @@ function validateScene(p:PreviewProject,d:SceneDraft,excludeId?:string) {
   if(p.scenes.some(s=>s.id!==excludeId&&s.track===d.track&&s.start<d.end-.0001&&s.end>d.start+.0001))throw new Error('Há outra cena nessa faixa e intervalo. Ajuste o tempo ou a faixa.')
 }
 function makeScene(d:SceneDraft):PreviewScene{return {...d,id:randomUUID(),inputRevision:1,images:[],chosenImageId:null,generation:null}}
+function readDiskFlowMusicCaptions(sourceProjectId:string,trackId:string,duration:number):PreviewCaption[]{
+  try{
+    const key=hash(JSON.stringify([sourceProjectId,trackId]))
+    const rootDir=path.join(getUserDataPath(),'flow-music',key)
+    for(const file of [path.join(rootDir,'plan.json'),path.join(rootDir,'02_Legendas','subtitles-aligned.json'),path.join(rootDir,'02_Legendas','whisper-raw.json')]){
+      if(!fs.existsSync(file))continue
+      const parsed=JSON.parse(fs.readFileSync(file,'utf8')) as {captions?:PreviewCaption[];cues?:PreviewCaption[]}
+      const raw=Array.isArray(parsed.captions)&&parsed.captions.length?parsed.captions:Array.isArray(parsed.cues)?parsed.cues:[]
+      const cleaned=filterHallucinatedPreviewCaptions(raw,duration)
+      if(cleaned.length)return cleaned
+    }
+  }catch{/* fallback para música sem análise prévia */}
+  return []
+}
+function resolvePreviewCaptions(sourceProjectId:string,trackId:string,duration:number,plan?:FlowMusicPlan|null):PreviewCaption[]{
+  if(plan?.captions?.length){
+    const fromPlan=filterHallucinatedPreviewCaptions(plan.captions,duration)
+    if(fromPlan.length)return fromPlan
+  }
+  const trackCaps=musicRepository.get(trackId)?.captions
+  if(Array.isArray(trackCaps)&&trackCaps.length){
+    const fromTrack=filterHallucinatedPreviewCaptions(trackCaps,duration)
+    if(fromTrack.length)return fromTrack
+  }
+  return readDiskFlowMusicCaptions(sourceProjectId,trackId,duration)
+}
 export function catalogPreview():PreviewCatalog {
   const previews:PreviewCatalog['previews']=[]
   if(fs.existsSync(root()))for(const e of fs.readdirSync(root(),{withFileTypes:true}))if(e.isDirectory()){
@@ -109,7 +137,8 @@ export async function createPreview(input:{projectId:string;trackId:string;mode:
   const masterPath=copyTo(id,track.originalPath,'audio')
   const second=live?.secondaryChannelId?readArtistCastForChannel(live.secondaryChannelId):null
   const layout=defaultStage(randomUUID,[cast?.stageName??source.channelName??'Cantor',...(second?[second.stageName]:[])],cast?.bandMembers??[])
-  const p:PreviewProject={schemaVersion:1,id,sourceProjectId:source.id,trackId:track.id,name:source.name+' · '+track.name,channelName:source.channelName??null,sourceChannelId:source.channelId,masterPath,masterUrl:toAtlasMediaUrl(masterPath),duration,mode:input.mode,revision:1,layoutId:layout.id,layouts:[layout],references:[],scenes:[],approvedRevision:null,flowProjectId:null,flowBatchId:null,createdAt:now(),updatedAt:now()}
+  const initialCaptions=resolvePreviewCaptions(source.id,track.id,duration)
+  const p:PreviewProject={schemaVersion:1,id,sourceProjectId:source.id,trackId:track.id,name:source.name+' · '+track.name,channelName:source.channelName??null,sourceChannelId:source.channelId,masterPath,masterUrl:toAtlasMediaUrl(masterPath),duration,mode:input.mode,revision:1,layoutId:layout.id,layouts:[layout],references:[],scenes:[],...(initialCaptions.length?{captions:initialCaptions}:{}),approvedRevision:null,flowProjectId:null,flowBatchId:null,createdAt:now(),updatedAt:now()}
   const addIf=(f:string|null|undefined,n:string,r:PreviewReference['role'])=>f&&fs.existsSync(f)?addReference(p,f,n,r):null
   const mainRef=addIf(cast?.characterSheetPath??cast?.primaryPhotoPath,'CharacterSheet · '+(cast?.stageName??'Cantor'),'singer')
   if(mainRef)layout.entities[0].referenceIds.push(mainRef.id)
@@ -160,6 +189,10 @@ export async function previewWaveform(id:string):Promise<EditorWaveform>{
 }
 export function syncPreview(id:string):PreviewProject{
   const p=read(id);let changed=false
+  if(!p.captions?.length){
+    const loadedCaptions=resolvePreviewCaptions(p.sourceProjectId,p.trackId,p.duration)
+    if(loadedCaptions.length){p.captions=loadedCaptions;changed=true}
+  }
   for(const s of p.scenes){
     const g=s.generation;if(!g||!p.flowProjectId)continue
     const remote=flowVideoRepository.getScene(g.flowSceneId)
@@ -263,11 +296,14 @@ export async function seedMusicCuts(id:string,expected:number,analyze:boolean):P
   p=read(id);checkRevision(p,expected)
   if(!plan)throw new Error('Nenhum mapa musical disponível. Execute a análise da música.')
   if(Math.abs(plan.durationSec-p.duration)>.3)throw new Error('O mapa musical não corresponde à duração do master.')
+  const captions=resolvePreviewCaptions(p.sourceProjectId,p.trackId,p.duration,plan)
+  if(captions.length)p.captions=captions
   const l=stage(p,p.layoutId)
-  for(const cut of plan.cuts){
+  for(let i=0;i<plan.cuts.length;i++){
+    const cut=plan.cuts[i]
     const start=cut.editStartSec,end=Math.min(p.duration,cut.editEndSec);if(end-start<.05)continue
-    const isBand=cut.intervalClass==='instrumental'
-    const draft:SceneDraft={track:isBand?'band':'singer',title:'Corte '+cut.sceneNumber,start,end,imagePrompt:'',videoPrompt:'',engine:'comfy',layoutId:l.id,cameraId:l.cameras[0].id,referenceIds:[],motion:[],locked:false}
+    const sung=isCutActivelySung(cut,plan.cuts,i,captions)
+    const draft:SceneDraft={track:sung?'singer':i===0?'broll':'band',title:'Corte '+cut.sceneNumber,start,end,imagePrompt:'',videoPrompt:'',engine:'comfy',layoutId:l.id,cameraId:l.cameras[0].id,referenceIds:[],motion:[],locked:false}
     validateScene(p,draft);p.scenes.push(makeScene(draft))
   }
   return save(p,true)
@@ -487,7 +523,9 @@ async function advanceAutomatic(id:string){
       let plan=getFlowMusicSnapshot(p.sourceProjectId,p.trackId).plan
       if(!plan)plan=await analyzeFlowMusic({projectId:p.sourceProjectId,trackId:p.trackId,language:'auto',maxCutSec:8})
       p=read(id);a=p.automation!
-      const drafts=automaticScenes(p,plan,a.config,stage(p,p.layoutId))
+      const captions=resolvePreviewCaptions(p.sourceProjectId,p.trackId,p.duration,plan)
+      if(captions.length)p.captions=captions
+      const drafts=automaticScenes(p,plan,a.config,stage(p,p.layoutId),captions)
       p.scenes=[]
       for(const {draft,keys} of drafts){validateScene(p,draft);const s=makeScene(draft);s.exactReferences=true;p.scenes.push(s);a.sceneReferences[s.id]=keys}
       a.phase='references';a.status=pauseRequested.has(id)?'paused':'references';save(p,true)

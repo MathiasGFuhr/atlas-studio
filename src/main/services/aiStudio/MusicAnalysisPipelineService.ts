@@ -42,7 +42,7 @@ import {
 } from '../musicIntelligence/SourceSeparationService'
 import { writeAtomicJsonArtifact } from './projectWorkspaceLayout'
 
-export const MUSIC_ANALYSIS_PIPELINE_CACHE_VERSION = '2.1.0'
+export const MUSIC_ANALYSIS_PIPELINE_CACHE_VERSION = '2.2.0'
 
 export const MUSIC_ANALYSIS_STAGE_LABELS: Record<AiStudioMusicAnalysisStage, string> = {
   analyzing_audio: 'Preparando áudio',
@@ -184,7 +184,8 @@ function mergeWordsInWindow(
   })
   const filteredIncoming = incoming.filter((w) => {
     const mid = (w.start + w.end) / 2
-    return mid >= windowStart - 0.25 && mid <= windowEnd + 0.25
+    if (mid < windowStart - 0.25 || mid > windowEnd + 0.25) return false
+    return !kept.some((k) => mid >= k.start - 0.04 && mid <= k.end + 0.04)
   })
   return [...kept, ...filteredIncoming].sort((a, b) => a.start - b.start || a.end - b.end)
 }
@@ -199,21 +200,148 @@ function mergeCuesInWindow(
     const mid = (c.start + c.end) / 2
     return mid < windowStart + 0.05 || mid > windowEnd - 0.05
   })
-  const filteredIncoming = incoming.filter((c) => {
-    const mid = (c.start + c.end) / 2
-    return mid >= windowStart - 0.25 && mid <= windowEnd + 0.25
-  })
+  const filteredIncoming: MusicCaption[] = []
+  for (const raw of incoming) {
+    const mid = (raw.start + raw.end) / 2
+    if (mid < windowStart - 0.25 || mid > windowEnd + 0.25) continue
+    let start = raw.start
+    let end = raw.end
+    let dropped = false
+    for (const k of kept) {
+      const ov = Math.min(end, k.end) - Math.max(start, k.start)
+      if (ov <= 0) continue
+      if (ov >= 0.35 || (start >= k.start - 0.05 && end <= k.end + 0.05)) {
+        dropped = true
+        break
+      }
+      if (start < k.start && end > k.start) {
+        end = Math.min(end, k.start - 0.02)
+      } else if (start < k.end && end > k.end) {
+        start = Math.max(start, k.end + 0.02)
+      }
+    }
+    if (!dropped && end - start >= 0.15) {
+      filteredIncoming.push({ ...raw, start, end })
+    }
+  }
   return [...kept, ...filteredIncoming].sort((a, b) => a.start - b.start || a.end - b.end)
 }
 
-function alignmentQualityKey(report: LyricAlignmentReport, qc: MusicQualityControlReport): number {
+function normalizeLexicalToken(token: string): string {
+  return token
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+}
+
+/**
+ * Remove alucinações isoladas do Whisper (ex.: "Amém." durante introdução puramente instrumental)
+ * quando o stem neural Demucs confirma ausência de atividade vocal naquele trecho.
+ * Nunca descarta versos que correspondem à letra oficial fornecida.
+ */
+function pruneDemucsSilentHallucinations(params: {
+  cues: MusicCaption[]
+  words: WhisperWordTimestamp[]
+  snapshot: AcousticAnalysisSnapshot | null
+  isDemucs: boolean
+  officialLyrics: string
+}): { cues: MusicCaption[]; words: WhisperWordTimestamp[]; droppedCount: number } {
+  if (!params.isDemucs || !params.snapshot || params.snapshot.vocalProbCurve.length === 0) {
+    return { cues: params.cues, words: params.words, droppedCount: 0 }
+  }
+  const curve = params.snapshot.vocalProbCurve
+  const hop = params.snapshot.frameDurationSec
+  if (!hop || hop <= 0 || params.cues.length === 0) {
+    return { cues: params.cues, words: params.words, droppedCount: 0 }
+  }
+
+  const officialTokens = new Set(
+    stripInlineLyricTags(params.officialLyrics)
+      .split(/\s+/)
+      .map(normalizeLexicalToken)
+      .filter((t) => t.length >= 3),
+  )
+  const sorted = [...params.cues].sort((a, b) => a.start - b.start || a.end - b.end)
+  const droppedSpans: Array<{ start: number; end: number }> = []
+  const keptCues: MusicCaption[] = []
+
+  for (let i = 0; i < sorted.length; i += 1) {
+    const cue = sorted[i]!
+    const prev = i > 0 ? sorted[i - 1]! : null
+    const next = i + 1 < sorted.length ? sorted[i + 1]! : null
+    const cueTokens = cue.text
+      .split(/\s+/)
+      .map(normalizeLexicalToken)
+      .filter((t) => t.length >= 3)
+    const matchesOfficial =
+      officialTokens.size > 0 && cueTokens.some((tok) => officialTokens.has(tok))
+
+    const i0 = Math.max(0, Math.floor(cue.start / hop))
+    const i1 = Math.min(curve.length, Math.ceil(cue.end / hop))
+    let sum = 0
+    let max = 0
+    for (let k = i0; k < i1; k += 1) {
+      const v = curve[k] ?? 0
+      sum += v
+      if (v > max) max = v
+    }
+    const avg = i1 > i0 ? sum / (i1 - i0) : 0
+    const dur = Math.max(0, cue.end - cue.start)
+    const wordCount = cue.text.trim().split(/\s+/).filter(Boolean).length
+    const gapBefore = prev ? cue.start - prev.end : Number.POSITIVE_INFINITY
+    const gapAfter = next ? next.start - cue.end : Number.POSITIVE_INFINITY
+    const isIsolated = Math.min(gapBefore, gapAfter) >= 4.0
+    const isSilentInDemucs =
+      !matchesOfficial &&
+      avg < 0.30 &&
+      max < 0.42 &&
+      ((wordCount <= 4 && dur <= 4.5) || isIsolated)
+
+    if (isSilentInDemucs) {
+      droppedSpans.push({ start: cue.start, end: cue.end })
+    } else {
+      keptCues.push(cue)
+    }
+  }
+
+  if (droppedSpans.length === 0) {
+    return { cues: params.cues, words: params.words, droppedCount: 0 }
+  }
+  const keptWords = params.words.filter((w) => {
+    const mid = (w.start + w.end) / 2
+    return !droppedSpans.some((sp) => mid >= sp.start - 0.15 && mid <= sp.end + 0.15)
+  })
+  return { cues: keptCues, words: keptWords, droppedCount: droppedSpans.length }
+}
+
+function alignmentQualityKey(
+  report: LyricAlignmentReport,
+  qc: MusicQualityControlReport,
+  captions?: MusicCaption[],
+): number {
+  const integrityPenalty = qc.issues.some(
+    (i) => i.code === 'TIMESTAMP_OUT_OF_BOUNDS' || i.code === 'NON_MONOTONIC_TIMESTAMPS',
+  )
+    ? -5000
+    : 0
+  const overlapPenalty = qc.issues.filter((i) => i.code === 'TIMESTAMP_OVERLAP').length * 15
+  const uncaptionedPenalty = qc.uncaptionedVocalWindows.length * 20
+  const captionSecBonus =
+    qc.totalOfficialLines === 0 && captions
+      ? Math.min(240, captions.reduce((acc, c) => acc + Math.max(0, c.end - c.start), 0)) * 0.5
+      : 0
   return (
+    integrityPenalty +
     (qc.passed ? 1000 : 0) +
     qc.matchedLinesCount * 15 -
     qc.unmatchedLinesCount * 12 -
-    qc.lowConfidenceLinesCount * 3 +
+    qc.lowConfidenceLinesCount * 3 -
+    uncaptionedPenalty -
+    overlapPenalty +
     report.averageConfidence * 25 +
-    qc.score * 0.5
+    qc.score * 0.5 +
+    captionSecBonus
   )
 }
 
@@ -405,7 +533,9 @@ export async function runRobustMusicTranscriptionAndAlignment(
           bandScore: r.bandScore,
           choirScore: r.choirScore,
           subtype: r.subtype,
-          hasWordlessVocal: r.hasWordlessVocal,
+          // A análise acústica acima roda propositalmente com `captions: []`, portanto `r.hasWordlessVocal`
+          // viria sempre `true` mesmo para canto com letra ou refrão forte; o QC decide após cruzar legendas.
+          hasWordlessVocal: false,
           ambiguous: r.ambiguous,
           stemSeparationMode: resolvedSepMode,
           probableInstrument: r.probableInstrument,
@@ -482,6 +612,8 @@ export async function runRobustMusicTranscriptionAndAlignment(
           alignment: cachedAlign,
           captions: cachedAlign.captions.length > 0 ? cachedAlign.captions : cached.cues,
           acousticVocalRegions,
+          acousticVocalProbCurve: acousticSnapshot?.vocalProbCurve ?? null,
+          acousticFrameDurationSec: acousticSnapshot?.frameDurationSec ?? null,
           retryAttemptsExecuted: cached.retryAttemptsExecuted ?? 0,
           modelUsed: cached.modelUsed || modelPlan.primaryModel,
           vocalSeparationMode: cached.vocalSeparationMode ?? expectedSepMode,
@@ -599,6 +731,19 @@ export async function runRobustMusicTranscriptionAndAlignment(
   transcriptionMs += Date.now() - tTransStart
   markStageDone('transcribing_music')
 
+  // Remove alucinações isoladas do Whisper (ex.: "Amém." na intro instrumental) quando o stem Demucs confirma silêncio vocal
+  const prunedInitial = pruneDemucsSilentHallucinations({
+    cues: currentCues,
+    words: currentWords,
+    snapshot: acousticSnapshot,
+    isDemucs: Boolean(demucsVocalWavPath) || stems?.mode === 'demucs_stems',
+    officialLyrics,
+  })
+  if (prunedInitial.droppedCount > 0) {
+    currentCues = prunedInitial.cues
+    currentWords = prunedInitial.words
+  }
+
   // ── Etapa 4 & 5: Alinhamento por palavra + Controle de Qualidade Musical ──
   const tAlign0 = Date.now()
   emitStage('aligning_lyrics', 'Alinhando versos, refrões e timestamps por palavra com a letra oficial...', 60)
@@ -622,6 +767,8 @@ export async function runRobustMusicTranscriptionAndAlignment(
     alignment,
     captions: alignment.captions.length > 0 ? alignment.captions : currentCues,
     acousticVocalRegions,
+    acousticVocalProbCurve: acousticSnapshot?.vocalProbCurve ?? null,
+    acousticFrameDurationSec: acousticSnapshot?.frameDurationSec ?? null,
     retryAttemptsExecuted: 0,
     modelUsed: usedModel,
     vocalSeparationMode: sepModeLabel,
@@ -632,7 +779,9 @@ export async function runRobustMusicTranscriptionAndAlignment(
   let retryAttemptsExecuted = 0
 
   const needsAutomaticRepair = (qc: MusicQualityControlReport): boolean => {
-    if (vocalLinesCount === 0) return false
+    if (vocalLinesCount === 0) {
+      return !qc.passed || qc.uncaptionedVocalWindows.length > 0
+    }
     if (!qc.passed) return true
     if (qc.unmatchedLinesCount > 0) return true
     if (qc.uncaptionedVocalWindows.length > 0) return true
@@ -647,7 +796,17 @@ export async function runRobustMusicTranscriptionAndAlignment(
     usedRetryRepair = true
     retryAttemptsExecuted = round
     const repairModel = modelPlan.refinementModel
-    const prevKey = alignmentQualityKey(alignment, qualityReport)
+    const repairLanguage =
+      input.language && input.language !== 'auto'
+        ? input.language
+        : detectedLanguage && detectedLanguage !== 'auto'
+          ? detectedLanguage
+          : input.language
+    const prevKey = alignmentQualityKey(
+      alignment,
+      qualityReport,
+      alignment.captions.length > 0 ? alignment.captions : currentCues,
+    )
 
     const totalRetrySpan = qualityReport.recommendedRetryWindows.reduce(
       (acc, w) => acc + Math.max(0, w.endSec - w.startSec),
@@ -669,32 +828,42 @@ export async function runRobustMusicTranscriptionAndAlignment(
         tryRawOnSecondRound ? input.audioPath : transcriptionAudioPath,
         input.captionsDir,
         {
-          language: input.language,
+          language: repairLanguage,
           model: repairModel,
           mode: 'music',
           vocalEnhance: !tryRawOnSecondRound && useDspVocalEnhance,
           outputFilePrefix: `faster-whisper-full-r${round}`,
         },
       )
-      const candWords = fullRetry.words ?? []
-      const candCues = fullRetry.cues ?? []
+      const prunedFull = pruneDemucsSilentHallucinations({
+        cues: fullRetry.cues ?? [],
+        words: fullRetry.words ?? [],
+        snapshot: acousticSnapshot,
+        isDemucs: Boolean(demucsVocalWavPath) || stems?.mode === 'demucs_stems',
+        officialLyrics,
+      })
+      const candWords = prunedFull.words
+      const candCues = prunedFull.cues
       if (candWords.length > 0 || candCues.length > 0) {
         const candAlign = alignLyricsToAudioCues({
           officialLyrics,
           recognizedCues: candCues,
           recognizedWords: candWords.length > 0 ? (candWords as RecognizedAudioWord[]) : undefined,
         })
+        const candCaps = candAlign.captions.length > 0 ? candAlign.captions : candCues
         const candQc = auditMusicAnalysisQuality({
           masterDurationSec: durationSec,
           officialLyrics,
           alignment: candAlign,
-          captions: candAlign.captions.length > 0 ? candAlign.captions : candCues,
+          captions: candCaps,
           acousticVocalRegions,
+          acousticVocalProbCurve: acousticSnapshot?.vocalProbCurve ?? null,
+          acousticFrameDurationSec: acousticSnapshot?.frameDurationSec ?? null,
           retryAttemptsExecuted: round,
           modelUsed: fullRetry.modelUsed || repairModel,
           vocalSeparationMode: tryRawOnSecondRound ? 'none' : sepModeLabel,
         })
-        if (alignmentQualityKey(candAlign, candQc) > prevKey) {
+        if (alignmentQualityKey(candAlign, candQc, candCaps) > prevKey) {
           currentWords = candWords
           currentCues = candCues
           alignment = candAlign
@@ -757,7 +926,7 @@ export async function runRobustMusicTranscriptionAndAlignment(
             vocabHint: p.vocabHint,
           })),
           {
-            language: input.language,
+            language: repairLanguage,
             model: repairModel,
             mode: 'music',
             outputFilePrefix: `faster-whisper-batch-r${round}`,
@@ -791,7 +960,7 @@ export async function runRobustMusicTranscriptionAndAlignment(
           )
           const tSeg0 = Date.now()
           const segRetry = await transcribe(windowAudioPath, input.captionsDir, {
-            language: input.language,
+            language: repairLanguage,
             model: repairModel,
             mode: 'music',
             vocalEnhance: wantVocalEnhance,
@@ -805,6 +974,15 @@ export async function runRobustMusicTranscriptionAndAlignment(
           segCues = segRetry.cues ?? []
           segModelUsed = segRetry.modelUsed || repairModel
         }
+        const prunedSeg = pruneDemucsSilentHallucinations({
+          cues: segCues,
+          words: segWords,
+          snapshot: acousticSnapshot,
+          isDemucs: Boolean(demucsVocalWavPath) || stems?.mode === 'demucs_stems',
+          officialLyrics,
+        })
+        segCues = prunedSeg.cues
+        segWords = prunedSeg.words
         if (segWords.length === 0 && segCues.length === 0) continue
 
         const mergedWords =
@@ -818,18 +996,22 @@ export async function runRobustMusicTranscriptionAndAlignment(
           recognizedCues: mergedCues,
           recognizedWords: mergedWords.length > 0 ? (mergedWords as RecognizedAudioWord[]) : undefined,
         })
+        const candCaps = candAlign.captions.length > 0 ? candAlign.captions : mergedCues
         const candQc = auditMusicAnalysisQuality({
           masterDurationSec: durationSec,
           officialLyrics,
           alignment: candAlign,
-          captions: candAlign.captions.length > 0 ? candAlign.captions : mergedCues,
+          captions: candCaps,
           acousticVocalRegions,
+          acousticVocalProbCurve: acousticSnapshot?.vocalProbCurve ?? null,
+          acousticFrameDurationSec: acousticSnapshot?.frameDurationSec ?? null,
           retryAttemptsExecuted: round,
           modelUsed: `${usedModel}+${segModelUsed}`,
           vocalSeparationMode: sepModeLabel,
         })
 
-        if (alignmentQualityKey(candAlign, candQc) > alignmentQualityKey(alignment, qualityReport)) {
+        const curCaps = alignment.captions.length > 0 ? alignment.captions : currentCues
+        if (alignmentQualityKey(candAlign, candQc, candCaps) > alignmentQualityKey(alignment, qualityReport, curCaps)) {
           currentWords = mergedWords
           currentCues = mergedCues
           alignment = candAlign

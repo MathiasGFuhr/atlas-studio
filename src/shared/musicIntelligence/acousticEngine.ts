@@ -202,6 +202,23 @@ function meanSlice(arr: number[], from: number, to: number): number {
   return sum / (hi - lo)
 }
 
+/** Alinha linearmente um stem separado (ex.: Demucs 44.1 kHz) ao comprimento exato do buffer de análise do master (ex.: 48 kHz). */
+function resampleFloat32ToLength(src: Float32Array, targetLen: number): Float32Array {
+  if (targetLen <= 0 || src.length === 0 || Math.abs(src.length - targetLen) <= 16) {
+    return src
+  }
+  const out = new Float32Array(targetLen)
+  const ratio = (src.length - 1) / Math.max(1, targetLen - 1)
+  for (let i = 0; i < targetLen; i += 1) {
+    const pos = i * ratio
+    const lo = Math.floor(pos)
+    const hi = Math.min(src.length - 1, lo + 1)
+    const frac = pos - lo
+    out[i] = src[lo]! * (1 - frac) + src[hi]! * frac
+  }
+  return out
+}
+
 function cosineSim(a: Float64Array, b: Float64Array): number {
   let dot = 0
   let na = 0
@@ -288,6 +305,8 @@ function extractFrames(input: AcousticInputPcm): { frames: FrameFeatures[]; hopS
       input.vocalStem.length > 0 &&
       input.accompanimentStem.length > 0,
   )
+  const alignedVocalStem = hasStems ? resampleFloat32ToLength(input.vocalStem!, mono.length) : null
+  const alignedAccompStem = hasStems ? resampleFloat32ToLength(input.accompanimentStem!, mono.length) : null
 
   const fftSize = sr >= 32000 ? 2048 : 1024
   const hopSize = fftSize >> 1
@@ -345,9 +364,9 @@ function extractFrames(input: AcousticInputPcm): { frames: FrameFeatures[]; hopS
           leftSq += l * l
           rightSq += r * r
         }
-        if (hasStems) {
-          const vs = idx < input.vocalStem!.length ? input.vocalStem![idx]! : 0
-          const as = idx < input.accompanimentStem!.length ? input.accompanimentStem![idx]! : 0
+        if (hasStems && alignedVocalStem && alignedAccompStem) {
+          const vs = idx < alignedVocalStem.length ? alignedVocalStem[idx]! : 0
+          const as = idx < alignedAccompStem.length ? alignedAccompStem[idx]! : 0
           vocalStemSq += vs * vs
           accompStemSq += as * as
         }
@@ -399,7 +418,7 @@ function extractFrames(input: AcousticInputPcm): { frames: FrameFeatures[]; hopS
     const centroidHz = totalMag > 1e-10 ? weightedFreq / totalMag : 0
     const rms = Math.sqrt(sumSq / hopSize)
     const harmonicity =
-      rms > 0.005 ? computeVocalHarmonicity(hasStems ? input.vocalStem! : mono, start, fftSize, sr) : 0
+      rms > 0.005 ? computeVocalHarmonicity(hasStems && alignedVocalStem ? alignedVocalStem : mono, start, fftSize, sr) : 0
 
     const midRms = hasStereo ? Math.sqrt(midSq / hopSize) : rms
     const sideRms = hasStereo ? Math.sqrt(sideSq / hopSize) : 0

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { PreviewAutomaticConfig, PreviewProject, PreviewReferenceJob, SceneDraft, StageLayout } from '../../../shared/atlasPreview/contracts'
+import type { PreviewAutomaticConfig, PreviewCaption, PreviewProject, PreviewReferenceJob, SceneDraft, StageLayout } from '../../../shared/atlasPreview/contracts'
+import { captionsInRange, filterHallucinatedPreviewCaptions, isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { LIVE_DIRECTOR_CREATIVE_REPERTOIRE,pickVariedConcertIdeaForSegment } from '../../../shared/liveDirector/creativeRepertoire'
 import { analyzeMusicalStructure } from '../neural/NeuralCinematographyPlanner'
@@ -29,12 +30,13 @@ export function referencePlan(c:PreviewAutomaticConfig,l:StageLayout,main:LiveDi
 }
 
 /** Local musical direction; no new text-model requests and no modifications to Live Director. */
-export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:PreviewAutomaticConfig,layout:StageLayout):{draft:SceneDraft;keys:string[]}[]{
+export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:PreviewAutomaticConfig,layout:StageLayout,captionsInput?:PreviewCaption[]):{draft:SceneDraft;keys:string[]}[]{
   const singers=layout.entities.filter(e=>e.kind==='singer')
   const musicians=layout.entities.filter(e=>e.kind==='musician')
   const cuts=plan.cuts
   if(!cuts.length||Math.abs(plan.durationSec-p.duration)>.3)throw new Error('A análise musical não corresponde ao áudio do Preview.')
-  const segments=analyzeMusicalStructure({cuts:cuts.map(c=>({sceneNumber:c.sceneNumber,startSec:c.editStartSec,endSec:c.editEndSec,requiresLipSync:c.requiresLipSync,intervalClass:c.intervalClass,lyricText:c.editorialLyricExcerpt,sectionLabel:c.section??c.label})),durationSec:p.duration,bpm:plan.bpm,bandInstruments:musicians.map(m=>m.name)})
+  const cleanCaptions=filterHallucinatedPreviewCaptions(captionsInput??plan.captions??p.captions??[],p.duration)
+  const segments=analyzeMusicalStructure({cuts:cuts.map((c,idx)=>{const sung=isCutActivelySung(c,cuts,idx,cleanCaptions);return{sceneNumber:c.sceneNumber,startSec:c.editStartSec,endSec:c.editEndSec,requiresLipSync:sung,intervalClass:sung?c.intervalClass:'instrumental',lyricText:sung?(c.editorialLyricExcerpt??''):'',sectionLabel:c.section??c.label}}),durationSec:p.duration,bpm:plan.bpm,bandInstruments:musicians.map(m=>m.name)})
   const result:{draft:SceneDraft;keys:string[]}[]=[]
   const used=new Set<string>()
   const seed=[...p.id].reduce((n,v)=>n+v.charCodeAt(0),0)
@@ -42,17 +44,20 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   const camera=(n:number)=>layout.cameras[Math.min(n,layout.cameras.length-1)]
   const photo=(n:number)=>['front','left','right','rear'][Math.min(n,3)]
   const closeCam=(entityId:string)=>layout.cameras.find(c=>c.name===('Close · '+layout.entities.find(e=>e.id===entityId)?.name).slice(0,100))?.id
-  const prop=layout.entities.find(e=>e.kind==='prop'&&/microfone/i.test(e.name))
-  const detailCam=prop?closeCam(prop.id):undefined
   const audienceCam=layout.cameras.find(c=>c.name==='Plateia · contra-plano')?.id??camera(3).id
-  const opening=['Detalhe do microfone e pedestal','Luz refletida no piso do palco','Perspectiva baixa pela borda do palco','Detalhe do cenário em primeiro plano','Close no gesto de preparação do artista']
-  const details=['Reflexo da iluminação em uma superfície real do cenário','Detalhe do microfone e sua textura','Plano de profundidade através das estruturas reais do cenário','Detalhe das botas e piso no lugar marcado','Plano baixo de um monitor de palco ou equipamento já existente','Mãos no pedestal do microfone, sem deslocar o artista']
+  // Planos de abertura e detalhe sem cantor cantando (evita microfone gigante flutuante e evita cantor no microfone durante instrumental).
+  const opening=['Luzes de palco acendendo sobre o cenário','Perspectiva baixa pela borda do palco e refletores','Feixes de luz atravessando a atmosfera do ambiente','Detalhe arquitetônico do cenário e iluminação quente','Plano atmosférico dos equipamentos e piso do palco']
+  const details=['Reflexo da iluminação no piso e nas estruturas do cenário','Feixe de contra-luz cruzando o palco em profundidade','Plano baixo de monitores, cabos e piso do palco','Textura de iluminação quente sobre a cenografia','Profundidade de campo pelas estruturas e luzes do cenário']
   let cursor=0
   const add=(track:SceneDraft['track'],title:string,start:number,end:number,shot:string,camId:string,keys:string[],motion:string,section:string,lyric:string)=>{
     if(end-start<.05)return
-    const imagePrompt=`Photorealistic cinematic single music-video frame, ${setting[config.presentation]}. ${shot}. Musical section: ${section}. ${lyric?'Emotional context of the exact lyric: '+lyric.slice(0,260)+'. ':''} ${config.brief}. Match the attached generated project-specific visual references exactly: identities, wardrobe, equipment, light, set geometry, fixed world positions. ${config.audience?'Audience only where the camera can physically see it; all audience faces orient toward the stage.':'No audience anywhere.'} Do not include captions, sheet panels, logos, diagrams or invented musicians.`.slice(0,8000)
-    result.push({draft:{track,title:short(title),start,end,imagePrompt,videoPrompt:`${motion}. Preserve the exact position, identity and appearance in the frame. ${track==='singer'?'Sing or speak precisely in sync with the original audio; keep mouth visible.':''}`,engine:track==='singer'?'comfy':config.engine,layoutId:layout.id,cameraId:camId,referenceIds:[],motion:[{start:0,end:end-start,camera:motion.slice(0,200),action:shot.slice(0,1000)}],locked:false},keys:[...new Set(keys)].slice(0,3)})
+    const vocalRule=track==='singer'
+      ? 'Close-up LipSync framing (chest/shoulders up, face and mouth large and sharply readable at the microphone; never a distant wide shot).'
+      : 'STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone in this frame; no singing lips and no oversized floating props.'
+    const imagePrompt=`Photorealistic cinematic single music-video frame, ${setting[config.presentation]}. ${shot}. ${vocalRule} Musical section: ${section}. ${lyric&&track==='singer'?'Emotional context of the exact sung lyric: '+lyric.slice(0,260)+'. ':''} ${config.brief}. Match the attached generated project-specific visual references exactly: identities, wardrobe, equipment, light, set geometry, fixed world positions. ${config.audience?'Audience only where the camera can physically see it; all audience faces orient toward the stage.':'No audience anywhere.'} Do not include captions, sheet panels, logos, diagrams or invented musicians.`.slice(0,8000)
+    result.push({draft:{track,title:short(title),start,end,imagePrompt,videoPrompt:`${motion}. Preserve the exact position, identity and appearance in the frame. ${track==='singer'?'Sing or speak precisely in sync with the original audio; keep mouth clearly visible.':'Pure non-vocal instrumental or reaction cutaway; no singing, no vocal lip movement.'}`,engine:track==='singer'?'comfy':config.engine,layoutId:layout.id,cameraId:camId,referenceIds:[],motion:[{start:0,end:end-start,camera:motion.slice(0,200),action:shot.slice(0,1000)}],locked:false},keys:[...new Set(keys)].slice(0,3)})
   }
+  const baseMeta:{track:SceneDraft['track'];start:number;end:number;vocal:boolean;section:string;lyric:string;seg:typeof segments[number];cutIndex:number}[]=[]
   for(let i=0;i<cuts.length;i++){
     const cut=cuts[i],seg=segments[i]
     // Keep exact cut boundaries except harmless duration/rounding discrepancies.
@@ -60,42 +65,123 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
     const start=cursor,end=i===cuts.length-1?p.duration:Math.min(p.duration,cut.editEndSec)
     if(end-start<.05)throw new Error('Corte musical inválido.')
     cursor=end
-    const n=(seed+i)%3,section=seg?.labelPt??cut.section??cut.label,lyric=cut.editorialLyricExcerpt??''
-    const vocal=cut.requiresLipSync&&cut.intervalClass!=='instrumental'
+    const n=(seed+i)%3
+    const vocal=isCutActivelySung(cut,cuts,i,cleanCaptions)
+    const section=vocal?(seg?.labelPt??cut.section??cut.label):(i===0?'Abertura instrumental':seg?.labelPt??'Trecho instrumental')
+    const matchedLyrics=captionsInRange(cleanCaptions,start,end).map(c=>c.text).join(' ').trim()
+    const lyric=vocal?(matchedLyrics||cut.editorialLyricExcerpt||''):''
+    let baseTrack:SceneDraft['track']
     if(vocal){
+      baseTrack='singer'
       const duo=singers.length>1
       const shot=duo
-        ? `Intimate cinematic medium two-shot of ${singers.map(s=>s.name).join(' and ')}, both remaining at their assigned microphones; show both faces and mouths clearly, no invented attribution of which voice sings`
-        : `Expressive ${['50mm medium close-up','85mm face close-up','three-quarter 70mm portrait'][n]} of ${singers[0].name}, mouth and emotion clearly visible at their exact microphone`
+        ? `Intimate cinematic medium-close two-shot (chest-up, 75mm-85mm) of ${singers.map(s=>s.name).join(' and ')}, both remaining at their assigned microphones; show both faces and mouths large and clearly readable, no invented attribution of which voice sings`
+        : `Expressive ${['70mm chest-up close-up','85mm face close-up','three-quarter 75mm close portrait'][n]} of ${singers[0].name}, face and mouth large and clearly visible at their exact microphone`
       add('singer',section+' · '+(duo?'Dupla':'Voz'),start,end,shot,duo?camera(n).id:closeCam(singers[0].id)??camera(n).id,[group,photo(n),'microphone'],['Slow dolly-in','Subtle lateral slide','Gentle camera hold'][n],section,lyric)
     }else if(i===0||!config.withBand||!musicians.length){
+      baseTrack='broll'
       const shot=i===0?opening[seed%opening.length]:details[(seed+i)%details.length]
-      add('broll',i===0?'Abertura · '+shot:section+' · '+shot,start,end,`${shot}, a distinctive cinematic detail from the actual set`,/microfone|mãos/i.test(shot)?detailCam??camera(n).id:camera(n).id,[photo(n),'stage','microphone'],'Controlled cinematic reveal',section,lyric)
+      // Nunca anexar photo(n) (com cantor no microfone) nem prancha solta de microfone em B-roll instrumental.
+      add('broll',i===0?'Abertura · '+shot:section+' · '+shot,start,end,`${shot}, a pure atmospheric set and lighting frame with no singer singing`,camera(n).id,config.audience?['stage','audience']:['stage'],'Controlled cinematic reveal',section,'')
     }else{
+      baseTrack='band'
       // Select only registered performers, with section-specific prioritization.
       const match=seg?.trigger==='drum_fill'?musicians.find(m=>/bater|drum/i.test(m.name)):['solo','riff'].includes(seg?.trigger??'')?musicians.find(m=>/guit|viol|guitar/i.test(m.name)):undefined
       const m=match??musicians[(seed+i)%musicians.length]
-      add('band',section+' · '+m.name,start,end,`Cinematic ${['low-angle 35mm','over-shoulder 50mm','tight 85mm instrument-and-face'][n]} performance shot of ${m.name} playing their exact instrument at the assigned position`,closeCam(m.id)??camera(n).id,['band',photo(n),'stage'],['Low lateral tracking','Slow push toward instrument','Subtle rack focus'][n],section,lyric)
+      // Usa apenas BandSheet + cenário vazio para focar no músico/instrumento sem puxar o cantor cantando.
+      add('band',section+' · '+m.name,start,end,`Cinematic ${['low-angle 50mm','over-shoulder 65mm','tight 85mm instrument-and-face'][n]} performance shot focused strictly on ${m.name} playing their exact instrument at the assigned position, excluding the lead singer from the frame`,closeCam(m.id)??camera(n).id,['band','stage'],['Low lateral tracking','Slow push toward instrument','Subtle rack focus'][n],section,'')
     }
-    if(end-start>=3&&i>0){
-      const accent=seg?.trigger==='chorus'||seg?.trigger==='climax'||seg?.trigger==='buildup'
-      const a=start+(end-start)*.45,b=Math.min(end-.15,a+Math.min(3.5,(end-start)*.45))
-      if(config.audience&&(accent&&i%2===0||i%4===1)){
-        let idea=pickVariedConcertIdeaForSegment({layer:'layerB_flow_broll',trigger:seg?.trigger??'verse',energy:seg?.energy??'medium',seed:p.id+':'+i,usedIds:used,hasBand:config.withBand})
-        // Audience shots must not imply a singer or musician leaving their locked position.
-        if(idea.family!=='audience_singing'&&idea.family!=='human_micro_stories'){
-          const alternatives=LIVE_DIRECTOR_CREATIVE_REPERTOIRE.filter(v=>['audience_singing','human_micro_stories'].includes(v.family)&&!v.requiresBand&&!used.has(v.id))
-          idea=alternatives.find(v=>v.triggers.includes(seg?.trigger??'verse'))??alternatives[(seed+i)%Math.max(1,alternatives.length)]??idea
-        }
-        used.add(idea.id)
-        add('audience',idea.titlePt,a,b,`${idea.directorCuePt} ${idea.cameraHintPt}. Actual audience from the reference, facing stage; ${accent&&vocal?'open mouths naturally singing the chorus':'reaction follows this musical section, no forced singing'}`,audienceCam,['audience','rear','stage'],idea.motionHintPt,section,lyric)
-      }else if(vocal&&i%4===2){
-        const shot=details[(seed+i)%details.length]
-        add('broll',shot,a,b,shot,/microfone|mãos/i.test(shot)?detailCam??camera(n).id:camera(n).id,[photo(n),'stage','microphone'],'Brief expressive detail cutaway',section,lyric)
-      }else if(vocal&&config.withBand&&musicians.length&&i%4===3){
-        const m=musicians[(seed+i)%musicians.length]
-        add('band','Acompanhamento · '+m.name,a,b,`Cinematic instrument detail and face of ${m.name}, playing naturally in their marked position`,closeCam(m.id)??camera(n).id,['band',photo(n),'stage'],'Short tracking move following the musical accent',section,lyric)
+    baseMeta.push({track:baseTrack,start,end,vocal,section,lyric,seg,cutIndex:i})
+  }
+
+  // Passada 2: cenas de cobertura (Plateia / Banda / B-roll) posicionadas ENTRE a troca das cenas de LipSync
+  // (cobrindo a emenda entre dois cortes consecutivos do cantor, evitando cortes secos entre takes de IA).
+  const round2=(v:number)=>Math.round(v*100)/100
+  const canPlaceOn=(track:SceneDraft['track'],a:number,b:number)=>!result.some(r=>r.draft.track===track&&r.draft.start<b-.001&&r.draft.end>a+.001)
+  let lastOverlayEnd=0
+  let lastOverlayTrack:SceneDraft['track']|null=null
+  let vocalBridgeCount=0
+  let instrumentalBridgeCount=0
+  let audiencePlaced=0
+
+  const placeBridge=(left:typeof baseMeta[number],right:typeof baseMeta[number],preferredTracks:SceneDraft['track'][],allowAudienceSinging:boolean)=>{
+    const seam=left.end
+    const leftDur=left.end-left.start
+    const rightDur=right.end-right.start
+    const halfBefore=Math.min(1.65,Math.max(.55,leftDur*.36))
+    const halfAfter=Math.min(1.65,Math.max(.55,rightDur*.36))
+    let a=round2(Math.max(0,seam-halfBefore))
+    let b=round2(Math.min(p.duration,seam+halfAfter))
+    // Preserva respiro visível de LipSync antes da próxima cobertura sem encavalar overlays
+    if(a<lastOverlayEnd+.75)a=round2(Math.max(a,Math.min(seam-.4,lastOverlayEnd+.75)))
+    if(a>=seam-.25||b<=seam+.25||b-a<1.1)return false
+    const track=preferredTracks.find(t=>canPlaceOn(t,a,b))
+    if(!track)return false
+    const n=(seed+left.cutIndex+right.cutIndex)%3
+    const section=right.section||left.section
+    if(track==='audience'){
+      const trigger=right.seg?.trigger??left.seg?.trigger??'verse'
+      const energy=right.seg?.energy??left.seg?.energy??'medium'
+      const allowedFamilies=allowAudienceSinging?['audience_singing','human_micro_stories']:['human_micro_stories']
+      let idea=pickVariedConcertIdeaForSegment({layer:'layerB_flow_broll',trigger,energy,seed:p.id+':bridge:'+left.cutIndex,usedIds:used,hasBand:config.withBand})
+      if(!allowedFamilies.includes(idea.family)){
+        const alternatives=LIVE_DIRECTOR_CREATIVE_REPERTOIRE.filter(v=>allowedFamilies.includes(v.family)&&!v.requiresBand&&!used.has(v.id))
+        idea=alternatives.find(v=>v.triggers.includes(trigger))??alternatives[(seed+left.cutIndex)%Math.max(1,alternatives.length)]??idea
       }
+      used.add(idea.id)
+      const audienceCue=allowAudienceSinging
+        ? 'open mouths naturally singing along with the chorus'
+        : 'listening intently, applauding, raising hands or smiling emotionally to the instrumental music, closed mouths and NO singing'
+      add('audience',idea.titlePt,a,b,`${idea.directorCuePt} ${idea.cameraHintPt}. Actual audience from the reference, facing stage; ${audienceCue}`,audienceCam,['audience','stage'],idea.motionHintPt,section,'')
+      audiencePlaced++
+    }else if(track==='band'&&musicians.length){
+      const m=musicians[(seed+vocalBridgeCount+left.cutIndex)%musicians.length]
+      add('band','Acompanhamento · '+m.name,a,b,`Cinematic instrument detail and face of ${m.name}, playing naturally in their marked position, excluding the lead singer from the frame`,closeCam(m.id)??camera(n).id,['band','stage'],'Short tracking move bridging the vocal transition',section,'')
+    }else{
+      const shot=details[(seed+left.cutIndex+vocalBridgeCount)%details.length]
+      add('broll',shot,a,b,`${shot}, a pure atmospheric set and lighting cutaway with no singer singing`,camera(n).id,['stage'],'Brief expressive detail cutaway bridging the scene transition',section,'')
+    }
+    lastOverlayEnd=b
+    lastOverlayTrack=track
+    return true
+  }
+
+  for(let i=0;i<baseMeta.length-1;i++){
+    const left=baseMeta[i],right=baseMeta[i+1]
+    if(left.vocal&&right.vocal){
+      const accent=['chorus','climax','buildup'].includes(left.seg?.trigger??'')||['chorus','climax','buildup'].includes(right.seg?.trigger??'')
+      const pool:SceneDraft['track'][]=[]
+      if(config.audience)pool.push('audience')
+      if(config.withBand&&musicians.length)pool.push('band')
+      pool.push('broll')
+      // Rotaciona de forma orgânica priorizando plateia em emendas de refrão/clímax e evitando repetir a mesma faixa seguida
+      let ordered:SceneDraft['track'][]
+      if(accent&&config.audience&&lastOverlayTrack!=='audience'){
+        ordered=['audience',...pool.filter(t=>t!=='audience')]
+      }else{
+        const shift=vocalBridgeCount%pool.length
+        ordered=[...pool.slice(shift),...pool.slice(0,shift)]
+        if(ordered.length>1&&ordered[0]===lastOverlayTrack){
+          ordered=[...ordered.slice(1),ordered[0]]
+        }
+      }
+      if(placeBridge(left,right,ordered,accent))vocalBridgeCount++
+    }else if(config.audience&&!left.vocal&&!right.vocal&&i>0&&left.end-left.start>=3&&right.end-right.start>=3){
+      // Em trechos instrumentais longos, insere reações silenciosas da plateia também sobre a troca de planos
+      if(instrumentalBridgeCount%2===0){
+        placeBridge(left,right,['audience'],false)
+      }
+      instrumentalBridgeCount++
+    }
+  }
+
+  // Fallback para músicas muito curtas (1 único corte vocal sem emenda LipSync→LipSync): mantém reação da plateia na troca de saída do canto.
+  if(config.audience&&audiencePlaced===0){
+    const vocalIdx=baseMeta.findIndex((b,idx)=>b.vocal&&idx<baseMeta.length-1)
+    if(vocalIdx>=0){
+      placeBridge(baseMeta[vocalIdx],baseMeta[vocalIdx+1],['audience'],false)
+    }else if(baseMeta.length>=2){
+      placeBridge(baseMeta[0],baseMeta[1],['audience'],false)
     }
   }
   return result

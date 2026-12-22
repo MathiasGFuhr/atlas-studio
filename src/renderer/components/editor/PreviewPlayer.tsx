@@ -383,13 +383,17 @@ const PreviewMediaElement = memo(function PreviewMediaElement({
   register: (clipId: string, el: MediaEl | null) => void
   onReady: () => void
 }) {
-  const primarySrc = assetPlaybackUrl(asset)
-  const fallbackSrc = assetFallbackPlaybackUrl(asset)
+  const clipHasAlpha = Boolean(clip.creativeMeta?.hasAlpha)
+  const primarySrc = assetPlaybackUrl(asset, clipHasAlpha)
+  const fallbackSrc = assetFallbackPlaybackUrl(asset, clipHasAlpha)
   const [useFallback, setUseFallback] = useState(false)
   useEffect(() => {
     setUseFallback(false)
   }, [primarySrc])
   const src = useFallback && fallbackSrc ? fallbackSrc : primarySrc
+  const isTransparentVideo = Boolean(
+    asset.kind === 'video' && (asset.hasAlpha || clipHasAlpha || (src && /\.webm(?:[?#]|$)/i.test(src))),
+  )
   const setRef = useCallback(
     (el: MediaEl | null) => {
       register(clip.id, el)
@@ -436,7 +440,7 @@ const PreviewMediaElement = memo(function PreviewMediaElement({
     <video
       ref={setRef}
       src={src}
-      poster={clip.inPoint <= 0.15 ? (asset.coverUrl ?? undefined) : undefined}
+      poster={!isTransparentVideo && clip.inPoint <= 0.15 ? (asset.coverUrl ?? undefined) : undefined}
       preload="auto"
       playsInline
       onLoadedMetadata={onReady}
@@ -446,7 +450,7 @@ const PreviewMediaElement = memo(function PreviewMediaElement({
       onSeeked={onReady}
       onError={handleVideoError}
       className={`pointer-events-none absolute inset-0 h-full w-full ${fit}`}
-      style={{ opacity: 0 }}
+      style={{ opacity: 0, backgroundColor: 'transparent' }}
     />
   )
 })
@@ -1028,7 +1032,7 @@ export const PreviewPlayer = forwardRef<
           {mounted.map((clip) => {
             const asset = assets.get(clip.assetId)
             if (!asset) return null
-            const src = assetPlaybackUrl(asset)
+            const src = assetPlaybackUrl(asset, Boolean(clip.creativeMeta?.hasAlpha))
             if (!src) return null
             return (
               <PreviewMediaElement

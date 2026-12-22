@@ -144,6 +144,83 @@ function overlapSec(aStart: number, aEnd: number, bStart: number, bEnd: number):
   return Math.max(0, Math.min(aEnd, bEnd) - Math.max(aStart, bStart))
 }
 
+function measureVocalProbSpan(
+  curve: number[] | null | undefined,
+  frameDurSec: number | null | undefined,
+  startSec: number,
+  endSec: number,
+): { avg: number; max: number; fracStrong: number } | null {
+  if (!curve || curve.length === 0 || !frameDurSec || frameDurSec <= 0) return null
+  const i0 = Math.max(0, Math.floor(startSec / frameDurSec))
+  const i1 = Math.min(curve.length, Math.ceil(endSec / frameDurSec))
+  if (i1 <= i0) return null
+  let sum = 0
+  let max = 0
+  let strong = 0
+  for (let i = i0; i < i1; i += 1) {
+    const v = curve[i] ?? 0
+    sum += v
+    if (v > max) max = v
+    if (v >= 0.55) strong += 1
+  }
+  const count = i1 - i0
+  return { avg: sum / count, max, fracStrong: strong / count }
+}
+
+function subtractCaptionIntervals(
+  startSec: number,
+  endSec: number,
+  captions: MusicCaption[],
+  padSec = 0.25,
+): Array<[number, number]> {
+  let uncovered: Array<[number, number]> = [[startSec, endSec]]
+  for (const c of captions) {
+    const cs = c.start - padSec
+    const ce = c.end + padSec
+    if (ce <= startSec || cs >= endSec) continue
+    const next: Array<[number, number]> = []
+    for (const [s, e] of uncovered) {
+      if (ce <= s || cs >= e) {
+        next.push([s, e])
+        continue
+      }
+      if (cs > s) next.push([s, cs])
+      if (ce < e) next.push([ce, e])
+    }
+    uncovered = next
+    if (uncovered.length === 0) break
+  }
+  return uncovered
+}
+
+function buildClampedGapRetryBounds(
+  gapStart: number,
+  gapEnd: number,
+  captions: MusicCaption[],
+  duration: number,
+): { startSec: number; endSec: number } {
+  const prevCapEnd = captions.reduce<number | null>(
+    (best, c) => (c.end <= gapStart + 0.15 ? (best == null ? c.end : Math.max(best, c.end)) : best),
+    null,
+  )
+  const nextCapStart = captions.reduce<number | null>(
+    (best, c) => (c.start >= gapEnd - 0.15 ? (best == null ? c.start : Math.min(best, c.start)) : best),
+    null,
+  )
+  const startSec =
+    prevCapEnd != null
+      ? Math.max(prevCapEnd + 0.05, gapStart - 1.5)
+      : Math.max(0, gapStart - 2.0)
+  const endSec =
+    nextCapStart != null
+      ? Math.min(nextCapStart - 0.05, gapEnd + 1.5)
+      : Math.min(duration, gapEnd + 2.0)
+  return {
+    startSec: roundTime(Math.max(0, startSec), 2),
+    endSec: roundTime(Math.min(duration, Math.max(startSec + 0.5, endSec)), 2),
+  }
+}
+
 function mergeRetryWindows(windows: MusicQcRetryWindow[], durationSec: number): MusicQcRetryWindow[] {
   if (windows.length === 0) return []
   const sorted = [...windows]
@@ -196,6 +273,8 @@ export function auditMusicAnalysisQuality(input: {
   alignment: LyricAlignmentReport
   captions: MusicCaption[]
   acousticVocalRegions?: IndependentVocalRegion[] | null
+  acousticVocalProbCurve?: number[] | null
+  acousticFrameDurationSec?: number | null
   plannedCuts?: PlannedMusicCut[] | null
   retryAttemptsExecuted?: number
   modelUsed?: string | null
@@ -458,7 +537,47 @@ export function auditMusicAnalysisQuality(input: {
   }
 
   // 3. Correspondência entre atividade vocal independente (acústica) e legendas
-  for (const vreg of acousticVocals) {
+  const candidateVocalRegions = (input.acousticVocalRegions ?? [])
+    .filter(
+      (r) =>
+        r.endSec > r.startSec &&
+        (r.vocalScore >= 0.56 ||
+          (r.stemSeparationMode === 'demucs_stems' && r.vocalScore >= 0.52)),
+    )
+    .sort((a, b) => a.startSec - b.startSec)
+
+  const pushUncaptionedVocalGap = (
+    gapStart: number,
+    gapEnd: number,
+    effectiveScore: number,
+  ) => {
+    const reason = `Atividade vocal acústica forte (${Math.round(effectiveScore * 100)}%) detectada entre ${gapStart.toFixed(1)}s e ${gapEnd.toFixed(1)}s sem legendas alinhadas.`
+    uncaptionedVocalWindows.push({
+      startSec: roundTime(gapStart, 2),
+      endSec: roundTime(gapEnd, 2),
+      vocalScore: roundTime(effectiveScore, 3),
+      reason,
+    })
+    issues.push({
+      code: 'VOCAL_ACTIVITY_WITHOUT_CAPTIONS',
+      severity: hasOfficialLyrics && unmatchedLines.length > 0 ? 'error' : 'warning',
+      startSec: roundTime(gapStart, 2),
+      endSec: roundTime(gapEnd, 2),
+      message: reason,
+    })
+    const bounds = buildClampedGapRetryBounds(gapStart, gapEnd, captions, duration)
+    retryWindows.push({
+      startSec: bounds.startSec,
+      endSec: bounds.endSec,
+      reason,
+      expectedLines: unmatchedLines.slice(0, 8).map((l) => l.officialText),
+      useVocalIsolation: true,
+      preferHighAccuracyModel: true,
+    })
+  }
+
+  for (const vreg of candidateVocalRegions) {
+    if (vreg.hasWordlessVocal) continue
     const regDur = vreg.endSec - vreg.startSec
     if (regDur < 2.2) continue
     let coveredByCap = 0
@@ -467,29 +586,35 @@ export function auditMusicAnalysisQuality(input: {
     }
     const coverageRatio = coveredByCap / Math.max(0.1, regDur)
     // Região vocal acústica forte (>= 2.5s, score >= 0.64) quase totalmente sem legendas!
-    if (coverageRatio < 0.25 && vreg.vocalScore >= 0.64 && regDur >= 2.5 && !vreg.hasWordlessVocal) {
-      const reason = `Atividade vocal acústica forte (${Math.round(vreg.vocalScore * 100)}%) detectada entre ${vreg.startSec.toFixed(1)}s e ${vreg.endSec.toFixed(1)}s sem legendas alinhadas.`
-      uncaptionedVocalWindows.push({
-        startSec: roundTime(vreg.startSec, 2),
-        endSec: roundTime(vreg.endSec, 2),
-        vocalScore: roundTime(vreg.vocalScore, 3),
-        reason,
-      })
-      issues.push({
-        code: 'VOCAL_ACTIVITY_WITHOUT_CAPTIONS',
-        severity: hasOfficialLyrics && unmatchedLines.length > 0 ? 'error' : 'warning',
-        startSec: roundTime(vreg.startSec, 2),
-        endSec: roundTime(vreg.endSec, 2),
-        message: reason,
-      })
-      retryWindows.push({
-        startSec: Math.max(0, vreg.startSec - 2.0),
-        endSec: Math.min(duration, vreg.endSec + 2.0),
-        reason,
-        expectedLines: unmatchedLines.slice(0, 8).map((l) => l.officialText),
-        useVocalIsolation: true,
-        preferHighAccuracyModel: true,
-      })
+    if (coverageRatio < 0.25 && vreg.vocalScore >= 0.64 && regDur >= 2.5) {
+      pushUncaptionedVocalGap(vreg.startSec, vreg.endSec, vreg.vocalScore)
+      continue
+    }
+
+    // Também inspeciona subtrechos vocais contínuos descobertos (>= 2.5s) dentro de blocos vocais longos
+    // (ex.: Whisper pulou os 10s iniciais de um verso contínuo de 25s, mantendo coverageRatio global > 25%).
+    const hasCurve = Boolean(
+      input.acousticVocalProbCurve &&
+        input.acousticVocalProbCurve.length > 0 &&
+        input.acousticFrameDurationSec &&
+        input.acousticFrameDurationSec > 0,
+    )
+    if (!hasCurve && vreg.stemSeparationMode !== 'demucs_stems') continue
+
+    const uncoveredSpans = subtractCaptionIntervals(vreg.startSec, vreg.endSec, captions, 0.25)
+    for (const [gStart, gEnd] of uncoveredSpans) {
+      if (gEnd - gStart < 2.5) continue
+      const stats = measureVocalProbSpan(
+        input.acousticVocalProbCurve,
+        input.acousticFrameDurationSec,
+        gStart,
+        gEnd,
+      )
+      const isStrongGap = stats
+        ? stats.avg >= 0.64 || (stats.avg >= 0.55 && stats.fracStrong >= 0.55)
+        : vreg.vocalScore >= 0.64
+      if (!isStrongGap) continue
+      pushUncaptionedVocalGap(gStart, gEnd, stats ? stats.avg : vreg.vocalScore)
     }
   }
 

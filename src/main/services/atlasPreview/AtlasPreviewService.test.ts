@@ -5,7 +5,7 @@ import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
 import { toSceneDraft, type SceneDraft } from '../../../shared/atlasPreview/contracts'
 
 const mocks=vi.hoisted(()=>({
-  root:'',audio:'',created:0,
+  root:'',audio:'',created:0,duration:10,
   createBatch:vi.fn(),getBatch:vi.fn(),getScene:vi.fn(),addScene:vi.fn(),startBatch:vi.fn(),approve:vi.fn(),register:vi.fn(),
   musicPlan:vi.fn(),cast:vi.fn(),source:vi.fn(),track:vi.fn(),projects:vi.fn(),tracks:vi.fn()
 }))
@@ -18,7 +18,7 @@ vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{creat
 vi.mock('../liveDirector/LiveDirectorService',()=>({readArtistCastForChannel:mocks.cast}))
 vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
-vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>10}))
+vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
 import { catalogPreview, createPreview, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview } from './AtlasPreviewService'
 
@@ -28,6 +28,7 @@ beforeEach(()=>{
   mocks.root=fs.mkdtempSync(path.join(os.tmpdir(),'atlas-preview-test-'))
   mocks.audio=path.join(mocks.root,'original.wav');fs.writeFileSync(mocks.audio,'test audio')
   mocks.created=0
+  mocks.duration=10
   remoteScenes=[]
   mocks.source.mockReturnValue({id:'source',workspace:'music',channelId:'channel',channelName:'Artista',name:'Show'})
   mocks.track.mockReturnValue({id:'track',projectId:'source',name:'Música',originalPath:mocks.audio})
@@ -235,5 +236,84 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    }
    expect(p.automation?.status).toBe('review')
    expect(remoteScenes.length).toBe(p.automation!.references.length+p.scenes.length)
+ })
+ it('never puts singer singing on instrumental or hallucinated intro cuts and attaches synchronized song captions',async()=>{
+   vi.useFakeTimers();castFixture()
+   mocks.duration=40
+   mocks.musicPlan.mockReturnValue({
+     durationSec:40,
+     bpm:94,
+     captions:[
+       {start:9.04,end:10.44,text:'Amém.'},
+       {start:31.46,end:39.62,text:'As vezes só encosto a testa no volante desligado'},
+     ],
+     cuts:[
+       {sceneNumber:1,editStartSec:0,editEndSec:7.45,intervalClass:'instrumental',requiresLipSync:false,section:'Intro',editorialLyricExcerpt:''},
+       {sceneNumber:2,editStartSec:7.45,editEndSec:14.95,intervalClass:'lead_vocal',requiresLipSync:true,section:'Verso',editorialLyricExcerpt:'Amém.'},
+       {sceneNumber:3,editStartSec:14.95,editEndSec:22.45,intervalClass:'instrumental',requiresLipSync:false,section:'Instrumental',editorialLyricExcerpt:''},
+       {sceneNumber:4,editStartSec:22.45,editEndSec:31.46,intervalClass:'instrumental',requiresLipSync:false,section:'Instrumental',editorialLyricExcerpt:''},
+       {sceneNumber:5,editStartSec:31.46,editEndSec:40,intervalClass:'lead_vocal',requiresLipSync:true,section:'Verso',editorialLyricExcerpt:'As vezes só encosto a testa no volante desligado'},
+     ],
+   })
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null},true,true)
+   await vi.advanceTimersByTimeAsync(1)
+   p=syncPreview(p.id)
+   // Legenda limpa salva no Preview sem o falso "Amém."
+   expect(p.captions).toEqual([{start:31.46,end:39.62,text:'As vezes só encosto a testa no volante desligado'}])
+   // Nenhuma cena de cantor cantando (LipSync) antes de 31.46s
+   expect(p.scenes.filter(s=>s.track==='singer').every(s=>s.start>=31.45)).toBe(true)
+   // Nenhuma cena de B-roll, Banda ou Plateia recebe referência do cantor/palco completo e todas bloqueiam cantor cantando
+   for(const nonVocal of p.scenes.filter(s=>s.track!=='singer')){
+     expect(nonVocal.imagePrompt).toContain('STRICT NON-VOCAL SHOT')
+     const refKeys=p.automation!.sceneReferences[nonVocal.id]??[]
+     expect(refKeys).not.toContain('singer')
+     expect(refKeys).not.toContain('duo')
+     expect(refKeys).not.toContain('front')
+     expect(refKeys).not.toContain('microphone')
+   }
+   // Na abertura instrumental (< 31.46s), nenhuma cena de plateia pede pessoas cantando
+   for(const aud of p.scenes.filter(s=>s.track==='audience'&&s.end<=31.46)){
+     expect(aud.imagePrompt).toContain('NO singing')
+   }
+ })
+ it('places cutaway scenes straddling the seam between consecutive LipSync scenes instead of mid-clip',async()=>{
+   vi.useFakeTimers();castFixture()
+   mocks.duration=34
+   mocks.musicPlan.mockReturnValue({
+     durationSec:34,
+     bpm:92,
+     captions:[
+       {start:6,end:12.5,text:'Eu não tenho voz de anjo nem discurso decorado'},
+       {start:13,end:19.5,text:'As vezes só encosto a testa no volante desligado'},
+       {start:20,end:26.5,text:'Já tentei parecer forte pra ninguém notar o peso'},
+       {start:27,end:33.5,text:'Não precisa palavra bonita pra Deus me escutar'},
+     ],
+     cuts:[
+       {sceneNumber:1,editStartSec:0,editEndSec:6,intervalClass:'instrumental',requiresLipSync:false,section:'Intro',editorialLyricExcerpt:''},
+       {sceneNumber:2,editStartSec:6,editEndSec:13,intervalClass:'lead_vocal',requiresLipSync:true,section:'Verso',editorialLyricExcerpt:'Eu não tenho voz de anjo nem discurso decorado'},
+       {sceneNumber:3,editStartSec:13,editEndSec:20,intervalClass:'lead_vocal',requiresLipSync:true,section:'Verso',editorialLyricExcerpt:'As vezes só encosto a testa no volante desligado'},
+       {sceneNumber:4,editStartSec:20,editEndSec:27,intervalClass:'lead_vocal',requiresLipSync:true,section:'Pré-refrão',editorialLyricExcerpt:'Já tentei parecer forte pra ninguém notar o peso'},
+       {sceneNumber:5,editStartSec:27,editEndSec:34,intervalClass:'lead_vocal',requiresLipSync:true,section:'Refrão',editorialLyricExcerpt:'Não precisa palavra bonita pra Deus me escutar'},
+     ],
+   })
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null},true,true)
+   await vi.advanceTimersByTimeAsync(1)
+   p=syncPreview(p.id)
+   const singerScenes=p.scenes.filter(s=>s.track==='singer').sort((a,b)=>a.start-b.start)
+   expect(singerScenes.map(s=>[s.start,s.end])).toEqual([[6,13],[13,20],[20,27],[27,34]])
+   // Cada troca LipSync→LipSync (13s, 20s, 27s) recebe uma cena de cobertura cruzando a emenda!
+   const overlays=p.scenes.filter(s=>s.track!=='singer'&&s.start>=6)
+   expect(overlays).toHaveLength(3)
+   for(const seam of [13,20,27]){
+     const bridge=overlays.find(o=>o.start<seam-.25&&o.end>seam+.25)
+     expect(bridge).toBeDefined()
+   }
+   // Nenhuma cena de cobertura fica presa apenas no meio de um único clipe de LipSync
+   for(const ov of overlays){
+     const crossesSomeSeam=[13,20,27].some(seam=>ov.start<seam&&ov.end>seam)
+     expect(crossesSomeSeam).toBe(true)
+   }
  })
 })

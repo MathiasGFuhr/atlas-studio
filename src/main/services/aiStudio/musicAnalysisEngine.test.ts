@@ -988,4 +988,211 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
     expect(res.qualityReport.unmatchedLinesCount).toBe(0)
     expect(res.qualityReport.issues).toHaveLength(0)
   })
+
+  it('alinha stems Demucs em 44.1 kHz (14.7 kHz) contra master 48 kHz (16 kHz) sem deriva temporal', async () => {
+    const { runAcousticAnalysis } = await import('../../../shared/musicIntelligence/acousticEngine')
+    const { buildVocalAlignment } = await import('../../../shared/musicIntelligence/lyricAlignmentEngine')
+
+    const durationSec = 60
+    const masterSr = 16_000
+    const demucsSr = 14_700 // 44100 / 3 (decimação inteira quando targetAnalysisSr = 16000)
+    const masterLen = durationSec * masterSr
+    const demucsLen = durationSec * demucsSr
+
+    const mono = new Float32Array(masterLen)
+    const vocalStem = new Float32Array(demucsLen)
+    const accompStem = new Float32Array(demucsLen)
+
+    for (let i = 0; i < masterLen; i += 1) {
+      const t = i / masterSr
+      const band = 0.08 * Math.sin(2 * Math.PI * 110 * t)
+      const voice =
+        t >= 22 && t <= 56
+          ? 0.16 * Math.sin(2 * Math.PI * 260 * t) + 0.08 * Math.sin(2 * Math.PI * 520 * t)
+          : 0
+      mono[i] = band + voice
+    }
+    for (let i = 0; i < demucsLen; i += 1) {
+      const t = i / demucsSr
+      accompStem[i] = 0.08 * Math.sin(2 * Math.PI * 110 * t)
+      vocalStem[i] =
+        t >= 22 && t <= 56
+          ? 0.16 * Math.sin(2 * Math.PI * 260 * t) + 0.08 * Math.sin(2 * Math.PI * 520 * t)
+          : 0.002 * Math.sin(2 * Math.PI * 110 * t)
+    }
+
+    const snap = runAcousticAnalysis({
+      pcm: {
+        sampleRate: 48_000,
+        channels: 2,
+        totalSamplesPerChannel: durationSec * 48_000,
+        mono,
+        left: mono,
+        right: mono,
+        analysisSampleRate: masterSr,
+        vocalStem,
+        accompanimentStem: accompStem,
+        stemSeparationMode: 'demucs_stems',
+      },
+      alignment: buildVocalAlignment({
+        durationSec,
+        sampleRate: 48_000,
+        totalSamples: durationSec * 48_000,
+        captions: [],
+      }),
+    })
+
+    const vocalRegions = snap.regions.filter((r) => r.type === 'VOCAL')
+    expect(vocalRegions.length).toBeGreaterThanOrEqual(1)
+    // Sem deriva temporal (~8.1%): entrada vocal próxima de 22.0s e término próximo de 56.0s (não cortado em ~55s/zero!)
+    expect(vocalRegions[0]!.startSec).toBeGreaterThanOrEqual(21.2)
+    expect(vocalRegions[0]!.startSec).toBeLessThanOrEqual(22.8)
+    expect(vocalRegions[vocalRegions.length - 1]!.endSec).toBeGreaterThanOrEqual(55.2)
+    expect(vocalRegions[vocalRegions.length - 1]!.endSec).toBeLessThanOrEqual(56.8)
+  })
+
+  it('sem letra oficial, descarta alucinação do Whisper em silêncio Demucs e repara cirurgicamente abertura cantada perdida', async () => {
+    const durationSec = 52
+    const sr = 16_000
+    const totalSamples = durationSec * sr
+    const wavPath = path.join(tmpDir, 'sem-letra-abertura-perdida.wav')
+    const captionsDir = path.join(tmpDir, '02_Legendas_sem_letra')
+
+    // Cria WAV estéreo 16 kHz com intro instrumental (0..21.5s) e voz harmônica forte (21.5..46s)
+    const dataSize = totalSamples * 4
+    const header = Buffer.alloc(44)
+    header.write('RIFF', 0)
+    header.writeUInt32LE(36 + dataSize, 4)
+    header.write('WAVE', 8)
+    header.write('fmt ', 12)
+    header.writeUInt32LE(16, 16)
+    header.writeUInt16LE(1, 20)
+    header.writeUInt16LE(2, 22)
+    header.writeUInt32LE(sr, 24)
+    header.writeUInt32LE(sr * 4, 28)
+    header.writeUInt16LE(4, 32)
+    header.writeUInt16LE(16, 34)
+    header.write('data', 36)
+    header.writeUInt32LE(dataSize, 40)
+    const pcmBuf = Buffer.alloc(dataSize)
+    const vocalStem = new Float32Array(totalSamples)
+    const accompStem = new Float32Array(totalSamples)
+    for (let i = 0; i < totalSamples; i += 1) {
+      const t = i / sr
+      const bandL = 0.08 * Math.sin(2 * Math.PI * 110 * t)
+      const bandR = 0.08 * Math.sin(2 * Math.PI * 165 * t + 0.7)
+      const voice =
+        t >= 21.5 && t <= 46.0
+          ? 0.18 * Math.sin(2 * Math.PI * 280 * t) + 0.09 * Math.sin(2 * Math.PI * 560 * t)
+          : 0
+      accompStem[i] = (bandL + bandR) * 0.5
+      vocalStem[i] = voice + 0.002 * Math.sin(2 * Math.PI * 110 * t)
+      const lVal = Math.max(-32767, Math.min(32767, Math.round((bandL + voice) * 32767)))
+      const rVal = Math.max(-32767, Math.min(32767, Math.round((bandR + voice) * 32767)))
+      pcmBuf.writeInt16LE(lVal, i * 4)
+      pcmBuf.writeInt16LE(rVal, i * 4 + 2)
+    }
+    fs.writeFileSync(wavPath, Buffer.concat([header, pcmBuf]))
+
+    const retryCalls: Array<{ language?: string | null; startSec?: number | null; endSec?: number | null }> = []
+    const simulatedTranscriber: LocalAudioTranscriberFn = async (_audioPath, _outDir, options) => {
+      if (options?.startSec == null) {
+        // Passada 1 simula bug real: alucinação "Amém." em 9.04s e perda dos 10s iniciais cantados (21.5..31.4s)
+        const cues = [
+          { start: 9.04, end: 10.44, text: 'Amém.' },
+          { start: 31.46, end: 39.6, text: 'As vezes só encosto a testa no volante desligado' },
+          { start: 40.2, end: 46.0, text: 'Já tentei parecer forte pra ninguém notar o peso' },
+        ]
+        return {
+          source: 'whisper',
+          language: 'pt',
+          modelUsed: options?.model || 'turbo',
+          vocalEnhancementUsed: 'demucs',
+          detail: null,
+          cues,
+          words: cues.flatMap((c) => makeWordsFromSentence(c.text, c.start, c.end)),
+        }
+      }
+
+      retryCalls.push({
+        language: options.language,
+        startSec: options.startSec,
+        endSec: options.endSec,
+      })
+      const recoveredCue = {
+        start: 21.7,
+        end: 30.88,
+        text: 'Eu não tenho voz de anjo nem discurso decorado',
+      }
+      return {
+        source: 'whisper',
+        language: 'pt',
+        modelUsed: options.model || 'turbo',
+        vocalEnhancementUsed: 'demucs',
+        detail: null,
+        cues: [recoveredCue],
+        words: makeWordsFromSentence(recoveredCue.text, recoveredCue.start, recoveredCue.end),
+      }
+    }
+
+    const res = await runRobustMusicTranscriptionAndAlignment({
+      projectId: 'project-no-lyrics',
+      trackId: 'track-no-lyrics',
+      audioPath: wavPath,
+      captionsDir,
+      workspaceRootDir: tmpDir,
+      masterDurationSec: durationSec,
+      officialLyrics: '',
+      language: 'auto',
+      transcribeAudio: simulatedTranscriber,
+      cachedModelsOverride: ['turbo'],
+      separateSources: async () => ({
+        mode: 'demucs_stems',
+        vocalStem,
+        accompanimentStem: accompStem,
+        cacheHit: true,
+        detail: 'mock demucs stems',
+      }),
+    })
+
+    // 1. Alucinação "Amém." em silêncio Demucs foi descartada antes do QC/cortes
+    expect(res.cues.some((c) => /amém/i.test(c.text))).toBe(false)
+    // 2. Reparo cirúrgico rodou automaticamente mesmo sem letra oficial, usando idioma detectado 'pt' e janela travada antes de 31.46s
+    expect(retryCalls.length).toBeGreaterThanOrEqual(1)
+    expect(retryCalls[0]?.language).toBe('pt')
+    expect(retryCalls[0]?.startSec ?? 99).toBeLessThanOrEqual(22)
+    expect(retryCalls[0]?.endSec ?? 99).toBeLessThanOrEqual(31.46)
+    // 3. Abertura real recuperada e mesclada sem sobreposições
+    expect(res.cues[0]?.text).toContain('Eu não tenho voz de anjo')
+    expect(res.cues[0]?.start).toBeCloseTo(21.7, 1)
+    expect(res.qualityReport.passed).toBe(true)
+
+    // 4. Cortes naturais colocam 0..21.7s como instrumental e 21.7s+ como lead_vocal (LipSync)
+    const cutPlan = planNaturalMusicCuts({
+      analysis: {
+        duration: durationSec,
+        sampleRate: sr,
+        energy: res.acousticSnapshot?.rmsEnvelope ?? [],
+        frameDuration: res.acousticSnapshot?.frameDurationSec ?? 0.032,
+        silence: (res.acousticSnapshot?.silences ?? []).map((s) => ({ start: s.startSec, end: s.endSec })),
+        onsets: (res.acousticSnapshot?.onsets ?? []).map((o) => o.timeSec),
+      },
+      masterDurationSec: durationSec,
+      captions: res.cues,
+      alignedLines: res.alignment.lines,
+      acousticVocalRegions: res.acousticVocalRegions,
+      minCutSec: 3,
+      targetCutSec: 7,
+      maxCutSec: 8,
+      cutDurationMode: 'custom',
+      generationMarginSec: 0,
+    })
+    const introCuts = cutPlan.cuts.filter((c) => c.editEndSec <= 21.75)
+    expect(introCuts.length).toBeGreaterThan(0)
+    expect(introCuts.every((c) => !c.requiresLipSync)).toBe(true)
+    const cutAt23s = cutPlan.cuts.find((c) => c.editStartSec <= 23.5 && c.editEndSec >= 23.5)
+    expect(cutAt23s?.intervalClass).toBe('lead_vocal')
+    expect(cutAt23s?.requiresLipSync).toBe(true)
+    expect(cutAt23s?.editorialLyricExcerpt).toContain('Eu não tenho voz de anjo')
+  })
 })
