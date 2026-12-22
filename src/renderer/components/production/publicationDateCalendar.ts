@@ -129,9 +129,14 @@ export function classifyVideoMarker(
   return 'video'
 }
 
+export function filterScheduledPublicationVideos(videos: ChannelVideo[]): ChannelVideo[] {
+  return videos.filter((video) => video.status !== 'publicado')
+}
+
 export function groupVideosByDate(videos: ChannelVideo[]): Map<string, ChannelVideo[]> {
   const map = new Map<string, ChannelVideo[]>()
   for (const video of videos) {
+    if (video.status === 'publicado') continue
     const key = video.scheduledDate?.trim()
     if (!key) continue
     const list = map.get(key)
@@ -149,19 +154,18 @@ export function countMonthScheduledVideos(
   const prefix = `${year}-${String(month + 1).padStart(2, '0')}-`
   let total = 0
   let pending = 0
-  let published = 0
   for (const video of videos) {
+    if (video.status === 'publicado') continue
     if (!video.scheduledDate.startsWith(prefix)) continue
     total += 1
-    if (video.status === 'publicado') published += 1
-    else pending += 1
+    pending += 1
   }
-  return { total, pending, published }
+  return { total, pending, published: 0 }
 }
 
 /**
- * Encontra o próximo dia livre (sem nenhum outro vídeo/Short do cantor) a partir de hoje,
- * ignorando o próprio vídeo atualmente em edição para permitir manter sua data se livre de conflitos.
+ * Encontra o próximo dia livre (sem nenhum outro vídeo/Short agendado do cantor) a partir de hoje,
+ * ignorando vídeos já publicados e o próprio vídeo atualmente em edição.
  */
 export function findNextFreeDateKey(
   videos: ChannelVideo[],
@@ -181,6 +185,7 @@ export function findNextFreeDateKey(
 
   const occupied = new Set<string>()
   for (const video of videos) {
+    if (video.status === 'publicado') continue
     if (isSameProductionVideo(video, options.currentVideoId, options.currentProjectId)) continue
     occupied.add(video.scheduledDate)
   }
@@ -205,7 +210,7 @@ export function listUpcomingInMonth(
 ): ChannelVideo[] {
   const prefix = `${year}-${String(month + 1).padStart(2, '0')}-`
   return videos
-    .filter((v) => v.scheduledDate.startsWith(prefix))
+    .filter((v) => v.status !== 'publicado' && v.scheduledDate.startsWith(prefix))
     .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate) || a.createdAt.localeCompare(b.createdAt))
     .slice(0, limit)
 }

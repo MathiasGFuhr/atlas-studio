@@ -4,6 +4,7 @@ import {
   classifyVideoMarker,
   computeCalendarFetchRange,
   countMonthScheduledVideos,
+  filterScheduledPublicationVideos,
   findNextFreeDateKey,
   formatBrazilianDate,
   formatCalendarMonthTitle,
@@ -68,29 +69,41 @@ describe('publicationDateCalendar', () => {
     expect(classifyVideoMarker(videos[2], 'v-self', 'proj-1')).toBe('short')
     expect(classifyVideoMarker(videos[3], 'v-self', 'proj-1')).toBe('published')
 
+    // Vídeos já publicados são ocultados do calendário de publicação (somente agendados)
+    expect(filterScheduledPublicationVideos(videos).map((v) => v.id)).toEqual([
+      'v-self',
+      'v-other',
+      'v-short',
+    ])
+
     const byDate = groupVideosByDate(videos)
+    expect(byDate.has('2026-12-15')).toBe(false)
     expect(listOtherVideosOnDate(byDate, '2026-12-21', 'v-self', 'proj-1')).toHaveLength(0)
     expect(listOtherVideosOnDate(byDate, '2026-12-22', 'v-self', 'proj-1')).toHaveLength(1)
 
     // Dia 21 é o próprio projeto (livre de outros), então com startFrom 22 pula 22 e 23 e sugere 24
+    // Um vídeo já publicado no dia 24 não bloqueia a data livre
     expect(
-      findNextFreeDateKey(videos, {
-        now: fixedNow,
-        startFromDateKey: '2026-12-22',
-        currentVideoId: 'v-self',
-        currentProjectId: 'proj-1',
-      }),
+      findNextFreeDateKey(
+        [...videos, makeVideo({ id: 'v-pub-24', scheduledDate: '2026-12-24', status: 'publicado' })],
+        {
+          now: fixedNow,
+          startFromDateKey: '2026-12-22',
+          currentVideoId: 'v-self',
+          currentProjectId: 'proj-1',
+        },
+      ),
     ).toBe('2026-12-24')
 
     expect(countMonthScheduledVideos(videos, 2026, 11)).toEqual({
-      total: 4,
+      total: 3,
       pending: 3,
-      published: 1,
+      published: 0,
     })
 
     expect(listUpcomingInMonth(videos, 2026, 11, 2).map((v) => v.scheduledDate)).toEqual([
-      '2026-12-15',
       '2026-12-21',
+      '2026-12-22',
     ])
   })
 })

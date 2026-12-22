@@ -23,6 +23,7 @@ import {
   classifyVideoMarker,
   computeCalendarFetchRange,
   countMonthScheduledVideos,
+  filterScheduledPublicationVideos,
   findNextFreeDateKey,
   formatBrazilianDate,
   formatCalendarMonthTitle,
@@ -117,7 +118,7 @@ export function PublicationDatePicker({
     [viewYear, viewMonth],
   )
 
-  // Carrega os vídeos agendados e publicados do cantor para o mês visível + horizonte de 60 dias.
+  // Carrega somente os vídeos agendados (exclui publicados) do cantor para o mês visível + horizonte de 60 dias.
   useEffect(() => {
     if (!cleanChannelId || typeof api.videos?.list !== 'function') {
       setVideos([])
@@ -134,10 +135,11 @@ export function PublicationDatePicker({
         channelId: cleanChannelId,
         from: fetchRange.from,
         to: fetchRange.to,
+        excludeStatus: 'publicado',
       })
       .then((list) => {
         if (!cancelled && seq === fetchSeq.current) {
-          setVideos(Array.isArray(list) ? list : [])
+          setVideos(filterScheduledPublicationVideos(Array.isArray(list) ? list : []))
         }
       })
       .catch(() => {
@@ -384,11 +386,6 @@ export function PublicationDatePicker({
                   v.publicationKind === 'short' &&
                   !isSameProductionVideo(v, currentVideoId, currentProjectId),
               )
-              const hasPublishedOnly =
-                dayVideos.length > 0 &&
-                !hasOtherVideo &&
-                !hasOtherShort &&
-                dayVideos.every((v) => v.status === 'publicado')
               const markers = dayVideos
                 .slice(0, 3)
                 .map((v) => classifyVideoMarker(v, currentVideoId, currentProjectId))
@@ -424,11 +421,9 @@ export function PublicationDatePicker({
                                 'border-info/30 bg-info-subtle/45 text-text hover:border-info/60 hover:bg-info-subtle/75',
                                 isInspected && 'border-info/65',
                               )
-                            : hasPublishedOnly
-                              ? 'border-success/25 bg-success-subtle/35 text-text hover:bg-success-subtle/60'
-                              : isToday
-                                ? 'border-accent/55 bg-elevated text-text hover:bg-hover'
-                                : 'border-transparent bg-bg/55 text-text hover:border-border hover:bg-hover',
+                            : isToday
+                              ? 'border-accent/55 bg-elevated text-text hover:bg-hover'
+                              : 'border-transparent bg-bg/55 text-text hover:border-border hover:bg-hover',
                   )}
                 >
                   <span
@@ -618,10 +613,6 @@ export function PublicationDatePicker({
               <span className="inline-flex items-center gap-1">
                 <span aria-hidden className="h-2 w-2 rounded-full bg-info" />
                 Short
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span aria-hidden className="h-2 w-2 rounded-full bg-success" />
-                Publicado
               </span>
             </div>
             <div className="flex items-center gap-1.5">
