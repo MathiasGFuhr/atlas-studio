@@ -242,18 +242,62 @@ export function buildVocalMap(
     end: region.end,
     kind: region.kind === 'vocal' ? 'canto' : 'banda',
   }))
-  // Bandas muito curtas entre cantos viram canto contínuo.
-  const smoothed: MusicVocalRegion[] = []
-  for (let i = 0; i < mapped.length; i += 1) {
-    const region = { ...mapped[i] }
-    if (region.kind === 'banda' && region.end - region.start < BAND_MIN_GAP && i > 0 && i < mapped.length - 1) {
-      region.kind = 'canto'
-    }
-    const prev = smoothed[smoothed.length - 1]
-    if (prev && prev.kind === region.kind) prev.end = region.end
-    else smoothed.push(region)
+  return smoothHeuristicRegions(mapped, duration)
+}
+
+/**
+ * Remove oscilações curtas (< BAND_MIN_GAP) da heurística de áudio em ambos os sentidos
+ * (picos breves de prato/caixa virando "canto" no meio da banda e pausas breves no meio do canto).
+ */
+function smoothHeuristicRegions(mapped: MusicVocalRegion[], duration: number): MusicVocalRegion[] {
+  const merged: MusicVocalRegion[] = []
+  for (const item of mapped) {
+    if (item.end - item.start <= 0.01) continue
+    const prev = merged[merged.length - 1]
+    if (prev && prev.kind === item.kind) prev.end = Math.max(prev.end, item.end)
+    else merged.push({ ...item })
   }
-  return smoothed.length > 0 ? smoothed : [{ start: 0, end: roundTime(duration, 2), kind: 'banda' }]
+  if (merged.length === 0) return [{ start: 0, end: roundTime(duration, 2), kind: 'banda' }]
+
+  while (merged.length > 1) {
+    let shortestIdx = -1
+    let shortestLen = Number.POSITIVE_INFINITY
+    for (let i = 0; i < merged.length; i += 1) {
+      const len = merged[i].end - merged[i].start
+      if (len < BAND_MIN_GAP && len < shortestLen) {
+        shortestLen = len
+        shortestIdx = i
+      }
+    }
+    if (shortestIdx < 0) break
+
+    const current = merged[shortestIdx]
+    const prev = shortestIdx > 0 ? merged[shortestIdx - 1] : null
+    const next = shortestIdx < merged.length - 1 ? merged[shortestIdx + 1] : null
+    if (prev && next && prev.kind === next.kind) {
+      prev.end = next.end
+      merged.splice(shortestIdx, 2)
+    } else if (prev && next) {
+      if (prev.end - prev.start >= next.end - next.start) {
+        prev.end = current.end
+      } else {
+        next.start = current.start
+      }
+      merged.splice(shortestIdx, 1)
+    } else if (prev) {
+      prev.end = current.end
+      merged.splice(shortestIdx, 1)
+    } else if (next) {
+      next.start = current.start
+      merged.splice(shortestIdx, 1)
+    } else {
+      break
+    }
+  }
+
+  merged[0].start = 0
+  merged[merged.length - 1].end = roundTime(duration, 2)
+  return merged
 }
 
 // ───────────────────────────── pontos de corte seguros ─────────────────────────────
@@ -844,40 +888,175 @@ export function buildMusicCutResult(
 
 // ───────────────────────────── corte por tempo (sem IA) ─────────────────────────────
 
-function splitRegionByTime(
-  region: { start: number; end: number },
-  points: CutPoint[],
+const TIME_CUT_MIN_FLOOR = 3
+const SAFE_PHRASE_CHECK_MARGIN = 0.04
+
+interface TimeCutNode {
+  t: number
+  strength: number
+}
+
+function energyAtTime(energyProfile: number[], time: number): number {
+  if (energyProfile.length === 0) return 5
+  const idx = Math.max(0, Math.min(energyProfile.length - 1, Math.floor(time)))
+  return energyProfile[idx] ?? 5
+}
+
+function buildTimeCutNodes(
+  request: MusicAiCutRequest,
+  spans: PhraseSpan[],
+  duration: number,
   minSec: number,
   maxSec: number,
-): number[] {
-  const length = region.end - region.start
-  if (length <= maxSec) return []
-  const inner = points.filter((point) => point.time > region.start + 0.5 && point.time < region.end - 0.5)
-  const nodes = [
-    { t: region.start, s: 1 },
-    ...inner.map((point) => ({ t: point.time, s: point.strength })),
-    { t: region.end, s: 1 },
-  ]
-  const target = (minSec + maxSec) / 2
+): TimeCutNode[] {
+  const hasLyrics = spans.length > 0
+  const isSafe = (t: number) => !insidePhrase(t, spans, SAFE_PHRASE_CHECK_MARGIN)
 
-  const solve = (lo: number, hi: number): number[] | null => {
-    const n = nodes.length
+  const raw: TimeCutNode[] = [
+    { t: 0, strength: 1 },
+    { t: duration, strength: 1 },
+  ]
+
+  for (const point of request.points) {
+    if (!Number.isFinite(point.time) || point.time <= 0.5 || point.time >= duration - 0.5) continue
+    if (!isSafe(point.time)) continue
+    raw.push({ t: roundTime(point.time, 2), strength: clampTime(point.strength, 0.25, 1) })
+  }
+
+  for (let i = 1; i < request.regions.length; i += 1) {
+    const t = roundTime(request.regions[i].start, 2)
+    if (t <= 0.5 || t >= duration - 0.5) continue
+    if (!isSafe(t)) continue
+    raw.push({ t, strength: hasLyrics ? 0.95 : 0.65 })
+  }
+
+  const dedupe = (list: TimeCutNode[], minGap: number): TimeCutNode[] => {
+    const sorted = [...list].sort((a, b) => a.t - b.t || b.strength - a.strength)
+    const out: TimeCutNode[] = []
+    for (const node of sorted) {
+      const prev = out[out.length - 1]
+      if (prev && node.t - prev.t < minGap) {
+        if (prev.t > 0 && node.t < duration && node.strength > prev.strength) {
+          out[out.length - 1] = node
+        }
+        continue
+      }
+      out.push(node)
+    }
+    if (out[0].t !== 0) out.unshift({ t: 0, strength: 1 })
+    if (out[out.length - 1].t !== duration) out.push({ t: duration, strength: 1 })
+    return out
+  }
+
+  const base = dedupe(raw, 0.35)
+  const rangeSpan = Math.max(1, maxSec - minSec)
+  const gapStep = rangeSpan < 3 ? Math.max(0.5, rangeSpan / 3) : clampTime(rangeSpan / 4, 1.0, 2.5)
+  const enriched: TimeCutNode[] = [...base]
+
+  // Preenche lacunas sem pontos musicais (ex.: sem legenda ou solos longos) com vales de energia
+  // fora de qualquer frase cantada, garantindo que o DP sempre encontre cortes dentro de [min, max].
+  for (let i = 0; i < base.length - 1; i += 1) {
+    const left = base[i].t
+    const right = base[i + 1].t
+    if (right - left <= gapStep * 1.4) continue
+    for (let probe = left + gapStep; probe < right - 0.5; probe += gapStep) {
+      const winLo = Math.max(left + 0.45, probe - gapStep * 0.4)
+      const winHi = Math.min(right - 0.45, probe + gapStep * 0.4)
+      const probeTime = roundTime(probe, 2)
+      let bestTime: number | null = isSafe(probeTime) ? probeTime : null
+      let bestEnergy = bestTime !== null ? energyAtTime(request.energyProfile, bestTime) : Number.POSITIVE_INFINITY
+      if (request.energyProfile.length > 0) {
+        const secStart = Math.ceil(winLo)
+        const secEnd = Math.floor(winHi)
+        for (let sec = secStart; sec <= secEnd; sec += 1) {
+          if (!isSafe(sec)) continue
+          const e = energyAtTime(request.energyProfile, sec)
+          if (bestTime === null || e < bestEnergy) {
+            bestEnergy = e
+            bestTime = sec
+          }
+        }
+      }
+      if (bestTime === null) continue
+      const energyNorm = clampTime((Number.isFinite(bestEnergy) ? bestEnergy : 5) / 9, 0, 1)
+      const strength = roundTime(0.12 + (1 - energyNorm) * 0.22, 3)
+      enriched.push({ t: bestTime, strength })
+    }
+  }
+
+  return dedupe(enriched, 0.35)
+}
+
+function bandDurationUpTo(time: number, regions: MusicVocalRegion[]): number {
+  let acc = 0
+  for (const region of regions) {
+    if (region.kind !== 'banda' || region.start >= time) continue
+    acc += Math.max(0, Math.min(time, region.end) - region.start)
+  }
+  return acc
+}
+
+function solveGlobalTimeCuts(args: {
+  nodes: TimeCutNode[]
+  regions: MusicVocalRegion[]
+  minSec: number
+  maxSec: number
+  hasLyrics: boolean
+  duration: number
+}): number[] {
+  const { nodes, regions, minSec, maxSec, hasLyrics, duration } = args
+  const n = nodes.length
+  if (n <= 2) return []
+
+  const bandPrefix = nodes.map((node) => bandDurationUpTo(node.t, regions))
+  const target = (minSec + maxSec) / 2
+  const halfSpan = Math.max(0.5, (maxSec - minSec) / 2)
+  const purityWeight = hasLyrics ? 0.85 : 0.25
+
+  const runDp = (lo: number, hi: number): number[] | null => {
     const cost = new Array<number>(n).fill(Number.POSITIVE_INFINITY)
     const prev = new Array<number>(n).fill(-1)
     cost[0] = 0
+
+    let leftPtr = 0
     for (let j = 1; j < n; j += 1) {
-      for (let i = 0; i < j; i += 1) {
-        if (cost[i] === Number.POSITIVE_INFINITY) continue
-        const d = nodes[j].t - nodes[i].t
-        if (d < lo || d > hi) continue
-        const deviation = (d - target) / target
-        const c = cost[i] + deviation * deviation + (j < n - 1 ? (1 - nodes[j].s) * 0.6 : 0)
-        if (c < cost[j]) {
-          cost[j] = c
+      const tj = nodes[j].t
+      while (leftPtr < j && tj - nodes[leftPtr].t > hi + 1e-6) {
+        leftPtr += 1
+      }
+      const boundaryTerm = j < n - 1 ? (0.5 - nodes[j].strength) * 0.8 : 0
+
+      for (let i = leftPtr; i < j; i += 1) {
+        const baseCost = cost[i]
+        if (baseCost === Number.POSITIVE_INFINITY) continue
+        const d = tj - nodes[i].t
+        if (d < lo - 1e-6) break
+
+        let rangePenalty = 0
+        if (d < minSec) {
+          const under = (minSec - d) / minSec
+          rangePenalty = 12 * under * under + 2.5 * under
+        } else if (d > maxSec) {
+          const over = (d - maxSec) / maxSec
+          rangePenalty = 40 * over * over + 8 * over
+        }
+
+        const clampedDev = clampTime((d - target) / halfSpan, -1.5, 1.5)
+        const durationCost = clampedDev * clampedDev * 0.45
+
+        const bandSec = bandPrefix[j] - bandPrefix[i]
+        const cantoSec = Math.max(0, d - bandSec)
+        const minor = Math.min(bandSec, cantoSec)
+        const purityCost = minor >= BAND_MIN_GAP ? (minor / d) * purityWeight : 0
+
+        const total = baseCost + rangePenalty + durationCost + boundaryTerm + purityCost
+        if (total < cost[j]) {
+          cost[j] = total
           prev[j] = i
         }
       }
     }
+
     if (cost[n - 1] === Number.POSITIVE_INFINITY) return null
     const bounds: number[] = []
     for (let k = prev[n - 1]; k > 0; k = prev[k]) bounds.push(nodes[k].t)
@@ -885,42 +1064,85 @@ function splitRegionByTime(
   }
 
   return (
-    solve(minSec, maxSec) ??
-    solve(minSec * 0.6, maxSec * 1.4) ??
-    solve(MIN_CUT_SEC, maxSec * 2) ??
+    runDp(minSec, maxSec) ??
+    runDp(Math.max(TIME_CUT_MIN_FLOOR, minSec * 0.75), maxSec) ??
+    runDp(Math.max(TIME_CUT_MIN_FLOOR, minSec * 0.5), maxSec) ??
+    runDp(TIME_CUT_MIN_FLOOR, maxSec) ??
+    runDp(TIME_CUT_MIN_FLOOR, maxSec * 1.35) ??
+    runDp(TIME_CUT_MIN_FLOOR, duration) ??
     []
   )
 }
 
 /**
  * Corte por tempo para quem não usa o Antigravity: o usuário define o mínimo e o máximo e o Atlas
- * escolhe, entre os pontos seguros, a combinação de cortes mais próxima do meio dessa faixa.
- * Mantém as garantias: nenhuma frase cortada ao meio e banda separada do canto.
+ * escolhe, entre os pontos seguros, a combinação de cortes que respeita rigorosamente o intervalo
+ * pedido — priorizando pausas de frase, transições canto × banda e vales de energia.
  */
 export function planMusicCutsByTime(request: MusicAiCutRequest, minSec: number, maxSec: number): MusicSegment[] {
-  const min = Math.max(MIN_CUT_SEC, Number(minSec) || MIN_CUT_SEC)
+  const duration = roundTime(request.duration, 2)
+  if (duration <= 0) return []
+  const min = Math.max(TIME_CUT_MIN_FLOOR, Number(minSec) || MIN_CUT_SEC)
   const max = Math.max(min + 1, Number(maxSec) || min + 1)
-  const items: MusicAiCutItem[] = []
-  request.regions.forEach((region, index) => {
+  const spans = phraseSpans(sanitizeCaptions(request.captions, duration))
+  const hasLyrics = spans.length > 0
+
+  const innerBounds =
+    duration <= max
+      ? []
+      : solveGlobalTimeCuts({
+          nodes: buildTimeCutNodes(request, spans, duration, min, max),
+          regions: request.regions,
+          minSec: min,
+          maxSec: max,
+          hasLyrics,
+          duration,
+        })
+
+  const edges = [0, ...innerBounds, duration]
+  const segments: MusicSegment[] = []
+  for (let i = 0; i < edges.length - 1; i += 1) {
+    const start = roundTime(edges[i], 2)
+    const end = roundTime(edges[i + 1], 2)
+    if (end - start < 0.1) continue
+
+    let kind: MusicCutKind
+    if (hasLyrics) {
+      kind = voiceRatio(start, end, spans) >= 0.15 ? 'canto' : 'banda'
+    } else {
+      const bandSec = bandDurationUpTo(end, request.regions) - bandDurationUpTo(start, request.regions)
+      const cantoSec = Math.max(0, end - start - bandSec)
+      kind = cantoSec >= (end - start) * 0.35 ? 'canto' : 'banda'
+    }
+
+    const index = segments.length + 1
+    const isFirst = i === 0
+    const isLast = i === edges.length - 2
     const section =
-      region.kind === 'banda'
-        ? index === 0
+      kind === 'banda'
+        ? isFirst
           ? 'Intro (banda)'
-          : index === request.regions.length - 1
+          : isLast
             ? 'Final (banda)'
             : 'Banda'
         : 'Canto'
-    const inner = splitRegionByTime(region, request.points, min, max)
-    const edges = [region.start, ...inner, region.end]
-    for (let i = 0; i < edges.length - 1; i += 1) {
-      items.push({ start: edges[i], end: edges[i + 1], kind: region.kind, section, reason: '' })
-    }
-  })
-  return refineMusicCuts(items, request, {
-    source: 'auto',
-    minCut: MIN_CUT_SEC,
-    maxCut: Math.max(max * 2, MAX_CUT_SEC),
-  })
+
+    const segment = makeSegment(start, end, index, 'auto', {
+      label: `Trecho ${index} · ${section}`,
+      reason:
+        kind === 'banda'
+          ? 'Trecho só da banda (sem cantor)'
+          : 'Trecho com o cantor',
+      confidence: hasLyrics ? 0.85 : 0.72,
+    })
+    segments.push({ ...segment, kind })
+  }
+
+  if (segments.length > 0) {
+    segments[0] = { ...segments[0], start: 0 }
+    segments[segments.length - 1] = { ...segments[segments.length - 1], end: duration }
+  }
+  return segments
 }
 
 /** Pega o JSON de uma resposta em texto livre (com ou sem cercas de markdown, com texto em volta). */

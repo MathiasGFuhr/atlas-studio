@@ -11,6 +11,8 @@ import { logger } from '../logging/logger'
 import { lipSyncSceneImageWatcher } from '../storage/lipSyncFolderWatcher'
 import { exportMusicSegment } from './AudioExportService'
 import { musicIntelligenceRepository } from '../musicIntelligence/MusicIntelligenceRepository'
+import { sha256File } from '../musicIntelligence/AudioIngestionService'
+import { ensureVocalStemFile } from '../musicIntelligence/SourceSeparationService'
 import {
   exportSegmentsSampleExact,
   type PcmReconstructionCheck,
@@ -38,6 +40,13 @@ export type MusicCutLipSyncInput = {
   subject?: LipSyncSubject
   /** Mantido por compatibilidade de contrato: todos os cortes são sempre enviados ao LipSync sem retenção por revisão. */
   includeUnreviewed?: boolean
+  /**
+   * Fonte de áudio para gerar os cortes enviados ao LipSync:
+   * - `'mix'` (padrão): recorta a música original completa.
+   * - `'vocals'`: recorta o vocal isolado (Demucs `vocals.wav`) nos cortes de cantor, mantendo a música
+   *   original completa intacta na timeline do Editor para a exportação final.
+   */
+  audioSource?: 'mix' | 'vocals'
 }
 
 export type MusicCutLipSyncResult = {
@@ -49,6 +58,10 @@ export type MusicCutLipSyncResult = {
   routedBandOrChoirCount: number
   skippedReviewSegments: Array<{ index: number; label: string; reason: string }>
   pcmReconstruction?: PcmReconstructionCheck
+  /** Fonte efetivamente utilizada para gerar os arquivos de LipSync (a exportação do Editor mantém sempre a música original). */
+  audioSourceUsed?: 'mix' | 'vocals'
+  vocalStemPath?: string | null
+  vocalStemNote?: string | null
 }
 
 function lyricsForCut(captions: MusicCaption[], start: number, end: number): string {
@@ -176,8 +189,37 @@ export async function exportMusicCutsToLipSync(
     throw new Error('Não há cortes elegíveis para enviar ao LipSync.')
   }
 
+  let audioSourceUsed: 'mix' | 'vocals' = 'mix'
+  let vocalStemPath: string | null = null
+  let vocalStemNote: string | null = null
+
+  if (input.audioSource === 'vocals' && eligiblePlan.some((item) => item.subject === 'singer')) {
+    try {
+      const audioHash = report?.audioHash || (await sha256File(track.originalPath))
+      const stem = await ensureVocalStemFile({
+        sourcePath: track.originalPath,
+        audioHash,
+      })
+      if (stem.available && stem.vocalPath) {
+        audioSourceUsed = 'vocals'
+        vocalStemPath = stem.vocalPath
+        vocalStemNote =
+          `${stem.detail} Cortes vocais enviados ao LipSync com voz isolada; a timeline do Editor preserva a música original completa na exportação.`
+      } else {
+        vocalStemNote = stem.detail
+      }
+    } catch (error) {
+      vocalStemNote = `Não foi possível isolar o vocal (${error instanceof Error ? error.message : String(error)}); usando áudio original completo.`
+      logger.warn('lipsync.vocal_stem_fallback', {
+        trackId: track.id,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
   const allHaveSamples = Boolean(
-    report?.audio.sampleRate &&
+    audioSourceUsed === 'mix' &&
+      report?.audio.sampleRate &&
       eligiblePlan.every((item) => item.startSample != null && item.endSample != null && item.endSample > item.startSample),
   )
 
@@ -200,6 +242,7 @@ export async function exportMusicCutsToLipSync(
     pcmReconstruction = exported.reconstruction
   } else {
     for (const item of eligiblePlan) {
+      const useVocalStemForItem = audioSourceUsed === 'vocals' && item.subject === 'singer' && Boolean(vocalStemPath)
       await exportMusicSegment({
         id: track.id,
         start: item.cut.start,
@@ -208,6 +251,7 @@ export async function exportMusicCutsToLipSync(
         format,
         bitrate,
         applyFade: false, // NUNCA aplicar fades nos arquivos destinados ao LipSync!
+        sourcePathOverride: useVocalStemForItem ? vocalStemPath! : undefined,
       })
     }
   }
@@ -253,5 +297,8 @@ export async function exportMusicCutsToLipSync(
     routedBandOrChoirCount,
     skippedReviewSegments,
     pcmReconstruction,
+    audioSourceUsed,
+    vocalStemPath,
+    vocalStemNote,
   }
 }

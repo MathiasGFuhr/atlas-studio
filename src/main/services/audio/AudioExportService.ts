@@ -18,11 +18,13 @@ export async function exportMusicSegment(input: {
   endSample?: number
   sampleRate?: number
   applyFade?: boolean
+  /** Opcional: substitui o arquivo de origem (ex.: stem vocal isolado `vocals.wav` para LipSync). */
+  sourcePathOverride?: string
 }): Promise<string> {
   const track = musicRepository.get(input.id)
   if (!track) throw new Error('Música não encontrada')
   const args = buildFfmpegExportArgs({
-    sourcePath: track.originalPath,
+    sourcePath: input.sourcePathOverride || track.originalPath,
     targetPath: input.targetPath,
     start: input.start,
     end: input.end,

@@ -283,3 +283,54 @@ export async function separateAudioSources(input: {
         : 'Análise espectral/harmônica vocal sobre áudio mono (DSP nativo).',
   }
 }
+
+export interface VocalStemFileResult {
+  available: boolean
+  vocalPath: string | null
+  cacheHit: boolean
+  detail: string
+}
+
+/**
+ * Localiza ou gera (via Demucs local, sem downloads silenciosos se ausente) o arquivo `vocals.wav`
+ * em cache para uma faixa, permitindo gerar LipSync a partir do vocal isolado enquanto a exportação
+ * final do Editor preserva integralmente a música original completa.
+ */
+export async function ensureVocalStemFile(input: {
+  sourcePath: string
+  audioHash: string
+  signal?: AbortSignal
+}): Promise<VocalStemFileResult> {
+  const dir = stemCacheDir(input.audioHash)
+  const vocalPath = path.join(dir, 'vocals.wav')
+  if (fs.existsSync(vocalPath) && fs.statSync(vocalPath).size > 44) {
+    return {
+      available: true,
+      vocalPath,
+      cacheHit: true,
+      detail: 'Vocal isolado (vocals.wav) reutilizado do cache local do Demucs.',
+    }
+  }
+  const separated = await separateAudioSources({
+    sourcePath: input.sourcePath,
+    audioHash: input.audioHash,
+    channels: 2,
+    analysisSampleRate: 16_000,
+    signal: input.signal,
+  })
+  if (separated.mode === 'demucs_stems' && fs.existsSync(vocalPath) && fs.statSync(vocalPath).size > 44) {
+    return {
+      available: true,
+      vocalPath,
+      cacheHit: separated.cacheHit,
+      detail: separated.detail,
+    }
+  }
+  return {
+    available: false,
+    vocalPath: null,
+    cacheHit: false,
+    detail:
+      'Vocal isolado indisponível (Demucs não instalado ou separação não concluída). Usando áudio original completo.',
+  }
+}

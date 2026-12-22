@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   report: null as Record<string, unknown> | null,
   createdRefs: [] as Array<Record<string, unknown>>,
   watcherNotified: [] as Array<string | null | undefined>,
+  exportedSources: [] as Array<{ targetPath: string; sourcePathOverride?: string }>,
+  vocalStemResult: { available: false, vocalPath: null as string | null, cacheHit: false, detail: 'mock-disabled' },
 }))
 
 vi.mock('../../repositories/musicRepository', () => ({
@@ -24,10 +26,15 @@ vi.mock('../musicIntelligence/MusicIntelligenceRepository', () => ({
 }))
 
 vi.mock('./AudioExportService', () => ({
-  exportMusicSegment: vi.fn(async ({ targetPath }: { targetPath: string }) => {
-    fs.writeFileSync(targetPath, Buffer.from('fake-wav'))
+  exportMusicSegment: vi.fn(async ({ targetPath, sourcePathOverride }: { targetPath: string; sourcePathOverride?: string }) => {
+    mocks.exportedSources.push({ targetPath, sourcePathOverride })
+    fs.writeFileSync(targetPath, Buffer.from(sourcePathOverride ? 'vocal-stem-wav' : 'fake-wav'))
     return targetPath
   }),
+}))
+
+vi.mock('../musicIntelligence/SourceSeparationService', () => ({
+  ensureVocalStemFile: vi.fn(async () => mocks.vocalStemResult),
 }))
 
 vi.mock('../musicIntelligence/AudioSegmentExportValidator', () => ({
@@ -80,6 +87,8 @@ beforeEach(() => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-cuts-lipsync-'))
   mocks.createdRefs = []
   mocks.watcherNotified = []
+  mocks.exportedSources = []
+  mocks.vocalStemResult = { available: false, vocalPath: null, cacheHit: false, detail: 'mock-disabled' }
   mocks.track = {
     id: 'track-1',
     projectId: 'proj-1',
@@ -164,5 +173,34 @@ describe('exportMusicCutsToLipSync — envia todos os cortes sem retenção por 
     expect(result.routedBandOrChoirCount).toBe(2)
     expect(mocks.createdRefs.map((r) => r.subject)).toEqual(['band', 'singer', 'band'])
     expect(mocks.watcherNotified).toContain('proj-1')
+    expect(result.audioSourceUsed).toBe('mix')
+  })
+
+  it('usa o vocal isolado (Demucs vocals.wav) nos cortes de cantor quando audioSource="vocals", preservando mix nos cortes de banda e no Editor', async () => {
+    const vocalStemPath = path.join(tempDir, 'vocals.wav')
+    fs.writeFileSync(vocalStemPath, Buffer.from('RIFF' + '0'.repeat(60)))
+    mocks.report = { ...(mocks.report ?? {}), audioHash: 'abc123' }
+    mocks.vocalStemResult = {
+      available: true,
+      vocalPath: vocalStemPath,
+      cacheHit: true,
+      detail: 'Vocal isolado reaproveitado do cache local.',
+    }
+
+    const result = await exportMusicCutsToLipSync({
+      trackId: 'track-1',
+      directory: tempDir,
+      audioSource: 'vocals',
+      cuts: [
+        { id: 'seg-1', start: 0, end: 1.6, label: 'Trecho 1 · INTRO', kind: 'banda', subtype: 'INSTRUMENTAL_INTRO' },
+        { id: 'seg-2', start: 1.6, end: 5.845, label: 'Trecho 2 · CANTO', kind: 'canto', subtype: 'LEAD_VOCAL' },
+      ],
+    })
+
+    expect(result.audioSourceUsed).toBe('vocals')
+    expect(result.vocalStemPath).toBe(vocalStemPath)
+    expect(mocks.exportedSources).toHaveLength(2)
+    expect(mocks.exportedSources[0]?.sourcePathOverride).toBeUndefined()
+    expect(mocks.exportedSources[1]?.sourcePathOverride).toBe(vocalStemPath)
   })
 })
