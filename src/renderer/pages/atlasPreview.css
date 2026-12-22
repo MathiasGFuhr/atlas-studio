@@ -183,3 +183,46 @@
 .ap-scene-lyric-label{font-size:10px;font-weight:700;letter-spacing:.04em;opacity:.75;text-transform:uppercase}
 .ap-scene-lyric p{font-size:12px;line-height:1.4}
 .ap-scene-lyric-warn{color:#f1bf6c}
+
+/* Painel lateral unificado (Direção da cena | Chat IA) no Atlas Preview */
+.ap-side-stack{display:flex;flex-direction:column;gap:8px;min-width:0;min-height:0}
+.ap-side-stack>.ap-panel{flex:1;min-height:0}
+.ap-side-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:10px;background:var(--color-elevated);border:1px solid var(--ap-line)}
+.ap-side-tabs button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:6px 10px;border-radius:7px;font-size:12px;font-weight:600;color:var(--color-muted);cursor:pointer;transition:background .15s ease,color .15s ease}
+.ap-side-tabs button:hover{color:var(--color-text)}
+.ap-side-tabs button.active{background:var(--ap-panel);color:var(--color-text);box-shadow:0 1px 3px rgba(0,0,0,.35)}
+.ap-chat-panel{max-height:606px;padding:12px;overflow:hidden}
+.ap-chat{display:flex;flex-direction:column;gap:10px;height:100%;min-height:360px;min-width:0}
+.ap-chat-bar{display:flex;align-items:center;gap:6px}
+.ap-chat-provider{flex:1;min-width:0}
+.ap-chat-provider select{font-size:12px;padding:6px 8px}
+.ap-chat-context{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px;border-radius:7px;background:var(--color-elevated);font-size:12px;color:var(--color-muted);min-width:0}
+.ap-chat-context-time{font-variant-numeric:tabular-nums;font-weight:650;color:var(--color-text);white-space:nowrap}
+.ap-chat-context-scene{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+.ap-chat-error{display:flex;align-items:flex-start;gap:6px;padding:8px 10px;border-radius:7px;background:rgba(255,124,156,.14);color:#ffb3c5;font-size:12px;line-height:1.35}
+.ap-chat-error svg{flex:none;margin-top:2px}
+.ap-chat-hint{font-size:12px;line-height:1.4;color:#ffc247}
+.ap-chat-thread{flex:1;min-height:180px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px}
+.ap-chat-empty{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--color-muted)}
+.ap-chat-welcome{display:flex;flex-direction:column;gap:10px;font-size:12px;line-height:1.45;color:var(--color-muted)}
+.ap-chat-suggestions{display:flex;flex-direction:column;gap:6px}
+.ap-chat-chip{display:flex;align-items:center;gap:7px;width:100%;padding:8px 10px;border-radius:8px;background:var(--color-elevated);color:var(--color-text);font-size:12px;text-align:left;cursor:pointer;transition:background .15s ease}
+.ap-chat-chip:hover:not(:disabled){background:rgba(255,90,54,.16)}
+.ap-chat-chip:disabled{opacity:.45;cursor:not-allowed}
+.ap-chat-chip svg{flex:none;color:var(--ap-accent)}
+.ap-chat-msg{display:flex;flex-direction:column;gap:6px;padding:9px 10px;border-radius:9px;font-size:12px;line-height:1.45;min-width:0}
+.ap-chat-msg-user{background:rgba(255,90,54,.13);color:var(--color-text)}
+.ap-chat-msg-assistant{background:var(--color-elevated);color:var(--color-text)}
+.ap-chat-msg-head{font-size:12px;font-weight:650;color:var(--color-muted)}
+.ap-chat-msg-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.ap-chat-actions{display:flex;flex-direction:column;gap:4px}
+.ap-chat-action{display:flex;align-items:flex-start;gap:6px;width:100%;padding:5px 7px;border-radius:6px;font-size:12px;line-height:1.35;text-align:left;cursor:pointer;background:rgba(98,220,160,.1);color:#b7f4d3}
+.ap-chat-action:hover:not(:disabled){background:rgba(98,220,160,.2)}
+.ap-chat-action:disabled{cursor:default}
+.ap-chat-action svg{flex:none;margin-top:2px}
+.ap-chat-action-skip{background:rgba(255,194,71,.12);color:#ffd987}
+.ap-chat-action-skip:hover:not(:disabled){background:rgba(255,194,71,.2)}
+.ap-chat-gen{padding-top:2px}
+.ap-chat-composer{display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--ap-line)}
+.ap-chat-composer textarea{font-size:12px;line-height:1.4;min-height:54px;max-height:130px;resize:vertical}
+.ap-chat-composer .ap-button{align-self:flex-end}

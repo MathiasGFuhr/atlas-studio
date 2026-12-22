@@ -2132,7 +2132,12 @@ export function registerIpcHandlers(deps: {
     antigravityService,
   })
   registerSeedanceHandlers()
-  registerAtlasPreviewHandlers()
+  registerAtlasPreviewHandlers({
+    claudeService,
+    codexService,
+    runtimeManager,
+    antigravityService,
+  })
   registerLiveDirectorHandlers({
     claudeService,
     codexService,

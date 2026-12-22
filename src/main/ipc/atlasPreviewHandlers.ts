@@ -2,13 +2,15 @@ import { dialog, ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
 import { PreviewEditSchema, PreviewModeSchema, PreviewAutomaticConfigSchema } from '../../shared/atlasPreview/contracts'
+import { PreviewAiSendInputSchema } from '../../shared/atlasPreview/chat'
 import { ownerStationGate } from '../services/security/ownerStationGate'
 import { catalogPreview, createPreview, syncPreview, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview } from '../services/atlasPreview/AtlasPreviewService'
+import { clearPreviewChat, getPreviewChat, sendPreviewChat, type PreviewChatRuntimeDeps } from '../services/atlasPreview/AtlasPreviewChatService'
 
 const id=z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/)
 const rev=z.number().int().positive()
 const role=z.enum(['singer','band','stage','object','camera'])
-export function registerAtlasPreviewHandlers(){
+export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps = {}){
   ipcMain.handle(IPC.atlasPreview.catalog,async()=>{await ownerStationGate.assertAllowed();return catalogPreview()})
   ipcMain.handle(IPC.atlasPreview.create,async(_e,input)=>{await ownerStationGate.assertAllowed();return createPreview(z.object({projectId:id,trackId:id,mode:PreviewModeSchema,importLive:z.boolean()}).strict().parse(input))})
   ipcMain.handle(IPC.atlasPreview.get,async(_e,p)=>{await ownerStationGate.assertAllowed();return syncPreview(id.parse(p))})
@@ -28,4 +30,7 @@ export function registerAtlasPreviewHandlers(){
   ipcMain.handle(IPC.atlasPreview.pauseAutomatic,async(_e,p,r)=>{await ownerStationGate.assertAllowed();return pauseAutomaticPreview(id.parse(p),rev.parse(r))})
   ipcMain.handle(IPC.atlasPreview.resumeAutomatic,async(_e,p,r,paid,consent)=>{await ownerStationGate.assertAllowed();return resumeAutomaticPreview(id.parse(p),rev.parse(r),z.boolean().parse(paid),z.boolean().parse(consent))})
   ipcMain.handle(IPC.atlasPreview.finishAutomatic,async(_e,p,r)=>{await ownerStationGate.assertAllowed();return finishAutomaticPreview(id.parse(p),rev.parse(r))})
+  ipcMain.handle(IPC.atlasPreview.chatGet,async(_e,p)=>{await ownerStationGate.assertAllowed();return getPreviewChat(id.parse(p),deps)})
+  ipcMain.handle(IPC.atlasPreview.chatSend,async(_e,input)=>{await ownerStationGate.assertAllowed();return sendPreviewChat(PreviewAiSendInputSchema.parse(input),deps)})
+  ipcMain.handle(IPC.atlasPreview.chatClear,async(_e,p)=>{await ownerStationGate.assertAllowed();return clearPreviewChat(id.parse(p),deps)})
 }

@@ -26,6 +26,7 @@ import { ownerStationGate } from '../security/ownerStationGate'
 const root=()=>path.join(getUserDataPath(),'atlas-preview')
 const safeId=(id:string)=>{if(!/^[a-zA-Z0-9_-]{1,96}$/.test(id))throw new Error('ID de Preview inválido.');return id}
 const projectDir=(id:string)=>path.join(root(),safeId(id))
+export const getPreviewProjectDir=(id:string)=>projectDir(id)
 const planFile=(id:string)=>path.join(projectDir(id),'plan.json')
 const now=()=>new Date().toISOString()
 function canonical(value:unknown):unknown {
@@ -280,6 +281,23 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     return save(p)
   }
   return save(p,true)
+}
+export function applyPreviewBatchMutation<T>(
+  id:string,
+  expected:number,
+  mutator:(p:PreviewProject,helpers:{validateScene:(d:SceneDraft,excludeId?:string)=>void;makeScene:(d:SceneDraft)=>PreviewScene;stage:(layoutId:string)=>StageLayout})=>{changed:boolean;result:T},
+):{project:PreviewProject;result:T}{
+  if(active.has(id))throw new Error('Aguarde a preparação da geração terminar.')
+  const current=syncPreview(id);checkRevision(current,expected)
+  if(current.automation&&current.automation.status!=='review')throw new Error('Pause ou encerre a produção automática antes de editar a montagem com a IA.')
+  const working=structuredClone(current)
+  const out=mutator(working,{
+    validateScene:(d,excludeId)=>validateScene(working,d,excludeId),
+    makeScene,
+    stage:(layoutId)=>stage(working,layoutId),
+  })
+  const project=out.changed?save(working,true):current
+  return {project,result:out.result}
 }
 export function importPreviewReference(id:string,expected:number,file:string,role:PreviewReference['role']):PreviewProject{
   if(active.has(id))throw new Error('Aguarde a preparação da geração terminar.')

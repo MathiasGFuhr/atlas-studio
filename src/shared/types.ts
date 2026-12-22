@@ -1083,6 +1083,9 @@ export const IPC = {
     pauseAutomatic: 'atlasPreview:pauseAutomatic',
     resumeAutomatic: 'atlasPreview:resumeAutomatic',
     finishAutomatic: 'atlasPreview:finishAutomatic',
+    chatGet: 'atlasPreview:chatGet',
+    chatSend: 'atlasPreview:chatSend',
+    chatClear: 'atlasPreview:chatClear',
   },
   liveDirector: {
     getWorkspace: 'liveDirector:getWorkspace',

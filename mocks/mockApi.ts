@@ -319,6 +319,9 @@ export const mockApi = {
     catalog: async () => ({ sources: [], previews: [] }),
     create: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
     get: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
+    chatGet: async () => ({ previewId: '', providers: [], messages: [] }),
+    chatSend: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
+    chatClear: async () => ({ previewId: '', providers: [], messages: [] }),
   },
   projects: {
     productionGet:async(id:string,_syncNamedArtworks=false)=>mockProductionSnapshot(id),
