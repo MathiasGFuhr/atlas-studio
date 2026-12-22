@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { defaultStage, projectEntities, projectPoint, spatialPrompt } from './stageGeometry'
-import { displayImage, selectedImage, toSceneDraft, type PreviewProject, type PreviewScene } from './contracts'
+import { STAGE_NAME_MAX_LENGTH, StageLayoutSchema, displayImage, formatPreviewError, selectedImage, toSceneDraft, type PreviewProject, type PreviewScene } from './contracts'
 import { ensureSceneTiming, montageReady, projectTimeline, sceneAt, productionManifest } from './timeline'
 let i=0
 const stage=defaultStage(()=>String(++i),['Lívia','Daniel'],[{name:'Músico',instrument:'Bateria'}])
@@ -20,6 +20,33 @@ describe('Atlas Preview: StageSheet',()=>{
   expect(projectEntities(stage,stage.cameras[0]).map(p=>p.entity.name)).toContain('Daniel')
   expect(spatialPrompt(stage,stage.cameras[2])).toContain(stage.cameras[2].name)
   expect(JSON.stringify(stage)).toBe(before)
+ })
+ it('normalizes long musician descriptions and always produces a schema-valid StageLayout',()=>{
+  let seq=0
+  const mediumInstrument='Guitarra elétrica Fender Telecaster sunburst vintage com escudo creme, captadores single-coil e correia de couro marrom'
+  const hugeInstrument='Teclado arranjador profissional de 88 teclas pesadas com estante em X preta, pedal de sustain metálico, módulo de pads ambientes, rack de efeitos ao lado direito, banco estofado escuro e acabamento em madeira natural acetinada '.repeat(2)
+  const layout=defaultStage(()=>'id-'+(++seq),['Artista Principal'],[
+    {name:'Guitarrista',instrument:mediumInstrument},
+    {name:'Tecladista',instrument:hugeInstrument},
+    {name:'   ',instrument:''},
+  ])
+  const parsed=StageLayoutSchema.parse(layout)
+  expect(parsed.entities[1].name).toBe('Guitarrista · '+mediumInstrument)
+  expect(parsed.entities[1].name.length).toBeGreaterThan(100)
+  expect(parsed.entities[1].name.length).toBeLessThanOrEqual(STAGE_NAME_MAX_LENGTH)
+  expect(parsed.entities[2].name.length).toBeGreaterThan(200)
+  expect(parsed.entities[2].name.length).toBeLessThanOrEqual(STAGE_NAME_MAX_LENGTH)
+  expect(parsed.entities[2].name).toBe(parsed.entities[2].name.trim())
+  expect(parsed.entities[2].name.startsWith('Tecladista · ')).toBe(true)
+  expect(parsed.entities[3].name).toBe('Músico')
+ })
+ it('formats serialized Zod validation arrays into readable Portuguese messages',()=>{
+  const raw=`Error invoking remote method 'atlasPreview:startAutomatic': Error: [{"origin":"string","code":"too_big","maximum":100,"inclusive":true,"path":["entities",4,"name"],"message":"Too big: expected string to have <=100 characters"},{"origin":"string","code":"too_big","maximum":100,"inclusive":true,"path":["entities",5,"name"],"message":"Too big: expected string to have <=100 characters"}]`
+  const formatted=formatPreviewError(new Error(raw))
+  expect(formatted).toContain('integrantes/itens do palco #5 → nome excede o limite de 100 caracteres')
+  expect(formatted).toContain('integrantes/itens do palco #6 → nome excede o limite de 100 caracteres')
+  expect(formatted).not.toContain('"origin"')
+  expect(formatPreviewError(new Error("Error invoking remote method 'atlasPreview:get': Error: Projeto Preview inválido."))).toBe('Projeto Preview inválido.')
  })
 })
 describe('Atlas Preview: montagem sem geração de vídeo',()=>{

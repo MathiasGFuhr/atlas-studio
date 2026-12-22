@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { resolvePreviewVideoEngine, type PreviewAutomaticConfig, type PreviewCaption, type PreviewProject, type PreviewReferenceJob, type SceneDraft, type StageLayout } from '../../../shared/atlasPreview/contracts'
+import { resolvePreviewVideoEngine, stageDetailCameraName, type PreviewAutomaticConfig, type PreviewCaption, type PreviewProject, type PreviewReferenceJob, type SceneDraft, type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { captionsInRange, filterHallucinatedPreviewCaptions, isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { LIVE_DIRECTOR_CREATIVE_REPERTOIRE,pickVariedConcertIdeaForSegment } from '../../../shared/liveDirector/creativeRepertoire'
@@ -7,7 +7,7 @@ import { analyzeMusicalStructure } from '../neural/NeuralCinematographyPlanner'
 import type { LiveDirectorArtistCast } from '../../../shared/liveDirector/contracts'
 
 const setting = {show:'cinematic live concert',studio:'professional recording studio session',acoustic:'intimate acoustic performance',clip:'cinematic music performance set'}
-const short = (s:string) => s.slice(0,160)
+const short = (s:string) => s.trim().slice(0,160).trimEnd() || 'Cena'
 export function referencePlan(c:PreviewAutomaticConfig,l:StageLayout,main:LiveDirectorArtistCast|null,second:LiveDirectorArtistCast|null,identity:{main:string;second?:string;band?:string;stage?:string;microphone?:string}):PreviewReferenceJob[]{
   const jobs:PreviewReferenceJob[]=[]
   const world = `One original ${setting[c.presentation]}. ${c.audience?'Audience facing the stage, physically beyond the front edge.':'Private performance with NO audience, no concert crowd.'} Creative brief: ${c.brief||main?.musicalStyleNotes||'Choose refined contemporary cinematography matching the artist profile.'} Preserve the same world, time of day, set materials, lighting and outfit throughout.`
@@ -43,7 +43,10 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   const group=config.formation==='duo'?'duo':'singer'
   const camera=(n:number)=>layout.cameras[Math.min(n,layout.cameras.length-1)]
   const photo=(n:number)=>['front','left','right','rear'][Math.min(n,3)]
-  const closeCam=(entityId:string)=>layout.cameras.find(c=>c.name===('Close · '+layout.entities.find(e=>e.id===entityId)?.name).slice(0,100))?.id
+  const closeCam=(entityId:string)=>{
+    const entity=layout.entities.find(e=>e.id===entityId)
+    return entity?layout.cameras.find(c=>c.name===stageDetailCameraName(entity.name))?.id:undefined
+  }
   const audienceCam=layout.cameras.find(c=>c.name==='Plateia · contra-plano')?.id??camera(3).id
   // Planos de abertura e detalhe sem cantor cantando (evita microfone gigante flutuante e evita cantor no microfone durante instrumental).
   const opening=['Luzes de palco acendendo sobre o cenário','Perspectiva baixa pela borda do palco e refletores','Feixes de luz atravessando a atmosfera do ambiente','Detalhe arquitetônico do cenário e iluminação quente','Plano atmosférico dos equipamentos e piso do palco']
@@ -187,11 +190,13 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   return result
 }
 
+const clampCoord=(v:number,min:number,max:number)=>Math.min(max,Math.max(min,v))
 export function addDetailCameras(layout:StageLayout,audience:boolean){
   for(const e of layout.entities.filter(x=>x.kind==='musician'||x.kind==='singer'||x.kind==='prop'&&/microfone/i.test(x.name))){
     if(layout.cameras.length>=30)break
-    if(layout.cameras.some(c=>c.name===('Close · '+e.name).slice(0,100)))continue
-    layout.cameras.push({id:randomUUID(),name:('Close · '+e.name).slice(0,100),position:{x:e.position.x+.7,y:e.position.y-2.5,z:1.55},target:{...e.position,z:e.position.z+1.35},fov:28,locked:false,photoRefId:null})
+    const camName=stageDetailCameraName(e.name)
+    if(layout.cameras.some(c=>c.name===camName))continue
+    layout.cameras.push({id:randomUUID(),name:camName,position:{x:clampCoord(e.position.x+.7,-100,100),y:clampCoord(e.position.y-2.5,-100,100),z:1.55},target:{x:clampCoord(e.position.x,-100,100),y:clampCoord(e.position.y,-100,100),z:clampCoord(e.position.z+1.35,0,30)},fov:28,locked:false,photoRefId:null})
   }
   if(audience&&layout.cameras.length<32&&!layout.cameras.some(c=>c.name==='Plateia · contra-plano'))layout.cameras.push({id:randomUUID(),name:'Plateia · contra-plano',position:{x:0,y:-2,z:1.7},target:{x:0,y:-9,z:1.3},fov:48,locked:false,photoRefId:null})
 }

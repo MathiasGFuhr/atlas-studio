@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Lock, Plus, Save, Unlock, Upload } from 'lucide-react'
-import type { PreviewReference, StageCamera, StageEntity, StageLayout, Vec3 } from '../../../shared/atlasPreview/contracts'
+import { STAGE_NAME_MAX_LENGTH, type PreviewReference, type StageCamera, type StageEntity, type StageLayout, type Vec3 } from '../../../shared/atlasPreview/contracts'
 import { projectEntities, guideColor } from '../../../shared/atlasPreview/stageGeometry'
 import { Field, Button, ReferencePicker } from './controls'
 import { StageMap } from './StageMap'
@@ -44,7 +44,7 @@ export function StageLayoutEditor({layout,references,busy,onSave,onImport}:{
     </section>
     <aside className="ap-panel ap-inspector">
       <h2>Visão da câmera</h2>
-      <Field label="Nome do cenário"><input disabled={busy} value={draft.name} onChange={e=>setDraft(d=>({...d,name:e.target.value}))}/></Field>
+      <Field label="Nome do cenário"><input disabled={busy} maxLength={STAGE_NAME_MAX_LENGTH} value={draft.name} onChange={e=>setDraft(d=>({...d,name:e.target.value}))}/></Field>
       <div className="ap-coordinates"><Field label="Largura (m)"><input disabled={busy} type="number" min="3" max="40" value={draft.width} onChange={e=>setDraft(d=>({...d,width:Number(e.target.value)}))}/></Field><Field label="Profundidade (m)"><input disabled={busy} type="number" min="3" max="40" value={draft.depth} onChange={e=>setDraft(d=>({...d,depth:Number(e.target.value)}))}/></Field></div>
       <select aria-label="Câmera de visualização" value={cam.id} onChange={e=>setView(e.target.value)}>{draft.cameras.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>
       <svg className="ap-perspective" viewBox="0 0 320 180" role="img" aria-label="Projeção da câmera a partir do mapa"><rect width="320" height="180" fill="#131d28"/><path d="M0 100 H320 V180 H0Z" fill="#253241"/>{projectEntities(draft,cam).map(({entity,base,top,size})=><g key={entity.id}><title>{entity.name}</title><rect x={base.x*320-Math.max(3,size*21)} y={Math.min(top.y,base.y)*180} width={Math.max(6,size*42)} height={Math.max(4,size*180)} rx="4" fill={guideColor(draft,entity)} fillOpacity=".65" stroke={entity.id===selected?'#ff9479':undefined} strokeWidth="2"/></g>)}</svg>
@@ -54,7 +54,7 @@ export function StageLayoutEditor({layout,references,busy,onSave,onImport}:{
       {item&&<><div className="ap-stage-toolbar"><Button secondary disabled={busy} onClick={()=>cameraSelected?changeCamera(item.id,{locked:!item.locked}):changeEntity(item.id,{locked:!item.locked})}>{item.locked?<Lock size={14}/>:<Unlock size={14}/>} {item.locked?'Destravar':'Travar'}</Button><Button secondary disabled={item.locked||busy||('target' in item&&draft.cameras.length===1)} onClick={()=>{setDraft(d=>({...d,entities:d.entities.filter(e=>e.id!==item.id),cameras:d.cameras.filter(c=>c.id!==item.id)}));setSelected(draft.cameras.find(c=>c.id!==item.id)?.id??draft.cameras[0].id)}}>Remover</Button></div>
       {item.locked===false&&[...layout.entities,...layout.cameras].some(e=>e.id===item.id&&e.locked)&&<p className="ap-caption">Salve o mapa para confirmar o destravamento antes de mover o item.</p>}
       <fieldset disabled={item.locked||busy||[...layout.entities,...layout.cameras].some(e=>e.id===item.id&&e.locked)} className="ap-fieldset">
-        <Field label="Nome"><input value={item.name} onChange={e=>cameraSelected?changeCamera(item.id,{name:e.target.value}):changeEntity(item.id,{name:e.target.value})}/></Field>
+        <Field label="Nome"><input maxLength={STAGE_NAME_MAX_LENGTH} value={item.name} onChange={e=>cameraSelected?changeCamera(item.id,{name:e.target.value}):changeEntity(item.id,{name:e.target.value})}/></Field>
         {coords('Posição em metros',item.position,position=>cameraSelected?changeCamera(item.id,{position}):changeEntity(item.id,{position}))}
         {cameraSelected&&<>{coords('Alvo da câmera',cameraSelected.target,target=>changeCamera(item.id,{target}))}<Field label="Campo de visão vertical (°)"><input type="number" min="15" max="110" value={cameraSelected.fov} onChange={e=>changeCamera(item.id,{fov:Number(e.target.value)})}/></Field><Field label="Referência fotográfica da câmera"><select value={cameraSelected.photoRefId??''} onChange={e=>changeCamera(item.id,{photoRefId:e.target.value||null})}><option value="">Nenhuma</option>{references.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></Field></>}
         {entitySelected&&<><div className="ap-coordinates"><Field label="Altura (m)"><input type="number" step=".1" min=".1" value={entitySelected.height} onChange={e=>changeEntity(item.id,{height:Number(e.target.value)})}/></Field><Field label="Rotação (°)"><input type="number" value={entitySelected.rotation} onChange={e=>changeEntity(item.id,{rotation:Number(e.target.value)})}/></Field></div><ReferencePicker references={references} selected={entitySelected.referenceIds} onChange={referenceIds=>changeEntity(item.id,{referenceIds})}/></>}

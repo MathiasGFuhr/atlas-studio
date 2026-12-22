@@ -15,18 +15,34 @@ export type PreviewEngine = z.infer<typeof PreviewEngineSchema>
 /** Banda always animates on ComfyUI; the chosen frame still comes from Flow. */
 export const resolvePreviewVideoEngine = (track:PreviewTrack,engine:PreviewEngine):PreviewEngine => track==='band'?'comfy':engine
 const id = z.string().min(1).max(128)
+export const STAGE_NAME_MAX_LENGTH = 240
+const STAGE_ENTITY_FALLBACK_NAME = {
+  singer: 'Cantor',
+  musician: 'Músico',
+  instrument: 'Instrumento',
+  prop: 'Objeto',
+  audience: 'Plateia',
+} as const
+export function normalizeStageName(raw: string, fallback = 'Item', max = STAGE_NAME_MAX_LENGTH): string {
+  const clean = String(raw ?? '').replace(/[\r\n\t]+/g, ' ').trim()
+  if (!clean) return fallback.slice(0, max)
+  return clean.length <= max ? clean : clean.slice(0, max).trimEnd()
+}
+export function stageDetailCameraName(entityName: string): string {
+  return normalizeStageName('Close · ' + entityName, 'Close')
+}
 const vec = z.object({ x: z.number().finite().min(-100).max(100), y: z.number().finite().min(-100).max(100), z: z.number().finite().min(0).max(30) }).strict()
 export const StageEntitySchema = z.object({
-  id, name: z.string().min(1).max(100), kind: z.enum(['singer','musician','instrument','prop','audience']),
+  id, name: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH), kind: z.enum(['singer','musician','instrument','prop','audience']),
   position: vec, rotation: z.number().finite().min(-360).max(360), height: z.number().finite().min(.1).max(10),
   locked: z.boolean(), referenceIds: z.array(id).max(20),
 }).strict()
 export const StageCameraSchema = z.object({
-  id, name: z.string().min(1).max(100), position: vec, target: vec,
+  id, name: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH), position: vec, target: vec,
   fov: z.number().min(15).max(110), locked: z.boolean(), photoRefId: id.nullable(),
 }).strict()
 export const StageLayoutSchema = z.object({
-  id, name: z.string().min(1).max(100), width: z.number().min(3).max(40), depth: z.number().min(3).max(40),
+  id, name: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH), width: z.number().min(3).max(40), depth: z.number().min(3).max(40),
   entities: z.array(StageEntitySchema).max(80), cameras: z.array(StageCameraSchema).min(1).max(32),
   backdropRefId: id.nullable(),
 }).strict()
@@ -34,6 +50,20 @@ export type StageEntity = z.infer<typeof StageEntitySchema>
 export type StageCamera = z.infer<typeof StageCameraSchema>
 export type StageLayout = z.infer<typeof StageLayoutSchema>
 export type Vec3 = z.infer<typeof vec>
+export function normalizeStageLayout(layout: StageLayout): StageLayout {
+  return {
+    ...layout,
+    name: normalizeStageName(layout.name, 'Estúdio / palco'),
+    entities: layout.entities.map(entity => ({
+      ...entity,
+      name: normalizeStageName(entity.name, STAGE_ENTITY_FALLBACK_NAME[entity.kind] ?? 'Item'),
+    })),
+    cameras: layout.cameras.map(camera => ({
+      ...camera,
+      name: normalizeStageName(camera.name, 'Câmera'),
+    })),
+  }
+}
 
 export const MotionSegmentSchema = z.object({ start: z.number().finite().min(0), end: z.number().finite().positive(), camera: z.string().max(200), action: z.string().max(1000) }).strict()
 export const SceneDraftSchema = z.object({
@@ -139,4 +169,81 @@ export function sceneLabel(scene: PreviewScene): string {
   if (scene.chosenImageId && selectedImage(scene)?.inputRevision === scene.inputRevision) return 'Aprovada'
   if (displayImage(scene)) return 'Em revisão'
   return 'Sem imagem'
+}
+
+const PREVIEW_FIELD_LABELS: Record<string, string> = {
+  entities: 'integrantes/itens do palco',
+  cameras: 'câmeras',
+  layout: 'mapa do palco',
+  scene: 'cena',
+  name: 'nome',
+  title: 'título',
+  width: 'largura',
+  depth: 'profundidade',
+  fov: 'campo de visão',
+  height: 'altura',
+  rotation: 'rotação',
+  position: 'posição',
+  target: 'alvo',
+  brief: 'direção artística',
+  imagePrompt: 'prompt da imagem',
+  videoPrompt: 'direção do vídeo',
+  motion: 'movimentos',
+  camera: 'câmera',
+  action: 'ação',
+}
+
+function formatZodIssuePath(path: unknown): string {
+  if (!Array.isArray(path) || path.length === 0) return 'dados informados'
+  const parts: string[] = []
+  for (const segment of path) {
+    if (typeof segment === 'number') {
+      const prev = parts.pop()
+      parts.push(prev ? `${prev} #${segment + 1}` : `#${segment + 1}`)
+    } else if (typeof segment === 'string') {
+      parts.push(PREVIEW_FIELD_LABELS[segment] ?? segment)
+    }
+  }
+  return parts.join(' → ')
+}
+
+function formatZodIssueMessage(issue: Record<string, unknown>): string | null {
+  if (typeof issue.code !== 'string' || typeof issue.message !== 'string') return null
+  const field = formatZodIssuePath(issue.path)
+  if (issue.code === 'too_big' && issue.origin === 'string' && typeof issue.maximum === 'number') {
+    return `${field} excede o limite de ${issue.maximum} caracteres`
+  }
+  if (issue.code === 'too_small' && issue.origin === 'string') {
+    return `${field} não pode ficar vazio`
+  }
+  if (issue.code === 'too_big' && typeof issue.maximum === 'number') {
+    return `${field} excede o máximo permitido (${issue.maximum})`
+  }
+  if (issue.code === 'too_small' && typeof issue.minimum === 'number') {
+    return `${field} está abaixo do mínimo permitido (${issue.minimum})`
+  }
+  return `${field}: ${issue.message}`
+}
+
+export function formatPreviewError(error: unknown): string {
+  const raw = String(error instanceof Error ? error.message : error)
+    .replace(/^Error invoking remote method '[^']+':\s*(?:(?:Zod)?Error:\s*)?/i, '')
+    .trim()
+  if (raw.startsWith('[') && raw.endsWith(']')) {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(item => item && typeof item === 'object')) {
+        const formatted = parsed
+          .map(item => formatZodIssueMessage(item as Record<string, unknown>))
+          .filter((msg): msg is string => Boolean(msg))
+        if (formatted.length > 0) {
+          const unique = [...new Set(formatted)]
+          return `Dados inválidos: ${unique.slice(0, 3).join('; ')}${unique.length > 3 ? ` (+${unique.length - 3})` : ''}.`
+        }
+      }
+    } catch {
+      /* keep raw message when not a serialized ZodError array */
+    }
+  }
+  return raw || 'Ocorreu um erro inesperado no Atlas Preview.'
 }

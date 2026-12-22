@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
-import { toSceneDraft, type SceneDraft } from '../../../shared/atlasPreview/contracts'
+import { STAGE_NAME_MAX_LENGTH, StageLayoutSchema, toSceneDraft, type SceneDraft } from '../../../shared/atlasPreview/contracts'
 
 const mocks=vi.hoisted(()=>({
   root:'',audio:'',created:0,duration:10,
@@ -384,5 +384,56 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      const crossesSomeSeam=[13,20,27].some(seam=>ov.start<seam&&ov.end>seam)
      expect(crossesSomeSeam).toBe(true)
    }
+ })
+ it('starts automatic production cleanly with long band instrument descriptions and legacy overlong saved entities',async()=>{
+   vi.useFakeTimers()
+   const primary=path.join(mocks.root,'primary.png'),band=path.join(mocks.root,'band.png')
+   for(const f of [primary,band])fs.writeFileSync(f,'fixture')
+   const longInstrument1='Guitarra elétrica Telecaster sunburst com escudo creme, pedaleira completa e amplificador valvulado vintage ao fundo'
+   const longInstrument2='Teclado workstation 88 teclas com sintetizador superior em estante dupla preta, pedal triplo, banco acolchoado e iluminação lateral quente '.repeat(3)
+   mocks.cast.mockReturnValue({
+     channelId:'channel',
+     stageName:'Artista Principal',
+     characterSheetPath:primary,
+     bandSheetPath:band,
+     bandMembers:[
+       {name:'Baterista',instrument:'Bateria acústica'},
+       {name:'Baixista',instrument:'Baixo elétrico 5 cordas'},
+       {name:'Violonista',instrument:'Violão folk sunburst'},
+       {name:'Guitarrista',instrument:longInstrument1},
+       {name:'Tecladista',instrument:longInstrument2},
+     ],
+     musicalStyleNotes:'Acústico',
+   })
+   mocks.musicPlan.mockReturnValue({durationSec:10,bpm:90,cuts:[
+     {sceneNumber:1,editStartSec:0,editEndSec:3,intervalClass:'instrumental',requiresLipSync:false,section:'Intro',editorialLyricExcerpt:''},
+     {sceneNumber:2,editStartSec:3,editEndSec:10,intervalClass:'lead_vocal',requiresLipSync:true,section:'Verso',editorialLyricExcerpt:'Louvor'},
+   ]})
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   // Simula um plan.json legado salvo antes da correção com nomes acima de 100 e acima de STAGE_NAME_MAX_LENGTH caracteres.
+   const planPath=path.join(mocks.root,'atlas-preview',p.id,'plan.json')
+   const legacy=JSON.parse(fs.readFileSync(planPath,'utf8'))
+   legacy.layouts[0].entities[4].name='Guitarrista · '+longInstrument1
+   legacy.layouts[0].entities[5].name='Tecladista · '+longInstrument2
+   fs.writeFileSync(planPath,JSON.stringify(legacy,null,2))
+
+   let synced=syncPreview(p.id)
+   expect(synced.layouts[0].entities[4].name).toBe('Guitarrista · '+longInstrument1)
+   expect(synced.layouts[0].entities[5].name.length).toBeLessThanOrEqual(STAGE_NAME_MAX_LENGTH)
+   expect(()=>StageLayoutSchema.parse(synced.layouts[0])).not.toThrow()
+
+   const movedLayout=structuredClone(synced.layouts[0])
+   movedLayout.cameras[0].position.x=0.5
+   synced=await patchPreview(synced.id,synced.revision,{kind:'layout',layout:movedLayout,applyToUnlocked:true})
+   expect(synced.layouts.at(-1)!.cameras[0].position.x).toBe(0.5)
+
+   p=await startAutomaticPreview(synced.id,synced.revision,{formation:'solo',secondaryChannelId:null,withBand:true,presentation:'acoustic',audience:false,brief:'',engine:'flow'},true,true)
+   expect(p.automation?.status).toBe('analyzing')
+   const latestLayout=p.layouts.at(-1)!
+   expect(()=>StageLayoutSchema.parse(latestLayout)).not.toThrow()
+   expect(latestLayout.cameras.every(c=>c.name.length<=STAGE_NAME_MAX_LENGTH)).toBe(true)
+   await vi.advanceTimersByTimeAsync(1)
+   p=syncPreview(p.id)
+   expect(p.automation?.status).toBe('references')
  })
 })

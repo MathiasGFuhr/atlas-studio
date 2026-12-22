@@ -1,4 +1,4 @@
-import type { StageLayout, StageCamera, StageEntity, Vec3 } from './contracts'
+import { normalizeStageName, type StageLayout, type StageCamera, type StageEntity, type Vec3 } from './contracts'
 
 const sub = (a: Vec3, b: Vec3): Vec3 => ({x:a.x-b.x,y:a.y-b.y,z:a.z-b.z})
 const dot = (a: Vec3,b: Vec3) => a.x*b.x+a.y*b.y+a.z*b.z
@@ -27,9 +27,15 @@ export function projectEntities(layout:StageLayout,camera:StageCamera,aspect=16/
 }
 export function defaultStage(id:()=>string, singers: string[], band: {name:string;instrument:string}[]):StageLayout {
   const entities:StageEntity[] = singers.map((name,i)=>({
-    id:id(),name,kind:'singer',position:{x:(i-(singers.length-1)/2)*2,y:0,z:0},rotation:180,height:1.75,locked:false,referenceIds:[]
+    id:id(),name:normalizeStageName(name,'Cantor'),kind:'singer',position:{x:Math.min(100,Math.max(-100,(i-(singers.length-1)/2)*2)),y:0,z:0},rotation:180,height:1.75,locked:false,referenceIds:[]
   }))
-  band.forEach((m,i)=>entities.push({id:id(),name:m.name+' · '+m.instrument,kind:'musician',position:{x:(i-(band.length-1)/2)*2.1,y:3,z:0},rotation:180,height:1.7,locked:false,referenceIds:[]}))
+  const limitedBand=band.slice(0,Math.max(0,78-entities.length))
+  limitedBand.forEach((m,i)=>{
+    const memberName=String(m.name??'').replace(/[\r\n\t]+/g,' ').trim()
+    const instrument=String(m.instrument??'').replace(/[\r\n\t]+/g,' ').trim()
+    const rawName=memberName&&instrument?`${memberName} · ${instrument}`:(memberName||instrument||'Músico')
+    entities.push({id:id(),name:normalizeStageName(rawName,'Músico'),kind:'musician',position:{x:Math.min(100,Math.max(-100,(i-(limitedBand.length-1)/2)*2.1)),y:3,z:0},rotation:180,height:1.7,locked:false,referenceIds:[]})
+  })
   entities.push({id:id(),name:'Microfone',kind:'prop',position:{x:0,y:-.4,z:0},rotation:0,height:1.45,locked:false,referenceIds:[]})
   const cams:StageCamera[]=[
     {id:id(),name:'CAM 01 · Frontal',position:{x:0,y:-7,z:1.7},target:{x:0,y:.5,z:1.3},fov:48,locked:false,photoRefId:null},

@@ -14,7 +14,7 @@ import type { EditorWaveform } from '../../../shared/editor/types'
 import { probeAudioDuration } from '../audio/audioProbe'
 import type { LiveDirectorProjectPlan } from '../../../shared/liveDirector/contracts'
 import { getFlowMusicSnapshot,analyzeFlowMusic } from '../flow/FlowMusicPlanService'
-import { StageLayoutSchema,automationRunning,displayImage,toSceneDraft,resolvePreviewVideoEngine,type PreviewAutomaticConfig,type PreviewCaption,type PreviewReferenceJob,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
+import { StageLayoutSchema,automationRunning,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,type PreviewAutomaticConfig,type PreviewCaption,type PreviewReferenceJob,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage,spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
@@ -48,11 +48,13 @@ function copyTo(id:string,source:string,kind:'images'|'references'|'audio'):stri
   const dest=path.join(projectDir(id),kind,randomUUID()+ext)
   fs.mkdirSync(path.dirname(dest),{recursive:true});fs.copyFileSync(source,dest);return dest
 }
+const clampCoord=(v:number,min:number,max:number)=>Math.min(max,Math.max(min,v))
 function read(id:string):PreviewProject {
   const p=JSON.parse(fs.readFileSync(planFile(id),'utf8')) as PreviewProject
   if(p.schemaVersion!==1||p.id!==id)throw new Error('Projeto Preview inválido.')
-  // Legacy plans keep their approved images and timing; only the future video engine is normalized.
+  // Legacy plans keep their approved images and timing; normalize video engine and stage names.
   for(const scene of p.scenes)scene.engine=resolvePreviewVideoEngine(scene.track,scene.engine)
+  if(Array.isArray(p.layouts))p.layouts=p.layouts.map(normalizeStageLayout)
   return p
 }
 export const readPreviewPlan=(id:string)=>read(id)
@@ -443,7 +445,7 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   if(config.formation==='duo'&&(!second||second.channelId===source.channelId))throw new Error('Selecione o segundo cantor registrado, diferente do primeiro.')
   if(config.withBand&&!main?.bandMembers.length)throw new Error('Cadastre a formação e instrumentos da banda no perfil do artista antes de gerar.')
   p.sourceChannelId=source.channelId
-  const old=stage(p,p.layoutId),layout=structuredClone(old);layout.id=randomUUID()
+  const old=stage(p,p.layoutId),layout=normalizeStageLayout(structuredClone(old));layout.id=randomUUID()
   const getSource=(role:PreviewReference['role'],file:string|null|undefined,name:string,existingIds:string[]=[])=>{
     const existing=p.references.find(r=>existingIds.includes(r.id)&&r.role===role&&fs.existsSync(r.path))
     if(existing)return existing.id
@@ -454,15 +456,16 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   const primary=layout.entities.find(e=>e.kind==='singer')
   if(!primary)throw new Error('Adicione o cantor ao StageSheet antes de gerar.')
   if(layout.entities.filter(e=>e.kind==='singer').length>2)throw new Error('O modo automático aceita um ou dois cantores no StageSheet.')
-  if(!layout.entities.some(e=>e.kind==='prop'&&/microfone/i.test(e.name)))layout.entities.push({id:randomUUID(),name:'Microfone',kind:'prop',position:{x:primary.position.x,y:primary.position.y-.4,z:0},height:1.45,rotation:0,locked:false,referenceIds:[]})
+  if(!layout.entities.some(e=>e.kind==='prop'&&/microfone/i.test(e.name)))layout.entities.push({id:randomUUID(),name:'Microfone',kind:'prop',position:{x:primary.position.x,y:clampCoord(primary.position.y-.4,-100,100),z:0},height:1.45,rotation:0,locked:false,referenceIds:[]})
   const primaryId=getSource('singer',main?.characterSheetPath??main?.primaryPhotoPath,'Identidade · '+primary.name,primary.referenceIds)
   if(!primaryId)throw new Error('Importe o CharacterSheet ou foto oficial do cantor em Cenário e câmeras.')
   let secondaryId:string|undefined
   if(second){
     let entity=layout.entities.filter(e=>e.kind==='singer')[1]
-    if(entity&&entity.name!==second.stageName)throw new Error('O segundo cantor do StageSheet é diferente do canal escolhido.')
+    const secondName=normalizeStageName(second.stageName,'Cantor')
+    if(entity&&normalizeStageName(entity.name,'Cantor')!==secondName)throw new Error('O segundo cantor do StageSheet é diferente do canal escolhido.')
     if(!entity){
-      entity={id:randomUUID(),name:second.stageName.slice(0,100),kind:'singer',position:{...primary.position,x:primary.position.x+2},rotation:primary.rotation,height:primary.height,locked:false,referenceIds:[]}
+      entity={id:randomUUID(),name:secondName,kind:'singer',position:{...primary.position,x:clampCoord(primary.position.x+2,-100,100)},rotation:primary.rotation,height:primary.height,locked:false,referenceIds:[]}
       layout.entities.push(entity)
     }
     // Never substitute the primary singer's identity for the second singer.
@@ -472,7 +475,7 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
     if(!secondaryId)throw new Error('Cadastre a foto ou CharacterSheet oficial do segundo cantor.')
     if(!entity.referenceIds.includes(secondaryId))entity.referenceIds.push(secondaryId)
     const props=layout.entities.filter(e=>e.kind==='prop'&&/microfone/i.test(e.name))
-    if(props.length<2)layout.entities.push({id:randomUUID(),name:'Microfone · '+second.stageName.slice(0,85),kind:'prop',position:{x:entity.position.x,y:entity.position.y-.4,z:0},rotation:0,height:1.45,locked:false,referenceIds:[]})
+    if(props.length<2)layout.entities.push({id:randomUUID(),name:normalizeStageName('Microfone · '+second.stageName,'Microfone'),kind:'prop',position:{x:entity.position.x,y:clampCoord(entity.position.y-.4,-100,100),z:0},rotation:0,height:1.45,locked:false,referenceIds:[]})
   }else if(layout.entities.filter(e=>e.kind==='singer').length!==1)throw new Error('O StageSheet tem mais de um cantor; selecione a formação dupla ou ajuste o mapa.')
   if(!config.withBand&&layout.entities.some(e=>e.kind==='musician'&&e.locked))throw new Error('Há músicos travados no StageSheet. Destrave ou selecione apresentação com banda.')
   if(!config.withBand)layout.entities=layout.entities.filter(e=>e.kind!=='musician')
@@ -488,14 +491,15 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
     for(const camera of defaultStage(randomUUID,[],[]).cameras.slice(layout.cameras.length))layout.cameras.push(camera)
   }
   addDetailCameras(layout,config.audience)
-  validateLayout(p,StageLayoutSchema.parse(layout))
-  p.layouts.push(layout);p.layoutId=layout.id;p.mode='automatic'
-  const references=referencePlan(config,layout,main,second,{main:primaryId,second:secondaryId,band:bandId,
-    stage:layout.backdropRefId??undefined,
-    microphone:layout.entities.filter(e=>e.kind==='prop'&&/microfone/i.test(e.name)).flatMap(e=>e.referenceIds).find(r=>p.references.some(x=>x.id===r&&x.role==='object'))
+  const validatedLayout=StageLayoutSchema.parse(normalizeStageLayout(layout))
+  validateLayout(p,validatedLayout)
+  p.layouts.push(validatedLayout);p.layoutId=validatedLayout.id;p.mode='automatic'
+  const references=referencePlan(config,validatedLayout,main,second,{main:primaryId,second:secondaryId,band:bandId,
+    stage:validatedLayout.backdropRefId??undefined,
+    microphone:validatedLayout.entities.filter(e=>e.kind==='prop'&&/microfone/i.test(e.name)).flatMap(e=>e.referenceIds).find(r=>p.references.some(x=>x.id===r&&x.role==='object'))
   })
   const stageJob=references.find(r=>r.key==='stage')!
-  stageJob.prompt+=' Fixed equipment positions, in meters relative to the stage center: '+layout.entities.filter(e=>e.kind!=='audience').map(e=>e.name+': X='+e.position.x+', Y='+e.position.y).join('; ')+'. For the empty set render equipment only, no performers.'
+  stageJob.prompt+=' Fixed equipment positions, in meters relative to the stage center: '+validatedLayout.entities.filter(e=>e.kind!=='audience').map(e=>e.name+': X='+e.position.x+', Y='+e.position.y).join('; ')+'. For the empty set render equipment only, no performers.'
   p.automation={config,status:'analyzing',phase:'analyzing',references,sceneReferences:{}}
   save(p,true);launchAutomatic(id);return p
 }

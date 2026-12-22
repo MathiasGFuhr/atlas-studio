@@ -20,14 +20,14 @@ import { usePreviewTimelineNavigation } from '../components/atlasPreview/usePrev
 import { PREVIEW_TIMELINE_HEADER } from '../components/atlasPreview/timelineNavigation'
 import { canEditPreviewClip,usePreviewClipEditing,type ClipEditCommit } from '../components/atlasPreview/usePreviewClipEditing'
 import { sceneWithClipTiming } from '../components/atlasPreview/timelineClipEditing'
-import { automationRunning, displayImage, PREVIEW_TRACKS, sceneLabel, trackLabel, toSceneDraft, resolvePreviewVideoEngine, type PreviewAutomaticConfig, type PreviewCaption, type PreviewCatalog, type PreviewEdit, type PreviewProject, type PreviewScene, type PreviewTrack, type SceneDraft } from '../../shared/atlasPreview/contracts'
+import { automationRunning, displayImage, formatPreviewError, PREVIEW_TRACKS, sceneLabel, trackLabel, toSceneDraft, resolvePreviewVideoEngine, type PreviewAutomaticConfig, type PreviewCaption, type PreviewCatalog, type PreviewEdit, type PreviewProject, type PreviewScene, type PreviewTrack, type SceneDraft } from '../../shared/atlasPreview/contracts'
 import { captionAtTime, captionsInRange } from '../../shared/atlasPreview/captions'
 import type { EditorWaveform } from '../../shared/editor/types'
 import { montageReady, projectTimeline } from '../../shared/atlasPreview/timeline'
 import './atlasPreview.css'
 
 const api=()=>getAtlasApi().atlasPreview
-const errorText=(e:unknown)=>String(e instanceof Error?e.message:e).replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i,'')
+const errorText=(e:unknown)=>formatPreviewError(e)
 const clock=(t:number)=>`${Math.floor(t/60).toString().padStart(2,'0')}:${(t%60).toFixed(2).padStart(5,'0')}`
 const timelineLabel=(p:PreviewProject,s:PreviewScene)=>!s.generation&&!displayImage(s)&&p.automation&&p.automation.status!=='review'
   ?p.automation.phase==='references'?'Preparando referências':p.automation.status==='paused'||p.automation.status==='failed'?'Aguardando retomada':'Aguardando geração'
@@ -108,16 +108,16 @@ function SceneInspector({p,draft,scene,busy,onChange,onSave,onCancel,onGenerate,
     {scene?.generation?.error&&<p className="ap-error">{scene.generation.error}</p>}
     <label className="ap-check"><input type="checkbox" checked={draft.locked} disabled={busy} onChange={e=>upd({locked:e.target.checked})}/> Travar cena</label>
     <fieldset disabled={draft.locked||!!scene?.locked||busy} className="ap-fieldset">
-      <Field label="Título"><input value={draft.title} onChange={e=>upd({title:e.target.value})}/></Field>
+      <Field label="Título"><input maxLength={160} value={draft.title} onChange={e=>upd({title:e.target.value})}/></Field>
       <div className="ap-coordinates"><Field label="Início (s)"><input type="number" min="0" step=".01" value={draft.start} onChange={e=>upd({start:Number(e.target.value)})}/></Field><Field label="Fim (s)"><input type="number" max={p.duration} step=".01" value={draft.end} onChange={e=>upd({end:Number(e.target.value)})}/></Field></div>
       <Field label="Faixa"><select value={draft.track} onChange={e=>upd({track:e.target.value as PreviewTrack})}>{PREVIEW_TRACKS.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
       <Field label="Mapa espacial"><select value={layout.id} onChange={e=>{const l=p.layouts.find(l=>l.id===e.target.value)!;upd({layoutId:l.id,cameraId:l.cameras.find(c=>c.id===draft.cameraId)?.id??l.cameras[0].id})}}>{p.layouts.map((l,i)=><option key={l.id} value={l.id}>{l.name} · rev. {i+1}</option>)}</select></Field>
       <Field label="Câmera"><select value={draft.cameraId} onChange={e=>upd({cameraId:e.target.value})}>{layout.cameras.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
-      <Field label="Prompt da imagem (Flow)"><textarea rows={4} placeholder="Baterista em plano lateral, luz quente…" value={draft.imagePrompt} onChange={e=>upd({imagePrompt:e.target.value})}/></Field>
+      <Field label="Prompt da imagem (Flow)"><textarea rows={4} maxLength={8000} placeholder="Baterista em plano lateral, luz quente…" value={draft.imagePrompt} onChange={e=>upd({imagePrompt:e.target.value})}/></Field>
       <Field label="Motor planejado para o vídeo"><select value={resolvePreviewVideoEngine(draft.track,draft.engine)} disabled={draft.track==='band'} onChange={e=>upd({engine:e.target.value as SceneDraft['engine']})}><option value="comfy">{draft.track==='band'?'ComfyUI (fixo)':'ComfyUI'}</option>{draft.track!=='band'&&<option value="flow">Atlas Flow</option>}</select></Field>
-      <Field label="Direção do movimento / vídeo"><textarea rows={3} value={draft.videoPrompt} onChange={e=>upd({videoPrompt:e.target.value})} placeholder="Dolly in, mão toca cordas, corte no refrão…"/></Field>
+      <Field label="Direção do movimento / vídeo"><textarea rows={3} maxLength={8000} value={draft.videoPrompt} onChange={e=>upd({videoPrompt:e.target.value})} placeholder="Dolly in, mão toca cordas, corte no refrão…"/></Field>
       <div className="ap-panel-head"><h3>Movimentos por segundos</h3><Button secondary onClick={()=>{const start=draft.motion.at(-1)?.end??0,end=Math.min(draft.end-draft.start,start+2);if(end>start)upd({motion:[...draft.motion,{start,end,camera:'',action:''}]})}}><Plus size={13}/></Button></div>
-      {draft.motion.map((m,i)=><div className="ap-motion" key={i}><div className="ap-coordinates"><Field label="De (s)"><input type="number" min="0" step=".1" value={m.start} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,start:Number(e.target.value)}:a)})}/></Field><Field label="Até (s)"><input type="number" step=".1" value={m.end} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,end:Number(e.target.value)}:a)})}/></Field><Button secondary aria-label="Excluir movimento" onClick={()=>upd({motion:draft.motion.filter((_,j)=>j!==i)})}><Trash2 size={14}/></Button></div><Field label="Câmera / movimento"><input value={m.camera} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,camera:e.target.value}:a)})}/></Field><Field label="Ação"><textarea rows={2} value={m.action} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,action:e.target.value}:a)})}/></Field></div>)}
+      {draft.motion.map((m,i)=><div className="ap-motion" key={i}><div className="ap-coordinates"><Field label="De (s)"><input type="number" min="0" step=".1" value={m.start} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,start:Number(e.target.value)}:a)})}/></Field><Field label="Até (s)"><input type="number" step=".1" value={m.end} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,end:Number(e.target.value)}:a)})}/></Field><Button secondary aria-label="Excluir movimento" onClick={()=>upd({motion:draft.motion.filter((_,j)=>j!==i)})}><Trash2 size={14}/></Button></div><Field label="Câmera / movimento"><input maxLength={200} value={m.camera} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,camera:e.target.value}:a)})}/></Field><Field label="Ação"><textarea rows={2} maxLength={1000} value={m.action} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,action:e.target.value}:a)})}/></Field></div>)}
       <ReferencePicker references={p.references} selected={draft.referenceIds} onChange={referenceIds=>upd({referenceIds})}/>
     </fieldset>
     <div className="ap-stage-toolbar"><Button disabled={busy||!dirty} onClick={()=>void onSave()}>{scene?'Salvar cena':'Adicionar cena'}</Button><Button secondary disabled={busy} onClick={onPlay}><Play size={14}/> Testar trecho</Button></div>
