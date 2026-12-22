@@ -12,6 +12,7 @@ import type {
 import {
   detectComfyWorkflowMapping,
   getBuiltInComfyWorkflow,
+  isComfyBuiltInPreset,
   normalizeComfyConfig,
   parseComfyWorkflow,
   pickRunpodComfyPod,
@@ -78,7 +79,7 @@ import {
   clearRunpodStatusCache,
   withRunpodStatusInFlight,
 } from './runpod/runpodStatusCache'
-import { trimComfyVideoToAudio } from './trimComfyVideo'
+import { cropComfyVideoTo1080p, trimComfyVideoToAudio } from './trimComfyVideo'
 import type { LtxPresetRuntimeId } from '../../../shared/aiStudio/ltx23Provisioning'
 import {
   clampRunpodMaxUsdPerHour,
@@ -223,6 +224,7 @@ export const comfyQueueService = new ComfyQueueService({
   createClient: (baseUrl, batchId) => createComfyClient(baseUrl, batchId),
   log: (event, data) => logger.info(event, data),
   trimOutput: trimComfyVideoToAudio,
+  cropOutputTo1080p: cropComfyVideoTo1080p,
   resolveOutputDir: (batch) => {
     const base = liveComfyDownloadDir(batch.projectId)
     if (base && path.basename(batch.outputDir).toLowerCase() === 'lipsync-broll') {
@@ -336,7 +338,7 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
   let workflowName = current.workflowName
   let workflowMapping = current.workflowMapping
 
-  if (patch.workflowPreset === 'ltx-2.3-hq-a' || patch.workflowPreset === 'ltx-2.3') {
+  if (isComfyBuiltInPreset(patch.workflowPreset)) {
     const builtIn = getBuiltInComfyWorkflow(patch.workflowPreset)
     workflowPreset = builtIn.preset
     workflowName = builtIn.name
@@ -358,6 +360,7 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
       queueSize: patch.queueSize ?? current.queueSize,
       durationPadding: patch.durationPadding ?? current.durationPadding,
       trimToAudio: patch.trimToAudio ?? current.trimToAudio,
+      cropTo1080p: patch.cropTo1080p ?? current.cropTo1080p,
       workflowPreset,
       workflowName,
       workflowMapping,

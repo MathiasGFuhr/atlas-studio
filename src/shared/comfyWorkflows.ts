@@ -1,26 +1,41 @@
 import ltx23WorkflowJson from './workflows/ltx-2.3-ia2v.api.json'
 import ltx23HqaWorkflowJson from './workflows/ltx-2.3-hq-a-ia2v.api.json'
+import ltx23HqbWorkflowJson from './workflows/ltx-2.3-hq-b-ia2v.api.json'
+import ltx23HqcWorkflowJson from './workflows/ltx-2.3-hq-c-ia2v.api.json'
 import type { ComfyApiNode, ComfyApiWorkflow } from './comfy'
 
-export type ComfyWorkflowPreset = 'ltx-2.3-hq-a' | 'ltx-2.3' | 'custom'
+export type ComfyWorkflowPreset = 'ltx-2.3-hq-a' | 'ltx-2.3-hq-b' | 'ltx-2.3-hq-c' | 'ltx-2.3' | 'custom'
 
-export const COMFY_BUILT_IN_PRESETS = ['ltx-2.3-hq-a', 'ltx-2.3'] as const
+export const COMFY_BUILT_IN_PRESETS = ['ltx-2.3-hq-a', 'ltx-2.3-hq-b', 'ltx-2.3-hq-c', 'ltx-2.3'] as const
 export type ComfyBuiltInPreset = (typeof COMFY_BUILT_IN_PRESETS)[number]
 
 export const DEFAULT_COMFY_WORKFLOW_PRESET: ComfyBuiltInPreset = 'ltx-2.3-hq-a'
 
 export const COMFY_WORKFLOW_PRESET_LABELS: Record<ComfyWorkflowPreset, string> = {
   'ltx-2.3-hq-a': 'LTX-2.3 HQ-A (1600×896)',
+  'ltx-2.3-hq-b': 'LTX-2.3 HQ-B Cinematic (1920×1088)',
+  'ltx-2.3-hq-c': 'LTX-2.3 HQ-C Ultra DEV (Experimental)',
   'ltx-2.3': 'LTX-2.3 Original (1280×704)',
   custom: 'Personalizado',
 }
 
 export function isComfyWorkflowPreset(value: unknown): value is ComfyWorkflowPreset {
-  return value === 'ltx-2.3-hq-a' || value === 'ltx-2.3' || value === 'custom'
+  return (
+    value === 'ltx-2.3-hq-a' ||
+    value === 'ltx-2.3-hq-b' ||
+    value === 'ltx-2.3-hq-c' ||
+    value === 'ltx-2.3' ||
+    value === 'custom'
+  )
 }
 
 export function isComfyBuiltInPreset(value: unknown): value is ComfyBuiltInPreset {
-  return value === 'ltx-2.3-hq-a' || value === 'ltx-2.3'
+  return (
+    value === 'ltx-2.3-hq-a' ||
+    value === 'ltx-2.3-hq-b' ||
+    value === 'ltx-2.3-hq-c' ||
+    value === 'ltx-2.3'
+  )
 }
 
 /**
@@ -28,12 +43,14 @@ export function isComfyBuiltInPreset(value: unknown): value is ComfyBuiltInPrese
  * sem quebrar bancos SQLite existentes nem apagar mídias anteriores.
  */
 export function normalizeComfyWorkflowPreset(value: unknown): ComfyWorkflowPreset {
-  if (value === 'ltx-2.3-hq-a' || value === 'ltx-2.3' || value === 'custom') return value
+  if (isComfyWorkflowPreset(value)) return value
   return DEFAULT_COMFY_WORKFLOW_PRESET
 }
 
 export const LTX_2_3_WORKFLOW = ltx23WorkflowJson as unknown as ComfyApiWorkflow
 export const LTX_2_3_HQ_A_WORKFLOW = ltx23HqaWorkflowJson as unknown as ComfyApiWorkflow
+export const LTX_2_3_HQ_B_WORKFLOW = ltx23HqbWorkflowJson as unknown as ComfyApiWorkflow
+export const LTX_2_3_HQ_C_WORKFLOW = ltx23HqcWorkflowJson as unknown as ComfyApiWorkflow
 
 export function getBuiltInComfyWorkflowTemplate(preset: ComfyBuiltInPreset): {
   preset: ComfyBuiltInPreset
@@ -45,6 +62,20 @@ export function getBuiltInComfyWorkflowTemplate(preset: ComfyBuiltInPreset): {
       preset: 'ltx-2.3',
       name: 'LTX-2.3 Original (IA2V · 1280×704)',
       workflow: structuredClone(LTX_2_3_WORKFLOW),
+    }
+  }
+  if (preset === 'ltx-2.3-hq-b') {
+    return {
+      preset: 'ltx-2.3-hq-b',
+      name: 'LTX-2.3 HQ-B Cinematic (IA2V · 1920×1088)',
+      workflow: structuredClone(LTX_2_3_HQ_B_WORKFLOW),
+    }
+  }
+  if (preset === 'ltx-2.3-hq-c') {
+    return {
+      preset: 'ltx-2.3-hq-c',
+      name: 'LTX-2.3 HQ-C Ultra Cinematic DEV (Experimental · 1600×896 · 30 steps)',
+      workflow: structuredClone(LTX_2_3_HQ_C_WORKFLOW),
     }
   }
   return {

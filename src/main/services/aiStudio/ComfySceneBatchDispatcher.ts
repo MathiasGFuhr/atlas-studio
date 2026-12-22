@@ -14,6 +14,7 @@
  */
 
 import type { ToolStatus } from '../../../shared/aiStudio/contracts'
+import type { LtxPresetRuntimeId } from '../../../shared/aiStudio/ltx23Provisioning'
 import {
   clampComfySceneConcurrency,
   createInitialComfySceneBatch,
@@ -66,7 +67,7 @@ export interface ComfySceneBatchDispatcherOptions<TScene extends ComfyDispatchab
   ownerUserId: string
   projectId: string
   runId: string
-  workflowPreset: 'ltx-2.3-hq-a' | 'ltx-2.3'
+  workflowPreset: LtxPresetRuntimeId
   scenes: TScene[]
   maxConcurrency?: number
   /** Quando `true`, aguarda a 1ª cena sinalizar `notifySessionReady()` antes de abrir os slots 2..N. */

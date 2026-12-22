@@ -27,7 +27,8 @@ import {
   type ComfySceneBatchItemState,
   type ComfySceneBatchRecord,
 } from '../../../shared/aiStudio/comfySceneBatch'
-import { getOfficialLtxDockerImage } from '../../../shared/aiStudio/ltx23Provisioning'
+import { getOfficialLtxDockerImage, type LtxPresetRuntimeId } from '../../../shared/aiStudio/ltx23Provisioning'
+import { isComfyBuiltInPreset } from '../../../shared/comfyWorkflows'
 import { resolveLipsyncWorkflowProfile } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
 import { resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
 import {
@@ -36,7 +37,7 @@ import {
   resolveGpuHardwareProfile,
 } from '../../../shared/runpodGpuSelection'
 
-export type LipsyncWorkflowPreset = 'ltx-2.3-hq-a' | 'ltx-2.3'
+export type LipsyncWorkflowPreset = LtxPresetRuntimeId
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { logger } from '../logging/logger'
 import {
@@ -223,7 +224,7 @@ export function canReuseActiveSessionForSpec(
   if (typeof podCost === 'number' && Number.isFinite(podCost) && podCost > RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR) {
     return false
   }
-  const nextPresetNorm = nextSpec.workflowPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'
+  const nextPresetNorm = resolveProductionLtxPreset(nextSpec.workflowPreset)
   const activeVram = session.selectedPod?.vramGb
   const activeHardware = resolveGpuHardwareProfile(session.selectedPod?.gpuType, null, activeVram)
   const minVramGibRequired = getRuntimeMinimumVramGib(nextPresetNorm, activeHardware)
@@ -235,7 +236,7 @@ export function canReuseActiveSessionForSpec(
     return true
   }
 
-  const isApprovedLtx23Preset = (p: string) => p === 'ltx-2.3-hq-a' || p === 'ltx-2.3'
+  const isApprovedLtx23Preset = (p: string) => isComfyBuiltInPreset(p)
   if (!isApprovedLtx23Preset(carriedSpec.workflowPreset) || !isApprovedLtx23Preset(nextSpec.workflowPreset)) {
     return false
   }

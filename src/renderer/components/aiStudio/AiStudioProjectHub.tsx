@@ -82,7 +82,9 @@ export function AiStudioProjectHub({
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16'>('16:9')
   const [language, setLanguage] = useState('pt-BR')
   const [autonomyLevel, setAutonomyLevel] = useState<AiStudioAutonomyLevel>('concept_and_refs')
-  const [lipsyncWorkflowPreset, setLipsyncWorkflowPreset] = useState<'ltx-2.3-hq-a' | 'ltx-2.3'>('ltx-2.3-hq-a')
+  const [lipsyncWorkflowPreset, setLipsyncWorkflowPreset] = useState<
+    'ltx-2.3-hq-a' | 'ltx-2.3-hq-b' | 'ltx-2.3-hq-c' | 'ltx-2.3'
+  >('ltx-2.3-hq-a')
   const [imageModel, setImageModel] = useState(
     hub?.defaultImageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL,
   )
@@ -402,10 +404,17 @@ export function AiStudioProjectHub({
               <span>Perfil Lipsync (por execução)</span>
               <select
                 value={lipsyncWorkflowPreset}
-                onChange={(e) => setLipsyncWorkflowPreset(e.target.value === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a')}
+                onChange={(e) => {
+                  const v = e.target.value
+                  setLipsyncWorkflowPreset(
+                    v === 'ltx-2.3' || v === 'ltx-2.3-hq-b' || v === 'ltx-2.3-hq-c' ? v : 'ltx-2.3-hq-a',
+                  )
+                }}
                 className="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm text-white"
               >
                 <option value="ltx-2.3-hq-a">LTX-2.3 High Quality HQ-A · 1600×896 (Padrão aprovado)</option>
+                <option value="ltx-2.3-hq-b">LTX-2.3 HQ-B Cinematic · 1920×1088 (Full HD+)</option>
+                <option value="ltx-2.3-hq-c">LTX-2.3 HQ-C Ultra Cinematic DEV · 1600×896 (Experimental · 30 steps)</option>
                 <option value="ltx-2.3">LTX-2.3 Original · 1280×704 (Referência Positiva)</option>
               </select>
             </label>

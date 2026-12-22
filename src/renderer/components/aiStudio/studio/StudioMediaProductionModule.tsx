@@ -724,7 +724,7 @@ export function StudioMediaProductionModule({
       {/* As escolhas que valem para a próxima geração ficam em uma linha; abrir para mudar */}
       <details data-testid="production-advanced-options" className="rounded-2xl bg-card px-5 text-body-sm shadow-card">
         <summary className="cursor-pointer select-none py-2 text-muted hover:text-text">
-          Opções de geração: {activeLtxPreset === 'ltx-2.3' ? 'LTX-2.3 Original' : 'LTX-2.3 HQ-A'}, download em{' '}
+          Opções de geração: {activeLtxShortLabel}, download em{' '}
           {downloadQuality === 'original' ? '720p original' : downloadQuality === '1080p' ? '1080p' : '4K'},{' '}
           {allowTempPod ? 'GPU temporária permitida' : 'sem GPU temporária'}
         </summary>
@@ -739,11 +739,13 @@ export function StudioMediaProductionModule({
               value={activeLtxPreset}
               disabled={busyAction === 'ltx-preset'}
               onChange={(e) =>
-                void handleChangeLtxPreset(e.target.value === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a')
+                void handleChangeLtxPreset(resolveProductionLtxPreset(e.target.value))
               }
               className="mt-1 h-9 w-full rounded-lg border border-border bg-input px-2 text-body-sm text-text focus:border-accent disabled:opacity-50"
             >
               <option value="ltx-2.3-hq-a">LTX-2.3 HQ-A (1600×896, padrão)</option>
+              <option value="ltx-2.3-hq-b">LTX-2.3 HQ-B Cinematic (1920×1088)</option>
+              <option value="ltx-2.3-hq-c">LTX-2.3 HQ-C Ultra Cinematic DEV (Experimental)</option>
               <option value="ltx-2.3">LTX-2.3 Original (1280×704)</option>
             </select>
           </label>
@@ -1038,7 +1040,7 @@ export function StudioMediaProductionModule({
         <RunpodGpuSelectionPanel
           mode="production"
           runId={snapshot.run.id}
-          workflowPreset={activeLtxPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'}
+          workflowPreset={activeLtxPreset}
         />
 
         <StudioResourceMonitor

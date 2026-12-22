@@ -1445,12 +1445,18 @@ export function StudioWorkspaceShell({
                 data-testid="workspace-settings-ltx-preset"
                 value={cfgLtxPreset}
                 onChange={(e) =>
-                  setCfgLtxPreset(e.target.value === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a')
+                  setCfgLtxPreset(resolveProductionLtxPreset(e.target.value))
                 }
                 className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
               >
                 <option value="ltx-2.3-hq-a">
                   LTX-2.3 High Quality HQ-A · 1600×896 (Padrão aprovado · 48 GB+ VRAM FP8)
+                </option>
+                <option value="ltx-2.3-hq-b">
+                  LTX-2.3 HQ-B Cinematic · 1920×1088 (Full HD+ · 48 GB+ VRAM FP8)
+                </option>
+                <option value="ltx-2.3-hq-c">
+                  LTX-2.3 HQ-C Ultra Cinematic DEV · 1600×896 (Experimental · 30 steps · 48 GB+ VRAM FP8)
                 </option>
                 <option value="ltx-2.3">
                   LTX-2.3 Original · 1280×704 (Referência Positiva · LipSync validado)

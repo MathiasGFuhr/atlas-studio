@@ -50,6 +50,10 @@ import {
 } from '@shared/agents/claude'
 import type { AgentModelsBundle } from '@shared/agents/types'
 import {
+  listOperationalLtxVersions,
+  type LtxOperationalPresetId,
+} from '@shared/aiStudio/ltxVersionCatalog'
+import {
   AI_STUDIO_PROVIDER_CAPABILITIES,
   formatAiStudioDirectorProviderLabel,
   formatBrollResolutionStrategyLabel,
@@ -188,7 +192,7 @@ export function StudioCreationWizardModal({
   const [flowDownloadQuality, setFlowDownloadQuality] = useState<'original' | '1080p' | '4k'>(
     savedDefaults.flowDownloadQuality,
   )
-  const [lipsyncWorkflowPreset, setLipsyncWorkflowPreset] = useState<'ltx-2.3-hq-a' | 'ltx-2.3'>(
+  const [lipsyncWorkflowPreset, setLipsyncWorkflowPreset] = useState<LtxOperationalPresetId>(
     savedDefaults.lipsyncWorkflowPreset,
   )
   const [useNetworkVolume, setUseNetworkVolume] = useState<boolean>(savedDefaults.useNetworkVolume)
@@ -2132,38 +2136,7 @@ export function StudioCreationWizardModal({
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {(operationalLtxVersions.length > 0
                 ? operationalLtxVersions
-                : [
-                    {
-                      preset: 'ltx-2.3-hq-a' as const,
-                      label: 'LTX-2.3 High Quality HQ-A',
-                      shortLabel: 'LTX-2.3 HQ-A',
-                      description:
-                        '1600×896 (VAE Decode Tiled) · 22B Dev FP8 + LoRAs · alta definição facial e lipsync aprovado.',
-                      modelsTotalGib: 40.01,
-                      requiresGatedHfToken: false,
-                      compatibleGpus: [
-                        'NVIDIA RTX PRO 4500 Blackwell',
-                        'NVIDIA RTX PRO 4500 Blackwell Server Edition',
-                        'NVIDIA RTX 6000 Ada Generation',
-                      ],
-                      isDefault: true,
-                    },
-                    {
-                      preset: 'ltx-2.3' as const,
-                      label: 'LTX-2.3 Original',
-                      shortLabel: 'LTX-2.3 Original',
-                      description:
-                        '1280×704 · referência positiva de lipsync · 22B Dev FP8 + LoRAs · mais leve em VRAM.',
-                      modelsTotalGib: 40.01,
-                      requiresGatedHfToken: false,
-                      compatibleGpus: [
-                        'NVIDIA RTX PRO 4500 Blackwell',
-                        'NVIDIA RTX PRO 4500 Blackwell Server Edition',
-                        'NVIDIA RTX 6000 Ada Generation',
-                      ],
-                      isDefault: false,
-                    },
-                  ]
+                : listOperationalLtxVersions()
               ).map((ver) => {
                 const active = lipsyncWorkflowPreset === ver.preset
                 const boundsForVer = getLtxCutDurationBounds(ver.preset)

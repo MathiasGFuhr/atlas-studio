@@ -22,6 +22,7 @@ import {
   type SceneFrameLtx25Eligibility,
 } from '@shared/aiStudio/sceneFrameQcGate'
 import {
+  getLtxVersionSpec,
   resolveProductionLtxPreset,
   type LtxOperationalPresetId,
 } from '@shared/aiStudio/ltxVersionCatalog'
@@ -35,14 +36,15 @@ import {
 
 export function formatLtxPresetShortLabel(preset?: string | null): string {
   const resolved = resolveProductionLtxPreset(preset)
-  return resolved === 'ltx-2.3-hq-a' ? 'LTX-2.3 HQ-A' : 'LTX-2.3 Original'
+  return getLtxVersionSpec(resolved).shortLabel
 }
 
 export function formatLtxPresetFullLabel(preset?: string | null): string {
   const resolved = resolveProductionLtxPreset(preset)
-  return resolved === 'ltx-2.3-hq-a'
-    ? 'LTX-2.3 High Quality HQ-A (1600×896)'
-    : 'LTX-2.3 Original (1280×704)'
+  if (resolved === 'ltx-2.3-hq-a') return 'LTX-2.3 High Quality HQ-A (1600×896)'
+  if (resolved === 'ltx-2.3-hq-b') return 'LTX-2.3 HQ-B Cinematic (1920×1088)'
+  if (resolved === 'ltx-2.3-hq-c') return 'LTX-2.3 HQ-C Ultra Cinematic DEV (1600×896 · Experimental)'
+  return 'LTX-2.3 Original (1280×704)'
 }
 import {
   engineForStoryboardCategory,

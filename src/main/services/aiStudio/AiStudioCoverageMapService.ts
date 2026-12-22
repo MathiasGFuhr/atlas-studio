@@ -31,6 +31,7 @@ import {
   normalizeBrollResolutionStrategy,
   resolveEffectiveStageDirector,
 } from '../../../shared/aiStudio/productionDirectorConfig'
+import { getLtxVersionSpec } from '../../../shared/aiStudio/ltxVersionCatalog'
 import type {
   AiStudioRun,
   ArtistIdentityProfile,
@@ -537,7 +538,7 @@ function buildCoverageMapPrompt(ctx: CoverageMapGenerationContext): {
     `Formato: ${ctx.run.requestedFormat} / ${ctx.run.productionConfig?.presentationStyle ?? 'live_big_stage'} | Editorial: ${ctx.run.productionConfig?.editorialFormat ?? 'hybrid'} | Proporção: ${ctx.run.aspectRatio} | Plateia: obrigatória (zero som artificial de plateia)`,
     `Estratégia de B-roll: ${brollStrategy} (${brollStrategy === 'editor_ai' ? 'Editor com IA resolve B-rolls e narrativa na edição; NÃO gerar LipSync para toda a música' : 'Lote inicial proporcional'})`,
     `Modo de duração LipSync: ${cutConfig.mode}${cutConfig.targetDurationSec != null ? ` (alvo ${cutConfig.targetDurationSec}s)` : ''}${cutConfig.maxDurationSec != null ? ` (teto ${cutConfig.maxDurationSec}s)` : ''}`,
-    `Workflow selecionado: ${bounds.preset} (${bounds.preset === 'ltx-2.3-hq-a' ? '1600×896' : '1280×704'}, 24 fps, cadência de frames 24*D+1 = 8n+1)`,
+    `Workflow selecionado: ${bounds.preset} (${getLtxVersionSpec(bounds.preset).resolutionLabel}, 24 fps, cadência de frames 24*D+1 = 8n+1)`,
     `Limites declarados de catálogo do workflow: MÍNIMO ${bounds.minSec}s (${bounds.minSec * 24 + 1} frames -> exige genDurationSec >= ${(bounds.minSec - 1 + 0.05).toFixed(2)}s) e MÁXIMO ${catalogMaxSec}s (${catalogMaxSec * 24 + 1} frames -> exige genDurationSec <= ${(catalogMaxSec - 1 + 0.9).toFixed(2)}s). Qualidade audiovisual em cortes longos ainda pendente de validação real em GPU (P09/P10).`,
     'REGRA BUG-P03-05 (CRÍTICA): Intervalos musicais curtos (< 4s, ex.: 1.92s ou 2.32s) PODEM permanecer curtos editorialmente — NUNCA alongue artificialmente editStartSec/editEndSec! Se um trecho curto não precisa de ComfyUI, reserve-o como editorial_deferred; se realmente precisar de ComfyUI, o intervalo editorial fica intacto e apenas os handles (preHandleSec/postHandleSec) garantem genDurationSec >= 3.05s (>= 4s bruto), ou agrupe-o em uma performance contínua maior quando musicalmente coerente.',
     'ZERO áudio bruto enviado, ZERO imagens enviadas, ZERO pesquisa web externa.',

@@ -14,6 +14,8 @@ import {
   DEFAULT_COMFY_WORKFLOW_PRESET,
   LTX_2_3_WORKFLOW,
   LTX_2_3_HQ_A_WORKFLOW,
+  LTX_2_3_HQ_B_WORKFLOW,
+  LTX_2_3_HQ_C_WORKFLOW,
   getBuiltInComfyWorkflowTemplate,
   isComfyBuiltInPreset,
   isComfyWorkflowPreset,
@@ -29,6 +31,8 @@ export {
   DEFAULT_COMFY_WORKFLOW_PRESET,
   LTX_2_3_WORKFLOW,
   LTX_2_3_HQ_A_WORKFLOW,
+  LTX_2_3_HQ_B_WORKFLOW,
+  LTX_2_3_HQ_C_WORKFLOW,
   getBuiltInComfyWorkflowTemplate,
   isComfyBuiltInPreset,
   isComfyWorkflowPreset,
@@ -70,7 +74,9 @@ export type ComfyConfig = {
   durationPadding: number
   /** Se true, o download corta o vídeo no tempo real do áudio. */
   trimToAudio: boolean
-  /** Qual workflow está ativo: LTX-2.3 HQ-A (1600×896), LTX-2.3 Original (1280×704) ou JSON personalizado importado. */
+  /** Se true, recorta saídas 1920×1088 (ex.: HQ-B Cinematic) para 1920×1080 centralizado sem reescalar. */
+  cropTo1080p?: boolean
+  /** Qual workflow está ativo: HQ-A (1600×896), HQ-B (1920×1088), HQ-C (Ultra DEV), Original (1280×704) ou JSON personalizado. */
   workflowPreset: ComfyWorkflowPreset
   workflowName: string
   workflowMapping: ComfyWorkflowMapping | null
@@ -145,6 +151,7 @@ export type ComfyConfigPatch = Partial<
     | 'queueSize'
     | 'durationPadding'
     | 'trimToAudio'
+    | 'cropTo1080p'
     | 'workflowPreset'
     | 'runpodAutoInfraEnabled'
     | 'lipsyncRunpodAutomatic'
@@ -265,6 +272,7 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   queueSize: COMFY_QUEUE_SIZE_DEFAULT,
   durationPadding: 1,
   trimToAudio: false,
+  cropTo1080p: false,
   workflowPreset: DEFAULT_COMFY_WORKFLOW_PRESET,
   workflowName: 'LTX-2.3 High Quality HQ-A (IA2V · 1600×896)',
   workflowMapping: null,
@@ -390,6 +398,8 @@ export function normalizeComfyBaseUrl(raw: string): string {
 
 function inferPresetFromLegacyName(workflowName: string): ComfyWorkflowPreset {
   if (!workflowName.trim()) return DEFAULT_COMFY_WORKFLOW_PRESET
+  if (/hq[-_\s]*c|ultra.*dev/i.test(workflowName) && /ltx[_\-\s.]*2[._]3/i.test(workflowName)) return 'ltx-2.3-hq-c'
+  if (/hq[-_\s]*b|1920/i.test(workflowName) && /ltx[_\-\s.]*2[._]3/i.test(workflowName)) return 'ltx-2.3-hq-b'
   if (/hq[-_\s]*a|1600/i.test(workflowName) && /ltx[_\-\s.]*2[._]3/i.test(workflowName)) return 'ltx-2.3-hq-a'
   if (/ltx[_\-\s.]*2[._]3/i.test(workflowName)) return 'ltx-2.3'
   if (/ltx[_\-\s.]*2[._]5/i.test(workflowName)) return DEFAULT_COMFY_WORKFLOW_PRESET
@@ -421,7 +431,7 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
   let workflowName: string
   let workflowMapping: ComfyWorkflowMapping | null
 
-  if (explicitPreset === 'ltx-2.3-hq-a' || explicitPreset === 'ltx-2.3') {
+  if (isComfyBuiltInPreset(explicitPreset)) {
     const builtIn = getBuiltInComfyWorkflow(explicitPreset)
     workflowPreset = explicitPreset
     workflowName = builtIn.name
@@ -438,7 +448,7 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
     workflowMapping = builtIn.mapping
   } else if (input?.workflowMapping) {
     workflowPreset = inferPresetFromLegacyName(rawName)
-    if (workflowPreset === 'ltx-2.3-hq-a' || workflowPreset === 'ltx-2.3') {
+    if (isComfyBuiltInPreset(workflowPreset)) {
       const builtIn = getBuiltInComfyWorkflow(workflowPreset)
       workflowName = rawName || builtIn.name
       workflowMapping = input.workflowMapping
@@ -448,8 +458,9 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
     }
   } else {
     const inferred = inferPresetFromLegacyName(rawName)
-    const fallbackPreset: ComfyBuiltInPreset =
-      inferred === 'ltx-2.3' ? 'ltx-2.3' : DEFAULT_COMFY_WORKFLOW_PRESET
+    const fallbackPreset: ComfyBuiltInPreset = isComfyBuiltInPreset(inferred)
+      ? inferred
+      : DEFAULT_COMFY_WORKFLOW_PRESET
     const builtIn = getBuiltInComfyWorkflow(fallbackPreset)
     workflowPreset = builtIn.preset
     workflowName = builtIn.name
@@ -465,6 +476,7 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
       ? Math.min(COMFY_DURATION_PADDING_MAX, Math.max(0, padding))
       : DEFAULT_COMFY_CONFIG.durationPadding,
     trimToAudio: Boolean(input?.trimToAudio),
+    cropTo1080p: Boolean(input?.cropTo1080p),
     workflowPreset,
     workflowName,
     workflowMapping,

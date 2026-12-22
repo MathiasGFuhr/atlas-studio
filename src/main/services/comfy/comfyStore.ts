@@ -11,7 +11,12 @@ import type {
   ComfyOutputFile,
   ComfyWorkflowMapping,
 } from '../../../shared/comfy'
-import { getBuiltInComfyWorkflowTemplate, normalizeComfyConfig } from '../../../shared/comfy'
+import {
+  getBuiltInComfyWorkflowTemplate,
+  isComfyBuiltInPreset,
+  normalizeComfyConfig,
+} from '../../../shared/comfy'
+import type { LtxPresetRuntimeId } from '../../../shared/aiStudio/ltx23Provisioning'
 import {
   decodeRunpodSecret,
   encodeRunpodSecret,
@@ -36,9 +41,11 @@ export type ComfyBatchSetup = {
   mapping: ComfyWorkflowMapping
   queueSize: number
   trimToAudio: boolean
+  /** Opcional: recorte vertical centralizado 1920×1088 -> 1920×1080 (HQ-B). */
+  cropTo1080p?: boolean
   /** False somente para uma nova versão solicitada explicitamente de uma cena. */
   reuseExistingOutputs?: boolean
-  managedRunpod?: { preset: 'ltx-2.3' | 'ltx-2.3-hq-a' }
+  managedRunpod?: { preset: LtxPresetRuntimeId }
 }
 export interface ComfyStore {
   getConfig(): ComfyConfig
@@ -216,6 +223,7 @@ export const sqliteComfyStore: ComfyStore & {
         queueSize: next.queueSize,
         durationPadding: next.durationPadding,
         trimToAudio: next.trimToAudio,
+        cropTo1080p: Boolean(next.cropTo1080p),
         workflowPreset: next.workflowPreset,
         workflowName: next.workflowName,
         workflowMapping: next.workflowMapping,
@@ -380,7 +388,7 @@ export const sqliteComfyStore: ComfyStore & {
 
   getWorkflow() {
     const config = this.getConfig()
-    if (config.workflowPreset === 'ltx-2.3-hq-a' || config.workflowPreset === 'ltx-2.3') {
+    if (isComfyBuiltInPreset(config.workflowPreset)) {
       return getBuiltInComfyWorkflowTemplate(config.workflowPreset).workflow
     }
     const raw = readSetting(WORKFLOW_KEY)

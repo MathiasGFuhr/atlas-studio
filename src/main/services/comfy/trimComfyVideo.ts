@@ -1,6 +1,6 @@
 import { comfyOutputTrimSeconds } from '../../../shared/comfy'
 import { probeAudioDuration } from '../audio/audioProbe'
-import { probeVideo, trimVideoToDuration } from '../media/ffmpegVideo'
+import { cropVideo1920x1088To1080p, probeVideo, trimVideoToDuration } from '../media/ffmpegVideo'
 
 /**
  * Depois do download do Comfy: o vídeo veio com folga; corta no tempo real do áudio da cena.
@@ -19,4 +19,12 @@ export async function trimComfyVideoToAudio(videoPath: string, audioPath: string
   if (trimTo == null) return false
   await trimVideoToDuration(videoPath, trimTo)
   return true
+}
+
+/**
+ * Recorte vertical centralizado opcional para saídas HQ-B (`1920×1088` -> `1920×1080`),
+ * removendo 4 px no topo e 4 px na base sem reescalar e preservando o áudio via `-c:a copy`.
+ */
+export async function cropComfyVideoTo1080p(videoPath: string): Promise<boolean> {
+  return cropVideo1920x1088To1080p(videoPath)
 }

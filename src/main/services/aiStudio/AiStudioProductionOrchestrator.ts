@@ -330,6 +330,7 @@ import {
   assertSupportedLtxPreset,
   getLtxVersionSpec,
   listOperationalLtxVersions,
+  type LtxOperationalPresetId,
 } from '../../../shared/aiStudio/ltxVersionCatalog'
 import {
   computeLocalizedInvalidationPlan,
@@ -8853,7 +8854,7 @@ export class AiStudioProductionOrchestrator {
         let resolvedImagePath = boundLtxImagePath || input.imagePath?.trim() || undefined
         let resolvedAudioPath = boundLtxInput?.audioPath || input.audioPath?.trim() || undefined
         let resolvedAudioDurationSec = boundLtxInput?.audioDurationSec ?? input.audioDurationSec
-        let resolvedWorkflowSelection: { preset: 'ltx-2.3-hq-a' | 'ltx-2.3' } | undefined
+        let resolvedWorkflowSelection: { preset: LtxOperationalPresetId } | undefined
 
         if (input.kind === 'lipsync_video' && input.sceneNumber && !boundLtxInput) {
           const freshProj = projectRepository.get(run.projectId)
@@ -9582,7 +9583,7 @@ export class AiStudioProductionOrchestrator {
       networkVolumeId?: string
       dataCenterIds?: string[]
       /** Versão LTX explícita; quando omitida usa `run.lipsyncWorkflowPreset` (padrão `ltx-2.3-hq-a`, sem fallback silencioso). */
-      workflowPreset?: 'ltx-2.3-hq-a' | 'ltx-2.3'
+      workflowPreset?: LtxOperationalPresetId
       /** Limite configurável de gerações simultâneas no ComfyUI nesta produção (padrão 3). */
       maxConcurrency?: number
       /** Prioridade na fila global multiprojeto ComfyUI (menor número = maior prioridade; padrão 100). */
@@ -9598,7 +9599,7 @@ export class AiStudioProductionOrchestrator {
     batchRequestId: string
     sceneCount: number
     queue: ProviderQueueKind
-    workflowPreset: 'ltx-2.3-hq-a' | 'ltx-2.3'
+    workflowPreset: LtxOperationalPresetId
     /** Cenas geradas ao mesmo tempo neste lote (1 com o link do usuário, padrão 3 na RunPod). */
     maxConcurrency: number
   }> {
@@ -9923,7 +9924,7 @@ export class AiStudioProductionOrchestrator {
         provisioningMinutes,
         renderMinutes,
         estimatedGpuMinutes,
-        assumptions: `${versionSpec.shortLabel} (${versionSpec.workflowFile}): ${provisioningMinutes} min de provisionamento único + ~${renderMinutesPerScene} min por cena (inclui QC e até 1 regeneração ocasional); seleção inteligente de GPU (≤ US$ 1,11/h, mínimo ${workflow === 'ltx-2.3-hq-a' ? '48 GB + FP8 nativo' : '24 GB'} VRAM, sem lista fixa).`,
+        assumptions: `${versionSpec.shortLabel} (${versionSpec.workflowFile}): ${provisioningMinutes} min de provisionamento único + ~${renderMinutesPerScene} min por cena (inclui QC e até 1 regeneração ocasional); seleção inteligente de GPU (≤ US$ 1,11/h, mínimo ${workflow === 'ltx-2.3' ? '24 GB' : '48 GB + FP8 nativo'} VRAM, sem lista fixa).`,
         gpu,
       },
     }

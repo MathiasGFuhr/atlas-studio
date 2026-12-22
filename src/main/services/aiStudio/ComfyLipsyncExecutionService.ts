@@ -12,6 +12,7 @@ import {
   comfyOutputPrefix,
   comfyRunpodProxyUrl,
   comfyUploadName,
+  isComfyBuiltInPreset,
   pickComfyVideoOutput,
   randomComfySeed,
 } from '../../../shared/comfy'
@@ -70,7 +71,7 @@ import {
   type Ltx23ProvisioningResult,
 } from './Ltx23PodProvisioningService'
 import { runFfmpegResult } from '../audio/ffmpeg'
-import { probeVideo } from '../media/ffmpegVideo'
+import { cropVideo1920x1088To1080p, probeVideo } from '../media/ffmpegVideo'
 import {
   AiStudioAsyncJobManager,
   defaultAiStudioAsyncJobManager,
@@ -2021,11 +2022,13 @@ export class ComfyLipsyncExecutionService {
       }
     }
 
-    // Padrão oficial aprovado: LTX-2.3 High Quality HQ-A (1600x896) ou LTX-2.3 Original (1280x704).
+    // Presets suportados: LTX-2.3 HQ-A (1600×896 padrão), HQ-B (1920×1088), HQ-C DEV (Experimental) e Original (1280×704).
     const profile = resolveLipsyncWorkflowProfile(
       input.workflowSelection ?? DEFAULT_AI_STUDIO_LIPSYNC_WORKFLOW_SELECTION,
     )
-    const targetPreset: LtxPresetRuntimeId = profile.selection.preset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'
+    const targetPreset: LtxPresetRuntimeId = isComfyBuiltInPreset(profile.selection.preset)
+      ? profile.selection.preset
+      : 'ltx-2.3-hq-a'
     const targetPresetLabel = targetPreset.toUpperCase()
     const officialDockerImage = getOfficialLtxDockerImage(targetPreset)
     const tempPodPrefix = LTX_2_3_TEMPORARY_POD_NAME_PREFIX
@@ -5304,6 +5307,9 @@ export class ComfyLipsyncExecutionService {
 
       const rawProbe = binding ? await probeVideo(absPath).catch(() => null) : null
       const trimApplied = await trimVideoToDuration(absPath, measuredAudioDuration).catch(() => false)
+      if (targetPreset === 'ltx-2.3-hq-b' && sqliteComfyStore.getConfig().cropTo1080p) {
+        await cropVideo1920x1088To1080p(absPath).catch(() => false)
+      }
 
       const buf = fs.readFileSync(absPath)
       const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
@@ -5873,8 +5879,9 @@ export class ComfyLipsyncExecutionService {
     const profile = resolveLipsyncWorkflowProfile(
       input.workflowSelection ?? DEFAULT_AI_STUDIO_LIPSYNC_WORKFLOW_SELECTION,
     )
-    const targetPreset: 'ltx-2.3-hq-a' | 'ltx-2.3' =
-      profile.selection.preset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'
+    const targetPreset: LtxPresetRuntimeId = isComfyBuiltInPreset(profile.selection.preset)
+      ? profile.selection.preset
+      : 'ltx-2.3-hq-a'
     const maxConcurrency = clampComfySceneConcurrency(input.maxConcurrency ?? DEFAULT_COMFY_SCENE_CONCURRENCY)
 
     if (!input.scenes.length) {

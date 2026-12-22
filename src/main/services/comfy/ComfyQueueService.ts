@@ -36,6 +36,8 @@ export type ComfyQueueDeps = {
   log?: (event: string, data?: Record<string, unknown>) => void
   /** Corta o vídeo baixado no tempo do áudio da cena. Falha aqui não perde o arquivo. */
   trimOutput?: (videoPath: string, audioPath: string) => Promise<unknown>
+  /** Opcional: recorta saídas 1920×1088 para 1920×1080 (HQ-B). Falha aqui não perde o arquivo. */
+  cropOutputTo1080p?: (videoPath: string) => Promise<unknown>
   /** Destino ao vivo: a pasta lipsync vinculada ao projeto, nunca um caminho antigo. */
   resolveOutputDir?: (batch: ComfyBatch) => string
   /** Depois do MP4 salvo (e trim opcional): Editor / sync / outros consumidores. */
@@ -83,6 +85,7 @@ export class ComfyQueueService {
   private readonly createClient: (baseUrl: string, batchId?: string) => ComfyApi
   private readonly log: NonNullable<ComfyQueueDeps['log']>
   private readonly trimOutput: NonNullable<ComfyQueueDeps['trimOutput']>
+  private readonly cropOutputTo1080p: NonNullable<ComfyQueueDeps['cropOutputTo1080p']>
   private readonly resolveOutputDir: (batch: ComfyBatch) => string
   private readonly onVideoDownloaded: NonNullable<ComfyQueueDeps['onVideoDownloaded']>
   private readonly ensureLtx25Models?: ComfyQueueDeps['ensureLtx25Models']
@@ -104,6 +107,7 @@ export class ComfyQueueService {
     this.createClient = deps.createClient
     this.log = deps.log ?? (() => {})
     this.trimOutput = deps.trimOutput ?? (async () => undefined)
+    this.cropOutputTo1080p = deps.cropOutputTo1080p ?? (async () => undefined)
     this.resolveOutputDir = deps.resolveOutputDir ?? ((batch) => batch.outputDir)
     this.onVideoDownloaded = deps.onVideoDownloaded ?? (async () => undefined)
     this.ensureLtx25Models = deps.ensureLtx25Models
@@ -161,7 +165,7 @@ export class ComfyQueueService {
         this.managedRunpod.validateStart()
         const workflow = this.store.getWorkflow()
         if (!workflow || !config.workflowMapping || config.workflowPreset === 'custom') throw new Error('Selecione um workflow LTX oficial para GPU automática.')
-        setup = { workflow, mapping: config.workflowMapping, baseUrl: '', queueSize: config.queueSize, trimToAudio: config.trimToAudio, managedRunpod: { preset: config.workflowPreset } }
+        setup = { workflow, mapping: config.workflowMapping, baseUrl: '', queueSize: config.queueSize, trimToAudio: config.trimToAudio, cropTo1080p: Boolean(config.cropTo1080p), managedRunpod: { preset: config.workflowPreset } }
       } else setup = this.requireSetup()
       setup = { ...setup, reuseExistingOutputs }
     }
@@ -383,7 +387,7 @@ export class ComfyQueueService {
     const workflow = this.store.getWorkflow()
     if (!config.baseUrl) throw new Error('Informe a URL do ComfyUI em Configurações.')
     if (!workflow || !config.workflowMapping) throw new Error('Importe o workflow (formato API) em Configurações.')
-    return { workflow, mapping: config.workflowMapping, baseUrl: config.baseUrl, queueSize: config.queueSize, trimToAudio: config.trimToAudio }
+    return { workflow, mapping: config.workflowMapping, baseUrl: config.baseUrl, queueSize: config.queueSize, trimToAudio: config.trimToAudio, cropTo1080p: Boolean(config.cropTo1080p) }
   }
 
   private async runTick() {
@@ -725,12 +729,26 @@ export class ComfyQueueService {
     const task = client
       .download(output, dest)
       .then(async (saved) => {
-        if (this.requireSetup(batch.id).trimToAudio) {
+        const activeSetup = this.requireSetup(batch.id)
+        if (activeSetup.trimToAudio) {
           try {
             const trimmed = await this.trimOutput(saved, job.audioPath)
             if (trimmed) this.log('comfy.job.trimmed', { batchId: batch.id, scene: job.sceneNumber, dest: saved })
           } catch (error) {
             this.log('comfy.job.trim_failed', {
+              batchId: batch.id,
+              scene: job.sceneNumber,
+              dest: saved,
+              message: errorMessage(error),
+            })
+          }
+        }
+        if (activeSetup.cropTo1080p) {
+          try {
+            const cropped = await this.cropOutputTo1080p(saved)
+            if (cropped) this.log('comfy.job.cropped_1080p', { batchId: batch.id, scene: job.sceneNumber, dest: saved })
+          } catch (error) {
+            this.log('comfy.job.crop_1080p_failed', {
               batchId: batch.id,
               scene: job.sceneNumber,
               dest: saved,

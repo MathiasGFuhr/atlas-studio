@@ -16,7 +16,7 @@ import {
  * `LTX-2.3 High Quality HQ-A` 1600×896 padrão aprovado e `LTX-2.3 Original` 1280×704 referência positiva).
  * Fontes estritamente limitadas aos repositórios oficiais `Lightricks/*` e `Comfy-Org/*` no Hugging Face.
  */
-export type LtxPresetRuntimeId = 'ltx-2.3-hq-a' | 'ltx-2.3'
+export type LtxPresetRuntimeId = 'ltx-2.3-hq-a' | 'ltx-2.3-hq-b' | 'ltx-2.3-hq-c' | 'ltx-2.3'
 export type LtxVerifiedModelAsset = {
   id: string
   role: 'checkpoint' | 'diffusion_model' | 'lora' | 'text_encoder' | 'upscaler' | 'vae'
@@ -797,7 +797,9 @@ export function rankCompatibleRunpodPodsForLipsync(
       readySet.has(pod.id) ||
       readySet.has(`${pod.id}:${targetPreset}`) ||
       readySet.has(`${pod.id}:ltx-2.3`) ||
-      readySet.has(`${pod.id}:ltx-2.3-hq-a`)
+      readySet.has(`${pod.id}:ltx-2.3-hq-a`) ||
+      readySet.has(`${pod.id}:ltx-2.3-hq-b`) ||
+      readySet.has(`${pod.id}:ltx-2.3-hq-c`)
     if (ltx23ReadyCached) {
       score += 200
       reasons.push(`Modelos LTX-2.3 previamente confirmados (${targetPreset.toUpperCase()})`)

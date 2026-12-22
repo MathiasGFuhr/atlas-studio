@@ -44,12 +44,14 @@ export function AiStudioDeliverySettingsTab({
   const [windowStart, setWindowStart] = useState('7.46')
   const [windowEnd, setWindowEnd] = useState('43.84')
 
-  const resolvePreset = (raw?: string | null): 'ltx-2.3-hq-a' | 'ltx-2.3' => {
+  const resolvePreset = (raw?: string | null): 'ltx-2.3-hq-a' | 'ltx-2.3-hq-b' | 'ltx-2.3-hq-c' | 'ltx-2.3' => {
     const norm = (raw ?? '').trim().toLowerCase()
     if (norm === 'ltx-2.3' || norm === 'ltx-2.3-original' || norm === 'original') return 'ltx-2.3'
+    if (norm === 'ltx-2.3-hq-b' || norm === 'hq-b') return 'ltx-2.3-hq-b'
+    if (norm === 'ltx-2.3-hq-c' || norm === 'hq-c') return 'ltx-2.3-hq-c'
     return 'ltx-2.3-hq-a'
   }
-  const [ltxPreset, setLtxPreset] = useState<'ltx-2.3-hq-a' | 'ltx-2.3'>(
+  const [ltxPreset, setLtxPreset] = useState<'ltx-2.3-hq-a' | 'ltx-2.3-hq-b' | 'ltx-2.3-hq-c' | 'ltx-2.3'>(
     resolvePreset(snapshot.run.lipsyncWorkflowPreset),
   )
   const [imageModel, setImageModel] = useState(snapshot.run.imageModel || DEFAULT_AI_STUDIO_IMAGE_MODEL)
@@ -392,6 +394,8 @@ export function AiStudioDeliverySettingsTab({
                 className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-white"
               >
                 <option value="ltx-2.3-hq-a">LTX-2.3 High Quality HQ-A · 1600×896 (Padrão aprovado · ComfyUI 0.44.0 / CUDA 12.8 · 48 GB+ VRAM FP8)</option>
+                <option value="ltx-2.3-hq-b">LTX-2.3 HQ-B Cinematic · 1920×1088 (Full HD+ · 48 GB+ VRAM FP8)</option>
+                <option value="ltx-2.3-hq-c">LTX-2.3 HQ-C Ultra Cinematic DEV · 1600×896 (Experimental · 30 steps · 48 GB+ VRAM FP8)</option>
                 <option value="ltx-2.3">LTX-2.3 Original · 1280×704 (Referência Positiva · LipSync validado)</option>
               </select>
               <span className="mt-1 block text-[10px] text-slate-400">

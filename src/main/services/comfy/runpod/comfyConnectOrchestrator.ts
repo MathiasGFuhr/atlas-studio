@@ -3,7 +3,13 @@
  * Reutiliza RunpodLifecycleManager — sem segunda implementação de start.
  */
 
-import type { ComfyApiWorkflow, ComfyConfig, ComfyConnectionInfo } from '../../../../shared/comfy'
+import {
+  COMFY_WORKFLOW_PRESET_LABELS,
+  isComfyBuiltInPreset,
+  type ComfyApiWorkflow,
+  type ComfyConfig,
+  type ComfyConnectionInfo,
+} from '../../../../shared/comfy'
 import {
   COMFY_CONNECT_SIMULATED_MESSAGE,
   mapLifecyclePhaseToConnectUi,
@@ -173,16 +179,13 @@ async function verifyLtxModels(
   dryRun: boolean,
 ): Promise<{ ok: boolean; message: string }> {
   const activePreset = deps.getConfig().workflowPreset
-  const modelLabel =
-    activePreset === 'ltx-2.3-hq-a'
-      ? 'LTX-2.3 HQ-A'
-      : activePreset === 'custom'
-        ? 'do workflow'
-        : 'LTX-2.3'
+  const modelLabel = isComfyBuiltInPreset(activePreset)
+    ? COMFY_WORKFLOW_PRESET_LABELS[activePreset]
+    : 'do workflow'
   if (dryRun) {
     return { ok: true, message: `Simulação: modelos ${modelLabel} tratados como presentes.` }
   }
-  if ((activePreset === 'ltx-2.3' || activePreset === 'ltx-2.3-hq-a') && deps.modelsPersistentlyVerified()) {
+  if (isComfyBuiltInPreset(activePreset) && deps.modelsPersistentlyVerified()) {
     return {
       ok: true,
       message: `Modelos ${modelLabel} confirmados no snapshot salvo (Network Volume / detecção).`,

@@ -1846,7 +1846,7 @@ const api = {
       useNetworkVolume?: boolean
       networkVolumeId?: string
       dataCenterIds?: string[]
-      workflowPreset?: 'ltx-2.3-hq-a' | 'ltx-2.3'
+      workflowPreset?: 'ltx-2.3-hq-a' | 'ltx-2.3-hq-b' | 'ltx-2.3-hq-c' | 'ltx-2.3'
       priority?: number
       confirmPaidGpuCost?: boolean
     }) =>
@@ -1855,7 +1855,7 @@ const api = {
         batchRequestId: string
         sceneCount: number
         queue: 'flow_image' | 'flow_video' | 'comfy_lipsync'
-        workflowPreset?: 'ltx-2.3-hq-a' | 'ltx-2.3'
+        workflowPreset?: 'ltx-2.3-hq-a' | 'ltx-2.3-hq-b' | 'ltx-2.3-hq-c' | 'ltx-2.3'
         maxConcurrency?: number
       }>,
     getFactoryStatus: () => ipcRenderer.invoke(IPC.aiStudio.getFactoryStatus),

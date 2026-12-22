@@ -15,6 +15,7 @@ import {
   COMFY_WORKFLOW_PRESET_LABELS,
   DEFAULT_COMFY_CONFIG,
   INTEGRATION_CREDENTIAL_STATUS_LABELS,
+  isComfyBuiltInPreset,
   normalizeRunpodConcurrentPods, normalizeRunpodAggregateUsd, runpodAutomaticSlotLimit,
 } from '@shared/comfy'
 import { buildLtx23RunpodStartCommand } from '@shared/ltx25Provisioning'
@@ -66,6 +67,7 @@ export function ComfySettingsCard() {
   const [queueSize, setQueueSize] = useState(String(DEFAULT_COMFY_CONFIG.queueSize))
   const [padding, setPadding] = useState(String(DEFAULT_COMFY_CONFIG.durationPadding))
   const [trimToAudio, setTrimToAudio] = useState(DEFAULT_COMFY_CONFIG.trimToAudio)
+  const [cropTo1080p, setCropTo1080p] = useState(Boolean(DEFAULT_COMFY_CONFIG.cropTo1080p))
   const [useNetworkVolume, setUseNetworkVolume] = useState(DEFAULT_COMFY_CONFIG.runpodUseNetworkVolume)
   const [networkVolumeName, setNetworkVolumeName] = useState(DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName)
   const [networkVolumeId, setNetworkVolumeId] = useState(DEFAULT_COMFY_CONFIG.runpodNetworkVolumeId ?? '')
@@ -87,6 +89,7 @@ export function ComfySettingsCard() {
     setQueueSize(String(next.queueSize))
     setPadding(String(next.durationPadding))
     setTrimToAudio(next.trimToAudio)
+    setCropTo1080p(Boolean(next.cropTo1080p))
     setUseNetworkVolume(next.runpodUseNetworkVolume)
     setNetworkVolumeName(next.runpodNetworkVolumeName)
     setNetworkVolumeId(next.runpodNetworkVolumeId ?? '')
@@ -126,6 +129,7 @@ export function ComfySettingsCard() {
     Number(queueSize) !== config.queueSize ||
     Number(padding) !== config.durationPadding ||
     trimToAudio !== config.trimToAudio ||
+    cropTo1080p !== Boolean(config.cropTo1080p) ||
     useNetworkVolume !== config.runpodUseNetworkVolume ||
     networkVolumeName.trim() !== config.runpodNetworkVolumeName ||
     networkVolumeId.trim() !== (config.runpodNetworkVolumeId ?? '') ||
@@ -142,6 +146,7 @@ export function ComfySettingsCard() {
         queueSize: Number(queueSize),
         durationPadding: Number(padding),
         trimToAudio,
+        cropTo1080p,
         runpodUseNetworkVolume: useNetworkVolume,
         runpodNetworkVolumeName: networkVolumeName.trim() || DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName,
         runpodNetworkVolumeId: networkVolumeId.trim(),
@@ -327,7 +332,7 @@ export function ComfySettingsCard() {
             </Button>
           </div>
           <p className="text-xs leading-relaxed text-muted-2">
-            Todos os 5 modelos oficiais do LTX-2.3 (compartilhados por <strong>LTX-2.3 HQ-A</strong> e <strong>LTX-2.3 Original</strong>)
+            Todos os 5 modelos oficiais do LTX-2.3 (compartilhados pelos presets <strong>HQ-A</strong>, <strong>HQ-B</strong>, <strong>HQ-C DEV</strong> e <strong>Original</strong>)
             são públicos. Ao clicar em <strong>Gerar no Comfy</strong> o Atlas verifica se falta algum modelo
             no Pod e inicia o download automaticamente. Opcionalmente, você pode colar o <strong>Start Command</strong> no Template RunPod.
           </p>
@@ -486,7 +491,7 @@ export function ComfySettingsCard() {
         {/* Seleção Inteligente de GPU RunPod (teto ≤ US$ 1,11/h, prioridades 1→2→3, progresso real) */}
         <RunpodGpuSelectionPanel
           mode="settings"
-          workflowPreset={config.workflowPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'}
+          workflowPreset={isComfyBuiltInPreset(config.workflowPreset) ? config.workflowPreset : 'ltx-2.3-hq-a'}
           maxUsdPerHourValue={maxUsdPerHour}
           onMaxUsdPerHourChange={setMaxUsdPerHour}
           strategyValue={selectionStrategy}
@@ -533,6 +538,21 @@ export function ComfySettingsCard() {
             </span>
           </span>
         </label>
+        <label className="flex cursor-pointer items-start gap-2 text-sm text-text">
+          <input
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 shrink-0 accent-accent"
+            checked={cropTo1080p}
+            onChange={(event) => setCropTo1080p(event.target.checked)}
+          />
+          <span>
+            Exportar HQ-B em 1920×1080 exato ao baixar (opcional)
+            <span className="mt-0.5 block text-xs font-normal text-muted-2">
+              Aplica recorte vertical centralizado (4 px no topo e 4 px na base, sem reescalar) apenas
+              quando o vídeo gerado for 1920×1088 (preset HQ-B). Preserva intactos os demais presets.
+            </span>
+          </span>
+        </label>
         <p className="text-xs leading-relaxed text-muted-2">
           A chave fica em Settings → API Keys no site do RunPod e não muda quando o pod reinicia. Com ela, a
           aba Lipsync puxa sozinha o endereço <span className="font-mono">…-8188.proxy.runpod.net</span>. Com
@@ -550,7 +570,7 @@ export function ComfySettingsCard() {
               <div
                 role="group"
                 aria-label="Versão do workflow LTX"
-                className="inline-flex h-9 items-center gap-0.5 rounded-xl border border-border-soft bg-card p-1"
+                className="inline-flex min-h-9 flex-wrap items-center gap-0.5 rounded-xl border border-border-soft bg-card p-1"
               >
                 {COMFY_BUILT_IN_PRESETS.map((preset) => {
                   const active = config.workflowPreset === preset
@@ -592,7 +612,7 @@ export function ComfySettingsCard() {
             </ul>
           ) : (
             <p className="mt-2 text-xs text-muted-2">
-              Selecione LTX-2.3 HQ-A ou LTX-2.3 Original acima, ou importe um JSON personalizado do ComfyUI.
+              Selecione um dos presets oficiais LTX-2.3 acima (HQ-A, HQ-B, HQ-C DEV ou Original) ou importe um JSON personalizado do ComfyUI.
             </p>
           )}
         </div>

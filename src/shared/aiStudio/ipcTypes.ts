@@ -31,6 +31,7 @@ import type {
 import type { VisualDependencyGraphState } from './visualDependencyEngine'
 import type { ArtistIdentityReadinessReport } from './artistIdentityContinuity'
 import type { LtxVersionCatalogEntry } from './ltxVersionCatalog'
+import type { LtxPresetRuntimeId } from './ltx23Provisioning'
 import type { OperationalDiagnosticRecord } from './operationalDiagnostics'
 export type {
   AiStudioBrollResolutionStrategy,
@@ -953,7 +954,7 @@ export interface AiStudioIpcApprovalLedger {
 /** Plano sem custo de "Gerar todas as performances" (LTX-2.3 HQ-A ou LTX-2.3 Original conforme a produção, sessão única de GPU). */
 export interface AiStudioPerformanceBatchPlan {
   runId: string
-  workflow: 'ltx-2.3-hq-a' | 'ltx-2.3'
+  workflow: LtxPresetRuntimeId
   versionSpec?: LtxVersionCatalogEntry
   ready: Array<{ sceneNumber: number; sceneId: string; kind: 'vocal' | 'instrumental'; genDurationSec: number }>
   blocked: Array<{ sceneNumber: number; sceneId: string; reason: string }>
@@ -1206,7 +1207,7 @@ export interface AiStudioIpcProvidersHealth {
     ltx25VolumePlan?: {
       available: boolean
       volumePlan: {
-        preset: 'ltx-2.3-hq-a' | 'ltx-2.3'
+        preset: LtxPresetRuntimeId
         volumeName: string
         dockerImage: string
         mountPath: string
@@ -1272,7 +1273,7 @@ export interface AiStudioIpcProvidersHealth {
 
 export interface AiStudioProductionCostEstimate {
   runId: string
-  workflowPreset: 'ltx-2.3-hq-a' | 'ltx-2.3'
+  workflowPreset: LtxPresetRuntimeId
   performanceScenesPending: number
   performanceScenesDone: number
   brollScenesPending: number

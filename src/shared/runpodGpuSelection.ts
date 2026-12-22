@@ -445,9 +445,14 @@ export function normalizeRunpodSelectionStrategy(raw: unknown): RunpodSelectionS
   return DEFAULT_RUNPOD_SELECTION_STRATEGY
 }
 
+/** Presets de alta exigência de VRAM (≥ 48 GB + FP8 nativo). */
+export function isHighVramLtxPreset(preset: LtxPresetRuntimeId): boolean {
+  return preset === 'ltx-2.3-hq-a' || preset === 'ltx-2.3-hq-b' || preset === 'ltx-2.3-hq-c'
+}
+
 /** Requisito mínimo de VRAM por preset LTX-2.3 (jamais rebaixado automaticamente). */
 export function getWorkflowMinimumVramGb(preset: LtxPresetRuntimeId): number {
-  return preset === 'ltx-2.3-hq-a' ? 48 : 24
+  return isHighVramLtxPreset(preset) ? 48 : 24
 }
 
 /**
@@ -1251,11 +1256,17 @@ export function assessGpuTechnicalEligibility(
     }
   }
 
-  if (options.workflowPreset === 'ltx-2.3-hq-a' && hardware.supportsFp8Native === false) {
+  if (isHighVramLtxPreset(options.workflowPreset) && hardware.supportsFp8Native === false) {
+    const presetDesc =
+      options.workflowPreset === 'ltx-2.3-hq-a'
+        ? 'LTX-2.3 HQ-A 1600×896'
+        : options.workflowPreset === 'ltx-2.3-hq-b'
+          ? 'LTX-2.3 HQ-B 1920×1088'
+          : 'LTX-2.3 HQ-C DEV 30-step'
     return {
       eligible: false,
       reasonCode: 'INADEQUATE_PERFORMANCE',
-      reason: `${hardware.hardwareSummary} — sem suporte nativo a FP8 (exigido pelo LTX-2.3 HQ-A 1600×896; prefira Ada/Blackwell/Hopper ≥ 48 GB como L40S, RTX PRO 5000 Blackwell ou RTX 6000 Ada).`,
+      reason: `${hardware.hardwareSummary} — sem suporte nativo a FP8 (exigido pelo ${presetDesc}; prefira Ada/Blackwell/Hopper ≥ 48 GB como L40S, RTX PRO 5000 Blackwell ou RTX 6000 Ada).`,
     }
   }
 
@@ -1379,7 +1390,7 @@ function scoreEligibleCandidate(params: {
   } else if (validationStatus === 'degraded') {
     workflowCompatibility = -18
   }
-  if (workflowPreset === 'ltx-2.3-hq-a') {
+  if (isHighVramLtxPreset(workflowPreset)) {
     if (vram >= 48 && hardware.supportsFp8Native) {
       workflowCompatibility += 14
     } else if (vram >= 48) {
@@ -1454,7 +1465,14 @@ function scoreEligibleCandidate(params: {
   // Custo estimado da sessão (preparação + download + render + armazenamento)
   const prepAndDownloadUsd = Number(((estimatedProvisioningSec / 3600) * hourlyPriceUsd).toFixed(4))
   const scenes = Math.max(1, sceneCountEstimate)
-  const fallbackRenderSec = workflowPreset === 'ltx-2.3-hq-a' ? 180 : 120
+  const fallbackRenderSec =
+    workflowPreset === 'ltx-2.3-hq-c'
+      ? 540
+      : workflowPreset === 'ltx-2.3-hq-b'
+        ? 260
+        : workflowPreset === 'ltx-2.3-hq-a'
+          ? 180
+          : 120
   const renderSecPerScene = telemetry?.avgRenderSecPerScene ?? fallbackRenderSec
   const renderUsd = Number((((renderSecPerScene * scenes) / 3600) * hourlyPriceUsd).toFixed(4))
   // Armazenamento efêmero (~US$ 0,0002/GB-h na RunPod) ou share proporcional do volume
@@ -1615,7 +1633,7 @@ function highVramPreferenceBand(
   candidate: Pick<RunpodSelectionDecisionCandidate, 'vramGb' | 'hardware' | 'validationStatus'>,
   workflowPreset: LtxPresetRuntimeId,
 ): number {
-  if (workflowPreset !== 'ltx-2.3-hq-a') return 0
+  if (!isHighVramLtxPreset(workflowPreset)) return 0
   if (candidate.validationStatus === 'degraded') return 0
   const vram = candidate.vramGb ?? candidate.hardware.vramGb ?? 0
   if (vram < 48) return 0
@@ -1748,7 +1766,7 @@ export function planIntelligentRunpodGpuSelection(
       )
     } else {
       priorityNotes.push(
-        `Network Volume desativado (padrão) — provisionamento usará disco local temporário exigindo GPUs ≥ ${minVramGb} GB${input.workflowPreset === 'ltx-2.3-hq-a' ? ' com FP8 nativo (L40S, RTX PRO 5000 Blackwell, RTX 6000 Ada)' : ''}.`,
+        `Network Volume desativado (padrão) — provisionamento usará disco local temporário exigindo GPUs ≥ ${minVramGb} GB${isHighVramLtxPreset(input.workflowPreset) ? ' com FP8 nativo (L40S, RTX PRO 5000 Blackwell, RTX 6000 Ada)' : ''}.`,
       )
     }
   } else if (compatibleStorage) {
@@ -1923,7 +1941,9 @@ export function planIntelligentRunpodGpuSelection(
       readyPodSet.has(pod.id) ||
       readyPodSet.has(`${pod.id}:${input.workflowPreset}`) ||
       readyPodSet.has(`${pod.id}:ltx-2.3`) ||
-      readyPodSet.has(`${pod.id}:ltx-2.3-hq-a`)
+      readyPodSet.has(`${pod.id}:ltx-2.3-hq-a`) ||
+      readyPodSet.has(`${pod.id}:ltx-2.3-hq-b`) ||
+      readyPodSet.has(`${pod.id}:ltx-2.3-hq-c`)
     const mountedStorage =
       effectiveStorage && (pod.networkMounts ?? []).some((m) => m.volumeId === effectiveStorage.volumeId)
         ? effectiveStorage
@@ -2399,8 +2419,12 @@ export function planIntelligentRunpodGpuSelection(
             : `Prioridade 3 — ${useNetworkVolume ? 'Outro datacenter' : 'Disco temporário'} (${dc.id}${dc.region ? ` · ${dc.region}` : ''}) de ${diskPlan.workspaceVolumeGb} GB com download automático dos modelos`,
           `${item.entry.name || item.entry.id} · ${item.hardware.vramGb ?? '?'} GB VRAM · US$ ${item.price.toFixed(2)}/h · disp. ${avail}`,
           item.hardware.hardwareSummary,
-          ...(input.workflowPreset === 'ltx-2.3-hq-a' && (item.hardware.vramGb ?? 0) >= 48
-            ? ['Requisito ≥ 48 GB VRAM + FP8 nativo atendido para LTX-2.3 HQ-A (folga sem offload de memória)']
+          ...(isHighVramLtxPreset(input.workflowPreset) && (item.hardware.vramGb ?? 0) >= 48
+            ? [
+                input.workflowPreset === 'ltx-2.3-hq-a'
+                  ? 'Requisito ≥ 48 GB VRAM + FP8 nativo atendido para LTX-2.3 HQ-A (folga sem offload de memória)'
+                  : `Requisito ≥ 48 GB VRAM + FP8 nativo atendido para ${input.workflowPreset.toUpperCase()} (folga sem offload de memória)`,
+              ]
             : []),
           ...(scored.validationStatus === 'unvalidated'
             ? ['GPU nova/ainda não avaliada: passará por validação técnica antes dos renders']

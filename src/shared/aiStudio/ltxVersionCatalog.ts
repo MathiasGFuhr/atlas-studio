@@ -128,6 +128,96 @@ export function getLtxVersionSpec(preset: LtxSupportedVersion): LtxVersionCatalo
     }
   }
 
+  if (preset === 'ltx-2.3-hq-b') {
+    const templateOk = hasValidBuiltInTemplate('ltx-2.3-hq-b')
+    const operational = templateOk && LTX_2_3_VERIFIED_MODEL_MANIFEST.length > 0 && Boolean(LTX_2_3_OFFICIAL_DOCKER_IMAGE)
+    return {
+      preset: 'ltx-2.3-hq-b',
+      label: 'LTX-2.3 HQ-B Cinematic (1920×1088)',
+      shortLabel: 'LTX-2.3 HQ-B',
+      description:
+        'Preset independente LTX-2.3 Cinematic Full HD (960×544 → 1920×1088, longer edge 1920, Dev FP8 + LoRA Distilled 0.5, Euler, CFG 1, 8+3 steps, VAEDecodeTiled, corte opcional para 1920×1080). Mesmos 5 modelos públicos.',
+      resolutionLabel: '1920×1088',
+      minimumVramGb: 48,
+      operational,
+      operationalReason: operational ? null : 'Template ou manifesto oficial LTX-2.3 HQ-B indisponível.',
+      isDefault: false,
+      workflowFile: 'ltx-2.3-hq-b-ia2v.api.json',
+      dockerImage: LTX_2_3_OFFICIAL_DOCKER_IMAGE,
+      modelsCount: LTX_2_3_VERIFIED_MODEL_MANIFEST.length,
+      modelsTotalGib,
+      requiresGatedHfToken: false,
+      minimumStorageGb: 70,
+      recommendedStorageGb: 80,
+      supportsNetworkVolume: true,
+      defaultVolumeName: LTX_2_3_PERSISTENT_VOLUME_NAME,
+      compatibleGpus: LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY,
+      defaultFps: 24,
+      durationRuleLabel: 'floor(áudio) + 1 s (corte exato no áudio + syncOffsetSec)',
+      cutDurationBounds: {
+        minSec: 4,
+        recommendedMinSec: 6,
+        recommendedMaxSec: 16,
+        defaultTargetSec: 12,
+        catalogMaxSec: 20,
+        maxValidatedSec: 20,
+        realRenderValidatedMaxSec: null,
+        limitBasis: 'catalog_declared_pending_real_render',
+        note: 'LTX-2.3 HQ-B Cinematic (1920×1088): exige ≥48 GB VRAM + FP8 nativo; faixa declarada no catálogo de 4 s a 20 s (validação comparativa em GPU pendente de autorização).',
+      },
+      audioConfigSummary: 'WAV 44.1/48 kHz recortado com margem acústica + alinhamento por syncOffsetSec (áudio bloqueado com SolidMask 0)',
+      promptEngineeringProfile: 'Performance vocal/instrumental LTX-2.3 HQ-B Full HD (1920×1088 · nitidez cinematográfica)',
+      estimatedProvisioningMinutes: 6,
+      estimatedRenderMinutesPerScene: 4,
+      noSilentFallback: true,
+    }
+  }
+
+  if (preset === 'ltx-2.3-hq-c') {
+    const templateOk = hasValidBuiltInTemplate('ltx-2.3-hq-c')
+    const operational = templateOk && LTX_2_3_VERIFIED_MODEL_MANIFEST.length > 0 && Boolean(LTX_2_3_OFFICIAL_DOCKER_IMAGE)
+    return {
+      preset: 'ltx-2.3-hq-c',
+      label: 'LTX-2.3 HQ-C Ultra Cinematic DEV (Experimental · 1600×896)',
+      shortLabel: 'LTX-2.3 HQ-C',
+      description:
+        'Pipeline experimental inspirado no A2VidPipelineTwoStage DEV da Lightricks: Passagem 1 DEV pura em 30 steps (LTXVScheduler, CFG 3.0, STG 1.0 bloco 28, Modality Scale 3.0, RescaleCFG 0.7, negative prompt ativo) + Passagem 2 Distilled 0.5 (sigmas oficiais 0.909375→0.0). Requer ComfyUI ≥0.44.0 e ≥48 GB VRAM FP8.',
+      resolutionLabel: '1600×896 (DEV 30 steps)',
+      minimumVramGb: 48,
+      operational,
+      operationalReason: operational ? null : 'Template ou manifesto oficial LTX-2.3 HQ-C indisponível.',
+      isDefault: false,
+      workflowFile: 'ltx-2.3-hq-c-ia2v.api.json',
+      dockerImage: LTX_2_3_OFFICIAL_DOCKER_IMAGE,
+      modelsCount: LTX_2_3_VERIFIED_MODEL_MANIFEST.length,
+      modelsTotalGib,
+      requiresGatedHfToken: false,
+      minimumStorageGb: 70,
+      recommendedStorageGb: 80,
+      supportsNetworkVolume: true,
+      defaultVolumeName: LTX_2_3_PERSISTENT_VOLUME_NAME,
+      compatibleGpus: LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY,
+      defaultFps: 24,
+      durationRuleLabel: 'floor(áudio) + 1 s (corte exato no áudio + syncOffsetSec)',
+      cutDurationBounds: {
+        minSec: 4,
+        recommendedMinSec: 6,
+        recommendedMaxSec: 16,
+        defaultTargetSec: 10,
+        catalogMaxSec: 20,
+        maxValidatedSec: 20,
+        realRenderValidatedMaxSec: null,
+        limitBasis: 'catalog_declared_pending_real_render',
+        note: 'LTX-2.3 HQ-C Ultra Cinematic DEV (Experimental): 30 steps DEV (4 passes/step) + refinamento Distilled; exige ≥48 GB VRAM + FP8 nativo e ComfyUI v0.44.0+.',
+      },
+      audioConfigSummary: 'WAV 44.1/48 kHz com Audio Noise Mask = 0 + acoplamento cross-modal LTXVModalityGuidance 3.0',
+      promptEngineeringProfile: 'Performance vocal/instrumental LTX-2.3 HQ-C DEV 30-step (CFG 3.0 + STG 1.0 bloco 28 + Modality 3.0 + negative prompt ativo)',
+      estimatedProvisioningMinutes: 6,
+      estimatedRenderMinutesPerScene: 9,
+      noSilentFallback: true,
+    }
+  }
+
   const templateOk = hasValidBuiltInTemplate('ltx-2.3-hq-a')
   const operational = templateOk && LTX_2_3_VERIFIED_MODEL_MANIFEST.length > 0 && Boolean(LTX_2_3_OFFICIAL_DOCKER_IMAGE)
   return {
@@ -172,9 +262,14 @@ export function getLtxVersionSpec(preset: LtxSupportedVersion): LtxVersionCatalo
   }
 }
 
-/** Lista exclusivamente os presets LTX-2.3 validados e aprovados. */
+/** Lista exclusivamente os presets LTX-2.3 validados e experimentais integrados. */
 export function listLtxVersionCatalog(): LtxVersionCatalogEntry[] {
-  return [getLtxVersionSpec('ltx-2.3-hq-a'), getLtxVersionSpec('ltx-2.3')]
+  return [
+    getLtxVersionSpec('ltx-2.3-hq-a'),
+    getLtxVersionSpec('ltx-2.3-hq-b'),
+    getLtxVersionSpec('ltx-2.3-hq-c'),
+    getLtxVersionSpec('ltx-2.3'),
+  ]
 }
 
 /** Lista apenas presets operacionalmente integrados (para exibição como selecionáveis na UI). */
@@ -217,6 +312,30 @@ export function assertSupportedLtxPreset(raw: string | null | undefined): LtxSup
   ) {
     resolved = 'ltx-2.3-hq-a'
   } else if (
+    clean === 'ltx-2.3-hq-b' ||
+    clean === 'ltx23-hq-b' ||
+    clean === 'ltx_23_hq_b' ||
+    clean === 'ltx-2.3-hqb' ||
+    clean === 'ltx23-hqb' ||
+    clean === 'ltx_23_hqb' ||
+    clean === '2.3-hq-b' ||
+    clean === 'hq-b' ||
+    clean === 'hqb'
+  ) {
+    resolved = 'ltx-2.3-hq-b'
+  } else if (
+    clean === 'ltx-2.3-hq-c' ||
+    clean === 'ltx23-hq-c' ||
+    clean === 'ltx_23_hq_c' ||
+    clean === 'ltx-2.3-hqc' ||
+    clean === 'ltx23-hqc' ||
+    clean === 'ltx_23_hqc' ||
+    clean === '2.3-hq-c' ||
+    clean === 'hq-c' ||
+    clean === 'hqc'
+  ) {
+    resolved = 'ltx-2.3-hq-c'
+  } else if (
     clean === 'ltx-2.3' ||
     clean === 'ltx23' ||
     clean === 'ltx_23' ||
@@ -227,7 +346,7 @@ export function assertSupportedLtxPreset(raw: string | null | undefined): LtxSup
     resolved = 'ltx-2.3'
   } else if (isLegacyRemovedLtx25Preset(clean)) {
     throw new Error(
-      'LTX_VERSION_REMOVED: O LTX-2.5 foi removido do Atlas Studio após validação de lipsync. Escolha "ltx-2.3-hq-a" (LTX-2.3 High Quality HQ-A) ou "ltx-2.3" (LTX-2.3 Original).',
+      'LTX_VERSION_REMOVED: O LTX-2.5 foi removido do Atlas Studio após validação de lipsync. Escolha "ltx-2.3-hq-a", "ltx-2.3-hq-b", "ltx-2.3-hq-c" ou "ltx-2.3".',
     )
   }
 
@@ -240,7 +359,7 @@ export function assertSupportedLtxPreset(raw: string | null | undefined): LtxSup
   }
 
   throw new Error(
-    `LTX_VERSION_INVALID: Preset LTX "${String(raw)}" não suportado. Escolha explicitamente "ltx-2.3-hq-a" ou "ltx-2.3".`,
+    `LTX_VERSION_INVALID: Preset LTX "${String(raw)}" não suportado. Escolha explicitamente "ltx-2.3-hq-a", "ltx-2.3-hq-b", "ltx-2.3-hq-c" ou "ltx-2.3".`,
   )
 }
 

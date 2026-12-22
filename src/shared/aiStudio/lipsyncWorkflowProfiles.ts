@@ -54,6 +54,18 @@ export interface WorkflowFixedParameterSummary {
   samplers: string[]
   cfgValues: number[]
   sigmas: string[]
+  scheduler: {
+    steps: number | null
+    maxShift: number | null
+    baseShift: number | null
+    terminal: number | null
+  } | null
+  stg: {
+    scale: number | null
+    blocks: string | null
+  } | null
+  modalityScale: number | null
+  rescaleMultiplier: number | null
   fps: number | null
   width: number | null
   height: number | null
@@ -190,6 +202,10 @@ function summarizeFixedParameters(workflow: ComfyApiWorkflow): WorkflowFixedPara
   const sigmas: string[] = []
   const cfgValues: number[] = []
   const loras: WorkflowFixedParameterSummary['loras'] = []
+  let scheduler: WorkflowFixedParameterSummary['scheduler'] = null
+  let stg: WorkflowFixedParameterSummary['stg'] = null
+  let modalityScale: number | null = null
+  let rescaleMultiplier: number | null = null
   let fps: number | null = null
   let width: number | null = null
   let height: number | null = null
@@ -230,6 +246,26 @@ function summarizeFixedParameters(workflow: ComfyApiWorkflow): WorkflowFixedPara
     if (node.class_type === 'ManualSigmas' && typeof inputs.sigmas === 'string') {
       sigmas.push(inputs.sigmas)
     }
+    if (node.class_type === 'LTXVScheduler') {
+      scheduler = {
+        steps: numberOrNull(inputs.steps),
+        maxShift: numberOrNull(inputs.max_shift),
+        baseShift: numberOrNull(inputs.base_shift),
+        terminal: numberOrNull(inputs.terminal),
+      }
+    }
+    if (node.class_type === 'LTXVSpatioTemporalGuidance') {
+      stg = {
+        scale: numberOrNull(inputs.scale),
+        blocks: typeof inputs.blocks === 'string' ? inputs.blocks : null,
+      }
+    }
+    if (node.class_type === 'LTXVModalityGuidance') {
+      modalityScale = numberOrNull(inputs.modality_scale) ?? modalityScale
+    }
+    if (node.class_type === 'RescaleCFG') {
+      rescaleMultiplier = numberOrNull(inputs.multiplier) ?? rescaleMultiplier
+    }
     if (node.class_type === 'ResolutionSelector') {
       resolutionSelector = {
         aspectRatio: typeof inputs.aspect_ratio === 'string' ? inputs.aspect_ratio : null,
@@ -257,6 +293,10 @@ function summarizeFixedParameters(workflow: ComfyApiWorkflow): WorkflowFixedPara
     samplers: [...samplers].sort(),
     cfgValues,
     sigmas,
+    scheduler,
+    stg,
+    modalityScale,
+    rescaleMultiplier,
     fps,
     width,
     height,

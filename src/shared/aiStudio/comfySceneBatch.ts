@@ -3,6 +3,8 @@
  * (máximo 3 gerações simultâneas por produção, com separação explícita entre geração e importação).
  */
 
+import type { LtxSupportedVersion } from './ltxPerformancePromptEngine'
+
 export const DEFAULT_COMFY_SCENE_CONCURRENCY = 3
 export const MIN_COMFY_SCENE_CONCURRENCY = 1
 export const MAX_COMFY_SCENE_CONCURRENCY = 3
@@ -68,7 +70,7 @@ export interface ComfySceneBatchRecord {
   ownerUserId: string
   projectId: string
   runId: string
-  workflowPreset: 'ltx-2.3-hq-a' | 'ltx-2.3'
+  workflowPreset: LtxSupportedVersion
   /** Limite máximo de gerações simultâneas no ComfyUI para esta produção (padrão 3). */
   maxConcurrency: number
   status: ComfySceneBatchStatus
@@ -185,7 +187,7 @@ export function createInitialComfySceneBatch(input: {
   ownerUserId: string
   projectId: string
   runId: string
-  workflowPreset: 'ltx-2.3-hq-a' | 'ltx-2.3'
+  workflowPreset: LtxSupportedVersion
   maxConcurrency?: number
   status?: ComfySceneBatchStatus
   scenes: Array<{

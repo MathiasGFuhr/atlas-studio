@@ -430,6 +430,78 @@ export async function trimVideoToDuration(inputPath: string, durationSeconds: nu
   }
 }
 
+export async function cropVideo1920x1088To1080p(videoPath: string): Promise<boolean> {
+  const resolved = path.resolve(videoPath)
+  if (!fs.existsSync(resolved)) throw new Error('Arquivo de vídeo não encontrado.')
+  const info = await probeVideo(resolved)
+  if (info.width !== 1920 || info.height !== 1088) return false
+
+  const ext = path.extname(resolved) || '.mp4'
+  const temp = `${resolved}.crop1080p-${Date.now()}${ext}`
+  const timeoutMs = Math.max(90_000, Math.ceil((info.duration || 30) * 6_000))
+  try {
+    await runFfmpegResult(
+      [
+        '-y',
+        '-i',
+        resolved,
+        '-vf',
+        'crop=1920:1080:0:4',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'fast',
+        '-crf',
+        '16',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'copy',
+        '-movflags',
+        '+faststart',
+        temp,
+      ],
+      {
+        timeoutMs,
+        timeoutMessage: 'O FFmpeg demorou demais para recortar o vídeo para 1920×1080.',
+        failMessage: 'Falha ao recortar o vídeo 1920×1088 para 1920×1080.',
+      },
+    )
+    if (!fs.existsSync(temp) || fs.statSync(temp).size < 64) {
+      throw new Error('O vídeo recortado para 1920×1080 ficou vazio.')
+    }
+    const backup = `${resolved}.bak-${Date.now()}`
+    let movedOriginal = false
+    try {
+      if (fs.existsSync(resolved)) {
+        fs.renameSync(resolved, backup)
+        movedOriginal = true
+      }
+      fs.renameSync(temp, resolved)
+      if (movedOriginal) {
+        try {
+          fs.rmSync(backup, { force: true })
+        } catch {
+          /* backup residual será limpo depois */
+        }
+      }
+    } catch (swapError) {
+      if (movedOriginal && fs.existsSync(backup) && !fs.existsSync(resolved)) {
+        try {
+          fs.renameSync(backup, resolved)
+        } catch {
+          /* preserva backup se não conseguir restaurar */
+        }
+      }
+      throw swapError
+    }
+    return true
+  } catch (error) {
+    fs.rmSync(temp, { force: true })
+    throw error
+  }
+}
+
 export async function extractKeyframe(input: {
   sourcePath: string
   outputPath: string

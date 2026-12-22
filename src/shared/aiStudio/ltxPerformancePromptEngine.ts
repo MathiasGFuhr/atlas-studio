@@ -17,7 +17,7 @@ import type { StoryboardEmotionalIntensity, StoryboardSceneCategory } from './st
 import { resolveProductionLtxPreset } from './ltxVersionCatalog'
 import { hasDistantOrBackLipSyncFraming, hasIdentityDriftCameraRisk } from './promptValidators'
 
-export type LtxSupportedVersion = 'ltx-2.3-hq-a' | 'ltx-2.3'
+export type LtxSupportedVersion = 'ltx-2.3-hq-a' | 'ltx-2.3-hq-b' | 'ltx-2.3-hq-c' | 'ltx-2.3'
 
 export type LtxPerformanceMode =
   | 'singing'
@@ -343,6 +343,24 @@ function versionTailoringClause(
     }
     return 'LTX-2.3 HQ-A: preserve fine facial and breath timing through note attacks, sustained vowels and releases. Maintain the same unobstructed face, crisp skin, beard and hair detail and stable lens across the refined high-definition second pass.'
   }
+  if (version === 'ltx-2.3-hq-b') {
+    if (instrumental) {
+      return 'LTX-2.3 HQ-B: maintain precise instrument contact and coherent finger, wrist and arm timing through the audio transients and Full HD 1920x1088 refined second pass.'
+    }
+    if (wideStage) {
+      return 'LTX-2.3 HQ-B: maintain the exact opening-frame composition, fixed camera distance, coherent live band motion, and clear vocal lip articulation across the Full HD 1920x1088 refined second pass.'
+    }
+    return 'LTX-2.3 HQ-B: preserve fine facial and breath timing through note attacks, sustained vowels and releases. Maintain the same unobstructed face, crisp cinematic skin, beard and hair detail and stable lens across the Full HD 1920x1088 refined second pass.'
+  }
+  if (version === 'ltx-2.3-hq-c') {
+    if (instrumental) {
+      return 'LTX-2.3 HQ-C: exploit full 30-step DEV audio-visual cross-modal guidance to lock instrument contact, wrist and finger timing tightly to the audio transients before distilled stage-2 refinement.'
+    }
+    if (wideStage) {
+      return 'LTX-2.3 HQ-C: exploit full 30-step DEV multimodal guidance to hold the exact opening-frame composition, stable camera geometry, coherent live band motion, and tight vocal lip sync across both passes.'
+    }
+    return 'LTX-2.3 HQ-C: exploit full 30-step DEV audio-visual guidance for crisp jaw, lip and breath articulation synced to every vocal onset and sustained vowel, preserving natural facial identity, micro-expressions and cinematic skin texture across both passes.'
+  }
   if (instrumental) {
     return 'LTX-2.3: one continuous take, with steady hand and arm motion locked to the beat and stable instrument geometry.'
   }
@@ -383,7 +401,7 @@ const V2_ENGINE_SECTION_RX =
   /\b(?:VOCAL PERFORMANCE PRIORITY|SPOKEN DELIVERY PRIORITY|VOCALISE \/ MELISMA PRIORITY|DUET VOCAL PRIORITY|CHOIR \/ ENSEMBLE VOCAL PRIORITY|VOCAL PAUSE \/ BREATH MOMENT|[A-Z_ ]*INSTRUMENTAL(?: PERFORMANCE)? PRIORITY(?:\s*\([^)]*\))?)\s*:/gi
 
 const V2_BOILERPLATE_CLAUSE_RX =
-  /^(?:Audio conditioning|Vocal interpretation|Instrumental interpretation|Model constraints|Emotional tone|Delivery|Exact sung(?: lyric)? phrasing[^:]*|Exact spoken phrasing[^:]*|Continuity|LTX-2\.3(?:\s+HQ-A)?)\s*:|^(?:The singer is actively singing|In a locked-off (?:wide full-stage )?concert shot|The jaw drops smoothly|Clear stage-scale singing performance|Visible lip, cheek and jaw shapes|The artist speaks on camera|Natural jaw cadence|Natural stage-scale spoken jaw|The singer sings the audible wordless|Hold a readable open or rounded vowel|Each vocalist articulates|The visible choir sings|Coordinate vowel openings|The singer listens through|Let the lips relax|No one sings —|Authentic (?:percussion|electric guitar|acoustic guitar|bass guitar|string|musical) biomechanics|During (?:the |confirmed )?vocal rests? at |Any audible vowel or vocalization outside|Preserve the performer[’']s facial identity|Preserve the lead singer and all live band musicians|Keep the setting and its motivated light consistent|Keep the full stage architecture, motivated theater lighting|Keep an organic posture, with natural breathing|Natural live stage posture at the microphone stand|Let natural weight shifts support accurate playing|Let the vocal line lead the posture and gestures|Keep gestures below the face|Hold a steady camera axis in one continuous take|Hold a stationary locked-off tripod camera in one uninterrupted (?:wide )?take|Use one smooth camera move with a stable lens|Preserve the (?:initial|opening) frame[’']s exact shot scale|Lock the stationary tripod camera to the exact opening(?:-frame| wide full-stage) shot scale|Keep the lead singer centered on stage with the entire live band|Keep the lead singer at the exact opening foreground size|Keep the mouth unobstructed|Keep the microphone below or lateral to the lip line|Preserve facial proportions, anatomical asymmetries|Maintain the exact opening-frame (?:wide )?stage geometry)/i
+  /^(?:Audio conditioning|Vocal interpretation|Instrumental interpretation|Model constraints|Emotional tone|Delivery|Exact sung(?: lyric)? phrasing[^:]*|Exact spoken phrasing[^:]*|Continuity|LTX-2\.3(?:\s+HQ-[ABC])?)\s*:|^(?:The singer is actively singing|In a locked-off (?:wide full-stage )?concert shot|The jaw drops smoothly|Clear stage-scale singing performance|Visible lip, cheek and jaw shapes|The artist speaks on camera|Natural jaw cadence|Natural stage-scale spoken jaw|The singer sings the audible wordless|Hold a readable open or rounded vowel|Each vocalist articulates|The visible choir sings|Coordinate vowel openings|The singer listens through|Let the lips relax|No one sings —|Authentic (?:percussion|electric guitar|acoustic guitar|bass guitar|string|musical) biomechanics|During (?:the |confirmed )?vocal rests? at |Any audible vowel or vocalization outside|Preserve the performer[’']s facial identity|Preserve the lead singer and all live band musicians|Keep the setting and its motivated light consistent|Keep the full stage architecture, motivated theater lighting|Keep an organic posture, with natural breathing|Natural live stage posture at the microphone stand|Let natural weight shifts support accurate playing|Let the vocal line lead the posture and gestures|Keep gestures below the face|Hold a steady camera axis in one continuous take|Hold a stationary locked-off tripod camera in one uninterrupted (?:wide )?take|Use one smooth camera move with a stable lens|Preserve the (?:initial|opening) frame[’']s exact shot scale|Lock the stationary tripod camera to the exact opening(?:-frame| wide full-stage) shot scale|Keep the lead singer centered on stage with the entire live band|Keep the lead singer at the exact opening foreground size|Keep the mouth unobstructed|Keep the microphone below or lateral to the lip line|Preserve facial proportions, anatomical asymmetries|Maintain the exact opening-frame (?:wide )?stage geometry)/i
 
 const PORTUGUESE_DIACRITIC_OR_WORD_RX =
   /[ãõçáéíóúâêôà]|(?:\b(?:plano|m[ée]dio|fechado|aberto|c[âa]mera|lenta|suave|est[áa]vel|ilumina[çc][ãa]o|palco|quente|acolhedor|sereno|emocionado|cantor|banda|m[úu]sicos?|bateria|viol[ãa]o|guitarra|baixo|teclado|olhar|enquadramento|rosto|peito|cintura|dire[çc][ãa]o|movimento|est[áa]tico|leve|firme|frontal|lateral|altura|olhos|contra-?plong[ée]e|plong[ée]e|equivalente|lente|eixo|recuo|avan[çc]o|com|para|sem|entre|pela|pelo|dos|das|uma|mais|muito)\b)/i

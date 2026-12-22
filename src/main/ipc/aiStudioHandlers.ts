@@ -751,7 +751,7 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
         useNetworkVolume: z.boolean().optional(),
         networkVolumeId: z.string().trim().optional(),
         dataCenterIds: z.array(z.string().trim().min(1)).optional(),
-        workflowPreset: z.enum(['ltx-2.3-hq-a', 'ltx-2.3']).optional(),
+        workflowPreset: z.enum(['ltx-2.3-hq-a', 'ltx-2.3-hq-b', 'ltx-2.3-hq-c', 'ltx-2.3']).optional(),
         priority: z.number().int().min(1).max(1000).optional(),
         confirmPaidGpuCost: z.boolean().optional(),
       })

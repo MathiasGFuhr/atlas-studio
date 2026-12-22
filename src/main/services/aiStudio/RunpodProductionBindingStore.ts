@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { getDb } from '../../db/database'
 import type { LtxPresetRuntimeId } from '../../../shared/aiStudio/ltx23Provisioning'
+import { resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
 import type { RunpodPreparationPhase } from '../../../shared/runpodGpuSelection'
 
 /**
@@ -125,7 +126,7 @@ function sanitizeEndpointUrl(raw: string | null | undefined): string | null {
 
 function mapRow(row: Record<string, unknown>): RunpodProductionBindingRecord {
   const rawPreset = String(row.workflow_preset ?? 'ltx-2.3-hq-a')
-  const workflowPreset: LtxPresetRuntimeId = rawPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'
+  const workflowPreset: LtxPresetRuntimeId = resolveProductionLtxPreset(rawPreset)
   const rawStorageMode = String(row.storage_mode ?? 'none')
   const storageMode: RunpodProductionBindingRecord['storageMode'] =
     rawStorageMode === 'reuse_active_pod' ||

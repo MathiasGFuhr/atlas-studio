@@ -25,6 +25,7 @@ import type { AiStudioMusicalInterpretationRecord } from '../../../shared/aiStud
 import type { AiStudioBpmAssessment } from '../../../shared/aiStudio/bpmAssessment'
 import { AntigravityService } from '../antigravity/AntigravityService'
 import { resolveEffectiveStageDirector } from '../../../shared/aiStudio/productionDirectorConfig'
+import { getLtxVersionSpec, resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
 import {
   AiStudioStructuredAiRouter,
   type AiStudioStructuredStepRunner,
@@ -674,12 +675,13 @@ function buildCompleteMusicalContextBlock(ctx: CreativeGenerationContext): {
     ? `Andamento / BPM (avaliação honesta P03): ${ctx.bpmAssessment.displayValue} (${ctx.bpmAssessment.displayHint}) — ${ctx.bpmAssessment.summaryNote}`
     : ''
 
+  const activeLtxSpec = getLtxVersionSpec(resolveProductionLtxPreset(ctx.run.lipsyncWorkflowPreset))
   const prefConfig = ctx.run.productionConfig
   const preferencesLines = [
     `Apresentação: ${prefConfig?.presentationStyle || ctx.run.requestedFormat} (requestedFormat=${ctx.run.requestedFormat})`,
     `Formato editorial: ${prefConfig?.editorialFormat || 'hybrid'}`,
     `Proporção: ${ctx.run.aspectRatio} | Idioma: ${ctx.run.language || 'pt-BR'}`,
-    `LipSync: modo=${prefConfig?.lipsyncCutDuration?.mode || 'intelligent'} | workflow=${ctx.run.lipsyncWorkflowPreset || 'ltx-2.3-hq-a'} (1600×896, 24fps, limites catálogo 4–24s)`,
+    `LipSync: modo=${prefConfig?.lipsyncCutDuration?.mode || 'intelligent'} | workflow=${activeLtxSpec.preset} (${activeLtxSpec.resolutionLabel}, ${activeLtxSpec.defaultFps}fps, limites catálogo ${activeLtxSpec.cutDurationBounds.minSec}–${activeLtxSpec.cutDurationBounds.catalogMaxSec}s)`,
     `Estratégia de B-roll: ${prefConfig?.brollResolutionStrategy || 'editor_ai'} (Editor com IA resolve B-rolls e montagem cinematográfica)`,
     `Modo do Editor com IA: ${prefConfig?.editingDirectorAutonomyMode || 'full_creative_director'}`,
     `Notas criativas do usuário: ${ctx.run.userCreativeNotes || ctx.projectDescription || 'sem restrições extras'}`,

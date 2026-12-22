@@ -475,9 +475,16 @@ describe('Seções 15 & 16 — Pipeline Completo E2E (FFmpeg real) + Estresse e 
       }
       const hub = orchestrator.listHubData(owner)
       expect(hub.runs).toHaveLength(10)
-      expect(hub.ltxVersions?.map((v) => v.preset)).toEqual(['ltx-2.3-hq-a', 'ltx-2.3'])
+      expect(hub.ltxVersions?.map((v) => v.preset)).toEqual([
+        'ltx-2.3-hq-a',
+        'ltx-2.3-hq-b',
+        'ltx-2.3-hq-c',
+        'ltx-2.3',
+      ])
       expect(getLtxVersionSpec('ltx-2.3').operational).toBe(true)
       expect(getLtxVersionSpec('ltx-2.3-hq-a').operational).toBe(true)
+      expect(getLtxVersionSpec('ltx-2.3-hq-b').operational).toBe(true)
+      expect(getLtxVersionSpec('ltx-2.3-hq-c').operational).toBe(true)
 
       // 2. Enfileirar 5 projetos simultaneamente no FlowDispatchGovernor (pausando o #3 — não bloqueia os demais!)
       governor.pauseRun(createdRunIds[2]!)
