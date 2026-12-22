@@ -18,7 +18,7 @@ import { StageLayoutSchema,automationRunning,displayImage,normalizeStageLayout,n
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage,spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
-import { ensureSceneTiming,montageReady,productionManifest } from '../../../shared/atlasPreview/timeline'
+import { ensureSceneTiming,inspectPreviewMontage,planShortGapRepairs,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
 import { automaticScenes,referencePlan,addDetailCameras } from './automaticDirection'
 import { ownerStationGate } from '../security/ownerStationGate'
@@ -297,6 +297,7 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
   }else if(op.kind==='mode'){p.mode=op.mode}
   else if(op.kind==='approveDisplayed'){
     if(p.scenes.some(s=>!displayImage(s)||displayImage(s)?.inputRevision!==s.inputRevision||['queued','running','uncertain'].includes(s.generation?.status??'')))throw new Error('Aguarde todos os frames da revisão atual.')
+    if(p.scenes.every(s=>s.chosenImageId===displayImage(s)?.id))return p
     // An explicit user decision approves the displayed stills, never video.
     active.add(id)
     try{
@@ -313,8 +314,22 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
       return save(p,true)
     }finally{active.delete(id)}
   }
+  else if(op.kind==='repairShortGaps'){
+    const repairs=planShortGapRepairs(p)
+    if(!repairs.length)throw new Error('Não há lacunas de até 0,25 s que possam ser ajustadas com um frame aprovado e uma cena destravada.')
+    for(const repair of repairs){
+      const s=p.scenes.find(x=>x.id===repair.sceneId)!
+      validateScene(p,repair.draft,s.id)
+      Object.assign(s,repair.draft)
+    }
+    return save(p,true)
+  }
   else if(op.kind==='approve'){
-    if(!montageReady(p))throw new Error('Preencha toda a música e aprove as imagens da revisão atual.')
+    const check=inspectPreviewMontage(p)
+    if(!check.ready){
+      const reasons=[!p.scenes.length?'nenhuma cena criada':null,check.gaps.length?`${check.gaps.length} lacuna(s); primeira: ${check.gaps[0].start.toFixed(3)}–${check.gaps[0].end.toFixed(3)} s`:null,check.unapproved.length?`${check.unapproved.length} frame(s) sem aprovação`:null,check.missing.length?`${check.missing.length} frame(s) ausentes ou desatualizados`:null,check.processing.length?`${check.processing.length} geração(ões) pendente(s)`:null].filter(Boolean)
+      throw new Error('Montagem ainda não está pronta: '+reasons.join('; ')+'. Confira as pendências da montagem.')
+    }
     p.approvedRevision=p.revision
     const manifest=productionManifest(p)
     if(!fs.existsSync(manifest.masterPath)||manifest.scenes.some(s=>!fs.existsSync(s.framePath)))throw new Error('Há arquivos faltando no plano. Restaure a mídia antes de aprovar.')

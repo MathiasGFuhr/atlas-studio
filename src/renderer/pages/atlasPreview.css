@@ -246,3 +246,15 @@
 .ap-video-production pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;font-family:inherit;font-size:12px;line-height:1.5;background:var(--color-elevated);padding:12px;border-radius:5px}
 .ap-editor-link{text-decoration:none;display:inline-flex;align-items:center;gap:6px}
 @media(max-width:750px){.ap-video-row{grid-template-columns:minmax(0,1fr) auto}.ap-video-row details{grid-column:1/-1}}
+
+/* Approval diagnostics: distinguish actual missing coverage from frame approval. */
+.ap-readiness-heading{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.ap-readiness-heading h2{margin:0 0 4px}
+.ap-readiness-ok,.ap-readiness-warning{display:flex;align-items:center;flex-shrink:0;padding:2px 0;color:var(--color-success)}
+.ap-readiness-warning{color:var(--color-warning)}
+.ap-readiness-list{display:grid;gap:6px;max-height:180px;overflow:auto}
+.ap-readiness-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 10px;background:rgba(148,163,184,.06);border:1px solid var(--ap-line);border-radius:7px;min-width:0}
+.ap-readiness-row>span{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.ap-readiness-row small{opacity:.82;font-size:12px}
+.ap-gap-time{font-variant-numeric:tabular-nums}
+.ap-ruler .ap-gap-marker{position:absolute;bottom:0;height:5px;min-width:3px;background:var(--color-warning);z-index:2;pointer-events:none}

@@ -149,6 +149,7 @@ export const PreviewEditSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('mode'), mode: PreviewModeSchema }).strict(),
   z.object({ kind: z.literal('approve') }).strict(),
   z.object({ kind: z.literal('approveDisplayed') }).strict(),
+  z.object({ kind: z.literal('repairShortGaps') }).strict(),
 ])
 export type PreviewEdit = z.infer<typeof PreviewEditSchema>
 export function toSceneDraft(scene:PreviewScene):SceneDraft {

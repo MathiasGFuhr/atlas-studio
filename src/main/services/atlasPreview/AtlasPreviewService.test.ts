@@ -125,6 +125,32 @@ describe('isolated Preview integration with mocked Flow',()=>{
   expect(fs.readFileSync(mocks.audio,'utf8')).toBe('test audio')
   expect(mocks.startBatch).toHaveBeenCalledTimes(2)
  })
+ it('does not repeatedly approve already approved frames when coverage is incomplete; repairs short gaps without image generation',async()=>{
+  let p=await newScene()
+  const a=p.scenes[0]
+  p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:a.id,scene:{...toSceneDraft(a),end:4.998}})
+  p=await patchPreview(p.id,p.revision,{kind:'addScene',scene:{...toSceneDraft(a),title:'Segundo corte',start:5,end:10}})
+  p=await generatePreviewImages(p.id,p.revision,p.scenes.map(s=>s.id),true,true)
+  finish(0);finish(1);p=syncPreview(p.id)
+  p=await patchPreview(p.id,p.revision,{kind:'approveDisplayed'})
+  const approved=p.scenes.map(s=>s.chosenImageId),revision=p.revision
+  expect(approved.every(Boolean)).toBe(true)
+  expect(mocks.approve).toHaveBeenCalledTimes(2)
+  await expect(patchPreview(p.id,p.revision,{kind:'approve'})).rejects.toThrow(/4.998–5.000 s/)
+  for(let i=0;i<4;i++){
+    p=await patchPreview(p.id,p.revision,{kind:'approveDisplayed'})
+    expect(p.revision).toBe(revision)
+  }
+  p=await patchPreview(p.id,p.revision,{kind:'repairShortGaps'})
+  expect(p.scenes[0].end).toBe(5)
+  expect(p.scenes.map(s=>s.chosenImageId)).toEqual(approved)
+  expect(p.scenes.map(s=>s.inputRevision)).toEqual([1,1])
+  expect(mocks.startBatch).toHaveBeenCalledTimes(1)
+  expect(mocks.approve).toHaveBeenCalledTimes(2)
+  p=await patchPreview(p.id,p.revision,{kind:'approve'})
+  expect(p.approvedRevision).toBe(p.revision)
+  await expect(patchPreview(p.id,p.revision,{kind:'repairShortGaps'})).rejects.toThrow(/Não há lacunas/)
+ })
  it('forces ComfyUI on manual band scenes and legacy approved band frames',async()=>{
   let p=await newScene()
   const initial=p.scenes[0]

@@ -1,4 +1,4 @@
-import { PREVIEW_TRACKS, displayImage, resolvePreviewVideoEngine, type PreviewProject, type PreviewProductionManifest, type PreviewScene, type SceneDraft, selectedImage } from './contracts'
+import { PREVIEW_TRACKS, displayImage, resolvePreviewVideoEngine, toSceneDraft, type PreviewProject, type PreviewProductionManifest, type PreviewScene, type SceneDraft, selectedImage } from './contracts'
 import type { PreviewVideoFile } from './videoProduction'
 import { EDITOR_DEFAULT_CLIP_ANIMATION, type EditorAsset, type EditorClip, type EditorTimeline } from '../editor/types'
 
@@ -10,14 +10,61 @@ export function ensureSceneTiming(draft:SceneDraft,duration:number) {
 export function sceneAt(scenes:PreviewScene[],time:number) {
   return PREVIEW_TRACKS.map(t=>scenes.filter(s=>s.track===t.id&&s.start<=time&&s.end>time).sort((a,b)=>b.start-a.start)[0]).find(Boolean)
 }
-export function montageReady(project:PreviewProject):boolean {
-  if(!project.scenes.length || project.scenes.some(s=>selectedImage(s)?.inputRevision!==s.inputRevision||['queued','running','uncertain'].includes(s.generation?.status??'')))return false
-  let end=0
-  for(const s of [...project.scenes].sort((a,b)=>a.start-b.start)){
-    if(s.start>end+.001)return false
-    end=Math.max(end,s.end)
+export const PREVIEW_GAP_TOLERANCE=.001
+export const PREVIEW_SHORT_GAP_MAX=.25
+export type PreviewGap={start:number;end:number}
+export type PreviewGapRepair={gap:PreviewGap;sceneId:string;draft:SceneDraft}
+const processingFrame=(s:PreviewScene)=>['queued','running','uncertain'].includes(s.generation?.status??'')
+const approvedFrame=(s:PreviewScene)=>selectedImage(s)?.inputRevision===s.inputRevision
+
+/** Coverage is the union of all four picture lanes, not the spaces in an individual lane. */
+export function previewMontageGaps(project:PreviewProject):PreviewGap[]{
+  const gaps:PreviewGap[]=[]
+  let cursor=0
+  for(const s of [...project.scenes].sort((a,b)=>a.start-b.start||a.end-b.end)){
+    const start=Math.max(0,Math.min(project.duration,s.start)),end=Math.max(0,Math.min(project.duration,s.end))
+    if(end<=start)continue
+    if(start-cursor>PREVIEW_GAP_TOLERANCE)gaps.push({start:cursor,end:start})
+    cursor=Math.max(cursor,end)
   }
-  return end>=project.duration-.001
+  if(project.duration-cursor>PREVIEW_GAP_TOLERANCE)gaps.push({start:cursor,end:project.duration})
+  return gaps
+}
+export function inspectPreviewMontage(project:PreviewProject){
+  const gaps=previewMontageGaps(project)
+  const processing=project.scenes.filter(processingFrame)
+  const missing=project.scenes.filter(s=>!processingFrame(s)&&displayImage(s)?.inputRevision!==s.inputRevision)
+  const unapproved=project.scenes.filter(s=>!processingFrame(s)&&displayImage(s)?.inputRevision===s.inputRevision&&!approvedFrame(s))
+  const approvedCount=project.scenes.filter(approvedFrame).length
+  const ready=project.scenes.length>0&&!processing.length&&!missing.length&&!unapproved.length&&!gaps.length&&approvedCount===project.scenes.length
+  return {gaps,processing,missing,unapproved,approvedCount,ready,canApproveDisplayed:unapproved.length>0&&!missing.length&&!processing.length}
+}
+export function montageReady(project:PreviewProject):boolean{return inspectPreviewMontage(project).ready}
+
+/** An explicitly requested repair can extend an already approved, editable adjacent scene.
+ * Only short uncovered intervals are repaired; preserve the original absolute motion cues. */
+export function planShortGapRepairs(project:PreviewProject):PreviewGapRepair[]{
+  const scenes=project.scenes.map(s=>({...s}))
+  const repairs:PreviewGapRepair[]=[]
+  for(const gap of previewMontageGaps(project)){
+    if(gap.end-gap.start>PREVIEW_SHORT_GAP_MAX+1e-8)continue
+    const neighbors=scenes.filter(s=>!s.locked&&!processingFrame(s)&&approvedFrame(s)&&
+      (Math.abs(s.end-gap.start)<=1e-8||Math.abs(s.start-gap.end)<=1e-8))
+      .sort((a,b)=>Number(a.track==='singer')-Number(b.track==='singer')||Number(a.end!==gap.start)-Number(b.end!==gap.start)||a.id.localeCompare(b.id))
+    for(const scene of neighbors){
+      const extendsEnd=Math.abs(scene.end-gap.start)<=1e-8
+      const start=extendsEnd?scene.start:gap.start,end=extendsEnd?gap.end:scene.end
+      // Do not enlarge Flow cuts past its usual maximum; model-specific limits are still checked when preparing video.
+      if(resolvePreviewVideoEngine(scene.track,scene.engine)==='flow'&&end-start>8+1e-8)continue
+      if(scenes.some(s=>s.id!==scene.id&&s.track===scene.track&&s.start<end-.0001&&s.end>start+.0001))continue
+      const shift=scene.start-start,draft={...toSceneDraft(scene),start,end,motion:scene.motion.map(m=>({...m,start:m.start+shift,end:m.end+shift}))}
+      try{ensureSceneTiming(draft,project.duration)}catch{continue}
+      repairs.push({gap,sceneId:scene.id,draft})
+      Object.assign(scene,draft)
+      break
+    }
+  }
+  return repairs
 }
 function asset(project:PreviewProject,id:string,kind:'audio'|'image',name:string,filePath:string,url:string):EditorAsset {
   return {id,projectId:project.id,kind,origin:'file',name,sourcePath:filePath,duration:kind==='audio'?project.duration:0,width:kind==='image'?1920:0,height:kind==='image'?1080:0,fps:0,hasAudio:kind==='audio',proxyStatus:'none',proxyPath:null,thumbsPath:null,thumbsCount:0,thumbsTileWidth:0,waveformPath:null,available:true,url,coverUrl:kind==='image'?url:null,createdAt:project.createdAt}

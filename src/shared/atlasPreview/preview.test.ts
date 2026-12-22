@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { defaultStage, projectEntities, projectPoint, spatialPrompt } from './stageGeometry'
 import { STAGE_NAME_MAX_LENGTH, StageLayoutSchema, displayImage, formatPreviewError, selectedImage, toSceneDraft, type PreviewProject, type PreviewScene } from './contracts'
-import { ensureSceneTiming, montageReady, projectTimeline, sceneAt, productionManifest } from './timeline'
+import { ensureSceneTiming, inspectPreviewMontage, planShortGapRepairs, previewMontageGaps, montageReady, projectTimeline, sceneAt, productionManifest } from './timeline'
 let i=0
 const stage=defaultStage(()=>String(++i),['Lívia','Daniel'],[{name:'Músico',instrument:'Bateria'}])
 function scene(overrides:Partial<PreviewScene>={}):PreviewScene{
@@ -68,6 +68,43 @@ describe('Atlas Preview: montagem sem geração de vídeo',()=>{
   expect(timeline.clips.filter(c=>c.trackId==='master')).toMatchObject([{start:0,outPoint:10,volume:1,muted:false}])
   expect(timeline.clips.find(c=>c.id==='b')).toMatchObject({start:2,outPoint:2,muted:true})
   expect(assets.get('master')?.url).toBe('atlas-media://a')
+ })
+ it('explains an approved-frame montage blocked by short timeline gaps and offers exact repairs',()=>{
+  const a=scene({id:'a',track:'band',start:0,end:4.998,motion:[{start:0,end:4.998,camera:'Dolly',action:'Play'}]}),b=scene({id:'b',track:'singer',start:5,end:9.9})
+  const p=project([a,b])
+  const check=inspectPreviewMontage(p)
+  expect(check).toMatchObject({approvedCount:2,unapproved:[],missing:[],processing:[],canApproveDisplayed:false,ready:false,gaps:[{start:4.998,end:5},{start:9.9,end:10}]})
+  const repairs=planShortGapRepairs(p)
+  expect(repairs).toHaveLength(2)
+  expect(repairs[0]).toMatchObject({sceneId:'a',draft:{start:0,end:5,motion:a.motion}})
+  expect(repairs[1]).toMatchObject({sceneId:'b',draft:{start:5,end:10}})
+  const repaired=project([a,b].map(s=>({...s,...repairs.find(r=>r.sceneId===s.id)?.draft})))
+  expect(montageReady(repaired)).toBe(true)
+  expect(repaired.scenes.map(s=>s.chosenImageId)).toEqual([a.chosenImageId,b.chosenImageId])
+  expect(p.scenes[0].end).toBe(4.998)
+ })
+ it('does not mistake spaces in individual lanes for missing montage coverage',()=>{
+  const a=scene({id:'a',track:'band',start:0,end:4.9}),b=scene({id:'b',track:'singer',start:5,end:10}),c=scene({id:'c',track:'audience',start:4.8,end:5.5})
+  expect(previewMontageGaps(project([b,c,a]))).toEqual([])
+  expect(planShortGapRepairs(project([b,c,a]))).toEqual([])
+  expect(montageReady(project([b,c,a]))).toBe(true)
+ })
+ it('preserves absolute motion times when extending the beginning and refuses large, unavailable or locked gaps',()=>{
+  const a=scene({id:'a',track:'band',start:.1,end:5,motion:[{start:0,end:1,camera:'Pan',action:'Play'}]}),b=scene({id:'b',track:'band',start:5.7,end:10,locked:true})
+  const repairs=planShortGapRepairs(project([a,b]))
+  expect(repairs).toHaveLength(1)
+  expect(repairs[0].draft).toMatchObject({start:0,end:5,motion:[{start:.1,end:1.1}]})
+  expect(planShortGapRepairs(project([{...a,locked:true},b]))).toEqual([])
+  expect(planShortGapRepairs(project([{...a,chosenImageId:null},b]))).toEqual([])
+  expect(planShortGapRepairs(project([scene({track:'audience',engine:'flow',start:.1,end:8.05}),scene({id:'b',track:'singer',start:8.05,end:10})]))).toEqual([])
+ })
+ it('distinguishes visible but unapproved frames from missing frames and outstanding jobs',()=>{
+  const a=scene({id:'a',chosenImageId:null,start:0,end:5}),b=scene({id:'b',start:5,end:10})
+  expect(inspectPreviewMontage(project([a,b]))).toMatchObject({approvedCount:1,canApproveDisplayed:true,unapproved:[a],ready:false,gaps:[]})
+  const missing={...b,images:[],chosenImageId:null}
+  expect(inspectPreviewMontage(project([a,missing]))).toMatchObject({canApproveDisplayed:false,missing:[missing],unapproved:[a]})
+  const processing={...b,generation:{id:'job',flowSceneId:'remote',inputRevision:1,status:'uncertain' as const}}
+  expect(inspectPreviewMontage(project([a,processing]))).toMatchObject({canApproveDisplayed:false,processing:[processing],ready:false})
  })
  it('only creates a dry-run production manifest for the approved revision',()=>{
   const p=project([scene()])
