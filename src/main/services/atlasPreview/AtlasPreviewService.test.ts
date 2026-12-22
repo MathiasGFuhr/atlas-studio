@@ -7,7 +7,7 @@ import { toSceneDraft, type SceneDraft } from '../../../shared/atlasPreview/cont
 const mocks=vi.hoisted(()=>({
   root:'',audio:'',created:0,
   createBatch:vi.fn(),getBatch:vi.fn(),getScene:vi.fn(),addScene:vi.fn(),startBatch:vi.fn(),approve:vi.fn(),register:vi.fn(),
-  cast:vi.fn(),source:vi.fn(),track:vi.fn(),projects:vi.fn(),tracks:vi.fn()
+  musicPlan:vi.fn(),cast:vi.fn(),source:vi.fn(),track:vi.fn(),projects:vi.fn(),tracks:vi.fn()
 }))
 vi.mock('../../paths',()=>({getUserDataPath:()=>mocks.root}))
 vi.mock('../../repositories/projectRepository',()=>({projectRepository:{get:mocks.source,list:mocks.projects,create:()=>{mocks.created++;return{id:'isolated-flow'}}}}))
@@ -19,8 +19,8 @@ vi.mock('../liveDirector/LiveDirectorService',()=>({readArtistCastForChannel:moc
 vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>10}))
-vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:null}),analyzeFlowMusic:vi.fn()}))
-import { catalogPreview, createPreview, patchPreview, generatePreviewImages, syncPreview } from './AtlasPreviewService'
+vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
+import { catalogPreview, createPreview, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview } from './AtlasPreviewService'
 
 let remoteScenes:any[]
 beforeEach(()=>{
@@ -42,7 +42,7 @@ beforeEach(()=>{
   mocks.startBatch.mockImplementation(async(_id,opts)=>{for(const scene of remoteScenes.filter(s=>opts.onlySceneIds.includes(s.id)))scene.status='queued';return batch()})
   mocks.approve.mockResolvedValue(batch())
 })
-afterEach(()=>fs.rmSync(mocks.root,{recursive:true,force:true}))
+afterEach(()=>{vi.useRealTimers();fs.rmSync(mocks.root,{recursive:true,force:true})})
 async function newScene(){
  const p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
  const layout=p.layouts[0]
@@ -138,5 +138,102 @@ describe('isolated Preview integration with mocked Flow',()=>{
   p=await generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)
   expect(p.scenes[0].generation?.status).toBe('queued')
   expect(mocks.addScene.mock.calls.every(([,s])=>s.mode==='image_only')).toBe(true)
+ })
+})
+
+describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
+ const config={formation:'duo',secondaryChannelId:'second',withBand:true,presentation:'show',audience:true,brief:'Country gospel ao ar livre',engine:'flow'} as const
+ function castFixture(){
+   const primary=path.join(mocks.root,'primary.png'),second=path.join(mocks.root,'second.png'),band=path.join(mocks.root,'band.png')
+   for(const f of [primary,second,band])fs.writeFileSync(f,'fixture')
+   mocks.cast.mockImplementation(id=>({channelId:id,stageName:id==='second'?'Segundo':'Artista',characterSheetPath:id==='second'?second:primary,bandSheetPath:band,bandMembers:[{name:'Baterista',instrument:'Bateria'},{name:'Viola',instrument:'Violão'}],musicalStyleNotes:'Country gospel'}))
+   mocks.musicPlan.mockReturnValue({durationSec:10,bpm:95,cuts:[
+     {sceneNumber:1,editStartSec:0,editEndSec:3,intervalClass:'instrumental',requiresLipSync:false,section:'Intro',editorialLyricExcerpt:''},
+     {sceneNumber:2,editStartSec:3,editEndSec:6.5,intervalClass:'lead_vocal',requiresLipSync:true,section:'Refrão',editorialLyricExcerpt:'Esperança'},
+     {sceneNumber:3,editStartSec:6.5,editEndSec:10,intervalClass:'instrumental',requiresLipSync:false,section:'Solo',editorialLyricExcerpt:''},
+   ]})
+ }
+ it('creates dependent references, then fills all four lanes in image-only waves of at most 3, without approving frames',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,config,true,true)
+   expect(p.automation?.status).toBe('analyzing')
+   expect(p.layouts.at(-1)!.entities.filter(e=>e.kind==='singer')).toHaveLength(2)
+   expect(p.layouts.at(-1)!.entities.filter(e=>e.kind==='prop')).toHaveLength(2)
+   await vi.advanceTimersByTimeAsync(1)
+   p=syncPreview(p.id)
+   expect(new Set(p.scenes.map(s=>s.track))).toEqual(new Set(['broll','singer','audience','band']))
+   expect(p.scenes.every(s=>s.generation===null)).toBe(true)
+   expect(p.automation?.references.map(r=>r.key)).toEqual(['singer','singer2','duo','band','microphone','stage','audience','front','rear','left','right'])
+   for(let i=0;i<24&&p.automation?.status!=='review';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let index=0;index<remoteScenes.length;index++)if(remoteScenes[index].status==='queued')finish(index)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.status).toBe('review')
+   expect(p.automation?.references.every(r=>r.status==='ready'&&r.referenceId)).toBe(true)
+   expect(p.scenes.every(s=>s.images.length===1&&s.chosenImageId===null&&s.generation?.status==='ready')).toBe(true)
+   expect(p.approvedRevision).toBeNull()
+   expect(mocks.startBatch.mock.calls.every(([,o])=>o.onlySceneIds.length<=3&&o.confirmedPaidRun===true)).toBe(true)
+   expect(mocks.addScene.mock.calls.every(([,o])=>o.mode==='image_only'&&o.refOverrides.includeIds.length<=4)).toBe(true)
+   expect(mocks.approve).not.toHaveBeenCalled()
+   p=await patchPreview(p.id,p.revision,{kind:'approveDisplayed'})
+   p=await patchPreview(p.id,p.revision,{kind:'approve'})
+   expect(p.approvedRevision).toBe(p.revision)
+ })
+ it('does not start generation without consent, or overwrite existing artistic direction',async()=>{
+   castFixture()
+   const p=await newScene()
+   await expect(startAutomaticPreview(p.id,p.revision,config,false,true)).rejects.toThrow(/Confirme/)
+   await expect(startAutomaticPreview(p.id,p.revision,config,true,true)).rejects.toThrow(/direção manual/)
+   expect(mocks.startBatch).not.toHaveBeenCalled()
+ })
+ it('generates a solo studio preview without crowd or band references or scenes',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,withBand:false,presentation:'studio',audience:false},true,true)
+   expect(p.automation!.references.map(r=>r.key)).not.toContain('audience')
+   expect(p.automation!.references.map(r=>r.key)).not.toContain('band')
+   expect(p.automation!.references.map(r=>r.key)).not.toContain('singer2')
+   await vi.advanceTimersByTimeAsync(1)
+   p=syncPreview(p.id)
+   expect(p.scenes.every(s=>s.track==='singer'||s.track==='broll')).toBe(true)
+   expect(p.scenes.every(s=>s.imagePrompt.includes('No audience anywhere'))).toBe(true)
+   p=pauseAutomaticPreview(p.id,p.revision)
+   await vi.advanceTimersByTimeAsync(1800)
+   expect(remoteScenes).toHaveLength(0)
+ })
+ it('does not retry an uncertain provider submission without reconciliation',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   mocks.startBatch.mockImplementationOnce(async()=>{remoteScenes[0].status='paused';remoteScenes[0].jobs=[{step:'image',reconciliationRequired:true,status:'running'}];throw new Error('Resposta incerta')})
+   p=await startAutomaticPreview(p.id,p.revision,config,true,true)
+   await vi.advanceTimersByTimeAsync(1801)
+   p=syncPreview(p.id)
+   expect(p.automation?.status).toBe('failed')
+   expect(p.automation?.references.some(r=>r.status==='uncertain')).toBe(true)
+   expect(()=>resumeAutomaticPreview(p.id,p.revision,true,true)).toThrow(/Reconcilie/)
+   await vi.advanceTimersByTimeAsync(10000)
+   expect(mocks.startBatch).toHaveBeenCalledTimes(1)
+ })
+ it('pauses between waves, reconciles completed images and explicitly resumes without duplicating references',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,config,true,true)
+   await vi.advanceTimersByTimeAsync(1801)
+   expect(remoteScenes).toHaveLength(3)
+   p=syncPreview(p.id);p=pauseAutomaticPreview(p.id,p.revision)
+   expect(p.automation?.status).toBe('paused')
+   for(let i=0;i<3;i++)finish(i)
+   await vi.advanceTimersByTimeAsync(3600)
+   expect(remoteScenes).toHaveLength(3)
+   p=resumeAutomaticPreview(p.id,p.revision,true,true)
+   for(let i=0;i<24&&p.automation?.status!=='review';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let index=0;index<remoteScenes.length;index++)if(remoteScenes[index].status==='queued')finish(index)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.status).toBe('review')
+   expect(remoteScenes.length).toBe(p.automation!.references.length+p.scenes.length)
  })
 })
