@@ -1,0 +1,49 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { IPC } from '../../shared/types'
+
+const spies = vi.hoisted(() => ({
+  handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
+  assertAllowed: vi.fn<() => Promise<void>>(async () => {}),
+  service: vi.fn(),
+  openDialog: vi.fn(),
+}))
+vi.mock('electron', () => ({
+  ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => Promise<unknown>) => spies.handlers.set(channel, handler) },
+  dialog: { showOpenDialog: spies.openDialog },
+}))
+vi.mock('../services/security/ownerStationGate', () => ({ ownerStationGate: { assertAllowed: spies.assertAllowed } }))
+vi.mock('../services/atlasPreview/AtlasPreviewService', () => ({
+  catalogPreview: spies.service, createPreview: spies.service, syncPreview: spies.service,
+  patchPreview: spies.service, importPreviewReference: spies.service, seedMusicCuts: spies.service,
+  previewGuide: spies.service, previewWaveform: spies.service, generatePreviewImages: spies.service,
+}))
+import { registerAtlasPreviewHandlers } from './atlasPreviewHandlers'
+
+describe('Atlas Preview – todos os IPCs restritos à estação autorizada', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    spies.handlers.clear()
+    spies.assertAllowed.mockResolvedValue(undefined)
+    registerAtlasPreviewHandlers()
+  })
+  it('nega todos os canais antes de acessar arquivos, abrir janelas ou chamar o Flow', async () => {
+    spies.assertAllowed.mockRejectedValue(new Error('Estação não autorizada'))
+    const channels = Object.values(IPC.atlasPreview)
+    expect(channels).toHaveLength(9)
+    expect([...spies.handlers.keys()].sort()).toEqual([...channels].sort())
+    for (const channel of channels) {
+      await expect(spies.handlers.get(channel)!(null)).rejects.toThrow('Estação não autorizada')
+    }
+    expect(spies.assertAllowed).toHaveBeenCalledTimes(channels.length)
+    expect(spies.service).not.toHaveBeenCalled()
+    expect(spies.openDialog).not.toHaveBeenCalled()
+  })
+  it('permite catálogo e consulta apenas depois da autorização', async () => {
+    await spies.handlers.get(IPC.atlasPreview.catalog)!(null)
+    await spies.handlers.get(IPC.atlasPreview.get)!(null, 'preview_1')
+    expect(spies.service).toHaveBeenNthCalledWith(1)
+    expect(spies.service).toHaveBeenNthCalledWith(2, 'preview_1')
+    await expect(spies.handlers.get(IPC.atlasPreview.get)!(null, '../fora')).rejects.toThrow()
+    expect(spies.service).toHaveBeenCalledTimes(2)
+  })
+})

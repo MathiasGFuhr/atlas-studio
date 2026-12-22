@@ -1,0 +1,126 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
+import { toSceneDraft, type SceneDraft } from '../../../shared/atlasPreview/contracts'
+
+const mocks=vi.hoisted(()=>({
+  root:'',audio:'',created:0,
+  createBatch:vi.fn(),getBatch:vi.fn(),getScene:vi.fn(),addScene:vi.fn(),startBatch:vi.fn(),approve:vi.fn(),register:vi.fn(),
+  cast:vi.fn(),source:vi.fn(),track:vi.fn()
+}))
+vi.mock('../../paths',()=>({getUserDataPath:()=>mocks.root}))
+vi.mock('../../repositories/projectRepository',()=>({projectRepository:{get:mocks.source,list:()=>[],create:()=>{mocks.created++;return{id:'isolated-flow'}}}}))
+vi.mock('../../repositories/musicRepository',()=>({musicRepository:{get:mocks.track,list:()=>[]}}))
+vi.mock('../../repositories/flowImagesRegistry',()=>({flowImagesRegistry:{registerImage:mocks.register}}))
+vi.mock('../../repositories/flowVideoRepository',()=>({flowVideoRepository:{getBatch:mocks.getBatch,getScene:mocks.getScene}}))
+vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{createBatch:mocks.createBatch,addScene:mocks.addScene,startBatch:mocks.startBatch,approveSceneImage:mocks.approve}}))
+vi.mock('../liveDirector/LiveDirectorService',()=>({readArtistCastForChannel:mocks.cast}))
+vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
+vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
+vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>10}))
+vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:null}),analyzeFlowMusic:vi.fn()}))
+import { createPreview, patchPreview, generatePreviewImages, syncPreview } from './AtlasPreviewService'
+
+let remoteScenes:any[]
+beforeEach(()=>{
+  vi.resetAllMocks()
+  mocks.root=fs.mkdtempSync(path.join(os.tmpdir(),'atlas-preview-test-'))
+  mocks.audio=path.join(mocks.root,'original.wav');fs.writeFileSync(mocks.audio,'test audio')
+  mocks.created=0
+  remoteScenes=[]
+  mocks.source.mockReturnValue({id:'source',workspace:'music',channelId:'channel',channelName:'Artista',name:'Show'})
+  mocks.track.mockReturnValue({id:'track',projectId:'source',name:'Música',originalPath:mocks.audio})
+  mocks.cast.mockReturnValue(null)
+  const batch=()=>({id:'batch',projectId:'isolated-flow',scenes:[...remoteScenes]})
+  mocks.createBatch.mockImplementation(batch);mocks.getBatch.mockImplementation(batch)
+  mocks.getScene.mockImplementation(id=>remoteScenes.find(s=>s.id===id))
+  mocks.register.mockImplementation(i=>({id:i.localPath}))
+  mocks.addScene.mockImplementation((_id,payload)=>{remoteScenes.push({id:'flow-'+remoteScenes.length,projectId:'isolated-flow',batchId:'batch',mode:'image_only',status:'draft',assets:[],jobs:[],payload});return batch()})
+  mocks.startBatch.mockImplementation(async(_id,opts)=>{for(const scene of remoteScenes.filter(s=>opts.onlySceneIds.includes(s.id)))scene.status='queued';return batch()})
+  mocks.approve.mockResolvedValue(batch())
+})
+afterEach(()=>fs.rmSync(mocks.root,{recursive:true,force:true}))
+async function newScene(){
+ const p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
+ const layout=p.layouts[0]
+ const scene:SceneDraft={track:'singer',title:'Cantor',start:0,end:10,imagePrompt:'Plano frontal',videoPrompt:'Dolly',engine:'comfy',layoutId:layout.id,cameraId:layout.cameras[0].id,referenceIds:[],motion:[],locked:false}
+ return patchPreview(p.id,p.revision,{kind:'addScene',scene})
+}
+function finish(index:number){
+ const remote=remoteScenes[index],file=path.join(mocks.root,'frame'+index+'.png')
+ fs.writeFileSync(file,Buffer.from([137,80,78,71,13,10,26,10]))
+ remote.status='waiting_image_approval';remote.assets=[{id:'image'+index,kind:'generated_image',approvalStatus:'pending',filePath:file}]
+ remote.jobs=[{step:'image',status:'completed'}]
+}
+describe('isolated Preview integration with mocked Flow',()=>{
+ it('creates a separate image-only job with one spatial guide, preserves master and regenerates independently',async()=>{
+  let p=await newScene()
+  expect(mocks.createBatch).not.toHaveBeenCalled()
+  expect(p.masterPath).not.toBe(mocks.audio)
+  await expect(generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,false)).rejects.toThrow(/direito/)
+  expect(mocks.addScene).not.toHaveBeenCalled()
+  p=await generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)
+  expect(mocks.createBatch).toHaveBeenCalledWith(expect.objectContaining({projectId:'isolated-flow',mode:'image_only',approvalPolicy:'manual',concurrency:3}))
+  expect(mocks.addScene).toHaveBeenCalledWith('batch',expect.objectContaining({mode:'image_only',imagePrompt:expect.stringContaining('Spatial layout reference'),refOverrides:expect.objectContaining({selectionMode:'exact',includeIds:[expect.stringContaining('guides')]})}))
+  expect(p.scenes[0].generation?.status).toBe('queued')
+  finish(0);p=syncPreview(p.id)
+  expect(p.scenes[0].generation?.status).toBe('ready')
+  const first=p.scenes[0].images[0].id
+  p=await patchPreview(p.id,p.revision,{kind:'selectImage',sceneId:p.scenes[0].id,imageId:first})
+  p=await patchPreview(p.id,p.revision,{kind:'approve'})
+  expect(p.approvedRevision).toBe(p.revision)
+  const id=p.scenes[0].id,d=toSceneDraft(p.scenes[0])
+  p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:id,scene:{...d,imagePrompt:'Close do cantor'}})
+  expect(p.approvedRevision).toBeNull()
+  p=await generatePreviewImages(p.id,p.revision,[id],true,true)
+  finish(1);p=syncPreview(p.id)
+  expect(p.scenes[0].chosenImageId).toBe(first)
+  expect(p.scenes[0].images).toHaveLength(2)
+  expect(p.scenes[0].start).toBe(0)
+  expect(p.scenes[0].end).toBe(10)
+  expect(mocks.created).toBe(1)
+  expect(fs.readFileSync(mocks.audio,'utf8')).toBe('test audio')
+  expect(mocks.startBatch).toHaveBeenCalledTimes(2)
+ })
+ it('copies a saved Live Director plan and frames without modifying original source files',async()=>{
+  const dir=path.join(mocks.root,'live-director')
+  fs.mkdirSync(dir,{recursive:true})
+  const frame=path.join(dir,'original-frame.png');fs.writeFileSync(frame,'image fixture')
+  const original=JSON.stringify({schemaVersion:1,projectId:'source',trackId:'track',references:[],direction:{
+    layerA:[{cutNumber:1,startSec:0,endSec:10,requiresLipSync:true,cameraId:'CAM 1',imagePrompt:'LD original',videoPrompt:'',referenceIds:[],frameImagePath:frame,approved:true}],
+    layerB:[{kind:'audience_singing',title:'Plateia',startSec:2,endSec:4,imagePrompt:'Plateia',videoPrompt:'',engine:'atlas_flow',referenceIds:[],approved:false}]
+  }})
+  const file=path.join(dir,'source.json');fs.writeFileSync(file,original)
+  let p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:true})
+  expect(p.scenes).toHaveLength(2)
+  const singer=p.scenes.find(s=>s.track==='singer')!
+  expect(singer.chosenImageId).toBeTruthy()
+  expect(singer.images[0].path).not.toBe(frame)
+  p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:singer.id,scene:{...toSceneDraft(singer),imagePrompt:'Preview alterado'}})
+  expect(p.scenes[0].imagePrompt).toBe('Preview alterado')
+  expect(fs.readFileSync(file,'utf8')).toBe(original)
+  expect(fs.readFileSync(frame,'utf8')).toBe('image fixture')
+  expect(mocks.createBatch).not.toHaveBeenCalled()
+ })
+ it('preserves a locked layout entity and invalidates approval after a new revision',async()=>{
+  let p=await newScene()
+  let layout=structuredClone(p.layouts[0]);layout.entities[0].locked=true
+  p=await patchPreview(p.id,p.revision,{kind:'layout',layout,applyToUnlocked:true})
+  layout=structuredClone(p.layouts.at(-1)!);layout.entities[0].position.x+=1
+  await expect(patchPreview(p.id,p.revision,{kind:'layout',layout,applyToUnlocked:true})).rejects.toThrow(/Destrave/)
+  expect(syncPreview(p.id).layouts).toHaveLength(2)
+  expect(syncPreview(p.id).scenes[0].layoutId).toBe(p.layoutId)
+ })
+ it('allows explicit reattempt after rejected dispatch without silently starting video',async()=>{
+  let p=await newScene()
+  mocks.startBatch.mockRejectedValueOnce(new Error('Provedor desconectado'))
+  await expect(generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)).rejects.toThrow('Provedor desconectado')
+  p=syncPreview(p.id)
+  expect(p.scenes[0].generation?.status).toBe('failed')
+  expect(p.scenes[0].generation?.error).toBe('Provedor desconectado')
+  p=await generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)
+  expect(p.scenes[0].generation?.status).toBe('queued')
+  expect(mocks.addScene.mock.calls.every(([,s])=>s.mode==='image_only')).toBe(true)
+ })
+})

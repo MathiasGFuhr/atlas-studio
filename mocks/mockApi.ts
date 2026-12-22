@@ -315,6 +315,11 @@ function mockProductionMutate(id:string, action:ProductionCenterAction):Producti
   mockProductions.set(id,data);return mockProductionSnapshot(id)
 }
 export const mockApi = {
+  atlasPreview: {
+    catalog: async () => ({ sources: [], previews: [] }),
+    create: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
+    get: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
+  },
   projects: {
     productionGet:async(id:string,_syncNamedArtworks=false)=>mockProductionSnapshot(id),
     productionMutate:async(id:string,action:ProductionCenterAction)=>mockProductionMutate(id,action),

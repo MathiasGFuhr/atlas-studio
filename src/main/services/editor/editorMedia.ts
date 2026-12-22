@@ -419,7 +419,7 @@ async function buildThumbStrip(
   return { thumbsPath: output, thumbsCount: count, thumbsTileWidth: Math.max(1, Math.round(size.width / count)) }
 }
 
-async function buildWaveform(sourcePath: string, dir: string): Promise<string> {
+export async function buildWaveform(sourcePath: string, dir: string): Promise<string> {
   const raw = path.join(dir, 'wave.pcm')
   let buffer: Buffer
   try {

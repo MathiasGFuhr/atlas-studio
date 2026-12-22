@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   createOwnerStationGate,
   hashOwnerStationId,
@@ -47,12 +47,28 @@ describe('ownerStationGate — restrição por estação autorizada (MachineGuid
   })
 
   it('nunca permite bypass em builds empacotados mesmo com VITEST=true', async () => {
-    const gate = createOwnerStationGate({
-      salt: 'test-owner-salt',
-      trustedMachineHashesHex: [hashOwnerStationId('only-owner', 'test-owner-salt').toString('hex')],
-      resolveMachineId: async () => 'other-pc',
-      isPackaged: true,
-    })
-    expect(await gate.resolveState()).toEqual({ allowed: false })
+    vi.stubEnv('VITEST', 'true')
+    try {
+      const gate = createOwnerStationGate({ trustedMachineHashesHex: [], isPackaged: true })
+      expect(await gate.resolveState()).toEqual({ allowed: false })
+      await expect(gate.assertAllowed()).rejects.toThrow(OWNER_STATION_DENIED_MESSAGE)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('não permite bypass em Electron mesmo se o detector de empacotamento falhar', async () => {
+    const previous = Object.getOwnPropertyDescriptor(process.versions, 'electron')
+    Object.defineProperty(process.versions, 'electron', { configurable: true, value: '45.7.0' })
+    vi.stubEnv('VITEST', 'true')
+    try {
+      const gate = createOwnerStationGate({ trustedMachineHashesHex: [], isPackaged: false })
+      expect(await gate.resolveState()).toEqual({ allowed: false })
+      await expect(gate.assertAllowed()).rejects.toThrow(OWNER_STATION_DENIED_MESSAGE)
+    } finally {
+      if (previous) Object.defineProperty(process.versions, 'electron', previous)
+      else delete process.versions.electron
+      vi.unstubAllEnvs()
+    }
   })
 })

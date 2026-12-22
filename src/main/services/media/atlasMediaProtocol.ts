@@ -187,6 +187,14 @@ function checkCachedDynamicMedia(resolved: string, isAudio: boolean, cache: Allo
 }
 
 function isAllowedMediaPath(resolved: string): boolean {
+  const previewRoot = path.join(getUserDataPath(), 'atlas-preview')
+  if (isInsideRoot(resolved, previewRoot)) {
+    if (!ownerStationGate.getState().allowed || !MEDIA_TYPES[path.extname(resolved).toLowerCase()]) return false
+    try {
+      const relative = path.relative(fs.realpathSync(previewRoot), fs.realpathSync(resolved))
+      return Boolean(relative) && !relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)
+    } catch { return false }
+  }
   // Seedance has its own private media root; check before generic project/cache rules.
   if (isInsideRoot(resolved, path.join(getUserDataPath(), 'seedance-director'))) {
     return ownerStationGate.getState().allowed && Boolean(MEDIA_TYPES[path.extname(resolved).toLowerCase()])

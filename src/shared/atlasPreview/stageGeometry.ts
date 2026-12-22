@@ -1,0 +1,53 @@
+import type { StageLayout, StageCamera, StageEntity, Vec3 } from './contracts'
+
+const sub = (a: Vec3, b: Vec3): Vec3 => ({x:a.x-b.x,y:a.y-b.y,z:a.z-b.z})
+const dot = (a: Vec3,b: Vec3) => a.x*b.x+a.y*b.y+a.z*b.z
+const cross = (a: Vec3,b: Vec3): Vec3 => ({x:a.y*b.z-a.z*b.y,y:a.z*b.x-a.x*b.z,z:a.x*b.y-a.y*b.x})
+const norm = (a: Vec3): Vec3 => { const l=Math.hypot(a.x,a.y,a.z)||1;return {x:a.x/l,y:a.y/l,z:a.z/l} }
+export interface ProjectedPoint { x:number;y:number;depth:number }
+export function projectPoint(point: Vec3, camera: StageCamera, aspect=16/9): ProjectedPoint|null {
+  const forward = norm(sub(camera.target,camera.position))
+  let right = norm(cross(forward,{x:0,y:0,z:1}))
+  if (Math.hypot(right.x,right.y,right.z)<.01) right={x:1,y:0,z:0}
+  const up=norm(cross(right,forward))
+  const delta=sub(point,camera.position), depth=dot(delta,forward)
+  if(depth<=.05)return null
+  const focal=1/Math.tan(camera.fov*Math.PI/360)
+  return {x:.5 + dot(delta,right)*focal/(depth*aspect*2),y:.5-dot(delta,up)*focal/(depth*2),depth}
+}
+export function projectEntities(layout:StageLayout,camera:StageCamera,aspect=16/9) {
+  return layout.entities.flatMap(e=>{
+    const base=projectPoint(e.position,camera,aspect)
+    const top=projectPoint({...e.position,z:e.position.z+e.height},camera,aspect)
+    if(!base||!top)return []
+    const size=Math.abs(base.y-top.y)
+    if(base.x<-.3||base.x>1.3||Math.min(base.y,top.y)>1.3||Math.max(base.y,top.y)<-.3)return []
+    return [{entity:e,base,top,size,depth:base.depth}]
+  }).sort((a,b)=>b.depth-a.depth)
+}
+export function defaultStage(id:()=>string, singers: string[], band: {name:string;instrument:string}[]):StageLayout {
+  const entities:StageEntity[] = singers.map((name,i)=>({
+    id:id(),name,kind:'singer',position:{x:(i-(singers.length-1)/2)*2,y:0,z:0},rotation:180,height:1.75,locked:false,referenceIds:[]
+  }))
+  band.forEach((m,i)=>entities.push({id:id(),name:m.name+' · '+m.instrument,kind:'musician',position:{x:(i-(band.length-1)/2)*2.1,y:3,z:0},rotation:180,height:1.7,locked:false,referenceIds:[]}))
+  entities.push({id:id(),name:'Microfone',kind:'prop',position:{x:0,y:-.4,z:0},rotation:0,height:1.45,locked:false,referenceIds:[]})
+  const cams:StageCamera[]=[
+    {id:id(),name:'CAM 01 · Frontal',position:{x:0,y:-7,z:1.7},target:{x:0,y:.5,z:1.3},fov:48,locked:false,photoRefId:null},
+    {id:id(),name:'CAM 02 · Esquerda',position:{x:-5,y:-3,z:1.7},target:{x:0,y:1,z:1.3},fov:52,locked:false,photoRefId:null},
+    {id:id(),name:'CAM 03 · Direita',position:{x:5,y:-3,z:1.7},target:{x:0,y:1,z:1.3},fov:52,locked:false,photoRefId:null},
+    {id:id(),name:'CAM 04 · Reversa',position:{x:0,y:5,z:2.3},target:{x:0,y:-5,z:1.3},fov:60,locked:false,photoRefId:null},
+  ]
+  return {id:id(),name:'Estúdio / palco',width:12,depth:16,entities,cameras:cams,backdropRefId:null}
+}
+export const stageColor:Record<StageEntity['kind'],string>={singer:'#62dca0',musician:'#8fc0ff',instrument:'#ffc247',prop:'#bdb2ad',audience:'#b394ff'}
+
+/** One stable color per subject lets the prompt identify each silhouette in the local guide. */
+export function guideColor(layout:StageLayout,entity:StageEntity) {
+  const palette=['#62dca0','#8fc0ff','#ffc247','#b394ff','#ff9479','#64d6d3','#f9a8d4','#dde58b','#b6a393','#c6cbff','#ffcb9a','#9dd4a6']
+  return palette[Math.max(0,layout.entities.findIndex(e=>e.id===entity.id))%palette.length]
+}
+export function spatialPrompt(layout:StageLayout,camera:StageCamera) {
+  const positions=layout.entities.map(e=>`${e.name} at world position X=${e.position.x.toFixed(2)}, Y=${e.position.y.toFixed(2)}, height=${e.position.z.toFixed(2)}, orientation=${e.rotation} degrees`).join('; ')
+  const visible=projectEntities(layout,camera).map(p=>`${p.entity.name}: guide silhouette ${guideColor(layout,p.entity)}, screen horizontal ${Math.round(p.base.x*100)}% from left, ground contact at ${Math.round(p.base.y*100)}% from top, depth ${p.depth.toFixed(1)}m`).join('; ')
+  return `Spatial layout reference: fixed set coordinates, X left/right from stage front, Y depth toward stage rear. ${positions}. Camera ${camera.name}: X=${camera.position.x.toFixed(2)}, Y=${camera.position.y.toFixed(2)}, height=${camera.position.z.toFixed(2)}, looking toward (${camera.target.x},${camera.target.y},${camera.target.z}), vertical FOV ${camera.fov} degrees. Visible projection: ${visible||'environment only'}. The guide's colors identify subjects only, never clothing or lighting. Subjects outside the camera view stay in their real world positions, not moved into frame. Preserve physical positions, identities and scenery from references. Render one photographic shot from the selected camera; do not reproduce guide markers, diagrams, writing, borders or collage.`
+}
