@@ -6,7 +6,13 @@ import { projectCatalogPath } from '../lib/projectCatalogGroups'
 import '../styles/projectCatalog.css'
 
 /** Real channel portraits are reused; missing or unreadable images have a neutral fallback. */
-export function CatalogArtistPortrait({ group, compact = false }: { group: ProjectCatalogGroup; compact?: boolean }) {
+export function CatalogArtistPortrait({
+  group,
+  compact = false,
+}: {
+  group: Pick<ProjectCatalogGroup, 'channelId' | 'name' | 'avatarDataUrl'>
+  compact?: boolean
+}) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
   const Icon = group.channelId ? UserRound : Music2
   const initials = group.name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]?.toUpperCase() || '').join('')

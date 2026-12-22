@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowLeft, Camera, Captions, Check, Clapperboard, Loader2, MessageSquare, Minus, Maximize2, Pause, Play, Plus, RefreshCw, Trash2, Upload, Sparkles } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, Camera, Captions, Check, Clapperboard, Loader2, MessageSquare, Minus, Maximize2, Pause, Play, Plus, RefreshCw, Trash2, Sparkles } from 'lucide-react'
 import { getAtlasApi } from '../lib/api'
-import { notifyProjectsChanged } from '../lib/projectEvents'
+import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
 import { createPreviewSource, importPreviewSourceTrack, upsertPreviewSource } from '../lib/atlasPreviewSources'
+import { groupPreviewCatalog, previewCatalogGroupKey } from '../lib/atlasPreviewCatalogGroups'
 import type { Channel } from '../../shared/types'
 import { PageShell } from '../components/PageShell'
 import { PreviewPlayer } from '../components/editor/PreviewPlayer'
 import { createPlaybackStore, type PlaybackStore } from '../lib/editor/playbackStore'
 import { Button, Field, ReferencePicker } from '../components/atlasPreview/controls'
+import { AtlasPreviewCatalog } from '../components/atlasPreview/AtlasPreviewCatalog'
 import { AutomaticProduction } from '../components/atlasPreview/AutomaticProduction'
 import { PreviewAiChatPanel } from '../components/atlasPreview/PreviewAiChatPanel'
 import { StageLayoutEditor } from '../components/atlasPreview/StageLayoutEditor'
@@ -194,38 +197,106 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   </div>
 }
 export function AtlasPreviewPage(){
-  const [catalog,setCatalog]=useState<PreviewCatalog|null>(null),[p,setP]=useState<PreviewProject|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false)
+  const navigate=useNavigate()
+  const [searchParams,setSearchParams]=useSearchParams()
+  const selectedGroupKey=searchParams.get('cantor')
+  const [catalog,setCatalog]=useState<PreviewCatalog|null>(null),[channels,setChannels]=useState<Channel[]>([]),[loading,setLoading]=useState(true)
+  const [p,setP]=useState<PreviewProject|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false)
+  const [creatorOpen,setCreatorOpen]=useState(false)
   const [source,setSource]=useState(''),[track,setTrack]=useState(''),[mode,setMode]=useState<PreviewProject['mode']>('automatic'),[importLive,setImportLive]=useState(false)
-  const [channels,setChannels]=useState<Channel[]>([])
   const [creating,setCreating]=useState(false),[newName,setNewName]=useState(''),[newChannel,setNewChannel]=useState('')
   const active=useRef(false)
-  const currentSource=catalog?.sources.find(s=>s.id===source)
+  const loadSeq=useRef(0)
 
-  function load(){api().catalog().then(setCatalog).catch(e=>setError(errorText(e)))}
-  useEffect(load,[])
+  const groups=useMemo(()=>groupPreviewCatalog(catalog,channels),[catalog,channels])
+  const selectedGroup=useMemo(
+    ()=>selectedGroupKey!==null?groups.find(g=>g.key===selectedGroupKey)??null:null,
+    [groups,selectedGroupKey],
+  )
+  const availableSources=selectedGroup?selectedGroup.sources:(catalog?.sources??[])
+  const currentSource=availableSources.find(s=>s.id===source)??catalog?.sources.find(s=>s.id===source)
+
+  const load=useCallback(async()=>{
+    const seq=++loadSeq.current
+    try{
+      const [nextCatalog,nextChannels]=await Promise.all([
+        api().catalog(),
+        getAtlasApi().channels.list({channelType:'music'}),
+      ])
+      if(seq!==loadSeq.current)return
+      setCatalog(nextCatalog)
+      setChannels(nextChannels)
+    }catch(e){
+      if(seq!==loadSeq.current)return
+      setError(errorText(e))
+    }finally{
+      if(seq===loadSeq.current)setLoading(false)
+    }
+  },[])
+
+  useEffect(()=>{
+    void load()
+    const stopProjects=onProjectsChanged(()=>void load())
+    return()=>{++loadSeq.current;stopProjects()}
+  },[load])
+
   async function run(action:()=>Promise<void>){
     if(active.current)return
     active.current=true;setBusy(true);setError('');setNotice('')
     try{await action()}catch(e){setError(errorText(e))}finally{active.current=false;setBusy(false)}
   }
-  const open=(action:()=>Promise<PreviewProject>)=>run(async()=>setP(await action()))
-  function chooseSource(id:string){
-    setSource(id);setTrack(catalog?.sources.find(s=>s.id===id)?.tracks[0]?.id??'');setImportLive(false)
+  const open=(action:()=>Promise<PreviewProject>)=>run(async()=>{
+    const loaded=await action()
+    setCreatorOpen(false)
+    setCreating(false)
+    setP(loaded)
+  })
+  function resetCreatorState(){
+    setCreatorOpen(false);setCreating(false);setSource('');setTrack('');setImportLive(false);setNewName('');setNewChannel('')
   }
-  function showNewProject(){
+  function selectArtist(groupKey:string){
+    resetCreatorState();setError('');setNotice('')
+    setSearchParams({cantor:groupKey})
+  }
+  function backToArtists(){
+    resetCreatorState();setError('');setNotice('')
+    setSearchParams({})
+  }
+  function openCreator(){
+    if(creatorOpen){setCreatorOpen(false);setCreating(false);return}
+    const scopedSources=selectedGroup?selectedGroup.sources:(catalog?.sources??[])
+    const singleSource=scopedSources.length===1?scopedSources[0]:undefined
+    setSource(singleSource?.id??'')
+    setTrack(singleSource?.tracks[0]?.id??'')
+    setImportLive(false)
+    setCreating(false)
+    setNewName('')
+    setNewChannel(selectedGroup?.channelId??'')
+    setCreatorOpen(true)
+  }
+  function chooseSource(id:string){
+    setSource(id)
+    setTrack((availableSources.find(s=>s.id===id)??catalog?.sources.find(s=>s.id===id))?.tracks[0]?.id??'')
+    setImportLive(false)
+  }
+  function toggleCreatingProject(){
     if(creating){setCreating(false);return}
-    void run(async()=>{
-      setChannels(await getAtlasApi().channels.list({channelType:'music'}))
-      setNewName('');setNewChannel('');setCreating(true)
-    })
+    setNewName('')
+    setNewChannel(selectedGroup?.channelId??'')
+    setCreating(true)
   }
   function createProject(){
     if(!catalog||!newName.trim())return
     void run(async()=>{
       const created=await createPreviewSource(getAtlasApi().projects,newName,newChannel)
-      setCatalog(c=>c?upsertPreviewSource(c,created):c)
-      setSource(created.id);setTrack('');setImportLive(false);setCreating(false)
-      setNewName('');setNewChannel('')
+      const enriched=created.channelId!==undefined?created:{...created,channelId:newChannel||null}
+      setCatalog(c=>c?upsertPreviewSource(c,enriched):c)
+      const targetGroupKey=previewCatalogGroupKey(enriched.channelId??null)
+      if(selectedGroup&&targetGroupKey!==selectedGroup.key){
+        setSearchParams({cantor:targetGroupKey})
+      }
+      setSource(enriched.id);setTrack('');setImportLive(false);setCreating(false)
+      setNewName('');setNewChannel(selectedGroup?.channelId??'')
       notifyProjectsChanged()
       setNotice('Projeto criado. Importe a música para começar.')
     })
@@ -241,48 +312,64 @@ export function AtlasPreviewPage(){
       setNotice('Música importada. Você já pode criar o Preview.')
     })
   }
+  function submitCreatePreview(){
+    if(!currentSource?.tracks.some(t=>t.id===track))return
+    void run(async()=>{
+      const created=await api().create({projectId:source,trackId:track,mode,importLive})
+      const targetKey=previewCatalogGroupKey(created.sourceChannelId??currentSource.channelId??null)
+      setSearchParams({cantor:targetKey})
+      resetCreatorState()
+      setP(created)
+    })
+  }
 
-  return <PageShell className="ap-shell">
-    {p?<Workspace key={p.id} initial={p} onBack={()=>{setP(null);load()}}/>:
-      <div className="ap-catalog">
-        <div className="ap-header"><div><h1>Atlas Preview</h1><p>Dirija as imagens ao ritmo da música antes de gerar qualquer vídeo.</p></div></div>
-        {error&&<p role="alert" className="ap-error">{error}</p>}
-        {notice&&<p role="status" className="ap-notice">{notice}</p>}
-        {!catalog&&!error&&<p><Loader2 className="ap-spin" size={16}/> Carregando projetos…</p>}
-        <section className="ap-panel">
-          <div className="ap-panel-head">
-            <h2>Novo Preview</h2>
-            <Button secondary disabled={busy||!catalog} onClick={showNewProject} aria-expanded={creating} aria-controls="ap-new-source"><Plus size={16}/> Novo projeto</Button>
-          </div>
-          {creating&&<form id="ap-new-source" className="ap-new-project" onSubmit={e=>{e.preventDefault();createProject()}}>
-            <Field label="Nome do projeto"><input autoFocus required value={newName} placeholder="Nome da música ou do clipe" disabled={busy} onChange={e=>setNewName(e.target.value)}/></Field>
-            <Field label="Cantor / canal"><select value={newChannel} disabled={busy} onChange={e=>setNewChannel(e.target.value)}><option value="">Sem canal</option>{channels.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
-            <div className="ap-stage-toolbar ap-create-actions">
-              <Button secondary disabled={busy} onClick={()=>setCreating(false)}>Cancelar</Button>
-              <Button type="submit" disabled={busy||!newName.trim()}>{busy?'Criando…':'Criar projeto'}</Button>
-            </div>
-          </form>}
-          <div className="ap-create-grid">
-            <Field label="Cantor / projeto"><select value={source} disabled={busy||creating} onChange={e=>chooseSource(e.target.value)}>
-              <option value="">Selecionar projeto</option>
-              {catalog?.sources.map(s=><option key={s.id} value={s.id}>{s.channelName??'Sem canal'} · {s.name}{s.tracks.length?'':' (sem música)'}</option>)}
-            </select></Field>
-            <div className="ap-music-picker">
-              <Field label="Música"><select value={track} disabled={busy||creating||!currentSource?.tracks.length} onChange={e=>{setTrack(e.target.value);setImportLive(false)}}>
-                <option value="">{currentSource&&!currentSource.tracks.length?'Nenhuma música importada':'Selecionar faixa'}</option>
-                {currentSource?.tracks.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}
-              </select></Field>
-              <Button secondary disabled={busy||creating||!currentSource} onClick={importMusic}><Upload size={15}/> Importar música</Button>
-            </div>
-            <Field label="Modo"><select value={mode} disabled={busy||creating} onChange={e=>setMode(e.target.value as typeof mode)}>{modes.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></Field>
-          </div>
-          {currentSource&&!currentSource.tracks.length&&!creating&&<p className="ap-caption">Selecione um arquivo de áudio para iniciar a montagem deste projeto.</p>}
-          <label className="ap-check"><input type="checkbox" checked={importLive} disabled={busy||creating||!track} onChange={e=>setImportLive(e.target.checked)}/> Copiar direção e frames salvos do Live Director (somente leitura)</label>
-          <Button disabled={busy||creating||!currentSource?.tracks.some(t=>t.id===track)} onClick={()=>void open(()=>api().create({projectId:source,trackId:track,mode,importLive}))}><Plus size={16}/> Criar Preview</Button>
-        </section>
-        <h2>Montagens salvas</h2>
-        <div className="ap-cards">{catalog?.previews.map(p=><button className="ap-panel ap-project-card" key={p.id} disabled={busy||creating} onClick={()=>void open(()=>api().get(p.id))}><Clapperboard size={24}/><strong>{p.name}</strong><span>{p.channelName??'Projeto'} · {clock(p.duration)}</span><span>{p.approvedRevision!==null?'Aprovada':'Em edição'}</span></button>)}</div>
-        {catalog?.previews.length===0&&<p className="ap-caption">Nenhuma montagem salva.</p>}
-      </div>}
+  if(p){
+    return <PageShell className="ap-shell">
+      <Workspace key={p.id} initial={p} onBack={()=>{setP(null);void load()}}/>
+    </PageShell>
+  }
+
+  return <PageShell key={selectedGroupKey||'artists'}>
+    <AtlasPreviewCatalog
+      groups={groups}
+      selectedGroupKey={selectedGroupKey}
+      loading={loading}
+      busy={busy}
+      error={error}
+      notice={notice}
+      creator={{
+        open:creatorOpen,
+        selectedGroup,
+        sources:availableSources,
+        channels,
+        sourceId:source,
+        trackId:track,
+        mode,
+        importLive,
+        busy,
+        creatingProject:creating,
+        newProjectName:newName,
+        newProjectChannelId:newChannel,
+        onClose:()=>{setCreatorOpen(false);setCreating(false)},
+        onChangeSource:chooseSource,
+        onChangeTrack:id=>{setTrack(id);setImportLive(false)},
+        onChangeMode:setMode,
+        onChangeImportLive:setImportLive,
+        onImportMusic:importMusic,
+        onCreatePreview:submitCreatePreview,
+        onToggleCreatingProject:toggleCreatingProject,
+        onChangeNewProjectName:setNewName,
+        onChangeNewProjectChannel:setNewChannel,
+        onSubmitNewProject:createProject,
+      }}
+      onSelectArtist={selectArtist}
+      onBackToArtists={backToArtists}
+      onOpenPreview={(preview,groupKey)=>{
+        if(selectedGroupKey!==groupKey)setSearchParams({cantor:groupKey})
+        void open(()=>api().get(preview.id))
+      }}
+      onOpenCreator={openCreator}
+      onGoToChannels={()=>navigate('/canais')}
+    />
   </PageShell>
 }

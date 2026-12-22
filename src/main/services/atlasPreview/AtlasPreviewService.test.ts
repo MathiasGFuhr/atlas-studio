@@ -71,6 +71,31 @@ describe('isolated Preview integration with mocked Flow',()=>{
   ])
   expect(mocks.createBatch).not.toHaveBeenCalled()
  })
+ it('exposes channelId on sources and artist metadata + rendered frame cover on saved previews',async()=>{
+  let p=await newScene()
+  p=await generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)
+  finish(0);p=syncPreview(p.id)
+  mocks.projects.mockReturnValue([
+    {id:'source',name:'Show',channelId:'ch-daniel',channelName:'Daniel de Jesus'},
+  ])
+  mocks.tracks.mockReturnValue([{id:'track',name:'Música',duration:10}])
+  const catalog=catalogPreview()
+  expect(catalog.sources).toEqual([
+    {id:'source',name:'Show',channelId:'ch-daniel',channelName:'Daniel de Jesus',tracks:[{id:'track',name:'Música',duration:10}]},
+  ])
+  expect(catalog.previews).toHaveLength(1)
+  expect(catalog.previews[0]).toMatchObject({
+    id:p.id,
+    sourceProjectId:'source',
+    sourceChannelId:'ch-daniel',
+    channelName:'Daniel de Jesus',
+    mode:'manual',
+    sceneCount:1,
+    readySceneCount:1,
+    coverUrl:p.scenes[0].images[0].url,
+    automationRunning:false,
+  })
+ })
  it('creates a separate image-only job with one spatial guide, preserves master and regenerates independently',async()=>{
   let p=await newScene()
   expect(mocks.createBatch).not.toHaveBeenCalled()

@@ -94,9 +94,18 @@ export interface PreviewProductionManifest {
   schemaVersion: 1; previewId: string; approvedRevision: number; masterPath: string; duration: number;
   scenes: {sceneId:string;inputRevision:number;start:number;end:number;track:PreviewTrack;engine:'comfy'|'flow';framePath:string;layout:StageLayout;cameraId:string;videoPrompt:string;motion:SceneDraft['motion']}[];
 }
+export interface PreviewCatalogSource {
+  id: string; name: string; channelId?: string | null; channelName: string | null;
+  tracks: { id: string; name: string; duration: number }[]
+}
+export interface PreviewCatalogItem
+  extends Pick<PreviewProject, 'id' | 'name' | 'channelName' | 'duration' | 'updatedAt' | 'approvedRevision'> {
+  sourceProjectId?: string; sourceChannelId?: string | null; mode?: PreviewProject['mode'];
+  sceneCount?: number; readySceneCount?: number; coverUrl?: string | null; automationRunning?: boolean
+}
 export interface PreviewCatalog {
-  sources: { id: string; name: string; channelName: string|null; tracks: { id: string; name: string; duration: number }[] }[];
-  previews: Pick<PreviewProject, 'id'|'name'|'channelName'|'duration'|'updatedAt'|'approvedRevision'>[]
+  sources: PreviewCatalogSource[];
+  previews: PreviewCatalogItem[]
 }
 export const PreviewEditSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('layout'), layout: StageLayoutSchema, applyToUnlocked: z.boolean() }).strict(),

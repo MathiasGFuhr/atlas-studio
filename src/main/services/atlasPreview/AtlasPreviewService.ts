@@ -111,14 +111,50 @@ function resolvePreviewCaptions(sourceProjectId:string,trackId:string,duration:n
   }
   return readDiskFlowMusicCaptions(sourceProjectId,trackId,duration)
 }
+function previewCoverUrl(p:PreviewProject):string|null{
+  const order:PreviewScene['track'][]=['singer','band','audience','broll']
+  for(const track of order){
+    for(const s of p.scenes){
+      if(s.track!==track)continue
+      const img=displayImage(s)
+      if(img?.url&&(!img.path||fs.existsSync(img.path)))return img.url
+    }
+  }
+  const ref=p.references.find(r=>r.role==='stage'&&(!r.path||fs.existsSync(r.path)))
+    ??p.references.find(r=>r.role==='singer'&&(!r.path||fs.existsSync(r.path)))
+    ??p.references.find(r=>!r.path||fs.existsSync(r.path))
+  return ref?.url??null
+}
 export function catalogPreview():PreviewCatalog {
+  const musicProjects=projectRepository.list({workspace:'music'})
+  const projectById=new Map(musicProjects.map(p=>[p.id,p]))
   const previews:PreviewCatalog['previews']=[]
   if(fs.existsSync(root()))for(const e of fs.readdirSync(root(),{withFileTypes:true}))if(e.isDirectory()){
-    try{const p=read(e.name);previews.push({id:p.id,name:p.name,channelName:p.channelName,duration:p.duration,updatedAt:p.updatedAt,approvedRevision:p.approvedRevision})}catch{/* isolated incomplete project */}
+    try{
+      const p=read(e.name)
+      const linked=projectById.get(p.sourceProjectId)
+      const sourceChannelId=linked?.channelId!==undefined?linked.channelId:(p.sourceChannelId??null)
+      const channelName=linked?.channelName??p.channelName??null
+      previews.push({
+        id:p.id,
+        name:p.name,
+        channelName,
+        sourceProjectId:p.sourceProjectId,
+        sourceChannelId,
+        mode:p.mode,
+        sceneCount:p.scenes.length,
+        readySceneCount:p.scenes.filter(s=>Boolean(displayImage(s))).length,
+        coverUrl:previewCoverUrl(p),
+        automationRunning:automationRunning(p.automation),
+        duration:p.duration,
+        updatedAt:p.updatedAt,
+        approvedRevision:p.approvedRevision,
+      })
+    }catch{/* isolated incomplete project */}
   }
-  return {previews:previews.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)),sources:projectRepository.list({workspace:'music'}).map(p=>{
+  return {previews:previews.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)),sources:musicProjects.map(p=>{
     const tracks=musicRepository.list({projectId:p.id}).map(t=>({id:t.id,name:t.name,duration:t.duration}))
-    return {id:p.id,name:p.name,channelName:p.channelName??null,tracks}
+    return {id:p.id,name:p.name,...(p.channelId!==undefined?{channelId:p.channelId}:{}),channelName:p.channelName??null,tracks}
   })}
 }
 export async function createPreview(input:{projectId:string;trackId:string;mode:PreviewProject['mode'];importLive:boolean}):Promise<PreviewProject>{

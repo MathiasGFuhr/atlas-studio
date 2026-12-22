@@ -9,7 +9,13 @@ type MusicApi = Pick<AtlasApi['music'], 'import'>
 export async function createPreviewSource(projects: ProjectApi, name: string, channelId: string): Promise<Source> {
   if (!name.trim()) throw new Error('Informe o nome do projeto.')
   const project = await projects.create({ name: name.trim(), projectType: 'music', workspace: 'music', channelId: channelId || null })
-  return { id: project.id, name: project.name, channelName: project.channelName ?? null, tracks: [] }
+  return {
+    id: project.id,
+    name: project.name,
+    ...(project.channelId !== undefined ? { channelId: project.channelId } : {}),
+    channelName: project.channelName ?? null,
+    tracks: [],
+  }
 }
 
 /** Uses the existing native audio importer. Canceling the picker preserves the project. */
