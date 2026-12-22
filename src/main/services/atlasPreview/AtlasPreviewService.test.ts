@@ -7,11 +7,11 @@ import { toSceneDraft, type SceneDraft } from '../../../shared/atlasPreview/cont
 const mocks=vi.hoisted(()=>({
   root:'',audio:'',created:0,
   createBatch:vi.fn(),getBatch:vi.fn(),getScene:vi.fn(),addScene:vi.fn(),startBatch:vi.fn(),approve:vi.fn(),register:vi.fn(),
-  cast:vi.fn(),source:vi.fn(),track:vi.fn()
+  cast:vi.fn(),source:vi.fn(),track:vi.fn(),projects:vi.fn(),tracks:vi.fn()
 }))
 vi.mock('../../paths',()=>({getUserDataPath:()=>mocks.root}))
-vi.mock('../../repositories/projectRepository',()=>({projectRepository:{get:mocks.source,list:()=>[],create:()=>{mocks.created++;return{id:'isolated-flow'}}}}))
-vi.mock('../../repositories/musicRepository',()=>({musicRepository:{get:mocks.track,list:()=>[]}}))
+vi.mock('../../repositories/projectRepository',()=>({projectRepository:{get:mocks.source,list:mocks.projects,create:()=>{mocks.created++;return{id:'isolated-flow'}}}}))
+vi.mock('../../repositories/musicRepository',()=>({musicRepository:{get:mocks.track,list:mocks.tracks}}))
 vi.mock('../../repositories/flowImagesRegistry',()=>({flowImagesRegistry:{registerImage:mocks.register}}))
 vi.mock('../../repositories/flowVideoRepository',()=>({flowVideoRepository:{getBatch:mocks.getBatch,getScene:mocks.getScene}}))
 vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{createBatch:mocks.createBatch,addScene:mocks.addScene,startBatch:mocks.startBatch,approveSceneImage:mocks.approve}}))
@@ -20,7 +20,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>10}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:null}),analyzeFlowMusic:vi.fn()}))
-import { createPreview, patchPreview, generatePreviewImages, syncPreview } from './AtlasPreviewService'
+import { catalogPreview, createPreview, patchPreview, generatePreviewImages, syncPreview } from './AtlasPreviewService'
 
 let remoteScenes:any[]
 beforeEach(()=>{
@@ -32,6 +32,8 @@ beforeEach(()=>{
   mocks.source.mockReturnValue({id:'source',workspace:'music',channelId:'channel',channelName:'Artista',name:'Show'})
   mocks.track.mockReturnValue({id:'track',projectId:'source',name:'Música',originalPath:mocks.audio})
   mocks.cast.mockReturnValue(null)
+  mocks.projects.mockReturnValue([])
+  mocks.tracks.mockReturnValue([])
   const batch=()=>({id:'batch',projectId:'isolated-flow',scenes:[...remoteScenes]})
   mocks.createBatch.mockImplementation(batch);mocks.getBatch.mockImplementation(batch)
   mocks.getScene.mockImplementation(id=>remoteScenes.find(s=>s.id===id))
@@ -54,6 +56,20 @@ function finish(index:number){
  remote.jobs=[{step:'image',status:'completed'}]
 }
 describe('isolated Preview integration with mocked Flow',()=>{
+ it('includes newly created music projects before importing a track and keeps existing project tracks',()=>{
+  mocks.projects.mockReturnValue([
+    {id:'new',name:'Novo clipe',channelName:'Artista'},
+    {id:'source',name:'Show',channelName:'Artista'}
+  ])
+  mocks.tracks.mockImplementation(({projectId})=>projectId==='source'?[{id:'track',name:'Música',duration:10}]:[])
+  const catalog=catalogPreview()
+  expect(mocks.projects).toHaveBeenCalledWith({workspace:'music'})
+  expect(catalog.sources).toEqual([
+    {id:'new',name:'Novo clipe',channelName:'Artista',tracks:[]},
+    {id:'source',name:'Show',channelName:'Artista',tracks:[{id:'track',name:'Música',duration:10}]}
+  ])
+  expect(mocks.createBatch).not.toHaveBeenCalled()
+ })
  it('creates a separate image-only job with one spatial guide, preserves master and regenerates independently',async()=>{
   let p=await newScene()
   expect(mocks.createBatch).not.toHaveBeenCalled()

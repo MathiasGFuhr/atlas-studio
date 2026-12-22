@@ -83,9 +83,9 @@ export function catalogPreview():PreviewCatalog {
   if(fs.existsSync(root()))for(const e of fs.readdirSync(root(),{withFileTypes:true}))if(e.isDirectory()){
     try{const p=read(e.name);previews.push({id:p.id,name:p.name,channelName:p.channelName,duration:p.duration,updatedAt:p.updatedAt,approvedRevision:p.approvedRevision})}catch{/* isolated incomplete project */}
   }
-  return {previews:previews.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)),sources:projectRepository.list({workspace:'music'}).flatMap(p=>{
+  return {previews:previews.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)),sources:projectRepository.list({workspace:'music'}).map(p=>{
     const tracks=musicRepository.list({projectId:p.id}).map(t=>({id:t.id,name:t.name,duration:t.duration}))
-    return tracks.length?[{id:p.id,name:p.name,channelName:p.channelName??null,tracks}]:[]
+    return {id:p.id,name:p.name,channelName:p.channelName??null,tracks}
   })}
 }
 export async function createPreview(input:{projectId:string;trackId:string;mode:PreviewProject['mode'];importLive:boolean}):Promise<PreviewProject>{

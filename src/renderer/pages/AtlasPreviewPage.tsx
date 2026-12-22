@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowLeft, Camera, Check, Clapperboard, Loader2, Pause, Play, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { ArrowLeft, Camera, Check, Clapperboard, Loader2, Pause, Play, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
 import { getAtlasApi } from '../lib/api'
+import { notifyProjectsChanged } from '../lib/projectEvents'
+import { createPreviewSource, importPreviewSourceTrack, upsertPreviewSource } from '../lib/atlasPreviewSources'
+import type { Channel } from '../../shared/types'
 import { PageShell } from '../components/PageShell'
 import { PreviewPlayer } from '../components/editor/PreviewPlayer'
 import { createPlaybackStore, type PlaybackStore } from '../lib/editor/playbackStore'
@@ -128,14 +131,95 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   </div>
 }
 export function AtlasPreviewPage(){
-  const [catalog,setCatalog]=useState<PreviewCatalog|null>(null),[p,setP]=useState<PreviewProject|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false)
+  const [catalog,setCatalog]=useState<PreviewCatalog|null>(null),[p,setP]=useState<PreviewProject|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false)
   const [source,setSource]=useState(''),[track,setTrack]=useState(''),[mode,setMode]=useState<PreviewProject['mode']>('manual'),[importLive,setImportLive]=useState(false)
+  const [channels,setChannels]=useState<Channel[]>([])
+  const [creating,setCreating]=useState(false),[newName,setNewName]=useState(''),[newChannel,setNewChannel]=useState('')
+  const active=useRef(false)
+  const currentSource=catalog?.sources.find(s=>s.id===source)
+
   function load(){api().catalog().then(setCatalog).catch(e=>setError(errorText(e)))}
   useEffect(load,[])
-  async function open(action:()=>Promise<PreviewProject>){setBusy(true);setError('');try{setP(await action())}catch(e){setError(errorText(e))}finally{setBusy(false)}}
-  return <PageShell className="ap-shell">{p?<Workspace key={p.id} initial={p} onBack={()=>{setP(null);load()}}/>:<div className="ap-catalog"><div className="ap-header"><div><h1>Atlas Preview</h1><p>Dirija as imagens ao ritmo da música antes de gerar qualquer vídeo.</p></div></div>
-    {error&&<p role="alert" className="ap-error">{error}</p>}
-    {!catalog&&!error&&<p><Loader2 className="ap-spin" size={16}/> Carregando projetos…</p>}
-    <section className="ap-panel"><h2>Novo Preview</h2><div className="ap-create-grid"><Field label="Cantor / projeto"><select value={source} onChange={e=>{setSource(e.target.value);setTrack(catalog?.sources.find(p=>p.id===e.target.value)?.tracks[0]?.id??'')}}><option value="">Selecionar projeto</option>{catalog?.sources.map(p=><option key={p.id} value={p.id}>{p.channelName??'Sem canal'} · {p.name}</option>)}</select></Field><Field label="Música"><select value={track} onChange={e=>setTrack(e.target.value)}><option value="">Selecionar faixa</option>{catalog?.sources.find(p=>p.id===source)?.tracks.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></Field><Field label="Modo"><select value={mode} onChange={e=>setMode(e.target.value as typeof mode)}>{modes.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></Field></div><label className="ap-check"><input type="checkbox" checked={importLive} onChange={e=>setImportLive(e.target.checked)}/> Copiar direção e frames salvos do Live Director (somente leitura)</label><Button disabled={busy||!source||!track} onClick={()=>void open(()=>api().create({projectId:source,trackId:track,mode,importLive}))}><Plus size={16}/> Criar Preview</Button></section>
-    <h2>Montagens salvas</h2><div className="ap-cards">{catalog?.previews.map(p=><button className="ap-panel ap-project-card" key={p.id} disabled={busy} onClick={()=>void open(()=>api().get(p.id))}><Clapperboard size={24}/><strong>{p.name}</strong><span>{p.channelName??'Projeto'} · {clock(p.duration)}</span><span>{p.approvedRevision!==null?'Aprovada':'Em edição'}</span></button>)}</div>{catalog?.previews.length===0&&<p className="ap-caption">Nenhuma montagem salva.</p>}</div>}</PageShell>
+  async function run(action:()=>Promise<void>){
+    if(active.current)return
+    active.current=true;setBusy(true);setError('');setNotice('')
+    try{await action()}catch(e){setError(errorText(e))}finally{active.current=false;setBusy(false)}
+  }
+  const open=(action:()=>Promise<PreviewProject>)=>run(async()=>setP(await action()))
+  function chooseSource(id:string){
+    setSource(id);setTrack(catalog?.sources.find(s=>s.id===id)?.tracks[0]?.id??'');setImportLive(false)
+  }
+  function showNewProject(){
+    if(creating){setCreating(false);return}
+    void run(async()=>{
+      setChannels(await getAtlasApi().channels.list({channelType:'music'}))
+      setNewName('');setNewChannel('');setCreating(true)
+    })
+  }
+  function createProject(){
+    if(!catalog||!newName.trim())return
+    void run(async()=>{
+      const created=await createPreviewSource(getAtlasApi().projects,newName,newChannel)
+      setCatalog(c=>c?upsertPreviewSource(c,created):c)
+      setSource(created.id);setTrack('');setImportLive(false);setCreating(false)
+      setNewName('');setNewChannel('')
+      notifyProjectsChanged()
+      setNotice('Projeto criado. Importe a música para começar.')
+    })
+  }
+  function importMusic(){
+    if(!currentSource)return
+    void run(async()=>{
+      const result=await importPreviewSourceTrack(getAtlasApi().music,currentSource)
+      if(!result)return
+      setCatalog(c=>c?upsertPreviewSource(c,result.source):c)
+      setTrack(result.trackId);setImportLive(false)
+      notifyProjectsChanged()
+      setNotice('Música importada. Você já pode criar o Preview.')
+    })
+  }
+
+  return <PageShell className="ap-shell">
+    {p?<Workspace key={p.id} initial={p} onBack={()=>{setP(null);load()}}/>:
+      <div className="ap-catalog">
+        <div className="ap-header"><div><h1>Atlas Preview</h1><p>Dirija as imagens ao ritmo da música antes de gerar qualquer vídeo.</p></div></div>
+        {error&&<p role="alert" className="ap-error">{error}</p>}
+        {notice&&<p role="status" className="ap-notice">{notice}</p>}
+        {!catalog&&!error&&<p><Loader2 className="ap-spin" size={16}/> Carregando projetos…</p>}
+        <section className="ap-panel">
+          <div className="ap-panel-head">
+            <h2>Novo Preview</h2>
+            <Button secondary disabled={busy||!catalog} onClick={showNewProject} aria-expanded={creating} aria-controls="ap-new-source"><Plus size={16}/> Novo projeto</Button>
+          </div>
+          {creating&&<form id="ap-new-source" className="ap-new-project" onSubmit={e=>{e.preventDefault();createProject()}}>
+            <Field label="Nome do projeto"><input autoFocus required value={newName} placeholder="Nome da música ou do clipe" disabled={busy} onChange={e=>setNewName(e.target.value)}/></Field>
+            <Field label="Cantor / canal"><select value={newChannel} disabled={busy} onChange={e=>setNewChannel(e.target.value)}><option value="">Sem canal</option>{channels.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+            <div className="ap-stage-toolbar ap-create-actions">
+              <Button secondary disabled={busy} onClick={()=>setCreating(false)}>Cancelar</Button>
+              <Button type="submit" disabled={busy||!newName.trim()}>{busy?'Criando…':'Criar projeto'}</Button>
+            </div>
+          </form>}
+          <div className="ap-create-grid">
+            <Field label="Cantor / projeto"><select value={source} disabled={busy||creating} onChange={e=>chooseSource(e.target.value)}>
+              <option value="">Selecionar projeto</option>
+              {catalog?.sources.map(s=><option key={s.id} value={s.id}>{s.channelName??'Sem canal'} · {s.name}{s.tracks.length?'':' (sem música)'}</option>)}
+            </select></Field>
+            <div className="ap-music-picker">
+              <Field label="Música"><select value={track} disabled={busy||creating||!currentSource?.tracks.length} onChange={e=>{setTrack(e.target.value);setImportLive(false)}}>
+                <option value="">{currentSource&&!currentSource.tracks.length?'Nenhuma música importada':'Selecionar faixa'}</option>
+                {currentSource?.tracks.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}
+              </select></Field>
+              <Button secondary disabled={busy||creating||!currentSource} onClick={importMusic}><Upload size={15}/> Importar música</Button>
+            </div>
+            <Field label="Modo"><select value={mode} disabled={busy||creating} onChange={e=>setMode(e.target.value as typeof mode)}>{modes.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></Field>
+          </div>
+          {currentSource&&!currentSource.tracks.length&&!creating&&<p className="ap-caption">Selecione um arquivo de áudio para iniciar a montagem deste projeto.</p>}
+          <label className="ap-check"><input type="checkbox" checked={importLive} disabled={busy||creating||!track} onChange={e=>setImportLive(e.target.checked)}/> Copiar direção e frames salvos do Live Director (somente leitura)</label>
+          <Button disabled={busy||creating||!currentSource?.tracks.some(t=>t.id===track)} onClick={()=>void open(()=>api().create({projectId:source,trackId:track,mode,importLive}))}><Plus size={16}/> Criar Preview</Button>
+        </section>
+        <h2>Montagens salvas</h2>
+        <div className="ap-cards">{catalog?.previews.map(p=><button className="ap-panel ap-project-card" key={p.id} disabled={busy||creating} onClick={()=>void open(()=>api().get(p.id))}><Clapperboard size={24}/><strong>{p.name}</strong><span>{p.channelName??'Projeto'} · {clock(p.duration)}</span><span>{p.approvedRevision!==null?'Aprovada':'Em edição'}</span></button>)}</div>
+        {catalog?.previews.length===0&&<p className="ap-caption">Nenhuma montagem salva.</p>}
+      </div>}
+  </PageShell>
 }
