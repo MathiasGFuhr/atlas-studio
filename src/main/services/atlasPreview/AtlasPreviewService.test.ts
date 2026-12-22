@@ -99,6 +99,28 @@ describe('isolated Preview integration with mocked Flow',()=>{
   expect(fs.readFileSync(mocks.audio,'utf8')).toBe('test audio')
   expect(mocks.startBatch).toHaveBeenCalledTimes(2)
  })
+ it('persists timeline-only moves and trims without regenerating or invalidating a chosen image',async()=>{
+  let p=await newScene()
+  const id=p.scenes[0].id
+  p=await generatePreviewImages(p.id,p.revision,[id],true,true)
+  finish(0);p=syncPreview(p.id)
+  p=await patchPreview(p.id,p.revision,{kind:'selectImage',sceneId:id,imageId:p.scenes[0].images[0].id})
+  p=await patchPreview(p.id,p.revision,{kind:'approve'})
+  const original=p.scenes[0],approved=p.revision
+  p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:id,scene:{...toSceneDraft(original),start:1,end:5}})
+  expect(p.revision).toBe(approved+1)
+  expect(p.approvedRevision).toBeNull()
+  expect(p.scenes[0]).toMatchObject({id,start:1,end:5,inputRevision:original.inputRevision,chosenImageId:original.chosenImageId,images:original.images})
+  p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:id,scene:{...toSceneDraft(p.scenes[0]),start:3,end:7}})
+  expect(syncPreview(p.id).scenes[0]).toMatchObject({id,start:3,end:7,inputRevision:original.inputRevision,chosenImageId:original.chosenImageId})
+  expect(mocks.startBatch).toHaveBeenCalledTimes(1)
+  expect(p.masterPath).toBeTruthy()
+  p=await patchPreview(p.id,p.revision,{kind:'addScene',scene:{...toSceneDraft(original),title:'Vizinha',start:7,end:10}})
+  await expect(patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:id,scene:{...toSceneDraft(p.scenes[0]),end:8}})).rejects.toThrow(/outra cena/)
+  expect(syncPreview(p.id).scenes.find(s=>s.id===id)?.end).toBe(7)
+  p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:id,scene:{...toSceneDraft(p.scenes[0]),locked:true}})
+  await expect(patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:id,scene:{...toSceneDraft(p.scenes[0]),start:2}})).rejects.toThrow(/Destrave/)
+ })
  it('copies a saved Live Director plan and frames without modifying original source files',async()=>{
   const dir=path.join(mocks.root,'live-director')
   fs.mkdirSync(dir,{recursive:true})

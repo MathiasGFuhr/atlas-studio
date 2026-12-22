@@ -92,6 +92,8 @@ export function attachPreviewTimelineNavigation(node:HTMLElement,onZoom:(delta:n
     if(e.pointerType!=='mouse'||(e.button!==0&&e.button!==1))return
     const target=e.target as Element|null
     if(!target?.closest?.('.ap-track, .ap-ruler, .ap-master'))return
+    // Left drag belongs to the clip editor. Empty space, middle drag or Alt+drag pans.
+    if(e.button===0&&!e.altKey&&target.closest('[data-preview-clip-id]'))return
     drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:node.scrollLeft,moved:false}
     if(e.button===1)e.preventDefault() // Do not open Chromium's middle-button autoscroll.
   }
@@ -120,7 +122,7 @@ export function attachPreviewTimelineNavigation(node:HTMLElement,onZoom:(delta:n
   const onAuxClick=(e:MouseEvent)=>{if(e.button===1&&((e.target as Element|null)?.closest?.('.ap-track, .ap-ruler, .ap-master')||suppressClick))e.preventDefault()}
   const onWheel=(e:WheelEvent)=>{
     e.preventDefault()
-    if(drag?.moved)return
+    if(drag?.moved||node.classList.contains('ap-timeline-editing'))return
     const intent=previewWheelIntent(e,node.clientWidth,node.clientHeight)
     if(!intent.delta)return
     if(intent.kind==='zoom'){

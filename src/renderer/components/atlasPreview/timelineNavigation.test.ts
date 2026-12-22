@@ -52,10 +52,11 @@ class FakeElement extends EventTarget {
   scrollTop=0;scrollLeft=100;scrollWidth=3000;clientWidth=900;scrollHeight=350;clientHeight=350;clientLeft=0
   overflowY='auto';parentElement:FakeElement|null=null
   classes=new Set<string>()
-  classList={add:(c:string)=>this.classes.add(c),remove:(c:string)=>this.classes.delete(c)}
+  classList={add:(c:string)=>this.classes.add(c),remove:(c:string)=>this.classes.delete(c),contains:(c:string)=>this.classes.has(c)}
   captured:number|null=null
   ownerDocument!: {defaultView:FakeView;scrollingElement:FakeElement}
-  closest(){return this}
+  isClip=false
+  closest(selector:string){return selector==='[data-preview-clip-id]'&&!this.isClip?null:this}
   getBoundingClientRect(){return {left:20}}
   setPointerCapture(id:number){this.captured=id}
   hasPointerCapture(id:number){return this.captured===id}
@@ -114,7 +115,7 @@ describe('Atlas Preview timeline wheel and drag listeners',()=>{
     expect(f.page.scrollTop).toBe(100)
     f.dispose()
   })
-  it('keeps normal clicks, pans from a clip, and suppresses only the drag-generated click',()=>{
+  it('keeps normal clicks, pans from empty space, and suppresses only the drag-generated click',()=>{
     const f=fixture()
     const sceneClick=vi.fn()
     f.node.addEventListener('click',sceneClick)
@@ -124,7 +125,7 @@ describe('Atlas Preview timeline wheel and drag listeners',()=>{
     f.emit(f.node,'click',{detail:1})
     expect(sceneClick).toHaveBeenCalledTimes(1)
     expect(f.node.scrollLeft).toBe(100)
-    // Drag left over a clip and release outside the scroll container.
+    // Drag left over an empty track and release outside the scroll container.
     f.pointer(f.node,'pointerdown',300)
     f.pointer(f.view,'pointermove',200)
     expect(f.node.scrollLeft).toBe(200)
@@ -137,6 +138,17 @@ describe('Atlas Preview timeline wheel and drag listeners',()=>{
     f.pointer(f.view,'pointerup',150)
     f.emit(f.node,'click',{detail:1})
     expect(sceneClick).toHaveBeenCalledTimes(2)
+    f.dispose()
+  })
+  it('reserves ordinary clip left-drag for editing but keeps Alt+drag for navigation',()=>{
+    const f=fixture();f.node.isClip=true
+    f.pointer(f.node,'pointerdown',300)
+    f.pointer(f.view,'pointermove',200)
+    expect(f.node.scrollLeft).toBe(100)
+    f.pointer(f.view,'pointerup',200)
+    f.pointer(f.node,'pointerdown',300,200,{altKey:true})
+    f.pointer(f.view,'pointermove',200)
+    expect(f.node.scrollLeft).toBe(200)
     f.dispose()
   })
   it('supports mouse middle drag, not native autoscroll, and removes listeners on cleanup',()=>{
