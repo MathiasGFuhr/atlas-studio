@@ -12,7 +12,7 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../services/security/ownerStationGate', () => ({ ownerStationGate: { assertAllowed: spies.assertAllowed } }))
 vi.mock('../services/seedance/SeedanceDirectorService', () => ({
-  getSeedanceWorkspace: spies.service, analyzeSeedanceMusic: spies.service, importSeedanceReference: spies.service,
+  getSeedanceWorkspace: spies.service, analyzeSeedanceMusic: spies.service, updateSeedanceConfig: spies.service, importSeedanceReference: spies.service,
   generateSeedanceReference: spies.service, approveSeedanceReference: spies.service, importSeedanceVideo: spies.service, updateSeedanceScene: spies.service,
 }))
 import { registerSeedanceHandlers } from './seedanceHandlers'
@@ -51,6 +51,15 @@ describe('Seedance IPC owner station enforcement', () => {
     })).rejects.toThrow()
     await expect(spies.handlers.get(IPC.seedance.analyze)!(null, {
       projectId: 'proj-1', audioPath: 'C:/audio/song.wav', brief: '', language: 'pt', secondaryChannelId: '../bad',
+    })).rejects.toThrow()
+    await spies.handlers.get(IPC.seedance.updateConfig)!(null, {
+      projectId: 'proj-1', brief: 'acústico intimista', audience: false, withBand: false, duo: true, format: 'acoustic', secondaryChannelId: 'partner_2',
+    })
+    expect(spies.service).toHaveBeenCalledWith({
+      projectId: 'proj-1', brief: 'acústico intimista', audience: false, withBand: false, duo: true, format: 'acoustic', secondaryChannelId: 'partner_2',
+    })
+    await expect(spies.handlers.get(IPC.seedance.updateConfig)!(null, {
+      projectId: 'proj-1', brief: '', audience: false, withBand: false, duo: true, format: 'invalid',
     })).rejects.toThrow()
     await spies.handlers.get(IPC.seedance.generateReference)!(null, { projectId: 'proj-1', role: 'co_singer', confirmed: true })
     expect(spies.service).toHaveBeenCalledWith('proj-1', 'co_singer')

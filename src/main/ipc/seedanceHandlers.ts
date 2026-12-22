@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { IPC } from '../../shared/types'
 import { SEEDANCE_FORMATS, SEEDANCE_ROLES, SEEDANCE_SHOTS, SEEDANCE_VOCALIST_FOCUSES } from '../../shared/seedance/director'
 import { ownerStationGate } from '../services/security/ownerStationGate'
-import { analyzeSeedanceMusic, approveSeedanceReference, generateSeedanceReference, getSeedanceWorkspace, importSeedanceReference, importSeedanceVideo, updateSeedanceScene } from '../services/seedance/SeedanceDirectorService'
+import { analyzeSeedanceMusic, approveSeedanceReference, generateSeedanceReference, getSeedanceWorkspace, importSeedanceReference, importSeedanceVideo, updateSeedanceConfig, updateSeedanceScene } from '../services/seedance/SeedanceDirectorService'
 
 const project = z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/)
 const file = z.string().trim().min(1).max(2000)
@@ -13,6 +13,12 @@ const analyze = z.object({
   projectId: project, audioPath: file, brief: z.string().trim().max(1600), language: z.enum(['pt', 'en', 'es', 'auto']),
   audience: z.boolean().optional(), withBand: z.boolean().optional(), duo: z.boolean().optional(),
   format: z.enum(SEEDANCE_FORMATS).optional(),
+  secondaryChannelId: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/).nullable().optional(),
+}).strict()
+const updateConfig = z.object({
+  projectId: project, brief: z.string().trim().max(1600),
+  audience: z.boolean(), withBand: z.boolean(), duo: z.boolean(),
+  format: z.enum(SEEDANCE_FORMATS),
   secondaryChannelId: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/).nullable().optional(),
 }).strict()
 let registered = false
@@ -26,6 +32,10 @@ export function registerSeedanceHandlers() {
   ipcMain.handle(IPC.seedance.analyze, async (_e, input: unknown) => {
     await ownerStationGate.assertAllowed()
     return analyzeSeedanceMusic(analyze.parse(input))
+  })
+  ipcMain.handle(IPC.seedance.updateConfig, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    return updateSeedanceConfig(updateConfig.parse(input))
   })
   ipcMain.handle(IPC.seedance.importReference, async (_e, input: unknown) => {
     await ownerStationGate.assertAllowed()

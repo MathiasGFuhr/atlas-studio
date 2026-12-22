@@ -671,6 +671,7 @@ const api = {
   seedance: {
     getWorkspace: (projectId: string) => ipcRenderer.invoke(IPC.seedance.getWorkspace, projectId) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
     analyze: (input: import('../shared/seedance/director').SeedanceAnalyzeInput) => ipcRenderer.invoke(IPC.seedance.analyze, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
+    updateConfig: (input: import('../shared/seedance/director').SeedanceUpdateConfigInput) => ipcRenderer.invoke(IPC.seedance.updateConfig, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
     importReference: (input: { projectId: string; role: import('../shared/seedance/director').SeedanceRole; filePath: string; asSource: boolean }) => ipcRenderer.invoke(IPC.seedance.importReference, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
     generateReference: (input: { projectId: string; role: import('../shared/seedance/director').SeedanceRole; confirmed: true }) => ipcRenderer.invoke(IPC.seedance.generateReference, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
     approveReference: (input: { projectId: string; role: import('../shared/seedance/director').SeedanceRole; assetId: string }) => ipcRenderer.invoke(IPC.seedance.approveReference, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,

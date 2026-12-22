@@ -74,6 +74,8 @@ export type SeedancePlan = {
   bpm: number | null
   analysisWarning: string | null
   masterPath: string
+  sourceAudioPath?: string
+  projectFolderPath?: string | null
   directory: string
   references: SeedanceReference[]
   scenes: SeedanceScene[]
@@ -94,6 +96,15 @@ export type SeedanceAnalyzeInput = SeedanceProductionOptions & {
   audioPath: string
   brief: string
   language: 'pt' | 'en' | 'es' | 'auto'
+}
+export type SeedanceUpdateConfigInput = {
+  projectId: string
+  brief: string
+  audience: boolean
+  withBand: boolean
+  duo: boolean
+  format: SeedanceFormat
+  secondaryChannelId?: string | null
 }
 export type SeedanceArtContext = SeedanceProductionOptions & {
   artist: string

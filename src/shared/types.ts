@@ -1064,7 +1064,7 @@ export const IPC = {
     importObsidianMarkdown: 'neural:importObsidianMarkdown',
   },
   seedance: {
-    getWorkspace: "seedance:getWorkspace", analyze: "seedance:analyze",
+    getWorkspace: "seedance:getWorkspace", analyze: "seedance:analyze", updateConfig: "seedance:updateConfig",
     importReference: "seedance:importReference", generateReference: "seedance:generateReference",
     updateScene: "seedance:updateScene", approveReference: "seedance:approveReference", importVideo: "seedance:importVideo", openFolder: "seedance:openFolder",
   },

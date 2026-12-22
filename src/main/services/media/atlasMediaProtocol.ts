@@ -16,6 +16,7 @@ import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { isInsideEditorRoot } from '../editor/editorMedia'
 import { getUserDataPath } from '../../paths'
 import { ownerStationGate } from '../security/ownerStationGate'
+import { getAtlasMediaCacheGeneration } from './atlasMediaCacheSignal'
 import { ATLAS_MEDIA_SCHEME, isAllowedImagePath } from './localImageUrl'
 import { getImageThumbnail, parseThumbWidth } from './imageThumbnails'
 
@@ -96,8 +97,10 @@ function isAudioFile(filePath: string): boolean {
 const ALLOWED_CACHE_TTL_MS = 15_000
 type AllowedMediaCache = {
   refreshedAt: number
+  generation: number
   lipSyncAudios: Set<string>
   projectFolders: string[]
+  seedancePlanDirs: string[]
   shortsSources: Set<string>
 }
 let allowedCache: AllowedMediaCache | null = null
@@ -108,6 +111,7 @@ const VERIFIED_PATH_TTL_MS = 30_000
 function refreshAllowedMediaCache(): AllowedMediaCache {
   const lipSyncAudios = new Set<string>()
   const projectFolders: string[] = []
+  const seedancePlanDirs: string[] = []
   const shortsSources = new Set<string>()
   try {
     for (const ref of lipSyncRefRepository.list({ status: 'active' })) {
@@ -126,6 +130,25 @@ function refreshAllowedMediaCache(): AllowedMediaCache {
     /* repositório ainda não pronto */
   }
   try {
+    const seedanceBase = path.join(getUserDataPath(), 'seedance-director')
+    if (fs.existsSync(seedanceBase)) {
+      for (const entry of fs.readdirSync(seedanceBase)) {
+        const activeJson = path.join(seedanceBase, entry, 'active.json')
+        if (!fs.existsSync(activeJson)) continue
+        try {
+          const parsed = JSON.parse(fs.readFileSync(activeJson, 'utf8')) as { directory?: string }
+          if (typeof parsed.directory === 'string' && parsed.directory.trim()) {
+            seedancePlanDirs.push(path.resolve(parsed.directory).toLowerCase() + path.sep)
+          }
+        } catch {
+          /* ponteiro inválido ignorado */
+        }
+      }
+    }
+  } catch {
+    /* diretório seedance ainda não existe */
+  }
+  try {
     for (const source of shortsRepository.listSourcePaths()) {
       if (source) shortsSources.add(path.resolve(source).toLowerCase())
     }
@@ -134,8 +157,10 @@ function refreshAllowedMediaCache(): AllowedMediaCache {
   }
   allowedCache = {
     refreshedAt: Date.now(),
+    generation: getAtlasMediaCacheGeneration(),
     lipSyncAudios,
     projectFolders,
+    seedancePlanDirs,
     shortsSources,
   }
   return allowedCache
@@ -143,11 +168,18 @@ function refreshAllowedMediaCache(): AllowedMediaCache {
 
 function checkCachedDynamicMedia(resolved: string, isAudio: boolean, cache: AllowedMediaCache): boolean {
   const target = resolved.toLowerCase()
+  const ext = path.extname(target)
+  if (
+    ownerStationGate.getState().allowed &&
+    Boolean(MEDIA_TYPES[ext]) &&
+    cache.seedancePlanDirs.some((root) => target.startsWith(root))
+  ) {
+    return true
+  }
   if (isAudio) {
     if (cache.lipSyncAudios.has(target)) return true
     if (cache.projectFolders.some((root) => target.startsWith(root))) return true
   }
-  const ext = path.extname(target)
   if (['.png', '.jpg', '.jpeg', '.webp', '.mp4', '.webm', '.mov', '.m4v'].includes(ext)) {
     if (cache.projectFolders.some((root) => target.startsWith(root))) return true
   }
@@ -196,7 +228,11 @@ function isAllowedMediaPath(resolved: string): boolean {
       if (isAudio && isInsideRoot(resolved, lipsyncRefsRoot())) {
         allowed = true
       } else {
-        if (allowedCache && now - allowedCache.refreshedAt < ALLOWED_CACHE_TTL_MS) {
+        if (
+          allowedCache &&
+          allowedCache.generation === getAtlasMediaCacheGeneration() &&
+          now - allowedCache.refreshedAt < ALLOWED_CACHE_TTL_MS
+        ) {
           allowed = checkCachedDynamicMedia(resolved, isAudio, allowedCache)
         } else {
           const fresh = refreshAllowedMediaCache()

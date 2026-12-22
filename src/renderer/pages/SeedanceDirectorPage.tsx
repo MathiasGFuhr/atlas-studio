@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Check, ChevronRight, Clapperboard, Copy, Film, FolderOpen, ImagePlus, Loader2, Music2, Plus, Upload } from 'lucide-react'
+import { Check, ChevronRight, Clapperboard, Copy, Film, FolderOpen, ImagePlus, Loader2, Music2, Plus, RefreshCw, Upload } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import {
   availableSeedanceShots, hasAudience, hasBand, isDuo,
@@ -110,10 +110,19 @@ export function SeedanceDirectorPage() {
       projectId, audioPath, brief, language, audience, withBand, duo, format,
       secondaryChannelId: duo && secondaryChannelId ? secondaryChannelId : null,
     })
-    update(next); setSceneId(''); setTab('references'); setNotice('Música analisada. Cortes e prompts preparados.')
+    update(next); setSceneId(''); setTab('references'); setNotice('Música analisada. Cortes e prompts salvos na pasta do projeto.')
+    void loadProjects().catch(() => {})
+  })
+  const applyConfig = () => void run('config', async () => {
+    if (!projectId || !plan) return
+    const next = await api.seedance.updateConfig({
+      projectId, brief, audience, withBand, duo, format,
+      secondaryChannelId: duo && secondaryChannelId ? secondaryChannelId : null,
+    })
+    update(next); setTab('references'); setNotice('Configurações aplicadas ao plano. Referências e roteiro atualizados sem reanalisar o áudio.')
   })
   const importRef = (role: SeedanceRole, asSource: boolean) => void run(role, async () => {
-    const filePath = await api.dialog.selectImage()
+    const filePath = await api.dialog.selectImage({ projectId })
     if (!filePath) return
     update(await api.seedance.importReference({ projectId, role, filePath, asSource }))
   })
@@ -135,6 +144,16 @@ export function SeedanceDirectorPage() {
     if (!nextDuo) setSecondaryChannelId('')
   }
   const secondaryChannelOptions = channels.filter(c => c.id !== selected?.channelId)
+  const configDirty = Boolean(
+    plan && (
+      format !== (plan.artContext.format ?? 'show') ||
+      audience !== hasAudience(plan.artContext) ||
+      withBand !== hasBand(plan.artContext) ||
+      duo !== isDuo(plan.artContext) ||
+      (duo ? secondaryChannelId : '') !== (plan.artContext.secondaryChannelId ?? '') ||
+      brief.trim() !== plan.brief.trim()
+    ),
+  )
   const briefPlaceholder = format === 'acoustic'
     ? duo
       ? 'Ex.: gravação acústica intimista em sala de madeira quente, dupla com violões, luz de filamento âmbar; preserve a identidade dos dois artistas…'
@@ -158,7 +177,7 @@ export function SeedanceDirectorPage() {
 
         <section className="rounded-xl bg-card p-4">
           <div className="grid gap-3 lg:grid-cols-[minmax(180px,0.7fr)_minmax(250px,1.5fr)_auto] lg:items-end">
-            <label className="space-y-1.5 text-sm text-muted">Cantor / canal
+            <label className="space-y-1.5 text-sm text-muted">Filtrar por cantor
               <select aria-label="Filtrar cantor ou canal" className={field} value={artistFilter} disabled={isBusy} onChange={e => setArtistFilter(e.target.value)}>
                 <option value="">Todos os cantores</option>{channels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
@@ -219,15 +238,27 @@ export function SeedanceDirectorPage() {
               </div>
               <label className="mt-4 block space-y-1.5 text-sm text-muted">Direção artística <textarea className={field} rows={5} maxLength={1600} placeholder={briefPlaceholder} value={brief} onChange={e => setBrief(e.target.value)} disabled={isBusy} /></label>
               <label className="mt-4 block space-y-1.5 text-sm text-muted">Idioma da música<select className={field} value={language} onChange={e => setLanguage(e.target.value as typeof language)} disabled={isBusy}><option value="pt">Português</option><option value="en">Inglês</option><option value="es">Espanhol</option><option value="auto">Automático</option></select></label>
-              <button className={`${primary} mt-5 w-full`} disabled={isBusy} onClick={upload}>{isBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}{isBusy ? 'Preparando música…' : plan ? 'Enviar outra música' : 'Enviar música e criar cortes'}</button>
+              <div className="mt-5 space-y-2.5">
+                {plan && configDirty && (
+                  <button className={`${primary} w-full`} disabled={isBusy} onClick={applyConfig}>
+                    {busy === 'config' ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+                    {busy === 'config' ? 'Aplicando configurações…' : 'Aplicar configurações ao plano'}
+                  </button>
+                )}
+                <button className={`${plan && configDirty ? secondary : primary} w-full`} disabled={isBusy} onClick={upload}>
+                  {busy === 'music' || workspace?.progress ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                  {busy === 'music' || workspace?.progress ? 'Preparando música…' : plan ? 'Enviar outra música' : 'Enviar música e criar cortes'}
+                </button>
+              </div>
               {workspace?.progress && <p role="status" className="mt-3 text-sm text-muted">{workspace.progress}</p>}
-              <p className="mt-3 text-xs text-muted">O master é copiado; os cortes WAV e o roteiro ficam separados do Live Director. Nenhum vídeo é gerado nesta etapa.</p>
+              <p className="mt-3 text-xs text-muted">A pasta do projeto é vinculada à pasta de origem da música; os cortes WAV, referências e prompts ficam em <strong>Seedance/</strong> dentro dela, separados do Live Director. Nenhum vídeo é gerado nesta etapa.</p>
             </section>
             <section className={panel}>
               {plan ? <>
                 <h2 className="text-xl font-semibold text-text">{plan.title}</h2>
                 <p className="mt-1 text-sm text-muted">{plan.artist} · {time(plan.durationSec)} {plan.bpm ? `· ${Math.round(plan.bpm)} BPM` : ''}</p>
                 <p className="mt-2 text-sm text-muted">{seedanceFormatLabel(plan.artContext.format)} · {hasAudience(plan.artContext) ? 'Com plateia' : 'Sem plateia'} · {seedanceFormationLabel(plan.artContext)}</p>
+                <p className="mt-1 truncate text-xs text-muted" title={plan.directory}>Pasta: {plan.directory}</p>
                 <audio className="mt-4 w-full" controls preload="metadata" src={toLocalAtlasMediaUrl(plan.masterPath)} />
                 <div className="mt-5 flex flex-wrap gap-4 text-sm text-muted"><span><strong className="text-text">{plan.scenes.length}</strong> tomadas</span><span><strong className="text-text">{vocalCount}</strong> vocais</span><span><strong className="text-text">{plan.scenes.length - vocalCount}</strong> B-rolls</span></div>
                 {plan.analysisWarning && <p className="mt-3 text-sm text-warning">{plan.analysisWarning}</p>}
@@ -241,6 +272,7 @@ export function SeedanceDirectorPage() {
           </div>}
           {tab === 'references' && plan && <section className={panel}>
             <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold text-text">{plan.artContext.format === 'acoustic' ? 'Referências da gravação acústica' : plan.artContext.format === 'clip' ? 'Referências do clipe' : 'Referências do show'}</h2><p className="mt-1 text-sm text-muted">Aprove as imagens da produção. Cada tomada usa as referências necessárias, respeitando a identidade e o cenário.</p></div><button className={secondary} onClick={() => setTab('scenes')}>Ver tomadas <ChevronRight className="h-4 w-4" /></button></div>
+            {configDirty && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-warning-subtle px-4 py-3 text-sm text-text"><span>Há alterações de formato, formação ou 2º cantor ainda não aplicadas a este plano.</span><button className={primary} disabled={isBusy} onClick={applyConfig}>{busy === 'config' ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}Aplicar configurações agora</button></div>}
             <details className="mt-4 rounded-lg bg-elevated p-3 text-sm text-text"><summary className="cursor-pointer font-medium">Direção visual da produção</summary><p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-muted">{seedanceVisualDirection(plan.artContext)}</p></details>
             <div className="mt-5 grid gap-5 lg:grid-cols-2 2xl:grid-cols-3">
               {workspace?.references.map(ref => {

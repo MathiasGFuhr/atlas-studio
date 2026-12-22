@@ -5,10 +5,19 @@ import { execFile, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
-const mocked = vi.hoisted(() => ({ root: '', create: vi.fn(), createBatch: vi.fn(), startBatch: vi.fn() }))
+const mocked = vi.hoisted(() => ({ root: '', musicDir: '', partnerSheet: '', projectFolderPath: null as string | null, create: vi.fn(), createBatch: vi.fn(), startBatch: vi.fn(), updateProject: vi.fn() }))
 vi.mock('../../paths', () => ({ getUserDataPath: () => mocked.root }))
 vi.mock('../../repositories/projectRepository', () => ({
-  projectRepository: { get: (id: string) => id === 'project' ? { id, name: 'Música teste', channelName: 'Artista', channelId: null, songLyrics: '' } : null, create: mocked.create },
+  projectRepository: {
+    get: (id: string) => id === 'project' ? { id, name: 'Música teste', channelName: 'Artista', channelId: null, songLyrics: '', projectFolderPath: mocked.projectFolderPath } : null,
+    getByFolderPath: () => null,
+    update: (id: string, patch: { projectFolderPath?: string | null }) => {
+      mocked.updateProject(id, patch)
+      if (id === 'project' && patch.projectFolderPath !== undefined) mocked.projectFolderPath = patch.projectFolderPath
+      return null
+    },
+    create: mocked.create,
+  },
 }))
 vi.mock('../../repositories/flowVideoRepository', () => ({ flowVideoRepository: { getScene: () => null, getBatch: () => null } }))
 vi.mock('../../repositories/flowImagesRegistry', () => ({ flowImagesRegistry: {} }))
@@ -19,7 +28,7 @@ vi.mock('../liveDirector/LiveDirectorService', () => ({
       ? {
           stageName: 'Parceiro Acústico',
           formationType: 'solo',
-          characterSheetPath: null,
+          characterSheetPath: mocked.partnerSheet || null,
           primaryPhotoPath: null,
           bandSheetPath: null,
           immutableTraits: 'barba curta, olhos castanhos',
@@ -42,19 +51,26 @@ vi.mock('../audio/ffmpeg', () => ({
   },
   runFfmpegResult: vi.fn(),
 }))
-import { analyzeSeedanceMusic, generateSeedanceReference, getSeedanceWorkspace, importSeedanceReference, updateSeedanceScene } from './SeedanceDirectorService'
+import { analyzeSeedanceMusic, generateSeedanceReference, getSeedanceWorkspace, importSeedanceReference, updateSeedanceConfig, updateSeedanceScene } from './SeedanceDirectorService'
 
 const ffmpegAvailable = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0
 mocked.root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-seedance-test-'))
-afterAll(() => fs.rmSync(mocked.root, { recursive: true, force: true }))
+mocked.musicDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-seedance-song-'))
+afterAll(() => {
+  fs.rmSync(mocked.root, { recursive: true, force: true })
+  fs.rmSync(mocked.musicDir, { recursive: true, force: true })
+})
 
 describe('Seedance workspace integration (local media, no provider)', () => {
   it.skipIf(!ffmpegAvailable)('exports real WAV segments and preserves original / prior revisions; never dispatches video', async () => {
-    const original = path.join(mocked.root, 'music.wav')
+    const original = path.join(mocked.musicDir, 'music.wav')
     await promisify(execFile)('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'sine=frequency=400:duration=31.25:sample_rate=48000', '-ac', '2', '-c:a', 'pcm_s16le', original])
     const originalBytes = fs.readFileSync(original)
     const ws = await analyzeSeedanceMusic({ projectId: 'project', audioPath: original, brief: 'amber stage', language: 'pt' })
     const plan = ws.plan!
+    // Automatically links the project folder to the folder where the audio came from and saves under Seedance/.
+    expect(mocked.projectFolderPath).toBe(path.resolve(mocked.musicDir))
+    expect(plan.directory).toBe(path.join(path.resolve(mocked.musicDir), 'Seedance'))
     expect(plan.durationSec).toBeCloseTo(31.25, 3)
     expect(plan.references).toHaveLength(5)
     expect(plan.analysisWarning).toContain('Transcrição local indisponível')
@@ -81,6 +97,7 @@ describe('Seedance workspace integration (local media, no provider)', () => {
     await expect(importSeedanceReference('project', 'stage', invalid, false)).rejects.toThrow()
     const second = await analyzeSeedanceMusic({ projectId: 'project', audioPath: original, brief: 'private acoustic studio clip', language: 'pt', audience: false, withBand: false, format: 'clip' })
     expect(second.plan?.id).not.toBe(plan.id)
+    expect(second.plan?.directory).toBe(path.join(path.resolve(mocked.musicDir), 'Seedance', 'revisao-2'))
     expect(second.plan?.references.map(ref => ref.role)).toEqual(['singer', 'stage', 'microphone'])
     expect(second.plan?.scenes.every(s => !s.references.includes('band') && !s.references.includes('audience'))).toBe(true)
     expect(fs.readFileSync(path.join(second.plan!.directory, 'DIRECAO_VISUAL.txt'), 'utf8')).toContain('No audience or spectators')
@@ -88,20 +105,26 @@ describe('Seedance workspace integration (local media, no provider)', () => {
     await expect(generateSeedanceReference('project', 'audience')).rejects.toThrow('configuração de produção')
     await expect(updateSeedanceScene('project', second.plan!.scenes[0].id, { shot: 'crowd' })).rejects.toThrow('configuração de produção')
     await expect(updateSeedanceScene('project', second.plan!.scenes[0].id, { vocalist: 'secondary' })).rejects.toThrow('dupla')
-    // Acoustic vocal duo with optional partner channel
-    const acousticDuo = await analyzeSeedanceMusic({
-      projectId: 'project', audioPath: original, brief: 'sala de madeira com violões e luz âmbar',
-      language: 'pt', audience: false, withBand: false, duo: true, format: 'acoustic', secondaryChannelId: 'partner',
+    // Instant in-place config update (no audio re-analysis): switches clip solo -> acoustic duo and pulls partner CharacterSheet!
+    const partnerSheet = path.join(mocked.root, 'partner-sheet.png')
+    await promisify(execFile)('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=64x64', '-frames:v', '1', '-threads', '1', partnerSheet])
+    mocked.partnerSheet = partnerSheet
+    const beforeAudioPaths = second.plan!.scenes.map(s => s.audioPath)
+    const updatedConfig = await updateSeedanceConfig({
+      projectId: 'project', brief: 'sala de madeira com violões e luz âmbar',
+      audience: false, withBand: false, duo: true, format: 'acoustic', secondaryChannelId: 'partner',
     })
-    expect(acousticDuo.plan?.artist).toBe('Artista & Parceiro Acústico')
-    expect(acousticDuo.plan?.artContext.format).toBe('acoustic')
-    expect(acousticDuo.plan?.artContext.duo).toBe(true)
-    expect(acousticDuo.plan?.artContext.secondaryArtist).toBe('Parceiro Acústico')
-    expect(acousticDuo.plan?.references.map(ref => ref.role)).toEqual(['singer', 'co_singer', 'stage', 'microphone'])
-    await expect(generateSeedanceReference('project', 'co_singer')).rejects.toThrow('ficha oficial')
-    expect(fs.readFileSync(path.join(acousticDuo.plan!.directory, 'DIRECAO_VISUAL.txt'), 'utf8')).toContain('acoustic live-session recording')
-    expect(fs.readFileSync(path.join(acousticDuo.plan!.directory, 'DIRECAO_VISUAL.txt'), 'utf8')).toContain('Vocal duo: Artista and Parceiro Acústico')
-    const vocalScene = acousticDuo.plan!.scenes.find(s => s.shot === 'vocal') ?? acousticDuo.plan!.scenes[0]
+    expect(updatedConfig.plan?.id).toBe(second.plan?.id)
+    expect(updatedConfig.plan?.scenes.map(s => s.audioPath)).toEqual(beforeAudioPaths)
+    expect(updatedConfig.plan?.artist).toBe('Artista & Parceiro Acústico')
+    expect(updatedConfig.plan?.artContext.format).toBe('acoustic')
+    expect(updatedConfig.plan?.artContext.duo).toBe(true)
+    expect(updatedConfig.plan?.references.map(ref => ref.role)).toEqual(['singer', 'co_singer', 'stage', 'microphone'])
+    const coSingerRef = updatedConfig.plan!.references.find(r => r.role === 'co_singer')
+    expect(coSingerRef?.sourcePath && fs.existsSync(coSingerRef.sourcePath)).toBe(true)
+    expect(fs.readFileSync(path.join(updatedConfig.plan!.directory, 'DIRECAO_VISUAL.txt'), 'utf8')).toContain('acoustic live-session recording')
+    expect(fs.readFileSync(path.join(updatedConfig.plan!.directory, 'DIRECAO_VISUAL.txt'), 'utf8')).toContain('Vocal duo: Artista and Parceiro Acústico')
+    const vocalScene = updatedConfig.plan!.scenes.find(s => s.shot === 'vocal') ?? updatedConfig.plan!.scenes[0]
     const toSecondary = await updateSeedanceScene('project', vocalScene.id, { shot: 'vocal', vocalist: 'secondary' })
     const updatedSecondary = toSecondary.plan!.scenes.find(s => s.id === vocalScene.id)!
     expect(updatedSecondary.vocalist).toBe('secondary')
@@ -111,7 +134,15 @@ describe('Seedance workspace integration (local media, no provider)', () => {
     const updatedBoth = toBoth.plan!.scenes.find(s => s.id === vocalScene.id)!
     expect(updatedBoth.vocalist).toBe('both')
     expect(updatedBoth.references).toEqual(['singer', 'co_singer', 'stage', 'microphone'])
-    expect(fs.readFileSync(path.join(acousticDuo.plan!.directory, 'PROMPTS_SEEDANCE.txt'), 'utf8')).toContain('Dupla junta')
+    expect(fs.readFileSync(path.join(updatedConfig.plan!.directory, 'PROMPTS_SEEDANCE.txt'), 'utf8')).toContain('Dupla junta')
+    // Partner without sheet still fails closed on generateSeedanceReference.
+    mocked.partnerSheet = ''
+    const acousticDuoNoSheet = await analyzeSeedanceMusic({
+      projectId: 'project', audioPath: original, brief: 'acústico manual',
+      language: 'pt', audience: false, withBand: false, duo: true, format: 'acoustic', secondaryChannelId: 'partner',
+    })
+    expect(acousticDuoNoSheet.plan?.directory).toBe(path.join(path.resolve(mocked.musicDir), 'Seedance', 'revisao-3'))
+    await expect(generateSeedanceReference('project', 'co_singer')).rejects.toThrow('ficha oficial')
     expect(fs.existsSync(path.join(plan.directory, 'plano.json'))).toBe(true)
     expect(mocked.create).not.toHaveBeenCalled()
     expect(mocked.createBatch).not.toHaveBeenCalled()
