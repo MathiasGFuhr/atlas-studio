@@ -146,3 +146,12 @@
 .ap-ref-overlay>div>button{justify-self:end}
 .ap-ref-overlay img{width:100%;max-height:84vh;object-fit:contain}
 @media(max-width:650px){.ap-auto-progress{grid-template-columns:1fr}.ap-tabs{flex-wrap:wrap;gap:8px}}
+
+/* Preview-only timeline navigation: native vertical page scrolling, grab-to-pan and zoom. */
+.ap-timeline-scroll{overscroll-behavior-x:contain}
+.ap-timeline-grid,.ap-track,.ap-ruler,.ap-master,.ap-clip{user-select:none;-webkit-user-select:none}
+.ap-timeline-panning,.ap-timeline-panning *{cursor:grabbing!important;user-select:none!important}
+.ap-zoom{flex-wrap:wrap;gap:6px}
+.ap-zoom>label{display:flex;align-items:center;gap:8px}
+.ap-zoom input{width:clamp(80px,12vw,160px)}
+.ap-zoom .ap-button{min-height:32px;padding:6px 8px}

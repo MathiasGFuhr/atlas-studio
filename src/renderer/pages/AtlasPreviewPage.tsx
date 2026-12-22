@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowLeft, Camera, Check, Clapperboard, Loader2, Pause, Play, Plus, RefreshCw, Trash2, Upload, Sparkles } from 'lucide-react'
+import { ArrowLeft, Camera, Check, Clapperboard, Loader2, Minus, Maximize2, Pause, Play, Plus, RefreshCw, Trash2, Upload, Sparkles } from 'lucide-react'
 import { getAtlasApi } from '../lib/api'
 import { notifyProjectsChanged } from '../lib/projectEvents'
 import { createPreviewSource, importPreviewSourceTrack, upsertPreviewSource } from '../lib/atlasPreviewSources'
@@ -10,6 +10,8 @@ import { createPlaybackStore, type PlaybackStore } from '../lib/editor/playbackS
 import { Button, Field, ReferencePicker } from '../components/atlasPreview/controls'
 import { AutomaticProduction } from '../components/atlasPreview/AutomaticProduction'
 import { StageLayoutEditor } from '../components/atlasPreview/StageLayoutEditor'
+import { usePreviewTimelineNavigation } from '../components/atlasPreview/usePreviewTimelineNavigation'
+import { PREVIEW_TIMELINE_HEADER } from '../components/atlasPreview/timelineNavigation'
 import { automationRunning, displayImage, PREVIEW_TRACKS, sceneLabel, trackLabel, toSceneDraft, type PreviewAutomaticConfig, type PreviewCatalog, type PreviewEdit, type PreviewProject, type PreviewScene, type PreviewTrack, type SceneDraft } from '../../shared/atlasPreview/contracts'
 import type { EditorWaveform } from '../../shared/editor/types'
 import { montageReady, projectTimeline } from '../../shared/atlasPreview/timeline'
@@ -24,8 +26,8 @@ const timelineLabel=(p:PreviewProject,s:PreviewScene)=>!s.generation&&!displayIm
 const pending=(s:PreviewScene)=>['queued','running','uncertain'].includes(s.generation?.status??'')
 const modes=[['manual','Manual'],['assisted','Assistido'],['automatic','Planejamento automático']] as const
 const sceneDraft=toSceneDraft
-function Timeline({p,store,selected,onPick,onCreate}:{p:PreviewProject;store:PlaybackStore;selected:string|null;onPick:(s:PreviewScene)=>void;onCreate:(track:PreviewTrack,t:number)=>void}){
-  const [zoom,setZoom]=useState(24)
+export function PreviewTimeline({p,store,selected,onPick,onCreate}:{p:PreviewProject;store:PlaybackStore;selected:string|null;onPick:(s:PreviewScene)=>void;onCreate:(track:PreviewTrack,t:number)=>void}){
+  const {scrollerRef,zoom,limits,width:w,changeZoom,fit}=usePreviewTimelineNavigation(p.duration)
   const [waveform,setWaveform]=useState<EditorWaveform|null>(null)
   useEffect(()=>{let current=true;api().waveform(p.id).then(w=>{if(current)setWaveform(w)}).catch(()=>{/* Audio playback remains independent of waveform cache. */});return()=>{current=false}},[p.id])
   const wavePath=useMemo(()=>{
@@ -41,20 +43,19 @@ function Timeline({p,store,selected,onPick,onCreate}:{p:PreviewProject;store:Pla
 
   const time=useSyncExternalStore(store.subscribe,store.getTime,store.getTime)
   const playing=useSyncExternalStore(store.subscribe,store.isPlaying,store.isPlaying)
-  const w=Math.max(620,p.duration*zoom)
-  const step=zoom<16?10:zoom<40?5:2
+  const step=[1,2,5,10,15,30,60,120,300,600,1800,3600].find(s=>s*zoom>=82)??3600
   const cursor=(e:React.MouseEvent<HTMLElement>)=>Math.min(p.duration-.05,Math.max(0,(e.clientX-e.currentTarget.getBoundingClientRect().left)/w*p.duration))
   return <section className="ap-panel ap-timeline">
-    <div className="ap-panel-head"><div className="ap-stage-toolbar"><Button secondary onClick={()=>store.toggle()}>{playing?<Pause size={16}/>:<Play size={16}/>} {playing?'Pausar':'Reproduzir'}</Button><span className="ap-time">{clock(time)} / {clock(p.duration)}</span></div><label className="ap-zoom">Zoom <input type="range" min="8" max="100" value={zoom} onChange={e=>setZoom(Number(e.target.value))}/></label></div>
-    <div className="ap-timeline-scroll"><div className="ap-timeline-grid" style={{gridTemplateColumns:`104px ${w}px`}}>
+    <div className="ap-panel-head"><div className="ap-stage-toolbar"><Button secondary onClick={()=>store.toggle()}>{playing?<Pause size={16}/>:<Play size={16}/>} {playing?'Pausar':'Reproduzir'}</Button><span className="ap-time">{clock(time)} / {clock(p.duration)}</span></div><div className="ap-zoom"><Button secondary aria-label="Diminuir zoom" title="Diminuir zoom" disabled={zoom<=limits.min} onClick={()=>changeZoom(z=>z/1.25)}><Minus size={15}/></Button><label>Zoom <input aria-label="Zoom da timeline" type="range" min={limits.min} max={limits.max} step="any" value={zoom} onChange={e=>changeZoom(Number(e.target.value))}/></label><Button secondary aria-label="Aumentar zoom" title="Aumentar zoom" disabled={zoom>=limits.max} onClick={()=>changeZoom(z=>z*1.25)}><Plus size={15}/></Button><Button secondary title="Mostrar a música inteira" onClick={fit}><Maximize2 size={15}/> Ajustar</Button></div></div>
+    <div className="ap-timeline-scroll" ref={scrollerRef}><div className="ap-timeline-grid" style={{gridTemplateColumns:`${PREVIEW_TIMELINE_HEADER}px ${w}px`}}>
       <div className="ap-track-label ap-ruler-label">TEMPO</div><div className="ap-ruler" onClick={e=>store.seek(cursor(e))} title="Clique para navegar">{Array.from({length:Math.floor(p.duration/step)+1},(_,i)=><span key={i} style={{left:i*step/p.duration*100+'%'}}>{clock(i*step).slice(0,5)}</span>)}</div>
       {PREVIEW_TRACKS.map(t=><div key={t.id} className="ap-track-row"><div className="ap-track-label">{t.name}</div><div className={'ap-track ap-track-'+t.id} onClick={e=>{const start=cursor(e);store.seek(start);onCreate(t.id,start)}} aria-label={'Adicionar cena em '+t.name}>
         {p.scenes.filter(s=>s.track===t.id).map(s=>{const image=displayImage(s);return <button type="button" key={s.id} className={'ap-clip '+(s.id===selected?'ap-clip-selected':'')} style={{left:s.start/p.duration*100+'%',width:(s.end-s.start)/p.duration*100+'%',backgroundImage:image?`linear-gradient(0deg,#111a,#1113),url("${image.url}")`:undefined}} title={s.title+' · '+timelineLabel(p,s)} onClick={e=>{e.stopPropagation();store.seek(s.start);onPick(s)}}><span>{s.title}</span><small>{pending(s)&&s.generation?.status!=='uncertain'&&<Loader2 size={11} className="ap-spin"/>}{timelineLabel(p,s)}</small></button>})}
       </div></div>)}
       <div className="ap-track-label">Música</div><div className="ap-master" onClick={e=>store.seek(cursor(e))}>{wavePath&&<svg className="ap-waveform" viewBox="0 0 1000 34" preserveAspectRatio="none" aria-hidden="true"><path d={wavePath} stroke="currentColor" strokeWidth=".5" fill="none"/></svg>}<span>{p.name}</span></div>
-      <div className="ap-playhead" style={{left:104+time/p.duration*w}}/>
+      <div className="ap-playhead" style={{left:PREVIEW_TIMELINE_HEADER+time/p.duration*w}}/>
     </div></div>
-    <p className="ap-caption">Clique em um espaço vazio para criar uma cena. B-roll e plateia aparecem sobre a banda e o LipSync quando se sobrepõem.</p>
+    <p className="ap-caption">Role ↑/↓ para subir ou descer. Clique e arraste para navegar no tempo; Ctrl + roda para zoom; Shift + roda para os lados. Clique sem arrastar para selecionar ou criar uma cena.</p>
   </section>
 }
 
@@ -138,7 +139,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
     {tab==='production'?<AutomaticProduction p={p} busy={busy} onStart={startAuto} onPause={()=>void run(()=>api().pauseAutomatic(p.id,p.revision))} onResume={resumeAuto} onFinish={()=>{if(window.confirm('Encerrar a automação e conservar os resultados disponíveis para edição manual?'))void run(()=>api().finishAutomatic(p.id,p.revision))}} onTimeline={()=>setTab('edit')}/>:tab==='stage'?<StageLayoutEditor key={p.layoutId} layout={p.layouts.find(l=>l.id===p.layoutId)!} references={p.references} busy={editBusy} onSave={async(layout,applyToUnlocked)=>{await patch({kind:'layout',layout,applyToUnlocked})}} onImport={role=>void run(()=>api().importReference(p.id,p.revision,role))}/>:<>
       <div className="ap-edit-grid"><section className="ap-panel ap-monitor"><div className="ap-panel-head"><h2>Pré-visualização</h2><span className="ap-tag">Montagem de imagens · 16:9</span></div><div className="ap-player"><PreviewPlayer timeline={data.timeline} assets={data.assets} store={store}/></div><div className="ap-stage-toolbar"><Button secondary disabled={editBusy||p.scenes.length>0} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,false))}>Importar cortes musicais</Button><Button secondary disabled={editBusy||p.scenes.length>0} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,true))}>Analisar música e criar cortes</Button><Button disabled={editBusy||!candidates.length} onClick={()=>generate(candidates.map(s=>s.id))}><RefreshCw size={14}/> Gerar frames pendentes ({candidates.length})</Button></div>{productionLocked&&<p className="ap-caption">{automationRunning(p.automation)?'Produção automática em andamento. Os frames serão incorporados à timeline.':'Produção pausada ou interrompida. Retome ou encerre pela aba Produção automática.'}</p>}{!productionLocked&&p.scenes.length>0&&p.scenes.every(s=>displayImage(s)?.inputRevision===s.inputRevision&&!pending(s))&&!montageReady(p)&&<Button secondary onClick={()=>{if(window.confirm('Você revisou a montagem? Aprovar todos os frames atualmente exibidos? Nenhum vídeo será gerado.'))void patch({kind:'approveDisplayed'})}} disabled={editBusy}><Check size={15}/> Aprovar frames exibidos</Button>}</section>
       {draft?<SceneInspector key={selected??'new'} p={p} draft={draft} scene={scene} busy={editBusy} onChange={setDraft} onSave={saveScene} onCancel={()=>{if(canDiscard()){setSelected(null);setDraft(null)}}} onGenerate={()=>selected&&generate([selected])} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onDelete={()=>{if(selected&&window.confirm('Excluir esta cena da montagem?'))void patch({kind:'deleteScene',sceneId:selected}).then(next=>{if(next){setDraft(null);setSelected(null)}})}} onPlay={()=>store.playRange(draft.start,draft.end)}/>:<aside className="ap-panel ap-empty"><Clapperboard size={28}/><h2>Direção da cena</h2><p>Selecione um clipe ou clique numa faixa da timeline para criar uma nova abertura, um close da banda, uma reação da plateia ou um B-roll.</p></aside>}</div>
-      <Timeline p={p} store={store} selected={selected} onPick={s=>{if(canDiscard())pick(s)}} onCreate={create}/>
+      <PreviewTimeline p={p} store={store} selected={selected} onPick={s=>{if(canDiscard())pick(s)}} onCreate={create}/>
     </>}
   </div>
 }
