@@ -5,6 +5,7 @@ import type { FlowMusicPlan } from '../../shared/flowMusic'
 import {
   inferLiveDirectorCutVocalists,
   resolveLiveDirectorPerformanceRig,
+  tightenLiveDirectionForLipSync,
   type LiveDirectorBackgroundTask,
   type LiveDirectorConceptProposal,
   type LiveDirectorProjectPlan,
@@ -1309,6 +1310,52 @@ export function LiveDirectorPage() {
     }
   }
 
+  async function tightenLipSyncFramesAndSyncFlow() {
+    if (!plan || !plan.direction || busy) return
+    const targetProjectId = plan.projectId
+    const tightened = tightenLiveDirectionForLipSync(plan, {
+      primarySingerName: workspace?.artistCast?.stageName,
+      secondarySingerName: workspace?.secondaryArtistCast?.stageName,
+    })
+    if (tightened.updatedCutNumbers.length === 0) {
+      setNotice('Todos os cortes LipSync já estão enquadrados de perto (peito/ombros para cima).')
+      return
+    }
+    setBusy('tighten_lipsync', targetProjectId)
+    setError('')
+    setNotice('')
+    try {
+      const saved = await api.liveDirector.savePlan(targetProjectId, tightened.plan)
+      if (activeProjectIdRef.current !== targetProjectId) return
+      setWorkspace((prev) => (prev ? { ...prev, plan: saved } : prev))
+      const res = await api.liveDirector.sendToFlow({
+        projectId: targetProjectId,
+        target: 'layerA_frames',
+        autoStart: autoStartFlow,
+      })
+      if (activeProjectIdRef.current !== targetProjectId) return
+      setWorkspace((prev) => (prev ? { ...prev, plan: res.plan } : prev))
+      setFlowStudioTarget((prev) => ({
+        batchId: res.batchId,
+        tab: 'images',
+        nonce: prev.nonce + 1,
+      }))
+      if (res.autoStartError) setError(res.autoStartError)
+      const count = tightened.updatedCutNumbers.length
+      setNotice(
+        (res.startedCount ?? 0) > 0
+          ? `${count} corte(s) LipSync aproximado(s) para peito/ombros para cima e regeneração iniciada no Flow para ${res.startedCount} cena(s) (closes já bons foram preservados)!`
+          : `${count} corte(s) LipSync aproximado(s) para peito/ombros para cima e atualizado(s) in-place no Estúdio Flow (closes já bons foram preservados).`,
+      )
+    } catch (err) {
+      if (activeProjectIdRef.current === targetProjectId) {
+        setError(cleanError(err, 'Não foi possível aproximar e atualizar os cortes LipSync no Estúdio Flow.'))
+      }
+    } finally {
+      setBusy(null, targetProjectId)
+    }
+  }
+
   async function syncFlowApproved(silentIfEmpty = false) {
     if (!plan) return
     const targetProjectId = plan.projectId
@@ -2157,6 +2204,7 @@ export function LiveDirectorPage() {
                   setNeuralPrefillImage(null)
                   setNeuralDrawerOpen(true)
                 }}
+                onTightenLipSyncFrames={() => void tightenLipSyncFramesAndSyncFlow()}
               />
 
               {/* Faixa rápida: aparece automaticamente ao clicar Rejeitar em qualquer imagem do Flow */}
@@ -2194,8 +2242,36 @@ export function LiveDirectorPage() {
                       onChange={(e) =>
                         setRejectedPromptBar((curr) => (curr ? { ...curr, reason: e.target.value } : curr))
                       }
-                      placeholder="Ex.: cantor ficou fora do palco / não quero plateia olhando pro lado errado…"
+                      placeholder="Ex.: imagem muito de longe (deforma olhos no LipSync) / cantor fora do palco / plateia de costas…"
                     />
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {[
+                        {
+                          label: 'Rosto longe (LipSync / olhos)',
+                          text: 'Imagem ficou muito de longe para LipSync (rosto pequeno deforma os olhos no LTX-2.3) — enquadrar fechado do peito/ombros para cima em 75–105mm sem tentar mostrar toda a banda.',
+                        },
+                        {
+                          label: 'Plateia de costas',
+                          text: 'Plateia apareceu de costas para o palco — usar contra-plano com palco atrás da câmera para rostos da plateia.',
+                        },
+                        {
+                          label: 'Cantor fora do palco',
+                          text: 'Cantor ficou abaixo ou fora da borda do palco — cortar sempre acima da borda frontal em planos próximos.',
+                        },
+                      ].map((chip) => (
+                        <button
+                          key={chip.label}
+                          type="button"
+                          disabled={rejectedPromptBar.saving}
+                          onClick={() =>
+                            setRejectedPromptBar((curr) => (curr ? { ...curr, reason: chip.text } : curr))
+                          }
+                          className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-2xs font-medium text-muted transition-colors hover:border-accent/50 hover:text-text disabled:opacity-45"
+                        >
+                          + {chip.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <select
                     aria-label="Onde aplicar regra anti-erro"

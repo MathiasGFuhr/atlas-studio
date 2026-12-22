@@ -49,11 +49,14 @@ import {
 } from './LiveDirectorService'
 import { resolveLiveDirectorComfyIngestTarget } from './liveDirectorEditorTracks'
 import {
+  diagnoseLiveDirectorLipSyncFraming,
   inferLiveDirectorCutVocalists,
   isLiveDirectorDistantWideCamera,
+  isLiveDirectorLipSyncTooFarScene,
   replaceLiveDirectorMulticamHeader,
   resolveLiveDirectorPerformanceRig,
   sanitizeLiveDirectorSingleFrameVideoPrompt,
+  tightenLiveDirectionForLipSync,
   validateLiveDirectionPlan,
 } from '../../../shared/liveDirector/contracts'
 
@@ -5037,5 +5040,307 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     expect(updatedB2.imagePrompt).toContain('AUDIENCE REVERSE-ANGLE — STAGE BEHIND CAMERA')
     expect(updatedB2.videoPrompt).not.toMatch(/closed\s+silent\s+lips|no\s+singing/i)
     expect(updatedB2.videoPrompt).toMatch(/sing\s+along/i)
+  })
+
+  it('protege proximidade facial no LipSync (solo e dueto), impede wide/waist-up/banda-toda, prioriza refs faciais no dueto e aproxima shows legados em 0 tokens', async () => {
+    // 1) Lock de continuidade com requiresLipSync=true injeta LIPSYNC CLOSE-UP LOCK e proíbe copiar enquadramento aberto do Palco com Todos
+    const soloLipLock = applyLiveDirectorContinuityLock(
+      'Tight 85mm chest-up portrait of Daniel singing into the fixed microphone.',
+      {
+        micRig: 'stand_fixed',
+        singerInstrument: 'none',
+        hasBand: true,
+        requiresLipSync: true,
+      },
+      'stage_required',
+    )
+    expect(soloLipLock).toContain('LIPSYNC CLOSE-UP LOCK (SHARP LARGE FACE & EYES)')
+    expect(soloLipLock).toContain('DO NOT copy the wide full-stage framing of "Palco com Todos"')
+    expect(soloLipLock).toContain('NEVER show the horizontal front edge/drop-off')
+
+    const duetBothLipLock = applyLiveDirectorContinuityLock(
+      'Tight 80mm chest-up two-shot of Livia and Daniel singing together.',
+      {
+        micRig: 'stand_fixed',
+        singerInstrument: 'none',
+        hasBand: true,
+        requiresLipSync: true,
+        isDuet: true,
+        primarySingerName: 'Livia Serafim',
+        secondarySingerName: 'Daniel de Jesus',
+        activeVocalist: 'both',
+      },
+      'stage_required',
+    )
+    expect(duetBothLipLock).toContain('LIPSYNC DUET CLOSE-UP LOCK (SHARP LARGE FACES & EYES)')
+    expect(duetBothLipLock).toContain('DO NOT copy the wide full-stage framing of "Palco com Todos"')
+    expect(duetBothLipLock).toContain('crop outer stage wings completely OUTSIDE the frame')
+
+    // 2) Diagnóstico e reparo 0-tokens no padrão real de dueto longe (CAM 1 55mm waist-up + CAM 6 50mm com todos os 4 músicos) vs closes bons (CAM 3/CAM 4)
+    const legacyRig = [
+      {
+        id: 'CAM 1',
+        name: 'Frontal Média do Dueto',
+        lensAndFraming: '55mm eye-level waist-up two-shot, with both faces large and readable',
+        angleAndBackground:
+          'Fixed on the audience centerline. Livia stays viewer-left and Daniel viewer-right. The official guitar, brown kit, sunburst bass and seated cajon player read around and between their shoulders against warm beige.',
+      },
+      {
+        id: 'CAM 3',
+        name: 'Close Três Quartos Direita',
+        lensAndFraming: '85mm tight chest-up solo of Daniel, with a clear mouth line and open collar',
+        angleAndBackground:
+          'Fixed 35 degrees viewer-right of Daniel. The official guitarist and drummer occupy soft bokeh. Bass and cajon stay beyond the crop. Livia stays outside the crop.',
+      },
+      {
+        id: 'CAM 6',
+        name: 'Lateral Próxima do Palco',
+        lensAndFraming: '50mm throughout, with one near waist-up duet registration and one medium kit-and-bass registration',
+        angleAndBackground:
+          'Fixed low head inside viewer-right apron. The shallow inward duet registration keeps Livia viewer-left and Daniel viewer-right with guitar on the far side, kit in the gap, bass behind Daniel and cajon at the near edge.',
+      },
+    ]
+
+    const goodCloseCut = {
+      id: 'layerA-1',
+      cutNumber: 1,
+      startSec: 0,
+      endSec: 8,
+      durationSec: 8,
+      section: 'Verso 1',
+      intervalClass: 'lead_vocal' as const,
+      requiresLipSync: true,
+      vocalist: 'secondary' as const,
+      lyricExcerpt: 'Verso solo',
+      cameraId: 'CAM 3',
+      framing: 'Tight chest-up solo, 85mm',
+      cameraAngle: '3/4 right',
+      cameraMotion: 'Steady',
+      performerAction: 'Daniel canta',
+      stageState: 'Daniel na direita',
+      lightingCue: 'Bege quente',
+      referenceIds: [],
+      imagePrompt:
+        'MULTICAM STATION [CAM 3 — Close Três Quartos Direita]: Fixed concert camera (85mm tight chest-up solo of Daniel).\n\nLIVE CONCERT CONTINUITY LOCK (DUET SHOW): ...\n\nPhotoreal 85mm tight chest-up of Daniel alone. Guitarist and drummer play in soft bokeh. Bass and cajon stay beyond the crop.',
+      videoPrompt: 'Single continuous close-up of Daniel singing.',
+      audioSource: 'original_master' as const,
+      frameStatus: 'sent_to_flow' as const,
+      approved: false,
+    }
+    const distantCam1Cut = {
+      ...goodCloseCut,
+      id: 'layerA-2',
+      cutNumber: 2,
+      startSec: 8,
+      endSec: 16,
+      vocalist: 'both' as const,
+      cameraId: 'CAM 1',
+      framing: 'Near waist-up two-shot, 55mm',
+      cameraAngle: 'Centered eye-level front',
+      imagePrompt:
+        'MULTICAM STATION [CAM 1 — Frontal Média do Dueto]: Fixed concert camera (55mm eye-level waist-up two-shot).\n\nLIVE CONCERT CONTINUITY LOCK (DUET SHOW): Anchor exact stage architecture, deck height, lighting, BOTH singers’ locked side-by-side marks (Livia Serafim on viewer-left front mark, Daniel de Jesus on viewer-right front mark — NEVER swap sides or blend their faces/outfits/tattoos), and EVERY official band member’s fixed stage position strictly to the attached Master Stage ("Palco com Todos") and approved CharacterSheets. Every visible band member is actively playing ON the stage deck — NEVER leave unmanned drums or an empty stage. MIC STAND LOCK: Each singer uses their own stand.\n\nPhotoreal 55mm frontal medium two-shot. Livia viewer-left and Daniel viewer-right. The four official players perform in readable depth, black guitar on the far left, brown kit left-center, sunburst bass right-center and wooden cajon far right.',
+    }
+    const distantCam6Cut = {
+      ...goodCloseCut,
+      id: 'layerA-3',
+      cutNumber: 3,
+      startSec: 16,
+      endSec: 24,
+      vocalist: 'both' as const,
+      cameraId: 'CAM 6',
+      framing: 'Close waist-up diagonal duet, 50mm',
+      cameraAngle: 'Low viewer-right apron',
+      imagePrompt:
+        'MULTICAM STATION [CAM 6 — Lateral Próxima do Palco]: Fixed concert camera (50mm throughout, with one near waist-up duet registration).\n\nLIVE CONCERT CONTINUITY LOCK (DUET SHOW): Anchor exact stage architecture, deck height, lighting, BOTH singers’ locked side-by-side marks (Livia Serafim on viewer-left front mark, Daniel de Jesus on viewer-right front mark — NEVER swap sides or blend their faces/outfits/tattoos), and EVERY official band member’s fixed stage position strictly to the attached Master Stage ("Palco com Todos") and approved CharacterSheets. Every visible band member is actively playing ON the stage deck — NEVER leave unmanned drums or an empty stage.\n\nPhotoreal 50mm CAM 6 duet registration just inside the viewer-right apron. The official guitarist plays the far wing, the drummer plays the brown kit in the gap, the sunburst bassist plays behind Daniel and the seated wood cajon player performs at the near wing.',
+    }
+
+    expect(isLiveDirectorLipSyncTooFarScene(goodCloseCut, legacyRig[1])).toBe(false)
+    expect(diagnoseLiveDirectorLipSyncFraming(distantCam1Cut, legacyRig[0]).tooFar).toBe(true)
+    expect(diagnoseLiveDirectorLipSyncFraming(distantCam6Cut, legacyRig[2]).tooFar).toBe(true)
+
+    const auditBefore = validateLiveDirectionPlan(
+      24,
+      [goodCloseCut, distantCam1Cut, distantCam6Cut],
+      [],
+      new Set(),
+      { micRig: 'stand_fixed', singerInstrument: 'none', hasBand: true, isDuet: true },
+      legacyRig,
+    )
+    expect(auditBefore.warnings.some((w) => w.includes('Rosto longe no LipSync (Corte #2)'))).toBe(true)
+    expect(auditBefore.warnings.some((w) => w.includes('Rosto longe no LipSync (Corte #3)'))).toBe(true)
+
+    const tightened = tightenLiveDirectionForLipSync(
+      {
+        schemaVersion: 1,
+        projectId: 'proj-tighten',
+        projectName: 'O Silêncio Não é Ausência',
+        channelId: 'ch-1',
+        secondaryChannelId: 'ch-2',
+        trackId: 't-1',
+        trackName: 'silencio.wav',
+        durationSec: 24,
+        bpm: 125,
+        musicPlanId: null,
+        musicFingerprint: null,
+        lipSyncCoverageMode: 'full_100',
+        instrumentalAudio: { status: 'missing', source: 'none', filePath: null, fileName: null, durationSec: null, durationDeltaSec: null, detail: '' },
+        concept: {
+          id: 'c-1',
+          title: 'Dueto',
+          venue: 'Sala bege',
+          atmosphere: 'Íntimo',
+          wardrobeSummary: 'Vestido e camisa',
+          bandLineup: 'Guitarra, bateria, baixo, cajón',
+          lightingPalette: 'Bege quente',
+          userBrief: '',
+          approved: true,
+          micRig: 'stand_fixed',
+          singerInstrument: 'none',
+        },
+        conceptProposals: [],
+        references: [{ id: 'r-co', role: 'co_singer', label: 'Daniel', prompt: 'Daniel', filePath: null, source: 'flow_planned', approved: true }],
+        direction: {
+          generatedAt: new Date().toISOString(),
+          provider: 'codex',
+          showArcSummary: 'Dueto',
+          cameraRig: legacyRig,
+          neuralMemoriesUsed: 0,
+          antiRepetitionNote: '',
+          approved: false,
+          layerA: [goodCloseCut, distantCam1Cut, distantCam6Cut],
+          layerB: [],
+          validation: auditBefore,
+        },
+        flowLinks: { referencesBatchId: null, framesBatchId: null },
+        updatedAt: new Date().toISOString(),
+      },
+      { primarySingerName: 'Livia Serafim', secondarySingerName: 'Daniel de Jesus' },
+    )
+
+    // Apenas os cortes #2 e #3 (longe demais) foram modificados; corte #1 (close bom) permaneceu 100% intacto!
+    expect(tightened.updatedCutNumbers).toEqual([2, 3])
+    expect(tightened.plan.direction!.layerA[0]!.imagePrompt).toBe(goodCloseCut.imagePrompt)
+    const fixed2 = tightened.plan.direction!.layerA[1]!
+    const fixed3 = tightened.plan.direction!.layerA[2]!
+    expect(fixed2.imagePrompt).toContain('LIPSYNC DUET CLOSE-UP LOCK')
+    expect(fixed2.imagePrompt).toContain('DO NOT copy the wide full-stage framing of "Palco com Todos"')
+    expect(fixed2.imagePrompt).toContain('MIC STAND LOCK')
+    expect(fixed2.imagePrompt).not.toMatch(/waist[- ]?up|far\s+left[\s\S]*far\s+right/i)
+    expect(fixed3.imagePrompt).toContain('LIPSYNC DUET CLOSE-UP LOCK')
+    expect(fixed3.imagePrompt).not.toMatch(/waist[- ]?up|50mm/i)
+    expect(tightened.plan.direction!.validation.warnings.some((w) => w.includes('Rosto longe no LipSync'))).toBe(false)
+
+    // 3) generateLiveDirectorDirection sobrescreve CAM 5 distante em LipSync e auto-aproxima waist-up + sendLiveDirectorToFlow prioriza refs faciais no dueto 'both'
+    const now = new Date().toISOString()
+    activeDb.prepare('INSERT INTO channels (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run('ch-livia-lip', 'Livia Serafim', now, now)
+    activeDb.prepare('INSERT INTO channels (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run('ch-daniel-lip', 'Daniel de Jesus', now, now)
+    const project = projectRepository.create({
+      name: 'Show Dueto Perto',
+      projectType: 'music',
+      channelId: 'ch-livia-lip',
+      projectFolderPath: tempDir,
+    })
+
+    const mkFile = (name: string) => {
+      const p = path.join(tempDir, name)
+      fs.writeFileSync(p, Buffer.from(`img-${name}`))
+      return p
+    }
+    const liviaImg = mkFile('livia-look.png')
+    const danielImg = mkFile('daniel-look.png')
+    const bandImg = mkFile('band-look.png')
+    const micImg = mkFile('mic-look.png')
+    const stageImg = mkFile('stage-duet.png')
+
+    let capturedDirPrompt = ''
+    const deps: LiveDirectorRuntimeDeps = {
+      getUserDataDir: () => tempDir,
+      readMusicPlan: (pid, tid) => sampleMusicPlan(pid, tid),
+      checkDemucsAvailable: async () => false,
+      runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: 'Conectado' } as never) },
+      codexService: {
+        runChatPrompt: vi.fn().mockImplementation(async (promptText: string) => {
+          capturedDirPrompt = promptText
+          return JSON.stringify({
+            showArcSummary: 'Dueto',
+            stageBlockingSummary: 'Livia esq, Daniel dir, banda atrás.',
+            ltxReferenceSheet: {
+              leftSinger: 'Livia',
+              leftCoSinger: 'Daniel',
+              topRightBand: 'Banda oficial',
+              bottomRightStage: 'Estúdio bege',
+              audioLine: 'Gospel duet',
+            },
+            cameraRig: [
+              { id: 'CAM 1', name: 'Frontal Dueto', lensAndFraming: '55mm waist-up two-shot', angleAndBackground: 'The official guitar, brown kit, sunburst bass and cajon read around them.' },
+              { id: 'CAM 2', name: 'Close Livia', lensAndFraming: '85mm tight chest-up', angleAndBackground: 'Livia viewer-left, soft bokeh' },
+              { id: 'CAM 3', name: 'Close Daniel', lensAndFraming: '85mm tight chest-up', angleAndBackground: 'Daniel viewer-right, soft bokeh' },
+              { id: 'CAM 5', name: 'Plano Geral Plateia', lensAndFraming: '24mm full-stage wide shot', angleAndBackground: 'Rear auditorium wide shot' },
+              { id: 'CAM 6', name: 'Banda de Perto', lensAndFraming: '85mm close band', angleAndBackground: 'Close on drummer' },
+            ],
+            layerA: [
+              { cutNumber: 1, vocalist: 'instrumental', cameraId: 'CAM 6', framing: '85mm close band', cameraAngle: 'Side', cameraMotion: 'Track', performerAction: 'Intro banda', stageState: 'Palco', lightingCue: 'Bege', referenceIds: [], imagePrompt: 'Close-up of drummer and guitarist playing.', videoPrompt: 'Band plays intro.' },
+              { cutNumber: 2, vocalist: 'primary', cameraId: 'CAM 5', framing: '24mm full-stage', cameraAngle: 'Wide', cameraMotion: 'Hold', performerAction: 'Livia canta', stageState: 'Esquerda', lightingCue: 'Bege', referenceIds: [], imagePrompt: 'Wide 24mm full-stage shot of Livia singing.', videoPrompt: 'Livia sings.' },
+              { cutNumber: 3, vocalist: 'both', cameraId: 'CAM 1', framing: '55mm waist-up two-shot', cameraAngle: 'Front', cameraMotion: 'Hold', performerAction: 'Dueto', stageState: 'Frente', lightingCue: 'Bege', referenceIds: [], imagePrompt: 'Photoreal 55mm waist-up two-shot of Livia and Daniel. The four official players perform, black guitar far left, brown kit left-center, sunburst bass right-center and wooden cajon far right.', videoPrompt: 'Both sing.' },
+            ],
+            layerB: [],
+          })
+        }),
+      } as never,
+    }
+
+    const wsInit = await getLiveDirectorWorkspace(project.id, deps)
+    saveLiveDirectorPlan(
+      project.id,
+      {
+        ...wsInit.plan,
+        secondaryChannelId: 'ch-daniel-lip',
+        cutVocalAssignments: { 2: 'primary', 3: 'both' },
+        concept: {
+          id: 'c-duet-close',
+          title: 'Sessão Dueto',
+          venue: 'Sala bege quente',
+          atmosphere: 'Íntimo',
+          wardrobeSummary: 'Vestido e camisa',
+          bandLineup: 'Guitarra, bateria, baixo e cajón',
+          lightingPalette: 'Bege quente',
+          userBrief: '',
+          approved: true,
+          micRig: 'stand_fixed',
+          singerInstrument: 'none',
+        },
+        references: [
+          { id: 'r-singer', role: 'singer', label: 'Livia Look', prompt: 'Livia', filePath: liviaImg, source: 'flow_generated', approved: true },
+          { id: 'r-cosinger', role: 'co_singer', label: 'Daniel Look', prompt: 'Daniel', filePath: danielImg, source: 'flow_generated', approved: true },
+          { id: 'r-band', role: 'band', label: 'Banda Look', prompt: 'Band', filePath: bandImg, source: 'flow_generated', approved: true },
+          { id: 'r-mic', role: 'microphone', label: 'Microfone', prompt: 'Mic', filePath: micImg, source: 'flow_generated', approved: true },
+          { id: 'r-stage', role: 'stage', label: 'Palco com Todos', prompt: 'Stage', filePath: stageImg, source: 'flow_generated', approved: true },
+        ],
+      },
+      deps,
+    )
+
+    const directed = await generateLiveDirectorDirection({ projectId: project.id, trackId: 'trk-1', provider: 'codex' }, deps)
+    expect(capturedDirPrompt).toContain('REGRA CRÍTICA DE PROXIMIDADE FACIAL PARA LIPSYNC LTX-2.3')
+    const cut2 = directed.plan.direction!.layerA[1]!
+    const cut3 = directed.plan.direction!.layerA[2]!
+    // CAM 5 distante em corte vocal LipSync foi deterministicamente substituída por câmera próxima!
+    expect(cut2.cameraId).not.toBe('CAM 5')
+    expect(cut2.imagePrompt).toContain('LIPSYNC CLOSE-UP LOCK')
+    // Corte 3 ('both') foi auto-aproximado de 55mm waist-up + 4 músicos para close-up duplo peito para cima!
+    expect(cut3.imagePrompt).toContain('LIPSYNC DUET CLOSE-UP LOCK')
+    expect(cut3.imagePrompt).not.toMatch(/55mm|waist[- ]?up/i)
+
+    // Envio ao Flow para corte vocal 'both': prioriza [Livia, Daniel, Microfone, Palco com Todos] e exclui BandSheet ampla!
+    const sent = await sendLiveDirectorToFlow({ projectId: project.id, target: 'layerA_frames' }, deps)
+    const batch = flowVideoRepository.getBatch(sent.batchId)!
+    const mapEntry = (sent.plan.flowLinks.batchMaps ?? []).find((m) => m.batchId === sent.batchId)!
+    const cut3Map = mapEntry.items.find((it) => it.target === 'A' && it.itemId === 'layerA-3')!
+    const cut3FlowScene = batch.scenes.find((s) => s.id === cut3Map.sceneId || s.sceneNumber === cut3Map.sceneNumber)!
+    const cut3RefNames = (cut3FlowScene.refOverrides?.includeIds ?? []).map(
+      (id) => cut3FlowScene.refOverrides?.snapshots?.[id]?.name,
+    )
+    expect(cut3RefNames).toEqual(['Livia Look', 'Daniel Look', 'Microfone', 'Palco com Todos'])
+    expect(cut3RefNames).not.toContain('Banda Look')
   })
 })

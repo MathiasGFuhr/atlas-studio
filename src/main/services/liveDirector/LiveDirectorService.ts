@@ -56,6 +56,7 @@ import type {
 } from '../../../shared/liveDirector/contracts'
 import {
   assembleLiveDirectorLtxPrompt,
+  buildLiveDirectorLipSyncFaceLock,
   extractLiveDirectorTargetDescription,
   inferLiveDirectorCutVocalists,
   isLiveDirectorDistantWideCamera,
@@ -67,6 +68,7 @@ import {
   LIVE_DIRECTOR_VOCALIST_LABELS,
   resolveLiveDirectorPerformanceRig,
   sanitizeLiveDirectorSingleFrameVideoPrompt,
+  tightenLiveDirectionForLipSync,
   validateLiveDirectionPlan,
 } from '../../../shared/liveDirector/contracts'
 import {
@@ -1867,31 +1869,45 @@ export function applyLiveDirectorContinuityLock(
   }
 
   const isDuet = Boolean(continuity.isDuet)
+  const isLipSyncVocal = Boolean(continuity.requiresLipSync)
+  const isDuetTwoShot = isDuet && continuity.activeVocalist === 'both'
   const pName = continuity.primarySingerName || 'the primary lead singer'
   const sName = continuity.secondarySingerName || 'the featured co-singer'
 
+  const lipSyncFaceLock = isLipSyncVocal
+    ? buildLiveDirectorLipSyncFaceLock({ isDuetTwoShot })
+    : ''
+
   const parts: string[] = [
-    isDuet
-      ? continuity.hasBand
-        ? `LIVE CONCERT CONTINUITY LOCK (DUET SHOW): Anchor exact stage architecture, deck height, lighting, BOTH singers’ locked side-by-side marks (${pName} on viewer-left front mark, ${sName} on viewer-right front mark — NEVER swap sides or blend their faces/outfits/tattoos), and EVERY official band member’s fixed stage position strictly to the attached Master Stage ("Palco com Todos") and approved CharacterSheets. Every visible band member is actively playing ON the stage deck — NEVER leave unmanned drums or an empty stage.`
-        : `LIVE CONCERT CONTINUITY LOCK (DUET SHOW): Anchor exact stage architecture, deck height, lighting, and BOTH singers’ locked side-by-side marks (${pName} on viewer-left front mark, ${sName} on viewer-right front mark — NEVER swap sides or blend their faces/outfits/tattoos) strictly to the attached Master Stage ("Palco com Todos") and approved CharacterSheets. Keep performers physically ON the approved stage deck — never off-stage.`
-      : continuity.hasBand
-        ? 'LIVE CONCERT CONTINUITY LOCK: Anchor exact stage architecture, deck height, lighting, and EVERY band member’s fixed stage position strictly to the attached Master Stage ("Palco com Todos") and Band Look CharacterSheet. Every visible band member is actively playing ON the stage deck at their established mark — NEVER leave unmanned drums, empty amps, or an empty stage behind the singer. Never relocate any performer off the approved stage.'
-        : 'LIVE CONCERT CONTINUITY LOCK: Anchor exact stage architecture, deck height, lighting, and singer placement strictly to the attached Master Stage ("Palco com Todos") and Singer Look CharacterSheet. Keep the singer physically ON the approved stage deck — never off-stage.',
+    isLipSyncVocal
+      ? isDuet
+        ? continuity.hasBand
+          ? `LIVE CONCERT CONTINUITY LOCK (DUET SHOW): ${lipSyncFaceLock} Match ONLY venue backdrop color, lighting palette, and locked side-of-frame marks (${pName} on viewer-left front mark, ${sName} on viewer-right front mark — NEVER swap sides or blend their faces/outfits/tattoos) from the attached Master Stage ("Palco com Todos") and approved CharacterSheets — DO NOT copy the wide full-stage framing of "Palco com Todos" or zoom out to fit all musicians. Any band member visible in soft bokeh behind the shoulders is actively playing ON the stage deck — NEVER leave unmanned drums or an empty stage.`
+          : `LIVE CONCERT CONTINUITY LOCK (DUET SHOW): ${lipSyncFaceLock} Match ONLY venue backdrop color, lighting palette, and locked side-of-frame marks (${pName} on viewer-left front mark, ${sName} on viewer-right front mark — NEVER swap sides or blend their faces/outfits/tattoos) from the attached Master Stage ("Palco com Todos") and approved CharacterSheets — DO NOT copy its wide full-stage framing. Keep performers physically ON the approved stage deck — never off-stage.`
+        : continuity.hasBand
+          ? `LIVE CONCERT CONTINUITY LOCK: ${lipSyncFaceLock} Match ONLY venue backdrop color, lighting palette, and stage continuity from the attached Master Stage ("Palco com Todos") and Singer/Band Look CharacterSheets — DO NOT copy the wide full-stage framing of "Palco com Todos" or zoom out to fit every band member. Any musician visible in soft bokeh behind the singer is actively playing ON the stage deck at their established side (outer band wings stay cropped off-frame) — NEVER leave unmanned drums, empty amps, or an empty stage behind the singer.`
+          : `LIVE CONCERT CONTINUITY LOCK: ${lipSyncFaceLock} Match ONLY venue backdrop color, lighting palette, and singer identity from the attached Master Stage ("Palco com Todos") and Singer Look CharacterSheet — DO NOT copy its wide full-stage framing. Keep the singer physically ON the approved stage deck — never off-stage.`
+      : isDuet
+        ? continuity.hasBand
+          ? `LIVE CONCERT CONTINUITY LOCK (DUET SHOW): Anchor exact stage architecture, deck height, lighting, BOTH singers’ locked side-by-side marks (${pName} on viewer-left front mark, ${sName} on viewer-right front mark — NEVER swap sides or blend their faces/outfits/tattoos), and EVERY official band member’s fixed stage position strictly to the attached Master Stage ("Palco com Todos") and approved CharacterSheets. Every visible band member is actively playing ON the stage deck — NEVER leave unmanned drums or an empty stage.`
+          : `LIVE CONCERT CONTINUITY LOCK (DUET SHOW): Anchor exact stage architecture, deck height, lighting, and BOTH singers’ locked side-by-side marks (${pName} on viewer-left front mark, ${sName} on viewer-right front mark — NEVER swap sides or blend their faces/outfits/tattoos) strictly to the attached Master Stage ("Palco com Todos") and approved CharacterSheets. Keep performers physically ON the approved stage deck — never off-stage.`
+        : continuity.hasBand
+          ? 'LIVE CONCERT CONTINUITY LOCK: Anchor exact stage architecture, deck height, lighting, and EVERY band member’s fixed stage position strictly to the attached Master Stage ("Palco com Todos") and Band Look CharacterSheet. Every visible band member is actively playing ON the stage deck at their established mark — NEVER leave unmanned drums, empty amps, or an empty stage behind the singer. Never relocate any performer off the approved stage.'
+          : 'LIVE CONCERT CONTINUITY LOCK: Anchor exact stage architecture, deck height, lighting, and singer placement strictly to the attached Master Stage ("Palco com Todos") and Singer Look CharacterSheet. Keep the singer physically ON the approved stage deck — never off-stage.',
   ]
 
   if (isDuet && continuity.activeVocalist) {
     if (continuity.activeVocalist === 'primary') {
       parts.push(
-        `DUET VOCAL FOCUS (SINGER 1 SOLO): Frame ${pName} (matching Singer 1 Look CharacterSheet strictly) actively singing into their custom microphone on their viewer-left stage mark. Keep the shot cleanly focused on ${pName} (do NOT confuse identities with ${sName}).`,
+        `DUET VOCAL FOCUS (SINGER 1 SOLO): Frame ONLY ${pName} (matching Singer 1 Look CharacterSheet strictly) in a tight chest-up/shoulders-up portrait actively singing into their custom microphone on their viewer-left stage mark (${sName} stays completely outside the crop; do NOT confuse identities).`,
       )
     } else if (continuity.activeVocalist === 'secondary') {
       parts.push(
-        `DUET VOCAL FOCUS (SINGER 2 SOLO): Frame ${sName} (matching Singer 2 Look CharacterSheet strictly) actively singing into their custom microphone on their viewer-right stage mark. Keep the shot cleanly focused on ${sName} (do NOT confuse identities with ${pName}).`,
+        `DUET VOCAL FOCUS (SINGER 2 SOLO): Frame ONLY ${sName} (matching Singer 2 Look CharacterSheet strictly) in a tight chest-up/shoulders-up portrait actively singing into their custom microphone on their viewer-right stage mark (${pName} stays completely outside the crop; do NOT confuse identities).`,
       )
     } else if (continuity.activeVocalist === 'both') {
       parts.push(
-        `DUET VOCAL FOCUS (TWO-SHOT TOGETHER): Frame BOTH ${pName} (viewer-left) and ${sName} (viewer-right) together on the stage deck, each matching their own exact approved CharacterSheet (distinct faces, hairstyles, outfits, and tattoos — NEVER merge or swap), both actively singing into their matching custom microphones with live duet chemistry.`,
+        `DUET VOCAL FOCUS (TWO-SHOT TOGETHER): Frame BOTH ${pName} (viewer-left) and ${sName} (viewer-right) tightly from upper chest/sternum up (never waist, knees, or full body), each matching their own exact approved CharacterSheet (distinct faces, hairstyles, outfits, and tattoos — NEVER merge or swap), both faces large and sharp while singing into their matching custom microphones with live duet chemistry.`,
       )
     }
   }
@@ -1926,6 +1942,7 @@ export function applyLiveDirectorContinuityLock(
 
   const framingContext = `${camera?.name ?? ''} ${camera?.lensAndFraming ?? ''} ${clean.slice(0, 260)}`.toLowerCase()
   const isWideFullStage =
+    !isLipSyncVocal &&
     (isLiveDirectorDistantWideCamera(camera) ||
       /\bwide\b|\bfull[- ]?stage\b|\bestablishing\b|\bgeral\b|\belevated\b|\bproscenium\b|\b24mm\b|\b28mm\b/.test(
         framingContext,
@@ -1937,7 +1954,9 @@ export function applyLiveDirectorContinuityLock(
   parts.push(
     isWideFullStage
       ? 'STAGE DECK & PERSPECTIVE LOCK (WIDE): Whenever the raised front stage edge/apron is visible, frame the singer FULL-BODY from head to boots standing firmly ON TOP OF the stage deck well behind the front edge (same floor elevation as the band) — NEVER cut the singer off at the waist or hips overlapping the stage front lip.'
-      : 'STAGE DECK & PERSPECTIVE LOCK (MEDIUM/CLOSE): The singer stands firmly ON TOP OF the raised stage deck at the exact same floor height as the band behind him. Crop tightly on the stage so the raised front stage lip/apron and auditorium floor stay BELOW and OUTSIDE the bottom frame edge — NEVER show the horizontal front edge/drop-off of the stage passing behind the singer’s waist, hips, or thighs (NEVER place the singer down off-stage in front of the stage!).',
+      : isLipSyncVocal
+        ? 'STAGE DECK & PERSPECTIVE LOCK (MEDIUM/CLOSE): Crop tightly at upper chest/collarbones so the waist, hips, knees, stage floor, overhead ceiling lighting rig, and raised front stage lip/apron stay completely BELOW and OUTSIDE the frame — NEVER show the horizontal front edge/drop-off of the stage (and NEVER place the singer down off-stage in front of the stage!).'
+        : 'STAGE DECK & PERSPECTIVE LOCK (MEDIUM/CLOSE): The singer stands firmly ON TOP OF the raised stage deck at the exact same floor height as the band behind him. Crop tightly on the stage so the raised front stage lip/apron and auditorium floor stay BELOW and OUTSIDE the bottom frame edge — NEVER show the horizontal front edge/drop-off of the stage passing behind the singer’s waist, hips, or thighs (NEVER place the singer down off-stage in front of the stage!).',
   )
 
   const camLine = camera
@@ -1966,7 +1985,7 @@ function defaultRefsForLayerA(
     effectiveVocalist === 'secondary'
       ? [master, coSinger ?? singer, band, mic]
       : effectiveVocalist === 'both'
-        ? [master, singer, coSinger, band, mic]
+        ? [singer, coSinger, mic, master, band]
         : effectiveVocalist === 'primary'
           ? [master, singer, band, mic]
           : [master, band, singer, coSinger, mic]
@@ -2753,22 +2772,26 @@ async function generateLiveDirectorDirectionImpl(
       ? [
           '- REGRA OBRIGATÓRIA DA BANDA OFICIAL: Este artista tem BANDA OFICIAL tocando ao vivo no palco! A banda PRECISA APARECER nas cenas do show!',
           '- NUNCA descreva nem permita palco vazio com bateria, amplificadores ou teclados sem músicos atrás do cantor!',
-          '- Em TODAS as cenas da Camada A em que o fundo do palco é visível (planos abertos, médios, 3/4, laterais e closes médios), cite EXPLICITAMENTE no imagePrompt os músicos da banda oficial (do Band Look CharacterSheet e do Palco com Todos) tocando ativamente em suas posições fixas atrás/ao lado do cantor (nítidos em planos médios/abertos, em bokeh cinematográfico suave nos closes).',
-          '- Coerência de ângulo com a banda: câmera 3/4 esquerda mostra os músicos da ala direita/fundo; câmera 3/4 direita mostra os músicos da ala esquerda/fundo; câmera frontal mostra a banda em semicírculo atrás do cantor.',
+          '- REGRA DE BANDA EM CORTES LIPSYNC (NÃO AFASTAR A CÂMERA PRA CABER A BANDA TODA!): Em cortes vocais LipSync da Camada A, mostre APENAS 1 ou 2 músicos próximos em bokeh cinematográfico suave atrás dos ombros do cantor — os demais músicos das alas externas ficam FORA DO RECORTE ("beyond the crop")! JAMAIS tente listar/enquadrar todos os 4+ músicos da extrema esquerda à extrema direita num corte vocal LipSync, pois isso obriga o gerador de imagem a recuar para plano geral onde os rostos ficam minúsculos e os olhos deformam no LTX-2.3!',
+          '- Coerência de ângulo com a banda: câmera 3/4 esquerda mostra em bokeh suave apenas 1–2 músicos da ala oposta; câmera 3/4 direita mostra apenas 1–2 músicos da ala oposta; câmera frontal fechada mostra apenas o miolo central atrás dos ombros em bokeh (os músicos das pontas ficam fora do quadro e aparecem de perto na CAM 6 instrumental e nos B-rolls da Camada B).',
         ]
       : []),
+    '- REGRA CRÍTICA DE PROXIMIDADE FACIAL PARA LIPSYNC LTX-2.3 (EVITAR OLHOS DEFORMADOS E ROSTO PEQUENO):',
+    '  * O modelo de vídeo LipSync LTX-2.3 HQ-A (1600×896) EXIGE rosto, olhos e boca GRANDES e NÍTIDOS no primeiro frame. Sempre que a imagem sai de longe (cintura/joelhos, corpo inteiro, teto/truss ou todos os músicos de ponta a ponta), o rosto fica pequeno e os olhos deformam na animação!',
+    '  * Portanto, em 100% dos cortes VOCAIS (LIPSYNC) da Camada A: enquadre SEMPRE do PEITO/OMBROS PARA CIMA ("tight chest-up" / "head-and-shoulders close-up", lentes 75–135mm), com a cabeça ocupando 25% a 40% da altura do quadro!',
+    '  * PROIBIDO em cortes vocais LipSync: "waist-up" (cintura para cima), "full-length", joelhos/pernas/pés, borda do palco, teto/truss, lentes abertas (24–55mm) ou tentar encaixar todos os músicos da extrema esquerda à extrema direita no mesmo frame!',
     '- MESA DE CÂMERAS FIXAS (IGUAL A GRAVAÇÃO REAL DE DVD/YOUTUBE AO VIVO — SÓ A CÂMERA MUDA! FOCO DE PERTO E CINEMATOGRÁFICO):',
     '  * Primeiro fixe o mapa imutável do palco em "stageBlockingSummary": posição fixa do cantor, posição fixa de CADA músico da banda (esquerda, centro-fundo, direita) e fundo exato do cenário conforme o Palco com Todos.',
-    '  * Em seguida defina em "cameraRig" 6 CÂMERAS FIXAS REAIS priorizando PROXIMIDADE, ENERGIA NO PALCO e DETALHE DOS MÚSICOS (evite lentes muito abertas de longe atrás da plateia!):',
-    '    - CAM 1 (Frontal Média 50–70mm): aproximada ao nível dos olhos sobre a boca do palco, enquadrando o cantor do peito/cintura para cima EM CIMA do tablado com os músicos mais próximos atrás em profundidade suave (a borda frontal/degrau do palco e as laterais do proscênio ficam FORA/ABAIXO do quadro — NUNCA descreva proscênio inteiro ou borda da frente do palco atrás da cintura do cantor!).',
-    '    - CAM 2 (Close 3/4 Esquerda 85mm): câmera ~35° à esquerda olhando de perto para o cantor; fundo mostra em bokeh suave os músicos da ala DIREITA e o lado direito do cenário/luzes (borda do palco fora do quadro).',
-    '    - CAM 3 (Close 3/4 Direita 85mm): câmera ~35° à direita olhando de perto para o cantor; fundo mostra em bokeh suave os músicos da ala ESQUERDA e o lado esquerdo do cenário/luzes (borda do palco fora do quadro).',
-    '    - CAM 4 (Close Íntimo / Perfil 85–135mm): close fechado no rosto + microfone (ou perfil lateral extremo emocional com textura natural de pele, olhos fechados nas notas fortes e músico desfocado atrás) com fundo do palco em bokeh consistente.',
-    '    - CAM 5 (Plano Médio-Aberto da Boca do Palco 35mm — USO RARO, MÁXIMO 1 VEZ NO SHOW): câmera próxima às primeiras fileiras (35–40mm — NÃO usar 24mm longínqua com pessoas minúsculas no fundo da plateia!) mostrando o cantor de corpo inteiro sobre o tablado e a banda com presença e rosto legíveis. Use NO MÁXIMO 1 vez no show inteiro (ou 0 se o clima for intimista) e JAMAIS em corte vocal LipSync!',
-    '    - CAM 6 (Banda de Perto / Lateral de Palco 50–85mm): câmera DENTRO ou na lateral imediata do palco bem próxima dos músicos oficiais (guitarrista, baterista, baixista/tecladista em plano médio/close cheio de energia, ou contra-plongée próximo do cantor interagindo de perto com a banda nos refrões épicos). Esta é a câmera PRINCIPAL para cortes instrumentais, intros, solos, viradas e pontes!',
+    '  * Em seguida defina em "cameraRig" 6 CÂMERAS FIXAS REAIS priorizando ROSTO GRANDE/NÍTIDO para LipSync e DETALHE DOS MÚSICOS (evite lentes abertas de longe!):',
+    '    - CAM 1 (Frontal Fechada Peito/Ombros 75–85mm): teleobjetiva ao nível dos olhos enquadrando estritamente do PEITO/ESTERNUM PARA CIMA (NUNCA waist-up/cintura nem corpo inteiro!), deixando rosto, olhos e boca grandes e nítidos. Fundo em bokeh f/2.0 suave mostrando apenas o miolo central atrás dos ombros — alas externas da banda, borda frontal do palco, chão e teto ficam 100% FORA do quadro!',
+    '    - CAM 2 (Close 3/4 Esquerda 85–105mm): câmera ~35° à esquerda em close fechado do peito/ombros para cima; fundo mostra em bokeh suave apenas 1–2 músicos da ala DIREITA (alas distantes fora do quadro).',
+    '    - CAM 3 (Close 3/4 Direita 85–105mm): câmera ~35° à direita em close fechado do peito/ombros para cima; fundo mostra em bokeh suave apenas 1–2 músicos da ala ESQUERDA (alas distantes fora do quadro).',
+    '    - CAM 4 (Close Íntimo / Perfil 100–135mm): close fechado no rosto, olhos e microfone (boca e olhos muito nítidos com textura real de pele, funcionando para o cantor ativo do corte — em dueto, pode enquadrar tanto o Cantor 1 quanto o Cantor 2 conforme quem canta!) com fundo em bokeh cremoso.',
+    '    - CAM 5 (Plano Médio-Aberto da Boca do Palco 35mm — USO RARO, MÁXIMO 1 VEZ NO SHOW): câmera próxima às primeiras fileiras (35–40mm — NÃO usar 24mm longínqua com pessoas minúsculas no fundo da plateia!) mostrando o palco inteiro. Use NO MÁXIMO 1 vez no show inteiro (ou 0 se o clima for intimista) e JAMAIS em corte vocal LipSync!',
+    '    - CAM 6 (Banda de Perto / Lateral de Palco 75–85mm): câmera DENTRO ou na lateral imediata do palco bem próxima dos músicos oficiais (guitarrista, baterista, baixista/cajón em plano médio/close cheio de energia) como câmera PRINCIPAL para cortes instrumentais, intros, solos, viradas e pontes! Em dueto, se usada num corte vocal "both", DEVE ser uma diagonal teleobjetiva comprimida 85mm do PEITO PARA CIMA que aproxima visualmente os dois rostos em primeiro/segundo plano (com olhos grandes e nítidos e alas externas da banda cortadas FORA do quadro — NUNCA 50mm waist-up com todos os 6 integrantes!).',
     '  * REGRA INVIOLÁVEL CONTRA EXCESSO DE CENAS DE LONGE (SHOW DE PERTO — CANTOR, BANDA E PLATEIA):',
-    '    - PROIBIDO repetir planos gerais/distantes lá de trás na plateia (24–28mm com banda e cantor pequenos no horizonte)!',
-    '    - Em 100% dos cortes VOCAIS (LIPSYNC) da Camada A: use EXCLUSIVAMENTE câmeras próximas/médias (CAM 1, CAM 2, CAM 3, CAM 4 ou contra-plongée próximo CAM 6) — ZERO planos gerais distantes (CAM 5) durante LipSync!',
+    '    - PROIBIDO repetir planos gerais/distantes lá de trás na plateia (24–28mm) e PROIBIDO usar planos de cintura/corpo inteiro (waist-up / 35–55mm abertos) em cortes vocais LipSync!',
+    '    - Em 100% dos cortes VOCAIS (LIPSYNC) da Camada A: use EXCLUSIVAMENTE câmeras fechadas do peito/ombros para cima (CAM 1 75–85mm, CAM 2 85–105mm, CAM 3 85–105mm, CAM 4 100–135mm ou diagonal comprimida 85mm CAM 6) — ZERO planos gerais distantes (CAM 5) e ZERO enquadramentos waist-up durante LipSync!',
     '    - Em cortes INSTRUMENTAIS da Camada A (intro, riffs, solos, viradas, pontes, encerramento): NÃO jogue a câmera para longe atrás da plateia! Priorize planos DE PERTO da banda tocando em CAM 6 (guitarrista, baterista, baixista, mãos nos instrumentos, interação próxima entre cantor e banda). Se usar CAM 5 para situar o palco, use NO MÁXIMO 1 única vez no show inteiro!',
     '  * Em CADA corte da layerA, atribua uma dessas câmeras fixas em "cameraId" ("CAM 1".."CAM 6") alternando com ritmo musical profissional (sem repetir o mesmo ângulo sem motivo).',
     micRig === 'stand_fixed'
@@ -2777,16 +2800,16 @@ async function generateLiveDirectorDirectionImpl(
     '',
     '=== CAMADA A (100% LIPSYNC / PERFORMANCE BASE CONTÍNUA) ===',
     '- Deve existir EXATAMENTE 1 cena na layerA para CADA cutNumber listado no Mapa Musical (cobertura 100% da música, sem buracos).',
-    '- Quando o corte for vocal (LIPSYNC), enquadre o cantor/a DE PERTO com clareza facial para sincronia labial natural (CAM 1..CAM 4 ou contra-plongée próximo CAM 6 — PROIBIDO plano distante, 24–28mm ou costas).',
+    '- Quando o corte for vocal (LIPSYNC), enquadre o cantor/a DE PERTO (estritamente do peito/ombros para cima em 75–135mm) com rosto e olhos grandes e nítidos para sincronia labial limpa no LTX-2.3 (PROIBIDO waist-up, corpo inteiro, 24–55mm aberto, costas ou tentar encaixar toda a banda de ponta a ponta).',
     ...(isDuet
       ? [
           `- DIREÇÃO DE DUETO NA CAMADA A (CRÍTICO PARA FLOW E LIPSYNC LTX-2.3):`,
           `  * Preencha "vocalist" em CADA corte da layerA com EXATAMENTE: "primary" (${primarySingerName}), "secondary" (${secondarySingerName}), "both" (os dois cantando juntos) ou "instrumental".`,
-          `  * Se o Mapa Musical já indica CANTOR 1, CANTOR 2 ou DUETO num corte, OBEDEÇA 100% essa marcação! Caso algum corte vocal não esteja marcado, distribua de forma musicalmente natural (ex.: Verso 1 = ${primarySingerName}, Verso 2 = ${secondarySingerName}, Refrão/Clímax = "both").`,
-          `  * REGRA DE OURO PARA LIPSYNC LIMPO EM DUETO:`,
-          `    - Corte "primary" (só ${primarySingerName} canta): enquadre EXCLUSIVAMENTE ${primarySingerName} em close ou plano médio (ex.: CAM 2 ou CAM 4 na marca esquerda) para o LTX-2.3 focar a sincronia labial apenas no rosto de ${primarySingerName}, usando a referência do Cantor 1 + Palco com Todos.`,
-          `    - Corte "secondary" (só ${secondarySingerName} canta): enquadre EXCLUSIVAMENTE ${secondarySingerName} em close ou plano médio (ex.: CAM 3 ou CAM 4 na marca direita) para o LTX-2.3 focar a sincronia labial apenas no rosto de ${secondarySingerName}, usando a referência do Cantor 2 + Palco com Todos.`,
-          `    - Corte "both" (os dois cantam juntos): use plano duplo próximo (two-shot médio 50–70mm / CAM 1) ou lateral próxima no palco (CAM 6) mostrando ${primarySingerName} à esquerda do quadro e ${secondarySingerName} à direita do quadro bem visíveis de perto cantando juntos em dueto (NUNCA afaste para plano distante 24mm onde os rostos fiquem minúsculos!), com química real (troca de olhares, sorrisos, mãos sincronizadas), descrevendo ambos com suas roupas e traços individuais no imagePrompt e ambos com sincronia labial no videoPrompt.`,
+          `  * Se o Mapa Musical já indica CANTOR 1, CANTOR 2 ou DUETO num corte, OBEDEÇA 100% essa marcação! Caso um refrão em dueto não esteja rígido em todos os cortes, alterne plano duplo fechado ("both") com closes individuais de ${primarySingerName} ("primary") e ${secondarySingerName} ("secondary") para manter rostos grandes e ritmo real de DVD.`,
+          `  * REGRA DE OURO PARA LIPSYNC LIMPO EM DUETO (ROSTOS E OLHOS GRANDES — ZERO PLANO LONGE):`,
+          `    - Corte "primary" (só ${primarySingerName} canta): enquadre EXCLUSIVAMENTE ${primarySingerName} em close fechado do peito/ombros para cima (CAM 2 85mm ou CAM 4 105mm na marca esquerda), com ${secondarySingerName} fora do quadro, usando a referência do Cantor 1 + Palco com Todos.`,
+          `    - Corte "secondary" (só ${secondarySingerName} canta): enquadre EXCLUSIVAMENTE ${secondarySingerName} em close fechado do peito/ombros para cima (CAM 3 85mm ou CAM 4 105mm na marca direita), com ${primarySingerName} fora do quadro, usando a referência do Cantor 2 + Palco com Todos.`,
+          `    - Corte "both" (os dois cantam juntos): use EXCLUSIVAMENTE plano duplo FECHADO do PEITO/ESTERNUM PARA CIMA (CAM 1 teleobjetiva 75–85mm ou CAM 6 diagonal comprimida 85mm ~35–40° que aproxima visualmente os dois rostos), com ${primarySingerName} à esquerda e ${secondarySingerName} à direita bem GRANDES no quadro (cabeças grandes com olhos e bocas nítidos para LipSync)! PROIBIDO ABSOLUTO usar 50–55mm waist-up, corpo inteiro, mostrar chão/borda do palco/teto ou listar todos os 4 músicos da extrema esquerda à extrema direita no mesmo frame — deixe as alas externas da banda FORA do recorte (apenas bokeh suave no miolo entre os ombros)!`,
           `    - NUNCA troque o lado dos cantores no palco (${primarySingerName} SEMPRE à esquerda do quadro, ${secondarySingerName} SEMPRE à direita do quadro).`,
         ]
       : [
@@ -2875,7 +2898,7 @@ async function generateLiveDirectorDirectionImpl(
     ...(history.summary ? ['', '=== SHOWS ANTERIORES DESTE ARTISTA (NÃO REPETIR AS MESMAS CENAS) ===', history.summary] : []),
     '',
     'Responda SOMENTE com JSON válido usando EXATAMENTE estas chaves em cada item:',
-    '{"showArcSummary":"resumo em português do arco do show","stageBlockingSummary":"mapa fixo em PT: onde fica cada cantor, cada músico da banda da esquerda para a direita e o fundo oficial do palco","ltxReferenceSheet":{"leftSinger":"English continuity summary of primary singer look/tattoos/features","leftCoSinger":"English continuity summary of secondary singer look/tattoos/features (or empty string if solo)","topRightBand":"English continuity summary of each official band member and instrument","bottomRightStage":"English continuity summary of the approved stage/venue/lighting","audioLine":"genre, mood, vocal timbre and real instruments of this song in English"},"cameraRig":[{"id":"CAM 1","name":"Frontal Média","lensAndFraming":"50mm eye-level medium shot","angleAndBackground":"English description of exact camera position and what band members/stage backdrop appear behind from this angle"}],"layerA":[{"cutNumber":1,"vocalist":"primary|secondary|both|instrumental","cameraId":"CAM 1","framing":"Medium close-up (50mm)","cameraAngle":"Eye-level front on stage","cameraMotion":"Smooth push-in","performerAction":"ação viva e humana do(s) cantor(es) e banda em PT","stageState":"posição exata no palco em PT (idêntica ao mapa fixo)","lightingCue":"iluminação exata em PT","referenceIds":["..."],"imagePrompt":"English photorealistic first-frame prompt from this exact fixed camera station...","videoPrompt":"Single continuous live concert shot motion prompt in English present tense for single-frame LTX-2.3 IA2V (where/who in this shot -> chronological action with precise lip-sync kinematics if vocal, or closed silent lips if instrumental -> smooth organic camera motion -> lighting & realistic 35mm footage; NEVER mention reference sheet, CharacterSheet, Left, Top Right, Bottom Right, split screen, or audio line)"}],"layerB":[{"startSec":12.0,"endSec":16.0,"kind":"guitar_solo|band_interaction|audience_singing|fan_reaction|stage_wide|lighting_beat|instrument_close","title":"Título curto em PT","actionDescription":"ação em PT","cameraMotion":"movimento de câmera","stageStateSync":"estado do palco sincronizado","lightingCueSync":"iluminação sincronizada","engine":"comfy_music_broll|atlas_flow","referenceIds":["..."],"imagePrompt":"English photorealistic first-frame prompt...","videoPrompt":"Single continuous live concert shot motion prompt in English present tense (where/who -> for audience_singing: fans singing along passionately with open expressive mouths, NEVER closed silent lips; for fan_reaction: spontaneous natural human expressions/gestures like waving, blowing a kiss, smiling, cheering; for band/instrument/lighting: musicians playing rhythmically on beat with closed silent lips -> camera -> lighting & realistic 35mm footage; NEVER mention reference sheet, CharacterSheet, Left, Top Right, Bottom Right, or audio line)"}]}',
+    '{"showArcSummary":"resumo em português do arco do show","stageBlockingSummary":"mapa fixo em PT: onde fica cada cantor, cada músico da banda da esquerda para a direita e o fundo oficial do palco","ltxReferenceSheet":{"leftSinger":"English continuity summary of primary singer look/tattoos/features","leftCoSinger":"English continuity summary of secondary singer look/tattoos/features (or empty string if solo)","topRightBand":"English continuity summary of each official band member and instrument","bottomRightStage":"English continuity summary of the approved stage/venue/lighting","audioLine":"genre, mood, vocal timbre and real instruments of this song in English"},"cameraRig":[{"id":"CAM 1","name":"Frontal Fechada","lensAndFraming":"80mm eye-level tight chest-up shot","angleAndBackground":"English description of exact camera position and only 1-2 immediate center-back musicians in soft bokeh behind shoulders (outer band wings cropped outside frame)"}],"layerA":[{"cutNumber":1,"vocalist":"primary|secondary|both|instrumental","cameraId":"CAM 1","framing":"Tight chest-up close-up (80mm)","cameraAngle":"Eye-level front on stage","cameraMotion":"Smooth push-in","performerAction":"ação viva e humana do(s) cantor(es) e banda em PT","stageState":"posição exata no palco em PT (idêntica ao mapa fixo)","lightingCue":"iluminação exata em PT","referenceIds":["..."],"imagePrompt":"English photorealistic first-frame prompt from this exact fixed camera station...","videoPrompt":"Single continuous live concert shot motion prompt in English present tense for single-frame LTX-2.3 IA2V (where/who in this shot -> chronological action with precise lip-sync kinematics if vocal, or closed silent lips if instrumental -> smooth organic camera motion -> lighting & realistic 35mm footage; NEVER mention reference sheet, CharacterSheet, Left, Top Right, Bottom Right, split screen, or audio line)"}],"layerB":[{"startSec":12.0,"endSec":16.0,"kind":"guitar_solo|band_interaction|audience_singing|fan_reaction|stage_wide|lighting_beat|instrument_close","title":"Título curto em PT","actionDescription":"ação em PT","cameraMotion":"movimento de câmera","stageStateSync":"estado do palco sincronizado","lightingCueSync":"iluminação sincronizada","engine":"comfy_music_broll|atlas_flow","referenceIds":["..."],"imagePrompt":"English photorealistic first-frame prompt...","videoPrompt":"Single continuous live concert shot motion prompt in English present tense (where/who -> for audience_singing: fans singing along passionately with open expressive mouths, NEVER closed silent lips; for fan_reaction: spontaneous natural human expressions/gestures like waving, blowing a kiss, smiling, cheering; for band/instrument/lighting: musicians playing rhythmically on beat with closed silent lips -> camera -> lighting & realistic 35mm footage; NEVER mention reference sheet, CharacterSheet, Left, Top Right, Bottom Right, or audio line)"}]}',
   ].join('\n')
 
   const data = await callDirectorAi(
@@ -2974,70 +2997,70 @@ async function generateLiveDirectorDirectionImpl(
         ? [
             {
               id: 'CAM 1',
-              name: 'Plano Duplo Frontal (Dueto)',
-              lensAndFraming: '50mm eye-level two-shot framing both singers waist-up',
-              angleAndBackground: `Front-center facing stage: ${primarySingerName} on viewer-left mark and ${secondarySingerName} on viewer-right mark${hasBand ? ', official band playing behind in fixed positions' : ''}, ${workspace.plan.concept.venue}`,
+              name: 'Plano Duplo Fechado (Dueto)',
+              lensAndFraming: '80mm eye-level tight chest-up two-shot framing both singers from upper chest to just above heads with large sharp faces',
+              angleAndBackground: `Close front-center telephoto facing duet: ${primarySingerName} viewer-left and ${secondarySingerName} viewer-right${hasBand ? ', soft center-back bokeh behind shoulders (outer band wings cropped outside frame)' : ''}, ${workspace.plan.concept.venue}`,
             },
             {
               id: 'CAM 2',
               name: `Close 3/4 · ${primarySingerName}`,
-              lensAndFraming: `85mm chest-up 3/4 shot focused cleanly on ${primarySingerName} (viewer-left mark)`,
-              angleAndBackground: `Angled onto ${primarySingerName} on viewer-left front mark with stage lighting and musicians in soft bokeh behind`,
+              lensAndFraming: `85mm tight chest-up 3/4 shot focused cleanly on ${primarySingerName} (viewer-left mark, large sharp face and eyes)`,
+              angleAndBackground: `Angled onto ${primarySingerName} on viewer-left front mark with 1-2 background musicians in creamy bokeh (${secondarySingerName} outside crop)`,
             },
             {
               id: 'CAM 3',
               name: `Close 3/4 · ${secondarySingerName}`,
-              lensAndFraming: `85mm chest-up 3/4 shot focused cleanly on ${secondarySingerName} (viewer-right mark)`,
-              angleAndBackground: `Angled onto ${secondarySingerName} on viewer-right front mark with stage lighting and musicians in soft bokeh behind`,
+              lensAndFraming: `85mm tight chest-up 3/4 shot focused cleanly on ${secondarySingerName} (viewer-right mark, large sharp face and eyes)`,
+              angleAndBackground: `Angled onto ${secondarySingerName} on viewer-right front mark with 1-2 background musicians in creamy bokeh (${primarySingerName} outside crop)`,
             },
             {
               id: 'CAM 4',
-              name: 'Close Íntimo 85mm',
-              lensAndFraming: '85mm tight emotional close-up on the active singer’s face and microphone',
+              name: 'Close Íntimo 105mm',
+              lensAndFraming: '105mm tight emotional head-and-shoulders close-up on the active singer’s face, eyes, and microphone',
               angleAndBackground: 'Tight front-slight-angle close-up on the active singer at their locked mark with stage lighting and venue backdrop in creamy bokeh',
             },
             {
               id: 'CAM 5',
               name: 'Boca do Palco 35mm (Uso Raro)',
-              lensAndFraming: '35mm front-row medium-wide shot framing singers and stage closely (never distant)',
+              lensAndFraming: '35mm front-row medium-wide shot framing singers and stage closely (instrumental only, never LipSync)',
               angleAndBackground: `Close front-row stage view matching Palco com Todos: ${primarySingerName} on viewer-left and ${secondarySingerName} on viewer-right${hasBand ? ', official band clearly visible playing behind in fixed positions' : ''}, tight first-row silhouettes in soft foreground`,
             },
             {
               id: 'CAM 6',
-              name: 'Banda de Perto / Lateral de Palco',
-              lensAndFraming: '50–85mm dynamic close-to-medium on-stage camera focused closely on band musicians and close stage energy',
-              angleAndBackground: `On-stage side angle close to ${hasBand ? 'official band musicians actively playing their instruments with stage lights flaring behind' : 'both singers on the stage edge with warm concert lighting'}`,
+              name: 'Banda de Perto / Diagonal Comprimida 85mm',
+              lensAndFraming: '75–85mm close on-stage camera for band instrumentals, or compressed oblique 85mm chest-up two-shot bringing both singers’ faces large and close',
+              angleAndBackground: `On-stage close angle to ${hasBand ? 'official band musicians actively playing in instrumentals, or 35–40° compressed chest-up duet angle keeping outer band wings cropped off-frame' : 'both singers close chest-up with warm concert lighting'}`,
             },
           ]
         : [
             {
               id: 'CAM 1',
-              name: 'Frontal Média (Palco + Banda)',
-              lensAndFraming: '50mm eye-level medium shot, singer center waist-up',
-              angleAndBackground: `Front-center facing stage: singer at locked center mark${hasBand ? ', official band playing behind left, center-back, and right' : ''}, ${workspace.plan.concept.venue}`,
+              name: 'Frontal Fechada (Peito/Ombros)',
+              lensAndFraming: '80mm eye-level tight chest-up medium close-up, singer center from upper chest to just above head with large sharp face',
+              angleAndBackground: `Close front-center telephoto facing stage: singer at locked center mark${hasBand ? ', 1-2 immediate center-back musicians in soft f/2.0 bokeh (outer wings outside crop)' : ''}, ${workspace.plan.concept.venue}`,
             },
             {
               id: 'CAM 2',
               name: 'Close 3/4 Esquerda',
-              lensAndFraming: '85mm chest-up 3/4 shot from 35° viewer-left',
-              angleAndBackground: `Angled from viewer-left looking slightly right across singer: stage-right musicians and right side of stage backdrop in soft bokeh`,
+              lensAndFraming: '85mm tight chest-up 3/4 shot from 35° viewer-left with sharp eyes and mouth',
+              angleAndBackground: `Angled from viewer-left looking slightly right across singer: 1-2 stage-right musicians and right side of stage backdrop in creamy bokeh`,
             },
             {
               id: 'CAM 3',
               name: 'Close 3/4 Direita',
-              lensAndFraming: '85mm chest-up 3/4 shot from 35° viewer-right',
-              angleAndBackground: `Angled from viewer-right looking slightly left across singer: stage-left musicians and left side of stage backdrop in soft bokeh`,
+              lensAndFraming: '85mm tight chest-up 3/4 shot from 35° viewer-right with sharp eyes and mouth',
+              angleAndBackground: `Angled from viewer-right looking slightly left across singer: 1-2 stage-left musicians and left side of stage backdrop in creamy bokeh`,
             },
             {
               id: 'CAM 4',
-              name: 'Close Íntimo 85mm',
-              lensAndFraming: '85mm tight emotional close-up on face and microphone',
+              name: 'Close Íntimo 105mm',
+              lensAndFraming: '105mm tight emotional head-and-shoulders close-up on face, eyes, and microphone',
               angleAndBackground: `Tight front-slight-angle close-up on singer at locked mark with stage lighting and venue backdrop in creamy bokeh`,
             },
             {
               id: 'CAM 5',
               name: 'Boca do Palco 35mm (Uso Raro)',
-              lensAndFraming: '35mm front-row medium-wide shot framing singer and band closely (never distant)',
+              lensAndFraming: '35mm front-row medium-wide shot framing singer and band closely (instrumental only, never LipSync)',
               angleAndBackground: `Close front-row stage view matching Palco com Todos: singer at center mark${hasBand ? ', official band clearly visible playing behind in fixed positions' : ''}, tight first-row silhouettes in soft foreground`,
             },
             {
@@ -3082,18 +3105,22 @@ async function generateLiveDirectorDirectionImpl(
       nextCutVocalAssignments[cut.sceneNumber] = vocalist
     }
     const rawCamId = String(rec.cameraId ?? rec.camera_id ?? rec.camera ?? '').trim().toUpperCase()
+    const pickCloseVocalFallback = () =>
+      isDuet
+        ? vocalist === 'both'
+          ? vocalFallbackPool[0]
+          : vocalist === 'secondary'
+            ? vocalFallbackPool[Math.min(2, vocalFallbackPool.length - 1)]
+            : vocalFallbackPool[Math.min(1, vocalFallbackPool.length - 1)]
+        : vocalFallbackPool[cutIdx % Math.min(4, vocalFallbackPool.length)]
+    const candidateCamera = cameraById.get(rawCamId)
+    // Proteção determinística: jamais permite câmera geral/distante (ex.: CAM 5 24–28mm) num corte vocal LipSync!
     const assignedCamera =
-      cameraById.get(rawCamId) ??
-      (cut.requiresLipSync
-        ? isDuet
-          ? vocalist === 'both'
-            ? vocalFallbackPool[0]
-            : vocalist === 'secondary'
-              ? vocalFallbackPool[Math.min(2, vocalFallbackPool.length - 1)]
-              : vocalFallbackPool[Math.min(1, vocalFallbackPool.length - 1)]
-          : vocalFallbackPool[cutIdx % Math.min(4, vocalFallbackPool.length)]
-        : closeBandCamera) ??
-      cameraRig[0]
+      (candidateCamera && !(cut.requiresLipSync && isLiveDirectorDistantWideCamera(candidateCamera))
+        ? candidateCamera
+        : cut.requiresLipSync
+          ? pickCloseVocalFallback()
+          : closeBandCamera) ?? cameraRig[0]
     const pickedRefs = Array.isArray(rec.referenceIds)
       ? rec.referenceIds
           .map(String)
@@ -3121,7 +3148,11 @@ async function generateLiveDirectorDirectionImpl(
     const rawImg =
       String(rec.imagePrompt ?? rec.image_prompt ?? '').trim() ||
       `Photorealistic live concert still on the approved stage (${workspace.plan.concept!.venue}), ${cut.requiresLipSync ? `${activeWhoEn} ${fallbackMic}${fallbackInst}, clear face for lipsync` : 'dynamic close-to-medium on-stage shot of the official band musicians actively playing their instruments with expressive energy'}${hasBand ? ', official band members actively playing on the stage deck behind in their exact approved master-stage positions (never unmanned instruments)' : ''}, ${workspace.plan.concept!.lightingPalette}, cinematic 35mm film photography.`
-    const cutContinuity: LiveDirectorContinuityContext = isDuet ? { ...continuity, activeVocalist: vocalist } : continuity
+    const cutContinuity: LiveDirectorContinuityContext = {
+      ...continuity,
+      requiresLipSync: cut.requiresLipSync,
+      ...(isDuet ? { activeVocalist: vocalist } : {}),
+    }
     const safeImg = applyLiveDirectorContinuityLock(rawImg, cutContinuity, 'stage_required', assignedCamera)
     const rawTargetVideo =
       String(rec.videoPrompt ?? rec.video_prompt ?? '').trim() ||
@@ -3281,40 +3312,45 @@ async function generateLiveDirectorDirectionImpl(
   const keptRefBatchMaps = (latestPlan.flowLinks.batchMaps ?? [])
     .map((m) => ({ ...m, items: m.items.filter((item) => item.target === 'ref') }))
     .filter((m) => m.items.length > 0)
-  const updated = writePersistedPlan(
-    {
-      ...latestPlan,
-      trackId: input.trackId,
-      trackName: musicPlan.trackName,
-      durationSec: musicPlan.durationSec,
-      bpm: musicPlan.bpm,
-      musicPlanId: musicPlan.id,
-      musicFingerprint: musicPlan.sourceFingerprint,
-      ...(isDuet ? { cutVocalAssignments: nextCutVocalAssignments } : {}),
-      flowLinks: {
-        ...latestPlan.flowLinks,
-        batchMaps: keptRefBatchMaps,
-      },
-      direction: {
-        generatedAt: new Date().toISOString(),
-        provider: input.provider,
-        showArcSummary: String(data.showArcSummary ?? 'Direção completa do show em duas camadas sincronizadas.').trim().slice(0, 1400),
-        stageBlockingSummary: String(data.stageBlockingSummary ?? '').trim().slice(0, 800) || undefined,
-        cameraRig,
-        ltxReferenceSheet,
-        neuralMemoriesUsed: neural.count,
-        antiRepetitionNote:
-          history.count > 0
-            ? `Consultados ${history.count} show(s) anteriores deste artista${freshInspirations.avoidedRecentlyUsed.length > 0 ? `; evitados ${freshInspirations.avoidedRecentlyUsed.length} motivo(s) recentes` : ''} e injetadas ${freshInspirations.selected.length} inspirações frescas.`
-            : `Primeiro show registrado deste artista no Live Director · ${freshInspirations.selected.length} inspirações frescas aplicadas.`,
-        approved: false,
-        layerA,
-        layerB,
-        validation,
-      },
+  const draftPlan: LiveDirectorProjectPlan = {
+    ...latestPlan,
+    trackId: input.trackId,
+    trackName: musicPlan.trackName,
+    durationSec: musicPlan.durationSec,
+    bpm: musicPlan.bpm,
+    musicPlanId: musicPlan.id,
+    musicFingerprint: musicPlan.sourceFingerprint,
+    ...(isDuet ? { cutVocalAssignments: nextCutVocalAssignments } : {}),
+    flowLinks: {
+      ...latestPlan.flowLinks,
+      batchMaps: keptRefBatchMaps,
     },
-    deps,
-  )
+    direction: {
+      generatedAt: new Date().toISOString(),
+      provider: input.provider,
+      showArcSummary: String(data.showArcSummary ?? 'Direção completa do show em duas camadas sincronizadas.').trim().slice(0, 1400),
+      stageBlockingSummary: String(data.stageBlockingSummary ?? '').trim().slice(0, 800) || undefined,
+      cameraRig,
+      ltxReferenceSheet,
+      neuralMemoriesUsed: neural.count,
+      antiRepetitionNote:
+        history.count > 0
+          ? `Consultados ${history.count} show(s) anteriores deste artista${freshInspirations.avoidedRecentlyUsed.length > 0 ? `; evitados ${freshInspirations.avoidedRecentlyUsed.length} motivo(s) recentes` : ''} e injetadas ${freshInspirations.selected.length} inspirações frescas.`
+          : `Primeiro show registrado deste artista no Live Director · ${freshInspirations.selected.length} inspirações frescas aplicadas.`,
+      approved: false,
+      layerA,
+      layerB,
+      validation,
+    },
+  }
+  // Trava determinística final (0 tokens): se a IA ainda escapou com algum corte LipSync waist-up/50–55mm/banda toda de ponta a ponta,
+  // aproxima automaticamente para peito/ombros para cima (75–105mm) antes mesmo de enviar ao Flow!
+  const autoTightened = tightenLiveDirectionForLipSync(draftPlan, {
+    includeApproved: true,
+    primarySingerName: workspace.artistCast?.stageName,
+    secondarySingerName: secondaryCast?.stageName,
+  })
+  const updated = writePersistedPlan(autoTightened.plan, deps)
   return { ...workspace, plan: updated }
 }
 
@@ -3456,7 +3492,10 @@ async function refineLiveDirectorSceneImpl(
       'NÃO altere a duração nem o tempo da cena. Preserve 100% da identidade real do cantor, banda, figurino e palco vistos nas imagens anexadas — NÃO invente nada fora delas.',
       `TRAVA DE MICROFONE: ${LIVE_DIRECTOR_MIC_RIG_LABELS[continuity.micRig]}`,
       `TRAVA DE INSTRUMENTO DO CANTOR: ${LIVE_DIRECTOR_SINGER_INSTRUMENT_LABELS[continuity.singerInstrument]}`,
-      continuity.hasBand ? 'BANDA OFICIAL: mantenha a banda oficial tocando ativamente nas posições do palco atrás do cantor (nunca instrumentos vazios).' : '',
+      continuity.hasBand ? 'BANDA OFICIAL: mantenha a banda oficial tocando ativamente nas posições do palco atrás do cantor (nunca instrumentos vazios), porém em cortes vocais LipSync mostre apenas 1–2 músicos próximos em bokeh suave sem recuar a câmera para caber a banda inteira.' : '',
+      scene.requiresLipSync
+        ? 'PROXIMIDADE FACIAL LIPSYNC (LTX-2.3): corte vocal LipSync DEVE enquadrar estritamente do PEITO/OMBROS PARA CIMA (75–105mm) com rosto, olhos e boca GRANDES e NÍTIDOS (nunca waist-up, corpo inteiro, borda do palco, teto ou plano aberto com toda a banda, pois deforma olhos no LipSync).'
+        : '',
       'REGRA INVIOLÁVEL DE PLATEIA (se o usuário pedir plateia em corte instrumental): JAMAIS gere fãs de costas para o palco. Para mostrar rostos da plateia, use contra-plano a partir do palco olhando para fora (palco atrás da câmera, 100% fora do quadro).',
       concept ? `Show: ${concept.title} · Local: ${concept.venue} · Luz base: ${concept.lightingPalette}` : '',
       direction.stageBlockingSummary ? `Mapa fixo do palco: ${direction.stageBlockingSummary}` : '',
@@ -3555,7 +3594,11 @@ async function refineLiveDirectorSceneImpl(
             lightingCue: String(data.lightingCue ?? item.lightingCue).trim().slice(0, 240),
             imagePrompt: applyLiveDirectorContinuityLock(
               nextRawImg,
-              isDuet ? { ...continuity, activeVocalist: item.vocalist ?? (item.requiresLipSync ? 'primary' : 'instrumental') } : continuity,
+              {
+                ...continuity,
+                requiresLipSync: item.requiresLipSync,
+                ...(isDuet ? { activeVocalist: item.vocalist ?? (item.requiresLipSync ? 'primary' : 'instrumental') } : {}),
+              },
               refinedIsCrowdReverse ? 'broll' : 'stage_required',
               refinedIsCrowdReverse ? null : assignedCam,
               refinedIsCrowdReverse
@@ -4363,8 +4406,11 @@ async function sendLiveDirectorToFlowImpl(
             imagePrompt: scene.imagePrompt,
             actionDescription: scene.performerAction,
           }) === 'reverse_angle_faces'
-        // Trava espacial mestre: Palco com Todos SEMPRE em 1º (exceto quando corte instrumental foi ajustado para contra-plano de rostos da plateia).
-        // Em dueto, isola a ficha do cantor certo no corte solo (evita mesclar rostos) e anexa ambos nos cortes 'both'!
+        // Trava espacial mestre: Palco com Todos SEMPRE em 1º no solo (exceto contra-plano de plateia).
+        // Em dueto: isola a ficha do cantor certo no corte solo; nos cortes vocais 'both' (LipSync),
+        // prioriza Cantor 1 + Cantor 2 + Microfone + Palco com Todos (nesta ordem, removendo BandSheet de 4 músicos
+        // quando Palco com Todos existe) para que o retrato facial e o microfone comandem a composição sem puxar plano geral!
+        const hasStageMasterImg = registeredByRole.has(stageOrVenue)
         const aRoles: LiveDirectorReferenceRole[] = isInstrumentalReverseCrowd
           ? ['audience']
           : !isDuetFlow
@@ -4374,7 +4420,9 @@ async function sendLiveDirectorToFlowImpl(
             : effectiveVocalist === 'secondary'
               ? [stageOrVenue, 'co_singer', 'band', 'microphone']
               : effectiveVocalist === 'both'
-                ? [stageOrVenue, 'singer', 'co_singer', 'band', 'microphone']
+                ? scene.requiresLipSync
+                  ? ['singer', 'co_singer', 'microphone', stageOrVenue, 'band']
+                  : [stageOrVenue, 'singer', 'co_singer', 'band', 'microphone']
                 : effectiveVocalist === 'primary'
                   ? [stageOrVenue, 'singer', 'band', 'microphone']
                   : [stageOrVenue, 'band', 'singer', 'co_singer', 'microphone']
@@ -4384,7 +4432,9 @@ async function sendLiveDirectorToFlowImpl(
             ? ['singer']
             : isDuetFlow && effectiveVocalist === 'primary'
               ? ['co_singer']
-              : []
+              : isDuetFlow && effectiveVocalist === 'both' && scene.requiresLipSync && hasStageMasterImg
+                ? ['band']
+                : []
         const attached = pickRefsFor(aRoles, scene.referenceIds, {
           excludeEmptyVenueIfStageReady: true,
           ...(excludeRoles.length > 0 ? { excludeRoles } : {}),

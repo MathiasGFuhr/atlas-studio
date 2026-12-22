@@ -108,6 +108,15 @@ function isDistantWideFraming(framing: NeuralFramingType | null | undefined): bo
   return framing === 'wide_shot' || framing === 'extreme_wide'
 }
 
+function isTooFarForLipSyncFraming(framing: NeuralFramingType | null | undefined): boolean {
+  return (
+    framing === 'wide_shot' ||
+    framing === 'extreme_wide' ||
+    framing === 'medium_wide' ||
+    framing === 'silhouette'
+  )
+}
+
 const MAX_DISTANT_WIDE_SHOTS_PER_SHOW = 1
 
 function deterministicUnit(seed: string): number {
@@ -364,9 +373,13 @@ function selectVariedCandidate(
   lastScale: 'close' | 'medium' | 'wide' | 'detail' | null,
   recentMemoryUsage?: Map<string, number>,
   forbidWide = false,
+  strictLipSyncProximity = false,
 ): { chosen: CinematographySearchHit | null; diversityReason: string } {
   const eligibleHits = forbidWide
-    ? hits.filter((h) => !isDistantWideFraming(h.entry.knowledge?.observed.framing ?? h.entry.framings[0]))
+    ? hits.filter((h) => {
+        const primary = h.entry.knowledge?.observed.framing ?? h.entry.framings[0]
+        return strictLipSyncProximity ? !isTooFarForLipSyncFraming(primary) : !isDistantWideFraming(primary)
+      })
     : hits
   if (eligibleHits.length === 0) {
     return {
@@ -456,30 +469,30 @@ function fallbackFramingForSegment(
       : seg.energy === 'explosive'
         ? [
             {
-              framing: 'medium_shot',
-              cameraPosition: 'Câmera frontal 50mm sobre a boca do palco com banda próxima em profundidade',
+              framing: 'medium_close_up',
+              cameraPosition: 'Câmera frontal fechada 80mm do peito para cima preservando olhos e boca grandes para LipSync',
               motion: 'Aproximação intensa no refrão',
             },
             {
               framing: 'close_up',
-              cameraPosition: 'Contra-plongée próximo 50mm na lateral do palco com feixes de luz e banda em bokeh',
+              cameraPosition: 'Contra-plongée próximo 85mm do peito para cima com feixes de luz e 1–2 músicos em bokeh',
               motion: 'Arco lateral firme sobre o palco',
             },
             {
-              framing: 'medium_close_up',
-              cameraPosition: 'Close 3/4 intenso 85mm preservando expressão facial e sincronia labial',
+              framing: 'close_up',
+              cameraPosition: 'Close 3/4 intenso 85–105mm preservando olhos nítidos, expressão facial e sincronia labial',
               motion: 'Movimento orgânico dinâmico',
             },
           ]
         : seg.energy === 'low'
           ? [
-              { framing: 'close_up', cameraPosition: 'Close 85mm 3/4 preservando expressão e sincronia labial', motion: 'Respiração sutil na lente' },
-              { framing: 'medium_close_up', cameraPosition: 'Plano médio curto 3/4 lateral', motion: 'Panorâmica mínima orgânica' },
+              { framing: 'close_up', cameraPosition: 'Close 85–105mm 3/4 preservando olhos nítidos, expressão e sincronia labial', motion: 'Respiração sutil na lente' },
+              { framing: 'medium_close_up', cameraPosition: 'Plano médio fechado 80–85mm do peito para cima (3/4 lateral)', motion: 'Panorâmica mínima orgânica' },
             ]
           : [
-              { framing: 'medium_close_up', cameraPosition: 'Câmera 3/4 esquerda com banda em bokeh ao fundo', motion: 'Aproximação leve na frase' },
-              { framing: 'medium_shot', cameraPosition: 'Câmera frontal média ao nível dos olhos', motion: 'Movimento estabilizado contínuo' },
-              { framing: 'close_up', cameraPosition: 'Câmera 3/4 direita focada em rosto e microfone', motion: 'Leve arco lateral' },
+              { framing: 'medium_close_up', cameraPosition: 'Câmera 3/4 esquerda 85mm do peito para cima com 1–2 músicos em bokeh ao fundo', motion: 'Aproximação leve na frase' },
+              { framing: 'medium_close_up', cameraPosition: 'Câmera frontal fechada 80mm ao nível dos olhos (peito/ombros para cima)', motion: 'Movimento estabilizado contínuo' },
+              { framing: 'close_up', cameraPosition: 'Câmera 3/4 direita 85–105mm focada em rosto, olhos nítidos e microfone', motion: 'Leve arco lateral' },
             ]
     const filtered = lastScale ? options.filter((o) => scaleGroupOf(o.framing) !== lastScale) : options
     const pool = filtered.length > 0 ? filtered : options
@@ -615,7 +628,11 @@ export function planMusicCinematographyLocal(params: {
     const excludeA: NeuralFramingType[] = Array.from(
       new Set([
         ...(lastFramingA ? [lastFramingA] : []),
-        ...(forbidWideA ? (['wide_shot', 'extreme_wide'] as NeuralFramingType[]) : []),
+        ...(seg.requiresLipSync
+          ? (['wide_shot', 'extreme_wide', 'medium_wide', 'silhouette'] as NeuralFramingType[])
+          : forbidWideA
+            ? (['wide_shot', 'extreme_wide'] as NeuralFramingType[])
+            : []),
       ]),
     )
     const hits = queryCinematographyLocalIndex(index, {
@@ -635,7 +652,14 @@ export function planMusicCinematographyLocal(params: {
     })
 
     const seed = `${projectId}:${params.trackId ?? ''}:A:${seg.index}:${seg.trigger}`
-    const { chosen, diversityReason } = selectVariedCandidate(hits, seed, lastScaleA, recentMemoryUsage, forbidWideA)
+    const { chosen, diversityReason } = selectVariedCandidate(
+      hits,
+      seed,
+      lastScaleA,
+      recentMemoryUsage,
+      forbidWideA,
+      seg.requiresLipSync,
+    )
 
     if (chosen) {
       memoryBackedCount += 1

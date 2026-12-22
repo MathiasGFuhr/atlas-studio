@@ -66,11 +66,18 @@ const ANTI_ERROR_PRESETS: Array<{
     text: 'Seguir rigorosamente o microfone (pedestal fixo ou sem fio) e o instrumento travados do cantor; nunca inventar violão, guitarra ou pedestal aparecendo ou sumindo entre cortes.',
   },
   {
+    id: 'lipsync_face_too_far',
+    chip: 'Rosto longe no LipSync / olhos',
+    category: 'Erro evitado',
+    title: 'Manter rosto grande e próximo no LipSync (evitar olhos deformados)',
+    text: 'PROXIMIDADE FACIAL LIPSYNC (LTX-2.3): em 100% dos cortes vocais LipSync (solo ou dueto), enquadrar estritamente do peito/ombros para cima (75–105mm) com rosto, olhos e boca grandes e nítidos. Jamais usar cintura para cima (waist-up), corpo inteiro, chão/borda do palco, teto/truss ou tentar encaixar todos os músicos da banda de ponta a ponta em cortes vocais — deixar alas externas da banda fora do recorte.',
+  },
+  {
     id: 'too_distant_wide',
     chip: 'Cenas muito de longe',
     category: 'Erro evitado',
     title: 'Evitar excesso de cenas muito de longe',
-    text: 'LIMITE DE PLANOS DISTANTES: evitar câmeras muito recuadas atrás da plateia (24–28mm com banda e cantor minúsculos). Manter no máximo 1 plano aberto pontual no show inteiro e ZERO planos distantes em cortes vocais LipSync; substituir por closes e planos médios de perto no cantor, na banda tocando (baterista, guitarrista, baixista) e em reações próximas da plateia em contra-plano.',
+    text: 'LIMITE DE PLANOS DISTANTES: evitar câmeras muito recuadas atrás da plateia (24–28mm com banda e cantor minúsculos) e planos abertos/waist-up em LipSync que deformam os olhos no LTX-2.3. Manter no máximo 1 plano aberto pontual no show inteiro e ZERO planos distantes em cortes vocais LipSync; substituir por closes do peito/ombros para cima no cantor, banda de perto e reações próximas da plateia em contra-plano.',
   },
   {
     id: 'stage_mismatch',

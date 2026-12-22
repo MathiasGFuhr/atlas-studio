@@ -295,4 +295,71 @@ describe('NeuralCinematographyPlanner — estrutura musical, roteamento A/B, var
     expect(allDistantWide.length).toBeLessThanOrEqual(1)
     expect(plan.compactPromptBrief).toContain('no máximo 1 plano aberto/distante')
   })
+
+  it('bloqueia também medium_wide e silhouette em cortes vocais LipSync para manter olhos e rosto grandes', () => {
+    createStructuredCinematographyMemory('owner-a', {
+      expectedAccountId: 'owner-a',
+      scope: 'user',
+      targetId: null,
+      title: 'Plano médio-aberto vocal distante',
+      category: 'Palco',
+      confirmImmediately: true,
+      knowledge: makeKnowledge({
+        summary: 'Plano médio-aberto 35mm mostrando corpo inteiro e toda a banda.',
+        framing: 'medium_wide',
+        framingLabel: 'Plano médio aberto',
+        triggers: ['verse', 'chorus', 'climax'],
+        energy: ['low', 'medium', 'high', 'explosive'],
+        instruments: ['vocals'],
+        layer: 'layerA_lipsync',
+        engine: 'lipsync_layer_a',
+      }),
+    })
+    createStructuredCinematographyMemory('owner-a', {
+      expectedAccountId: 'owner-a',
+      scope: 'user',
+      targetId: null,
+      title: 'Silhueta vocal distante',
+      category: 'Iluminação',
+      confirmImmediately: true,
+      knowledge: makeKnowledge({
+        summary: 'Silhueta distante do cantor contra a luz.',
+        framing: 'silhouette',
+        framingLabel: 'Silhueta / contraluz',
+        triggers: ['verse', 'chorus', 'climax'],
+        energy: ['low', 'medium', 'high', 'explosive'],
+        instruments: ['vocals'],
+        layer: 'layerA_lipsync',
+        engine: 'lipsync_layer_a',
+      }),
+    })
+
+    const cuts: MusicSegmentInputCut[] = [
+      { sceneNumber: 1, startSec: 0, endSec: 12, requiresLipSync: true, lyricText: 'Primeira estrofe cantada', sectionLabel: 'Verso 1', energyHint: 0.45 },
+      { sceneNumber: 2, startSec: 12, endSec: 26, requiresLipSync: true, lyricText: 'Refrão forte com energia alta', sectionLabel: 'Refrão', energyHint: 0.92 },
+    ]
+
+    const plan = planMusicCinematographyLocal({
+      owner: 'owner-a',
+      projectId: 'proj-lipsync-tight',
+      channelId: 'artist-tight',
+      trackId: 'track-tight',
+      bpm: 120,
+      durationSec: 26,
+      cuts,
+      bandInstruments: ['bateria', 'guitarra', 'baixo'],
+      hasInstrumentalAudio2: true,
+    })
+
+    expect(plan.layerARecommendations).toHaveLength(2)
+    expect(
+      plan.layerARecommendations.every(
+        (r) =>
+          r.framing !== 'wide_shot' &&
+          r.framing !== 'extreme_wide' &&
+          r.framing !== 'medium_wide' &&
+          r.framing !== 'silhouette',
+      ),
+    ).toBe(true)
+  })
 })

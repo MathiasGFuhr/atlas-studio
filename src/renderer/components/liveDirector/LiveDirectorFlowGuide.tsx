@@ -13,10 +13,12 @@ import {
   Sparkles,
 } from 'lucide-react'
 import {
+  isLiveDirectorLipSyncTooFarScene,
   LIVE_DIRECTOR_ROLE_LABELS,
   type LiveDirectorProjectPlan,
   type LiveDirectorReferenceRole,
 } from '@shared/liveDirector/contracts'
+import { AttentionLine } from '../aiStudio/studio/studioScoreParts'
 
 const BASE_ROLES = new Set<LiveDirectorReferenceRole>(['singer', 'band', 'microphone', 'venue', 'instrument'])
 
@@ -44,6 +46,7 @@ export interface LiveDirectorFlowGuideProps {
   onGoToStep: (step: 'concept' | 'direction' | 'videos') => void
   onOpenFlowTab?: (tab: 'images' | 'videos') => void
   onOpenNeuralErrorLog?: () => void
+  onTightenLipSyncFrames?: () => void
 }
 
 /**
@@ -61,6 +64,7 @@ export function LiveDirectorFlowGuide({
   onGoToStep,
   onOpenFlowTab,
   onOpenNeuralErrorLog,
+  onTightenLipSyncFrames,
 }: LiveDirectorFlowGuideProps) {
   const [moreOpen, setMoreOpen] = useState(false)
 
@@ -76,6 +80,13 @@ export function LiveDirectorFlowGuide({
   const hasStaleDirectionRefs = Boolean(
     plan.direction?.validation.warnings.some((w) => w.includes('ID inexistente')),
   )
+  const cameraRigById = new Map((plan.direction?.cameraRig ?? []).map((c) => [c.id.toUpperCase(), c]))
+  const lipSyncTooFarAll = (plan.direction?.layerA ?? []).filter((scene) => {
+    const cam = scene.cameraId ? cameraRigById.get(scene.cameraId.toUpperCase()) ?? null : null
+    return isLiveDirectorLipSyncTooFarScene(scene, cam)
+  })
+  const lipSyncTooFarUnapprovedCount = lipSyncTooFarAll.filter((s) => !s.approved).length
+  const lipSyncTooFarCount = lipSyncTooFarUnapprovedCount > 0 ? lipSyncTooFarUnapprovedCount : lipSyncTooFarAll.length
   const layerATotal = plan.direction?.layerA.length ?? 0
   const layerAApproved = (plan.direction?.layerA ?? []).filter((s) => Boolean(s.frameImagePath) || s.approved).length
   const layerAPending = (plan.direction?.layerA ?? []).filter((s) => !s.approved && s.imagePrompt.trim()).length
@@ -192,6 +203,15 @@ export function LiveDirectorFlowGuide({
 
   return (
     <div className="min-w-0 rounded-2xl bg-card p-4 shadow-card space-y-3.5">
+      {lipSyncTooFarCount > 0 && onTightenLipSyncFrames && (
+        <AttentionLine
+          tone="caution"
+          action={busy === 'tighten_lipsync' ? 'Atualizando…' : 'Aproximar e atualizar no Flow (0 tokens)'}
+          onAction={busy ? undefined : onTightenLipSyncFrames}
+        >
+          <strong>{lipSyncTooFarCount} cena(s) LipSync</strong> estão enquadradas de longe (cintura/palco inteiro), o que deforma os olhos no LTX-2.3. Clique para aproximar para peito/ombros para cima e atualizar só essas cenas no Flow.
+        </AttentionLine>
+      )}
       {/* Trilha limpa de 3 fases em ordem fixa (sem caixas com bordas pesadas) */}
       <ol className="grid min-w-0 gap-2 sm:grid-cols-3" aria-label="Ordem de geração no Estúdio Flow">
         {phases.map((phase) => (

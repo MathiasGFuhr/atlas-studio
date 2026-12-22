@@ -13,12 +13,14 @@ import {
 } from 'lucide-react'
 import {
   assembleLiveDirectorLtxPrompt,
+  isLiveDirectorLipSyncTooFarScene,
   LIVE_DIRECTOR_BROLL_LABELS,
   LIVE_DIRECTOR_MIC_RIG_LABELS,
   LIVE_DIRECTOR_SINGER_INSTRUMENT_LABELS,
   replaceLiveDirectorMulticamHeader,
   resolveLiveDirectorPerformanceRig,
   sanitizeLiveDirectorSingleFrameVideoPrompt,
+  tightenLiveDirectionForLipSync,
   type LiveDirectorBrollEngine,
   type LiveDirectorBrollKind,
   type LiveDirectorLayerAScene,
@@ -148,6 +150,11 @@ export function LiveDirectorDirectionStep({
   const continuityWarnings = (direction?.validation.warnings ?? []).filter(
     (w) => !w.includes('ID inexistente'),
   )
+  const cameraRigById = new Map((direction?.cameraRig ?? []).map((c) => [c.id.toUpperCase(), c]))
+  const lipSyncTooFarScenes = (direction?.layerA ?? []).filter((scene) => {
+    const cam = scene.cameraId ? cameraRigById.get(scene.cameraId.toUpperCase()) ?? null : null
+    return isLiveDirectorLipSyncTooFarScene(scene, cam)
+  })
   const flowBCount = (direction?.layerB ?? []).filter((s) => s.engine === 'atlas_flow').length
   const beatBCount = (direction?.layerB ?? []).length - flowBCount
   const crowdSingingBCount = (direction?.layerB ?? []).filter((s) => s.kind === 'audience_singing').length
@@ -222,6 +229,27 @@ export function LiveDirectorDirectionStep({
           onAction={onGenerateDirection}
         >
           Esta direção foi gerada antes das referências e do <strong>Palco com Todos</strong> atuais. Regere para ancorar todos os cortes na banda oficial e nas câmeras fixas.
+        </AttentionLine>
+      )}
+
+      {/* Alerta 0-tokens quando cortes LipSync estão longe demais (rosto pequeno -> olhos deformados no LTX-2.3) */}
+      {lipSyncTooFarScenes.length > 0 && (
+        <AttentionLine
+          tone="caution"
+          action="Aproximar cortes LipSync (0 tokens)"
+          onAction={() => {
+            const tightened = tightenLiveDirectionForLipSync(plan, {
+              primarySingerName,
+              secondarySingerName: secondarySingerName ?? undefined,
+            })
+            if (tightened.updatedCutNumbers.length === 0) return
+            onPersistPlan(
+              tightened.plan,
+              `${tightened.updatedCutNumbers.length} corte(s) LipSync aproximado(s) para peito/ombros para cima (75–105mm) — reenvie na Etapa 4 para atualizar só esses frames no Flow.`,
+            )
+          }}
+        >
+          <strong>{lipSyncTooFarScenes.length} corte(s) LipSync</strong> estão enquadrados longe demais (cintura/palco inteiro), o que deixa o rosto pequeno e deforma os olhos no LTX-2.3.
         </AttentionLine>
       )}
 
