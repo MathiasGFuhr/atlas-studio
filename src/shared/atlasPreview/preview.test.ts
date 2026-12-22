@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { defaultStage, projectEntities, projectPoint, spatialPrompt } from './stageGeometry'
-import { STAGE_NAME_MAX_LENGTH, StageLayoutSchema, displayImage, formatPreviewError, selectedImage, toSceneDraft, type PreviewProject, type PreviewScene } from './contracts'
+import { STAGE_NAME_MAX_LENGTH, StageLayoutSchema, dependentReferenceJobs, displayImage, formatPreviewError, selectedImage, toSceneDraft, type PreviewProject, type PreviewReferenceJob, type PreviewScene } from './contracts'
 import { ensureSceneTiming, inspectPreviewMontage, planShortGapRepairs, previewMontageGaps, montageReady, projectTimeline, sceneAt, productionManifest } from './timeline'
 let i=0
 const stage=defaultStage(()=>String(++i),['Lívia','Daniel'],[{name:'Músico',instrument:'Bateria'}])
@@ -47,6 +47,13 @@ describe('Atlas Preview: StageSheet',()=>{
   expect(formatted).toContain('integrantes/itens do palco #6 → nome excede o limite de 100 caracteres')
   expect(formatted).not.toContain('"origin"')
   expect(formatPreviewError(new Error("Error invoking remote method 'atlasPreview:get': Error: Projeto Preview inválido."))).toBe('Projeto Preview inválido.')
+ })
+ it('computes transitive downstream dependent references accurately',()=>{
+  const job=(key:string,dependencies:string[]=[]):PreviewReferenceJob=>({key,title:key,role:'stage',prompt:'p',dependencies,sourceIds:[],status:'ready'})
+  const refs=[job('singer'),job('band'),job('microphone'),job('stage',['microphone']),job('audience',['stage']),job('front',['singer','band','stage']),job('rear',['front','stage','audience']),job('left',['front','stage']),job('right',['front','stage'])]
+  expect(dependentReferenceJobs(refs,'stage').map(j=>j.key)).toEqual(['audience','front','rear','left','right'])
+  expect(dependentReferenceJobs(refs,'band').map(j=>j.key)).toEqual(['front','rear','left','right'])
+  expect(dependentReferenceJobs(refs,'rear')).toEqual([])
  })
 })
 describe('Atlas Preview: montagem sem geração de vídeo',()=>{

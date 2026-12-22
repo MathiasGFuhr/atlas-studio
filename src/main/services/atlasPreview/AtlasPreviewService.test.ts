@@ -20,7 +20,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { getPreviewProjectDir, catalogPreview, createPreview, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview } from './AtlasPreviewService'
+import { getPreviewProjectDir, catalogPreview, createPreview, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference } from './AtlasPreviewService'
 
 let remoteScenes:any[]
 beforeEach(()=>{
@@ -461,5 +461,142 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    await vi.advanceTimersByTimeAsync(1)
    p=syncPreview(p.id)
    expect(p.automation?.status).toBe('references')
+ })
+ it('regenerates a reference with adjustment, cascades to dependents (preserving in-flight jobs), pauses for review, and allows version rollback',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+   // Avança até que todas as referências estejam prontas EXCETO a última onda (rear/left/right) com 'right' ainda em andamento.
+   for(let step=0;step<8;step++){
+     await vi.advanceTimersByTimeAsync(1800)
+     p=syncPreview(p.id)
+     const rightJob=p.automation!.references.find(r=>r.key==='right')!
+     if(rightJob.status==='queued'||rightJob.status==='running'){
+       // Finaliza rear e left, deixando right ainda em voo
+       for(let idx=0;idx<remoteScenes.length;idx++){
+         if(remoteScenes[idx].id!==rightJob.flowSceneId&&remoteScenes[idx].status==='queued')finish(idx)
+       }
+       p=syncPreview(p.id)
+       break
+     }
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+   }
+   const bandBefore=p.automation!.references.find(r=>r.key==='band')!
+   const rightBefore=p.automation!.references.find(r=>r.key==='right')!
+   expect(bandBefore.status).toBe('ready')
+   expect(rightBefore.status).toBe('queued')
+   const v1BandId=bandBefore.referenceId!
+
+   await expect(regenerateAutomaticReference(p.id,p.revision,{key:'band',includeDependents:true,confirmedPaidRun:false,uploadConsent:true})).rejects.toThrow(/Confirme/)
+
+   p=await regenerateAutomaticReference(p.id,p.revision,{
+     key:'band',
+     adjustment:'camisas pretas sem chapéu',
+     includeDependents:true,
+     confirmedPaidRun:true,
+     uploadConsent:true,
+   })
+   const bandReset=p.automation!.references.find(r=>r.key==='band')!
+   const frontReset=p.automation!.references.find(r=>r.key==='front')!
+   const rightReset=p.automation!.references.find(r=>r.key==='right')!
+   expect(bandReset.status).toBe('waiting')
+   expect(bandReset.historyReferenceIds).toContain(v1BandId)
+   expect(bandReset.prompt).toContain('Director revision note: camisas pretas sem chapéu')
+   expect(frontReset.status).toBe('waiting')
+   // Job já em voo no Flow NÃO é descartado; aguarda conclusão para salvar no histórico e regenerar
+   expect(rightReset.flowSceneId).toBe(rightBefore.flowSceneId)
+   expect(rightReset.pendingRegenerate).toBe(true)
+
+   for(let i=0;i<24&&p.automation?.status==='references';i++){
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+     await vi.advanceTimersByTimeAsync(1800)
+     p=syncPreview(p.id)
+   }
+   // Ao concluir a regeneração das referências, pausa antes de iniciar os frames para revisão humana
+   expect(p.automation?.status).toBe('paused')
+   expect(p.automation?.phase).toBe('frames')
+   expect(p.scenes.every(s=>s.images.length===0)).toBe(true)
+   const bandAfter=p.automation!.references.find(r=>r.key==='band')!
+   expect(bandAfter.status).toBe('ready')
+   expect(bandAfter.referenceId).not.toBe(v1BandId)
+   expect(bandAfter.historyReferenceIds).toEqual([v1BandId,bandAfter.referenceId])
+
+   // Usuário pode restaurar a v1 instantaneamente sem disparar o Flow
+   const callsBeforeRollback=mocks.startBatch.mock.calls.length
+   p=selectAutomaticReferenceVersion(p.id,p.revision,'band',v1BandId)
+   expect(p.automation!.references.find(r=>r.key==='band')!.referenceId).toBe(v1BandId)
+   expect(mocks.startBatch.mock.calls.length).toBe(callsBeforeRollback)
+ })
+ it('regenerates a single reference after review without auto-regenerating timeline frames, bumping only affected scenes',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+   for(let i=0;i<30&&p.automation?.status!=='review';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.status).toBe('review')
+   expect(p.scenes.every(s=>s.inputRevision===1&&s.images.length===1)).toBe(true)
+   const totalScenesBefore=remoteScenes.length
+
+   p=await regenerateAutomaticReference(p.id,p.revision,{
+     key:'band',
+     prompt:'Custom photorealistic band sheet in warm tungsten lighting.',
+     includeDependents:false,
+     confirmedPaidRun:true,
+     uploadConsent:true,
+   })
+   expect(p.automation?.status).toBe('references')
+   expect(p.automation?.afterReferences).toBe('review')
+
+   for(let i=0;i<10&&p.automation?.status!=='review';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.status).toBe('review')
+   // Apenas 1 imagem nova no Flow (somente a referência 'band', sem regenerar automaticamente os frames!)
+   expect(remoteScenes.length).toBe(totalScenesBefore+1)
+   const bandScenes=p.scenes.filter(s=>(p.automation!.sceneReferences[s.id]??[]).includes('band'))
+   const otherScenes=p.scenes.filter(s=>!(p.automation!.sceneReferences[s.id]??[]).includes('band'))
+   expect(bandScenes.length).toBeGreaterThan(0)
+   expect(bandScenes.every(s=>s.inputRevision===2&&s.images.length===1)).toBe(true)
+   expect(otherScenes.every(s=>s.inputRevision===1)).toBe(true)
+ })
+ it('imports a local PC image into an automatic production reference, preserves history, updates affected scenes, and never alters original file',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+   for(let i=0;i<30&&p.automation?.status!=='review';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.status).toBe('review')
+   const bandBefore=p.automation!.references.find(r=>r.key==='band')!
+   const prevRefId=bandBefore.referenceId!
+   const localFile=path.join(mocks.root,'banda-custom-pc.png')
+   fs.writeFileSync(localFile,Buffer.from([137,80,78,71,13,10,26,10,1,2,3]))
+   const callsBefore=mocks.startBatch.mock.calls.length
+
+   p=importAutomaticReference(p.id,p.revision,'band',localFile)
+   expect(mocks.startBatch.mock.calls.length).toBe(callsBefore)
+   expect(p.automation?.status).toBe('review')
+   const bandAfter=p.automation!.references.find(r=>r.key==='band')!
+   expect(bandAfter.status).toBe('ready')
+   expect(bandAfter.referenceId).toBeTruthy()
+   expect(bandAfter.referenceId).not.toBe(prevRefId)
+   expect(bandAfter.historyReferenceIds).toEqual([prevRefId,bandAfter.referenceId])
+   const importedRef=p.references.find(r=>r.id===bandAfter.referenceId)!
+   expect(importedRef.path).not.toBe(localFile)
+   expect(fs.existsSync(importedRef.path)).toBe(true)
+   expect(fs.readFileSync(localFile)).toEqual(Buffer.from([137,80,78,71,13,10,26,10,1,2,3]))
+   const bandScenes=p.scenes.filter(s=>(p.automation!.sceneReferences[s.id]??[]).includes('band'))
+   expect(bandScenes.every(s=>s.referenceIds.includes(importedRef.id)&&s.inputRevision===2)).toBe(true)
+
+   // Também permite voltar à versão gerada anteriormente no Flow
+   p=selectAutomaticReferenceVersion(p.id,p.revision,'band',prevRefId)
+   expect(p.automation!.references.find(r=>r.key==='band')!.referenceId).toBe(prevRefId)
  })
 })

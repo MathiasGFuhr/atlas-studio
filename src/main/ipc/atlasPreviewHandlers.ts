@@ -1,10 +1,11 @@
 import { dialog, ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
-import { PreviewEditSchema, PreviewModeSchema, PreviewAutomaticConfigSchema } from '../../shared/atlasPreview/contracts'
+import { PreviewEditSchema, PreviewModeSchema, PreviewAutomaticConfigSchema, PreviewReferenceRegenerateInputSchema } from '../../shared/atlasPreview/contracts'
 import { PreviewAiSendInputSchema } from '../../shared/atlasPreview/chat'
 import { ownerStationGate } from '../services/security/ownerStationGate'
-import { catalogPreview, createPreview, syncPreview, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview } from '../services/atlasPreview/AtlasPreviewService'
+import { catalogPreview, createPreview, syncPreview, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview, regenerateAutomaticReference, selectAutomaticReferenceVersion, importAutomaticReference, readPreviewPlan } from '../services/atlasPreview/AtlasPreviewService'
+import { resolveProjectDialogPath } from '../services/storage/projectDialogPath'
 import { clearPreviewChat, getPreviewChat, sendPreviewChat, type PreviewChatRuntimeDeps } from '../services/atlasPreview/AtlasPreviewChatService'
 
 import { getPreviewVideos, preparePreviewVideos, controlPreviewVideos } from '../services/atlasPreview/AtlasPreviewVideoProductionService'
@@ -32,6 +33,22 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps = {}){
   ipcMain.handle(IPC.atlasPreview.pauseAutomatic,async(_e,p,r)=>{await ownerStationGate.assertAllowed();return pauseAutomaticPreview(id.parse(p),rev.parse(r))})
   ipcMain.handle(IPC.atlasPreview.resumeAutomatic,async(_e,p,r,paid,consent)=>{await ownerStationGate.assertAllowed();return resumeAutomaticPreview(id.parse(p),rev.parse(r),z.boolean().parse(paid),z.boolean().parse(consent))})
   ipcMain.handle(IPC.atlasPreview.finishAutomatic,async(_e,p,r)=>{await ownerStationGate.assertAllowed();return finishAutomaticPreview(id.parse(p),rev.parse(r))})
+  ipcMain.handle(IPC.atlasPreview.regenerateReference,async(_e,p,r,input)=>{await ownerStationGate.assertAllowed();return regenerateAutomaticReference(id.parse(p),rev.parse(r),PreviewReferenceRegenerateInputSchema.parse(input))})
+  ipcMain.handle(IPC.atlasPreview.selectReferenceVersion,async(_e,p,r,key,refId)=>{await ownerStationGate.assertAllowed();return selectAutomaticReferenceVersion(id.parse(p),rev.parse(r),z.string().trim().min(1).max(64).parse(key),id.parse(refId))})
+  ipcMain.handle(IPC.atlasPreview.importAutomaticReference,async(_e,p,r,key)=>{
+    await ownerStationGate.assertAllowed()
+    const pid=id.parse(p),revision=rev.parse(r),refKey=z.string().trim().min(1).max(64).parse(key)
+    let defaultPath:string|undefined
+    try{defaultPath=resolveProjectDialogPath({projectId:readPreviewPlan(pid).sourceProjectId})}catch{/* fallback padrão do sistema */}
+    const selection=await dialog.showOpenDialog({
+      ...(defaultPath?{defaultPath}:{}),
+      title:'Importar imagem de referência',
+      properties:['openFile'],
+      filters:[{name:'Imagens de referência',extensions:['png','jpg','jpeg','webp']}],
+    })
+    if(selection.canceled||!selection.filePaths[0])return null
+    return importAutomaticReference(pid,revision,refKey,selection.filePaths[0])
+  })
   ipcMain.handle(IPC.atlasPreview.videoGet,async(_e,p)=>{await ownerStationGate.assertAllowed();return getPreviewVideos(id.parse(p))})
   ipcMain.handle(IPC.atlasPreview.videoPrepare,async(_e,p,r)=>{await ownerStationGate.assertAllowed();return preparePreviewVideos(id.parse(p),rev.parse(r))})
   ipcMain.handle(IPC.atlasPreview.videoControl,async(_e,p,r,a,confirmed,scene)=>{await ownerStationGate.assertAllowed();return controlPreviewVideos(id.parse(p),rev.parse(r),z.enum(['start','pause','cancel','retry','deliver']).parse(a),z.boolean().parse(confirmed),id.optional().parse(scene))})

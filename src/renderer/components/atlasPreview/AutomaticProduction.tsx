@@ -1,24 +1,93 @@
 import { useEffect, useState } from 'react'
-import { Check, Image, Loader2, Pause, Play, Sparkles } from 'lucide-react'
+import { Check, History, Image, Loader2, Pause, Play, RefreshCw, Sparkles, Upload } from 'lucide-react'
 import type { Channel } from '../../../shared/types'
-import { automationRunning, displayImage, type PreviewAutomaticConfig, type PreviewProject } from '../../../shared/atlasPreview/contracts'
+import { automationRunning, dependentReferenceJobs, displayImage, type PreviewAutomaticConfig, type PreviewProject, type PreviewReference, type PreviewReferenceJob, type PreviewReferenceRegenerateInput } from '../../../shared/atlasPreview/contracts'
 import { getAtlasApi } from '../../lib/api'
 import { Button, Field } from './controls'
 
 const labels={analyzing:'Analisando a música',references:'Criando as referências',frames:'Gerando frames na timeline',review:'Revisão manual',paused:'Produção pausada',failed:'Geração interrompida'}
 const statuses={waiting:'Aguardando referências',queued:'Na fila',running:'Gerando imagem…',ready:'Pronta',failed:'Falhou',uncertain:'Verificar no Flow'}
-export function AutomaticProduction({p,busy,onStart,onPause,onResume,onFinish,onTimeline}:{p:PreviewProject;busy:boolean;onStart:(c:PreviewAutomaticConfig)=>void;onPause:()=>void;onResume:()=>void;onFinish:()=>void;onTimeline:()=>void}){
+function jobVersions(job:PreviewReferenceJob,references:PreviewReference[]):PreviewReference[]{
+  const seen=new Set<string>()
+  const ids=[...(job.historyReferenceIds??[]),...(job.referenceId?[job.referenceId]:[])]
+  const out:PreviewReference[]=[]
+  for(const id of ids){
+    if(seen.has(id))continue
+    seen.add(id)
+    const found=references.find(r=>r.id===id)
+    if(found)out.push(found)
+  }
+  return out
+}
+export function AutomaticProduction({p,busy,onStart,onPause,onResume,onFinish,onTimeline,onRegenerateReference,onSelectReferenceVersion,onImportReference}:{
+  p:PreviewProject;busy:boolean
+  onStart:(c:PreviewAutomaticConfig)=>void;onPause:()=>void;onResume:()=>void;onFinish:()=>void;onTimeline:()=>void
+  onRegenerateReference:(input:PreviewReferenceRegenerateInput)=>Promise<unknown>|void
+  onSelectReferenceVersion:(key:string,referenceId:string)=>Promise<unknown>|void
+  onImportReference:(key:string)=>Promise<PreviewProject|undefined>|void
+}){
   const a=p.automation
   const layout=p.layouts.find(l=>l.id===p.layoutId)!
   const [config,setConfig]=useState<PreviewAutomaticConfig>(a?.config??{formation:layout.entities.filter(e=>e.kind==='singer').length>1?'duo':'solo',secondaryChannelId:null,withBand:layout.entities.some(e=>e.kind==='musician'),presentation:'show',audience:true,brief:'',engine:'flow'})
   const [channels,setChannels]=useState<Channel[]>([])
   const [channelsError,setChannelsError]=useState('')
-  const [expanded,setExpanded]=useState<string|null>(null)
+  const [modalKey,setModalKey]=useState<string|null>(null)
+  const [previewRefId,setPreviewRefId]=useState<string|null>(null)
+  const [regenMode,setRegenMode]=useState(false)
+  const [adjustment,setAdjustment]=useState('')
+  const [customPrompt,setCustomPrompt]=useState('')
+  const [includeDependents,setIncludeDependents]=useState(true)
   useEffect(()=>{let alive=true;getAtlasApi().channels.list({channelType:'music'}).then(v=>{if(alive)setChannels(v)}).catch(e=>{if(alive)setChannelsError(String(e))});return()=>{alive=false}},[])
+  useEffect(()=>{
+    if(!modalKey)return
+    const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')setModalKey(null)}
+    window.addEventListener('keydown',onKey)
+    return()=>window.removeEventListener('keydown',onKey)
+  },[modalKey])
   const change=(v:Partial<PreviewAutomaticConfig>)=>setConfig(old=>({...old,...v}))
   const ready=p.scenes.filter(s=>displayImage(s)?.inputRevision===s.inputRevision).length
   const editExists=p.scenes.some(s=>s.locked||s.inputRevision!==1||s.images.length||s.generation||s.imagePrompt||s.videoPrompt||s.referenceIds.length||s.motion.length||!/^Corte \d+$/.test(s.title))
   const running=automationRunning(a)&&!a?.interrupted
+  const scenesBusy=p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??''))
+  const allRefsReady=Boolean(a&&a.references.every(r=>r.status==='ready'))
+  const activeJob=modalKey&&a?a.references.find(j=>j.key===modalKey)??null:null
+  const activeVersions=activeJob?jobVersions(activeJob,p.references):[]
+  const viewedRef=activeVersions.find(r=>r.id===previewRefId)??activeVersions.find(r=>r.id===activeJob?.referenceId)??activeVersions.at(-1)??null
+  const affectedDependents=activeJob&&a?dependentReferenceJobs(a.references,activeJob.key).filter(d=>d.status!=='waiting'||d.referenceId||d.flowSceneId):[]
+  const activeInFlight=Boolean(activeJob&&['queued','running','uncertain'].includes(activeJob.status))
+
+  function openReferenceModal(job:PreviewReferenceJob,openRegenerate:boolean){
+    const versions=jobVersions(job,p.references)
+    setModalKey(job.key)
+    setPreviewRefId(job.referenceId??versions.at(-1)?.id??null)
+    setRegenMode(openRegenerate)
+    setAdjustment('')
+    setCustomPrompt(job.prompt)
+    setIncludeDependents(true)
+  }
+
+  async function handleImportFromPc(key:string,updateModal=false){
+    const next=await onImportReference(key)
+    if(updateModal&&next?.automation){
+      const updatedJob=next.automation.references.find(j=>j.key===key)
+      if(updatedJob?.referenceId)setPreviewRefId(updatedJob.referenceId)
+    }
+  }
+
+  async function submitRegenerate(){
+    if(!activeJob)return
+    const promptChanged=customPrompt.trim()&&customPrompt.trim()!==activeJob.prompt.trim()
+    const payload:PreviewReferenceRegenerateInput={
+      key:activeJob.key,
+      ...(promptChanged?{prompt:customPrompt.trim()}:adjustment.trim()?{adjustment:adjustment.trim()}:{}),
+      includeDependents:affectedDependents.length>0?includeDependents:false,
+      confirmedPaidRun:true,
+      uploadConsent:true,
+    }
+    setModalKey(null)
+    await onRegenerateReference(payload)
+  }
+
   return <div className="ap-auto">
     {!a?<section className="ap-panel">
       <div className="ap-panel-head"><h2>Produção automática</h2></div>
@@ -43,18 +112,79 @@ export function AutomaticProduction({p,busy,onStart,onPause,onResume,onFinish,on
         <Button secondary onClick={onTimeline}><Play size={15}/> Abrir timeline</Button></div></div>
         <div className="ap-auto-progress"><div><span>Referências</span><progress max={Math.max(1,a.references.length)} value={a.references.filter(r=>r.status==='ready').length}/></div><div><span>Frames</span><progress max={Math.max(1,p.scenes.length)} value={ready}/></div></div>
         {a.error&&<p className="ap-error">{a.error}</p>}
-        <p className="ap-caption">{a.status==='review'?'Revise a montagem, altere prompts e regenere somente as cenas necessárias. Nenhum vídeo foi gerado.':'A geração continua mesmo ao abrir a timeline. Pausar impede novos envios; tarefas já enviadas podem terminar.'}</p>
+        <p className="ap-caption">{a.status==='review'?'Revise a montagem, altere prompts, regenere ou importe do PC qualquer referência ou cena necessária. Nenhum vídeo foi gerado.':a.status==='paused'&&allRefsReady&&ready<p.scenes.length?'Referências prontas para revisão. Regenere no Flow ou importe do PC qualquer imagem que não ficou como você quer; quando aprovar todas, clique em Retomar produção para gerar os frames.':'A geração continua mesmo ao abrir a timeline. Pausar impede novos envios; tarefas já enviadas podem terminar.'}</p>
       </section>
-      <section className="ap-panel"><h2>Referências da produção</h2>
+      <section className="ap-panel">
+        <div className="ap-panel-head"><div><h2>Referências da produção</h2><p>{scenesBusy?'Pause os frames em andamento para regenerar ou importar uma referência.':'Clique na imagem para ampliar, em Regenerar para refazer no Flow ou em Importar para enviar uma foto do PC.'}</p></div></div>
         <div className="ap-auto-refs">{a.references.map(j=>{
-          const ref=p.references.find(r=>r.id===j.referenceId)
+          const versions=jobVersions(j,p.references)
+          const ref=p.references.find(r=>r.id===j.referenceId)??versions.at(-1)
+          const inFlight=['queued','running','uncertain'].includes(j.status)
+          const regenerating=Boolean(ref&&(inFlight||j.pendingRegenerate||j.status==='waiting'&&!j.referenceId))
+          const activeVerIdx=j.referenceId?versions.findIndex(v=>v.id===j.referenceId)+1:0
+          const canRegenerate=!busy&&!inFlight&&!scenesBusy&&a.phase!=='analyzing'
+          const disableReason=a.phase==='analyzing'?'Aguarde a análise da música terminar':inFlight?'Aguarde esta referência terminar no Flow':scenesBusy?'Pause e aguarde os frames em andamento terminarem':undefined
+          const statusLabel=j.pendingRegenerate?'Regenerando ao concluir…':regenerating&&j.status==='waiting'?'Aguardando regeneração':statuses[j.status]
           return <article className="ap-auto-ref" key={j.key}>
-            {ref?<button className="ap-auto-ref-image" onClick={()=>setExpanded(ref.id)} aria-label={'Ampliar '+j.title}><img src={ref.url} alt={j.title}/></button>:<div className="ap-auto-ref-image ap-auto-placeholder">{['queued','running'].includes(j.status)?<Loader2 size={24} className="ap-spin"/>:<Image size={25}/>}</div>}
-            <div><strong>{j.title}</strong><span>{statuses[j.status]}</span>{j.error&&<small>{j.error}</small>}</div>
+            {ref?<button type="button" className={'ap-auto-ref-image'+(regenerating?' ap-auto-ref-regenerating':'')} onClick={()=>openReferenceModal(j,false)} aria-label={'Ampliar '+j.title}>
+              <img src={ref.url} alt={j.title}/>
+              {regenerating&&<span className="ap-auto-ref-busy" aria-hidden="true"><Loader2 size={22} className="ap-spin"/></span>}
+            </button>:<div className="ap-auto-ref-image ap-auto-placeholder">{['queued','running'].includes(j.status)?<Loader2 size={24} className="ap-spin"/>:<Image size={25}/>}</div>}
+            <div className="ap-auto-ref-body">
+              <strong>{j.title}</strong>
+              <div className="ap-auto-ref-meta"><span>{statusLabel}</span>{versions.length>1&&<span className="ap-auto-ref-ver">{activeVerIdx?`v${activeVerIdx}/${versions.length}`:`${versions.length} versões`}</span>}</div>
+              {j.error&&<small className="ap-auto-ref-err">{j.error}</small>}
+              <div className="ap-auto-ref-actions">
+                <Button secondary className="ap-auto-ref-btn" disabled={!canRegenerate} title={disableReason??'Regenerar esta referência no Flow'} onClick={()=>openReferenceModal(j,true)}><RefreshCw size={13}/> Regenerar</Button>
+                <Button secondary className="ap-auto-ref-btn" disabled={!canRegenerate} title={disableReason??'Importar imagem do computador para esta referência'} onClick={()=>void handleImportFromPc(j.key)}><Upload size={13}/> Importar</Button>
+                {versions.length>1&&<Button secondary className="ap-auto-ref-btn" disabled={busy||inFlight||scenesBusy} title="Comparar e restaurar versões anteriores" onClick={()=>openReferenceModal(j,false)}><History size={13}/> v{versions.length}</Button>}
+              </div>
+            </div>
           </article>
         })}</div>
       </section>
-      {expanded&&<div className="ap-ref-overlay" role="dialog" aria-modal="true" aria-label="Referência ampliada" onClick={()=>setExpanded(null)}><div><Button secondary onClick={()=>setExpanded(null)}>Fechar</Button><img src={p.references.find(r=>r.id===expanded)?.url} alt="Referência ampliada"/></div></div>}
+      {activeJob&&<div className="ap-ref-overlay" role="dialog" aria-modal="true" aria-label={activeJob.title} onClick={()=>setModalKey(null)}>
+        <div className="ap-ref-dialog" onClick={e=>e.stopPropagation()}>
+          <div className="ap-panel-head">
+            <div><h3>{activeJob.title}</h3><p>{activeJob.pendingRegenerate?'Regenerando ao concluir…':statuses[activeJob.status]}</p></div>
+            <div className="ap-stage-toolbar">
+              <Button secondary disabled={busy||activeInFlight||scenesBusy||a.phase==='analyzing'} onClick={()=>void handleImportFromPc(activeJob.key,true)}><Upload size={14}/> Importar do PC</Button>
+              {!regenMode&&<Button secondary disabled={busy||activeInFlight||scenesBusy||a.phase==='analyzing'} onClick={()=>setRegenMode(true)}><RefreshCw size={14}/> Regenerar</Button>}
+              <Button secondary onClick={()=>setModalKey(null)}>Fechar</Button>
+            </div>
+          </div>
+          {viewedRef&&<div className="ap-ref-dialog-stage"><img src={viewedRef.url} alt={activeJob.title}/></div>}
+          {activeVersions.length>1&&<div className="ap-ref-versions">
+            <div className="ap-ref-versions-list">{activeVersions.map((ver,idx)=>{
+              const isCurrent=ver.id===activeJob.referenceId
+              const isViewed=ver.id===viewedRef?.id
+              return <button type="button" key={ver.id} className={'ap-ref-ver-thumb'+(isViewed?' active':'')+(isCurrent?' current':'')} onClick={()=>setPreviewRefId(ver.id)}>
+                <img src={ver.url} alt={`${activeJob.title} versão ${idx+1}`}/>
+                <span>v{idx+1}{isCurrent?' · em uso':''}</span>
+              </button>
+            })}</div>
+            {viewedRef&&viewedRef.id!==activeJob.referenceId&&<Button secondary disabled={busy||activeInFlight||scenesBusy} onClick={()=>{const targetId=viewedRef.id;const targetKey=activeJob.key;setModalKey(null);void onSelectReferenceVersion(targetKey,targetId)}}><Check size={14}/> Usar versão v{activeVersions.findIndex(v=>v.id===viewedRef.id)+1}</Button>}
+          </div>}
+          {regenMode&&<div className="ap-ref-regen-form">
+            <Field label="O que ajustar na nova imagem (opcional)">
+              <textarea rows={2} maxLength={1500} disabled={busy} placeholder="Ex.: sem chapéu, jaqueta escura, iluminação mais quente, manter violão visível…" value={adjustment} onChange={e=>setAdjustment(e.target.value)}/>
+            </Field>
+            <details className="ap-ref-prompt-details">
+              <summary>Editar prompt completo (avançado)</summary>
+              <textarea rows={4} maxLength={8000} disabled={busy} value={customPrompt} onChange={e=>setCustomPrompt(e.target.value)}/>
+            </details>
+            {affectedDependents.length>0&&<label className="ap-check">
+              <input type="checkbox" checked={includeDependents} disabled={busy} onChange={e=>setIncludeDependents(e.target.checked)}/>
+              Regenerar também {affectedDependents.length} referência(s) dependente(s): {affectedDependents.map(d=>d.title).join(', ')}
+            </label>}
+            <p className="ap-caption">{a.status==='review'?'Gera nova imagem no Flow (pode consumir créditos) confirmando o direito de uso das referências. Os frames já prontos não serão refeitos automaticamente; você escolhe depois na aba Montagem.':'Gera nova imagem no Flow (pode consumir créditos) confirmando o direito de uso das referências e pausa ao concluir as referências para você revisar antes dos frames.'}</p>
+            <div className="ap-ref-regen-actions">
+              <Button secondary disabled={busy} onClick={()=>setRegenMode(false)}>Cancelar</Button>
+              <Button disabled={busy||activeInFlight||scenesBusy} onClick={()=>void submitRegenerate()}><RefreshCw size={14}/> Regenerar no Flow</Button>
+            </div>
+          </div>}
+        </div>
+      </div>}
     </>}
   </div>
 }

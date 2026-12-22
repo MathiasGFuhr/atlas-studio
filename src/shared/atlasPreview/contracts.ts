@@ -103,7 +103,33 @@ export type ReferenceJobStatus = 'waiting'|'queued'|'running'|'ready'|'failed'|'
 export interface PreviewReferenceJob {
   key: string; title: string; role: PreviewReference['role']; prompt: string;
   dependencies: string[]; sourceIds: string[]; cameraId?: string;
-  status: ReferenceJobStatus; flowSceneId?: string; referenceId?: string; error?: string
+  status: ReferenceJobStatus; flowSceneId?: string; referenceId?: string; error?: string;
+  historyReferenceIds?: string[];
+  pendingRegenerate?: boolean;
+}
+export const PreviewReferenceRegenerateInputSchema = z.object({
+  key: z.string().trim().min(1).max(64),
+  prompt: z.string().trim().min(1).max(8000).optional(),
+  adjustment: z.string().trim().max(1500).optional(),
+  includeDependents: z.boolean().default(true),
+  confirmedPaidRun: z.boolean(),
+  uploadConsent: z.boolean(),
+}).strict()
+export type PreviewReferenceRegenerateInput = z.infer<typeof PreviewReferenceRegenerateInputSchema>
+export function dependentReferenceJobs(references: PreviewReferenceJob[], rootKey: string): PreviewReferenceJob[] {
+  const affected = new Set<string>([rootKey])
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const job of references) {
+      if (!affected.has(job.key) && job.dependencies.some(dep => affected.has(dep))) {
+        affected.add(job.key)
+        changed = true
+      }
+    }
+  }
+  affected.delete(rootKey)
+  return references.filter(job => affected.has(job.key))
 }
 export interface PreviewAutomation {
   config: PreviewAutomaticConfig;
@@ -113,6 +139,7 @@ export interface PreviewAutomation {
   sceneReferences: Record<string,string[]>;
   error?: string;
   interrupted?: boolean;
+  afterReferences?: 'frames'|'paused'|'review';
 }
 export const automationRunning = (a: PreviewAutomation|undefined) => !!a && ['analyzing','references','frames'].includes(a.status)
 export interface PreviewProject {
