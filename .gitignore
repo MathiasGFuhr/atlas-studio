@@ -4,6 +4,7 @@ node_modules/
 # Build / packagers
 dist/
 dist-electron/
+build-runtime/
 release/
 release-*/
 coverage/

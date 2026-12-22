@@ -28,6 +28,7 @@ import { AgentIntegrationModels } from '../components/settings/AgentIntegrationM
 import { ClaudeSettingsCard } from '../components/settings/ClaudeSettingsCard'
 import { ComfySettingsCard } from '../components/settings/ComfySettingsCard'
 import { CreativeToolkitCard } from '../components/settings/CreativeToolkitCard'
+import { LocalEnvironmentCard } from '../components/settings/LocalEnvironmentCard'
 import { StockMediaSettingsCard } from '../components/settings/StockMediaSettingsCard'
 import { useAgentModels } from '../hooks/useAgentModels'
 import { cn } from '../lib/utils'
@@ -1062,6 +1063,7 @@ export function SettingsPage({
             </SettingsTabPanel>
             <SettingsTabPanel group="settings" id="diagnostico" active={activeTab === 'diagnostico'}>
               <div className="space-y-4">
+        <LocalEnvironmentCard />
         <SettingsCard
           icon={Monitor}
           title="Execução Silenciosa & Diagnóstico Técnico"

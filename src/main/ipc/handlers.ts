@@ -230,6 +230,7 @@ import { registerAtlasPreviewHandlers } from './atlasPreviewHandlers'
 import { registerLiveDirectorHandlers } from './liveDirectorHandlers'
 import { isLiveDirectorManagedProject } from '../services/liveDirector/LiveDirectorService'
 import { registerCreativeRuntimeHandlers } from './creativeRuntimeHandlers'
+import { registerLocalEnvironmentHandlers } from './localEnvironmentHandlers'
 import path from 'node:path'
 import fs from 'node:fs'
 
@@ -2125,6 +2126,7 @@ export function registerIpcHandlers(deps: {
     antigravityService,
   })
   registerCreativeRuntimeHandlers()
+  registerLocalEnvironmentHandlers(getMainWindow)
   registerNeuralHandlers({
     claudeService,
     codexService,

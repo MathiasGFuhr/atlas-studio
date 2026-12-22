@@ -1,7 +1,7 @@
 {
   "name": "atlas-studio",
   "productName": "Atlas Studio",
-  "version": "2.0.116",
+  "version": "2.0.117",
   "description": "Atlas Studio - Producao musical com IA",
   "private": true,
   "main": "dist-electron/main.js",
@@ -25,10 +25,11 @@
     "lint": "eslint . --ext .ts,.tsx",
     "test": "vitest run",
     "extension:build": "node scripts/build-flow-extension.mjs",
+    "runtime:bundle": "node scripts/prepare-bundled-runtimes.mjs",
     "installer:art": "node scripts/build-installer-assets.mjs",
     "electron:dev": "vite",
-    "electron:build": "npm run extension:build && npm run build && electron-builder --win --publish never",
-    "electron:release": "npm run extension:build && npm run build && electron-builder --win --publish always",
+    "electron:build": "npm run runtime:bundle && npm run extension:build && npm run build && electron-builder --win --publish never",
+    "electron:release": "npm run runtime:bundle && npm run extension:build && npm run build && electron-builder --win --publish always",
     "codex:status": "npm run build && node scripts/check-codex-status.mjs",
     "test:e2e": "node scripts/run-e2e.mjs",
     "postinstall": "node scripts/patch-electron-plugin.mjs"
@@ -155,6 +156,21 @@
       {
         "from": "extensions/atlas-flow-lipsync/dist",
         "to": "flow-extension"
+      },
+      {
+        "from": "build-runtime/flowpilot",
+        "to": "flowpilot",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "build-runtime/tools/uv",
+        "to": "tools/uv",
+        "filter": [
+          "uv.exe",
+          ".atlas-bundle-manifest.json"
+        ]
       }
     ],
     "win": {

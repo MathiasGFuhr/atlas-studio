@@ -421,6 +421,7 @@ export function detectFlowPilotInstallDir(explicitDir?: string | null): string |
 
   const cwd = process.cwd()
   candidates.push(
+    path.resolve(cwd, 'build-runtime', 'flowpilot'),
     path.resolve(cwd, '..', 'FlowPilot'),
     path.resolve(cwd, '..', 'FlowPilot-v015'),
     path.resolve(cwd, '..', 'flowpilot'),
@@ -454,6 +455,17 @@ export function detectFlowPilotInstallDir(explicitDir?: string | null): string |
 }
 
 export function resolveNodeRuntime(): NodeRuntimeSpec {
+  // Em build empacotado do Electron, prioriza o runtime Node 24 interno do próprio app para
+  // garantir compatibilidade (>=22.12) mesmo em PCs sem Node.js ou com Node antigo no PATH.
+  const isPackagedElectron =
+    Boolean(process.versions.electron) && !(process as { defaultApp?: boolean }).defaultApp
+  if (isPackagedElectron) {
+    return {
+      command: process.execPath,
+      extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
+    }
+  }
+
   const exeName = process.platform === 'win32' ? 'node.exe' : 'node'
   if (path.basename(process.execPath).toLowerCase() === exeName) {
     return { command: process.execPath }

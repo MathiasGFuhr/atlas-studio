@@ -1436,4 +1436,10 @@ export const IPC = {
     removePersonalLibrary: 'stockMedia:removePersonalLibrary',
     search: 'stockMedia:search',
   },
+  localEnv: {
+    getStatus: 'localEnv:getStatus',
+    installAudio: 'localEnv:installAudio',
+    cancelInstall: 'localEnv:cancelInstall',
+    progress: 'localEnv:progress',
+  },
 } as const

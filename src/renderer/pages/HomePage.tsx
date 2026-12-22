@@ -24,6 +24,7 @@ import { HomeCalendarCard } from '../components/home/HomeCalendarCard'
 import { HomeMarketsCard } from '../components/home/HomeMarketsCard'
 import { HomeActivityCard } from '../components/home/HomeActivityCard'
 import { HomeTasksCard } from '../components/home/HomeTasksCard'
+import { LocalEnvironmentBanner } from '../components/home/LocalEnvironmentBanner'
 import { notifySettingsChanged } from '../lib/settingsEvents'
 import {
   EMPTY_PROJECT_FORM,
@@ -266,6 +267,8 @@ export function HomePage() {
             <AtlasButton variant="primary" icon={<Plus aria-hidden className="h-4 w-4" />} onClick={() => openCreate('music')}>Novo projeto musical</AtlasButton>
           </div>
         </header>
+
+        <LocalEnvironmentBanner />
 
         {loadErrors.some((name) => name !== 'Música' && name !== 'Atlas Flow') ? (
           <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-card px-4 py-3 text-sm text-muted">

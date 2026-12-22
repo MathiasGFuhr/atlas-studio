@@ -123,10 +123,15 @@ function findBlenderBinary(paths: CreativeRuntimePaths): string | null {
 }
 
 function findUvBinary(paths: CreativeRuntimePaths): string | null {
+  const exe = process.platform === 'win32' ? 'uv.exe' : 'uv'
+  const resPath = (process as { resourcesPath?: string }).resourcesPath
   const candidates = [
-    path.join(paths.toolsDir, 'uv', 'uv.exe'),
-    path.join(os.homedir(), '.local', 'bin', 'uv.exe'),
-    path.join(os.homedir(), '.cargo', 'bin', 'uv.exe'),
+    ...(resPath ? [path.join(resPath, 'tools', 'uv', exe)] : []),
+    path.resolve(process.cwd(), 'build-runtime', 'tools', 'uv', exe),
+    path.join(os.homedir(), '.atlas-studio', 'audio-runtime', 'tools', 'uv', exe),
+    path.join(paths.toolsDir, 'uv', exe),
+    path.join(os.homedir(), '.local', 'bin', exe),
+    path.join(os.homedir(), '.cargo', 'bin', exe),
   ]
   const direct = findFirstExisting(candidates)
   if (direct) return direct

@@ -11,6 +11,7 @@ import { resolveFfmpegPath } from '../audio/ffmpeg'
 import { decodeWavPcmStereoAndMono } from './AudioIngestionService'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import { silentProcessManager } from '../process/SilentProcessManager'
+import { buildPythonRuntimeEnv, resolveManagedAudioPython } from '../runtime/pythonDiscovery'
 
 /**
  * Serviço de Separação de Fontes e Diagnóstico de Ambiente Windows (Seções 7, 26 e 27).
@@ -41,6 +42,7 @@ async function runQuickCommand(
   const res = await silentProcessManager.runManaged({
     command: cmd,
     args,
+    env: buildPythonRuntimeEnv(),
     timeoutMs,
     signal,
     category: isDemucs ? 'python' : /ffmpeg/i.test(cmd) ? 'ffmpeg' : 'python',
@@ -53,45 +55,16 @@ async function runQuickCommand(
 }
 
 async function resolvePythonExecutable(): Promise<{ command: string; prefix: string[]; path: string } | null> {
-  // 1) Verifica ambiente virtual isolado do Atlas (pasta atual primeiro; depois irmã Oficial/Dev caso já instalada na máquina)
-  const userData = getUserDataPath()
-  const appDataRoot = path.dirname(userData)
-  const venvDirs = [
-    path.join(userData, 'python-venv'),
-    path.join(appDataRoot, 'Atlas Studio', 'python-venv'),
-    path.join(appDataRoot, 'Atlas Studio Dev', 'python-venv'),
-  ]
-  const seen = new Set<string>()
-  for (const dir of venvDirs) {
-    const key = path.resolve(dir).toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    for (const rel of [path.join('Scripts', 'python.exe'), path.join('bin', 'python')]) {
-      const cand = path.join(dir, rel)
-      if (fs.existsSync(cand)) {
-        return { command: cand, prefix: [], path: cand }
-      }
-    }
-  }
-
-  // 2) Verifica Python do sistema via `where.exe` silencioso (ignorando stub da Microsoft Store)
-  for (const [name, prefix] of [
-    ['py', ['-3']],
-    ['python', []],
-    ['python3', []],
-  ] as const) {
-    const found = await silentProcessManager.findExecutableOnPath([name], {
-      timeoutMs: 5_000,
-      ignoreWindowsApps: true,
-    })
-    if (found) {
-      return { command: found, prefix: [...prefix], path: found }
-    }
-  }
-  return null
+  const found = await resolveManagedAudioPython()
+  if (!found) return null
+  return { command: found.command, prefix: found.prefix, path: found.path }
 }
 
 let cachedDiagnostics: { at: number; data: Omit<MusicEnvironmentDiagnostics, 'antigravityConnected' | 'antigravityMessage'> } | null = null
+
+export function clearMusicEnvironmentDiagnosticsCache(): void {
+  cachedDiagnostics = null
+}
 
 export async function diagnoseMusicEnvironment(
   antigravity?: AntigravityService | null,

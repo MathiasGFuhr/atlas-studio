@@ -7,6 +7,7 @@ import {
   silentProcessManager,
   type ManagedProcessHandle,
 } from '../process/SilentProcessManager'
+import { buildPythonRuntimeEnv, resolveManagedAudioPython } from '../runtime/pythonDiscovery'
 
 export interface WhisperWordTimestamp {
   word: string
@@ -92,6 +93,7 @@ function runCommand(
     const handle = silentProcessManager.spawnManaged({
       command,
       args,
+      env: buildPythonRuntimeEnv(),
       category: isWhisper ? 'whisper' : 'python',
       label: options?.label || (isWhisper ? 'Faster Whisper · Transcrição Local' : `Python (${path.basename(command)})`),
       agentOrService: isWhisper ? 'Faster Whisper' : 'Python',
@@ -779,6 +781,8 @@ else:
 `
 
 async function findPython(): Promise<{ command: string; argsPrefix: string[] } | null> {
+  const managed = await resolveManagedAudioPython()
+  if (managed) return { command: managed.command, argsPrefix: managed.prefix }
   const py = await findOnPath(['py', 'py.exe'])
   if (py && !py.toLowerCase().includes('windowsapps')) return { command: py, argsPrefix: ['-3'] }
   const python = await findOnPath(['python', 'python.exe'])
@@ -880,7 +884,8 @@ async function transcribeWithFasterWhisper(
       language: null,
       deviceUsed: null,
       vocalEnhancementUsed: 'none',
-      detail: 'O modelo de legenda não está instalado no Python. Rode: py -3 -m pip install faster-whisper',
+      detail:
+        'O motor de áudio local (Whisper) ainda não foi preparado. Clique em "Preparar motor de áudio (1 clique)" na tela inicial ou em Configurações → Diagnóstico.',
     }
   }
   if (stderr) {

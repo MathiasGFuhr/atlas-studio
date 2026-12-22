@@ -2257,6 +2257,30 @@ const api = {
       limitPerSource?: number
     }) => ipcRenderer.invoke(IPC.stockMedia.search, input) as Promise<unknown>,
   },
+  localEnv: {
+    getStatus: (opts?: { forceRefresh?: boolean }) =>
+      ipcRenderer.invoke(IPC.localEnv.getStatus, opts) as Promise<
+        import('../shared/localEnvironment').LocalEnvironmentStatus
+      >,
+    installAudio: (options?: import('../shared/localEnvironment').LocalEnvironmentInstallOptions) =>
+      ipcRenderer.invoke(IPC.localEnv.installAudio, options) as Promise<
+        import('../shared/localEnvironment').LocalEnvironmentStatus
+      >,
+    cancelInstall: () =>
+      ipcRenderer.invoke(IPC.localEnv.cancelInstall) as Promise<boolean>,
+    onProgress: (
+      callback: (progress: import('../shared/localEnvironment').LocalEnvironmentInstallProgress) => void,
+    ) => {
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        data: import('../shared/localEnvironment').LocalEnvironmentInstallProgress,
+      ) => callback(data)
+      ipcRenderer.on(IPC.localEnv.progress, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.localEnv.progress, listener)
+      }
+    },
+  },
 }
 
 contextBridge.exposeInMainWorld('atlas', api)
