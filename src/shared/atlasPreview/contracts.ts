@@ -50,12 +50,40 @@ export interface PreviewGeneration {
   error?: string
 }
 export interface PreviewScene extends SceneDraft {
+  exactReferences?: boolean;
   id: string; inputRevision: number; images: PreviewImage[]; chosenImageId: string|null; generation: PreviewGeneration|null;
 }
+export const PreviewAutomaticConfigSchema = z.object({
+  formation: z.enum(['solo','duo']),
+  secondaryChannelId: id.nullable(),
+  withBand: z.boolean(),
+  presentation: z.enum(['show','studio','acoustic','clip']),
+  audience: z.boolean(),
+  brief: z.string().trim().max(2500),
+  engine: PreviewEngineSchema,
+}).strict()
+export type PreviewAutomaticConfig = z.infer<typeof PreviewAutomaticConfigSchema>
+export type ReferenceJobStatus = 'waiting'|'queued'|'running'|'ready'|'failed'|'uncertain'
+export interface PreviewReferenceJob {
+  key: string; title: string; role: PreviewReference['role']; prompt: string;
+  dependencies: string[]; sourceIds: string[]; cameraId?: string;
+  status: ReferenceJobStatus; flowSceneId?: string; referenceId?: string; error?: string
+}
+export interface PreviewAutomation {
+  config: PreviewAutomaticConfig;
+  status: 'analyzing'|'references'|'frames'|'review'|'paused'|'failed';
+  phase: 'analyzing'|'references'|'frames';
+  references: PreviewReferenceJob[];
+  sceneReferences: Record<string,string[]>;
+  error?: string;
+  interrupted?: boolean;
+}
+export const automationRunning = (a: PreviewAutomation|undefined) => !!a && ['analyzing','references','frames'].includes(a.status)
 export interface PreviewProject {
   schemaVersion: 1; id: string; sourceProjectId: string; trackId: string; name: string; channelName: string|null;
   masterPath: string; masterUrl: string; duration: number; mode: z.infer<typeof PreviewModeSchema>;
   revision: number; layoutId: string; layouts: StageLayout[]; references: PreviewReference[]; scenes: PreviewScene[];
+  automation?: PreviewAutomation; sourceChannelId?: string|null;
   approvedRevision: number|null; flowProjectId: string|null; flowBatchId: string|null; createdAt: string; updatedAt: string
 }
 export interface PreviewProductionManifest {
@@ -74,6 +102,7 @@ export const PreviewEditSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('selectImage'), sceneId: id, imageId: id }).strict(),
   z.object({ kind: z.literal('mode'), mode: PreviewModeSchema }).strict(),
   z.object({ kind: z.literal('approve') }).strict(),
+  z.object({ kind: z.literal('approveDisplayed') }).strict(),
 ])
 export type PreviewEdit = z.infer<typeof PreviewEditSchema>
 export function toSceneDraft(scene:PreviewScene):SceneDraft {

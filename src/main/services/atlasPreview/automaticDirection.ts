@@ -1,0 +1,111 @@
+import { randomUUID } from 'node:crypto'
+import type { PreviewAutomaticConfig, PreviewProject, PreviewReferenceJob, SceneDraft, StageLayout } from '../../../shared/atlasPreview/contracts'
+import type { FlowMusicPlan } from '../../../shared/flowMusic'
+import { LIVE_DIRECTOR_CREATIVE_REPERTOIRE,pickVariedConcertIdeaForSegment } from '../../../shared/liveDirector/creativeRepertoire'
+import { analyzeMusicalStructure } from '../neural/NeuralCinematographyPlanner'
+import type { LiveDirectorArtistCast } from '../../../shared/liveDirector/contracts'
+
+const setting = {show:'cinematic live concert',studio:'professional recording studio session',acoustic:'intimate acoustic performance',clip:'cinematic music performance set'}
+const short = (s:string) => s.slice(0,160)
+export function referencePlan(c:PreviewAutomaticConfig,l:StageLayout,main:LiveDirectorArtistCast|null,second:LiveDirectorArtistCast|null,identity:{main:string;second?:string;band?:string;stage?:string;microphone?:string}):PreviewReferenceJob[]{
+  const jobs:PreviewReferenceJob[]=[]
+  const world = `One original ${setting[c.presentation]}. ${c.audience?'Audience facing the stage, physically beyond the front edge.':'Private performance with NO audience, no concert crowd.'} Creative brief: ${c.brief||main?.musicalStyleNotes||'Choose refined contemporary cinematography matching the artist profile.'} Preserve the same world, time of day, set materials, lighting and outfit throughout.`
+  const add=(key:string,title:string,role:PreviewReferenceJob['role'],prompt:string,dependencies:string[]=[],sourceIds:string[]=[],cameraId?:string)=>jobs.push({key,title,role,prompt:prompt.slice(0,8000),dependencies,sourceIds,cameraId,status:'waiting'})
+  const singer=(key:string,cast:LiveDirectorArtistCast|null,source:string,name:string)=>add(key,'Look · '+name,'singer',
+    `Professional photorealistic CHARACTER SHEET for ${name}, using the attached official identity as immutable facial and body reference. ${cast?.immutableTraits??''} ${cast?.distinctiveMarks??''}. Create a new complete performance outfit suited to ${world} Wardrobe notes: ${cast?.wardrobeNotes??''}. One clean organized reference board, neutral background, identical person in every panel: full-body front, three-quarter, profile and rear; matched head close-ups front, three-quarter left and right, profile; large hero portrait and detail panels for garment, footwear, accessories and distinctive marks. Do not change age, anatomy, facial identity or clothing between angles. No extra performers.`,[],[source])
+  const singers=l.entities.filter(e=>e.kind==='singer')
+  singer('singer',main,identity.main,singers[0].name)
+  if(second&&identity.second){singer('singer2',second,identity.second,singers[1].name);add('duo','Dupla · looks reunidos','singer','Clean single full-body reference photo of BOTH exact performers from the two approved-source look sheets, standing side by side with their own distinct faces, outfits and proportions. Neutral background, no extra people, no swapping faces or garments.',['singer','singer2'])}
+  if(c.withBand)add('band','BandSheet · figurino e instrumentos','band',
+    `Photorealistic BAND SHEET on clean neutral white background: a single full-length lineup of the exact musicians from the official attached sheet, excluding the lead singer(s). ${main?.bandMembers.map(m=>m.name+' — '+m.instrument+' '+(m.appearanceNotes??'')).join('; ')}. ${world} Give them coherent but individually distinctive stage looks. Include individual aligned facial portraits below the full-body lineup, with each musician's exact instrument, finish, clothing, hair, accessories. Every panel preserves each individual's identity and guitar/bass/drum equipment. No extra musicians.`,[],identity.band?[identity.band]:[])
+  add('microphone','Microfone e pedestal','object',`Clean photorealistic equipment reference sheet for the ${c.formation==='duo'?'two distinct assigned vocal microphones and their stands':'lead vocalist microphone and its stand'}. ${main?.officialEquipmentNotes??''} ${world} Front and side product views, tight grille/handle detail, show full stand and mount. No people, no decorative text. Consistent design and exact number of microphones.`,[],identity.microphone?[identity.microphone]:[])
+  add('stage','Palco / cenário vazio','stage',`Wide frontal establishing photograph of the EMPTY physical stage/set. ${world} No performers, no crowd on the stage. Design the set, architecture, backdrops, floor, instruments and monitors according to the registered stage positions; place the exact microphone(s) and stands at their assigned locations. The resulting photo establishes the master look. No sheet, no collage. If a specific existing set reference is attached, preserve its design and geometry.`,['microphone'],identity.stage?[identity.stage]:[])
+  if(c.audience)add('audience','Plateia · vista do palco','stage',`Reverse wide photograph from the stage front looking OUT into the audience of the exact location in the stage reference. ${world} Preserve venue geometry, barrier/aisles, light and surrounding landscape or architecture; audience faces and bodies oriented toward stage and camera, no musicians in view, no backs to the stage. One realistic photographic shot.`,['stage'])
+  const group=c.formation==='duo'?'duo':'singer'
+  add('front','Palco completo · frontal','camera',`Master wide frontal photograph with entire exact cast and equipment in the same physical set. ${world} Use the attached look and stage reference(s); keep every person and their instrument at the assigned spatial guide coordinate. Show full bodies, actual stage footprint and clear relative positions. The only changes from the empty set are insertion of the exact performers. Natural lighting and anatomy. No text or board.`,[group,...(c.withBand?['band']:[]),'stage'],[],l.cameras[0].id)
+  add('rear','Palco completo · reversa','camera',`Reverse photograph from behind the same performers, looking toward the front of the same set. ${world} Rotate camera, never rotate or rearrange the band: left/right naturally reverse with viewpoint. Same faces when visible, same garments, instruments, stands and spacing. Show the performers' backs naturally. No extra performers.`,['front','stage',...(c.audience?['audience']:[])],[],l.cameras[Math.min(3,l.cameras.length-1)].id)
+  for(const [key,title,index] of [['left','Palco completo · lateral esquerda',1],['right','Palco completo · lateral direita',2]] as const)add(key,title,'camera',`Oblique wide photograph from the ${key} side of the exact same performance. ${world} Keep every singer, musician, microphone, prop and instrument at their assigned coordinate. Perspective and occlusion change naturally, not their placements. Use frontal master and stage reference. One still frame, no collage.`,['front','stage'],[],l.cameras[Math.min(index,l.cameras.length-1)].id)
+  return jobs
+}
+
+/** Local musical direction; no new text-model requests and no modifications to Live Director. */
+export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:PreviewAutomaticConfig,layout:StageLayout):{draft:SceneDraft;keys:string[]}[]{
+  const singers=layout.entities.filter(e=>e.kind==='singer')
+  const musicians=layout.entities.filter(e=>e.kind==='musician')
+  const cuts=plan.cuts
+  if(!cuts.length||Math.abs(plan.durationSec-p.duration)>.3)throw new Error('A análise musical não corresponde ao áudio do Preview.')
+  const segments=analyzeMusicalStructure({cuts:cuts.map(c=>({sceneNumber:c.sceneNumber,startSec:c.editStartSec,endSec:c.editEndSec,requiresLipSync:c.requiresLipSync,intervalClass:c.intervalClass,lyricText:c.editorialLyricExcerpt,sectionLabel:c.section??c.label})),durationSec:p.duration,bpm:plan.bpm,bandInstruments:musicians.map(m=>m.name)})
+  const result:{draft:SceneDraft;keys:string[]}[]=[]
+  const used=new Set<string>()
+  const seed=[...p.id].reduce((n,v)=>n+v.charCodeAt(0),0)
+  const group=config.formation==='duo'?'duo':'singer'
+  const camera=(n:number)=>layout.cameras[Math.min(n,layout.cameras.length-1)]
+  const photo=(n:number)=>['front','left','right','rear'][Math.min(n,3)]
+  const closeCam=(entityId:string)=>layout.cameras.find(c=>c.name===('Close · '+layout.entities.find(e=>e.id===entityId)?.name).slice(0,100))?.id
+  const prop=layout.entities.find(e=>e.kind==='prop'&&/microfone/i.test(e.name))
+  const detailCam=prop?closeCam(prop.id):undefined
+  const audienceCam=layout.cameras.find(c=>c.name==='Plateia · contra-plano')?.id??camera(3).id
+  const opening=['Detalhe do microfone e pedestal','Luz refletida no piso do palco','Perspectiva baixa pela borda do palco','Detalhe do cenário em primeiro plano','Close no gesto de preparação do artista']
+  const details=['Reflexo da iluminação em uma superfície real do cenário','Detalhe do microfone e sua textura','Plano de profundidade através das estruturas reais do cenário','Detalhe das botas e piso no lugar marcado','Plano baixo de um monitor de palco ou equipamento já existente','Mãos no pedestal do microfone, sem deslocar o artista']
+  let cursor=0
+  const add=(track:SceneDraft['track'],title:string,start:number,end:number,shot:string,camId:string,keys:string[],motion:string,section:string,lyric:string)=>{
+    if(end-start<.05)return
+    const imagePrompt=`Photorealistic cinematic single music-video frame, ${setting[config.presentation]}. ${shot}. Musical section: ${section}. ${lyric?'Emotional context of the exact lyric: '+lyric.slice(0,260)+'. ':''} ${config.brief}. Match the attached generated project-specific visual references exactly: identities, wardrobe, equipment, light, set geometry, fixed world positions. ${config.audience?'Audience only where the camera can physically see it; all audience faces orient toward the stage.':'No audience anywhere.'} Do not include captions, sheet panels, logos, diagrams or invented musicians.`.slice(0,8000)
+    result.push({draft:{track,title:short(title),start,end,imagePrompt,videoPrompt:`${motion}. Preserve the exact position, identity and appearance in the frame. ${track==='singer'?'Sing or speak precisely in sync with the original audio; keep mouth visible.':''}`,engine:track==='singer'?'comfy':config.engine,layoutId:layout.id,cameraId:camId,referenceIds:[],motion:[{start:0,end:end-start,camera:motion.slice(0,200),action:shot.slice(0,1000)}],locked:false},keys:[...new Set(keys)].slice(0,3)})
+  }
+  for(let i=0;i<cuts.length;i++){
+    const cut=cuts[i],seg=segments[i]
+    // Keep exact cut boundaries except harmless duration/rounding discrepancies.
+    if(Math.abs(cut.editStartSec-cursor)>.3)throw new Error('Os cortes não cobrem a música continuamente.')
+    const start=cursor,end=i===cuts.length-1?p.duration:Math.min(p.duration,cut.editEndSec)
+    if(end-start<.05)throw new Error('Corte musical inválido.')
+    cursor=end
+    const n=(seed+i)%3,section=seg?.labelPt??cut.section??cut.label,lyric=cut.editorialLyricExcerpt??''
+    const vocal=cut.requiresLipSync&&cut.intervalClass!=='instrumental'
+    if(vocal){
+      const duo=singers.length>1
+      const shot=duo
+        ? `Intimate cinematic medium two-shot of ${singers.map(s=>s.name).join(' and ')}, both remaining at their assigned microphones; show both faces and mouths clearly, no invented attribution of which voice sings`
+        : `Expressive ${['50mm medium close-up','85mm face close-up','three-quarter 70mm portrait'][n]} of ${singers[0].name}, mouth and emotion clearly visible at their exact microphone`
+      add('singer',section+' · '+(duo?'Dupla':'Voz'),start,end,shot,duo?camera(n).id:closeCam(singers[0].id)??camera(n).id,[group,photo(n),'microphone'],['Slow dolly-in','Subtle lateral slide','Gentle camera hold'][n],section,lyric)
+    }else if(i===0||!config.withBand||!musicians.length){
+      const shot=i===0?opening[seed%opening.length]:details[(seed+i)%details.length]
+      add('broll',i===0?'Abertura · '+shot:section+' · '+shot,start,end,`${shot}, a distinctive cinematic detail from the actual set`,/microfone|mãos/i.test(shot)?detailCam??camera(n).id:camera(n).id,[photo(n),'stage','microphone'],'Controlled cinematic reveal',section,lyric)
+    }else{
+      // Select only registered performers, with section-specific prioritization.
+      const match=seg?.trigger==='drum_fill'?musicians.find(m=>/bater|drum/i.test(m.name)):['solo','riff'].includes(seg?.trigger??'')?musicians.find(m=>/guit|viol|guitar/i.test(m.name)):undefined
+      const m=match??musicians[(seed+i)%musicians.length]
+      add('band',section+' · '+m.name,start,end,`Cinematic ${['low-angle 35mm','over-shoulder 50mm','tight 85mm instrument-and-face'][n]} performance shot of ${m.name} playing their exact instrument at the assigned position`,closeCam(m.id)??camera(n).id,['band',photo(n),'stage'],['Low lateral tracking','Slow push toward instrument','Subtle rack focus'][n],section,lyric)
+    }
+    if(end-start>=3&&i>0){
+      const accent=seg?.trigger==='chorus'||seg?.trigger==='climax'||seg?.trigger==='buildup'
+      const a=start+(end-start)*.45,b=Math.min(end-.15,a+Math.min(3.5,(end-start)*.45))
+      if(config.audience&&(accent&&i%2===0||i%4===1)){
+        let idea=pickVariedConcertIdeaForSegment({layer:'layerB_flow_broll',trigger:seg?.trigger??'verse',energy:seg?.energy??'medium',seed:p.id+':'+i,usedIds:used,hasBand:config.withBand})
+        // Audience shots must not imply a singer or musician leaving their locked position.
+        if(idea.family!=='audience_singing'&&idea.family!=='human_micro_stories'){
+          const alternatives=LIVE_DIRECTOR_CREATIVE_REPERTOIRE.filter(v=>['audience_singing','human_micro_stories'].includes(v.family)&&!v.requiresBand&&!used.has(v.id))
+          idea=alternatives.find(v=>v.triggers.includes(seg?.trigger??'verse'))??alternatives[(seed+i)%Math.max(1,alternatives.length)]??idea
+        }
+        used.add(idea.id)
+        add('audience',idea.titlePt,a,b,`${idea.directorCuePt} ${idea.cameraHintPt}. Actual audience from the reference, facing stage; ${accent&&vocal?'open mouths naturally singing the chorus':'reaction follows this musical section, no forced singing'}`,audienceCam,['audience','rear','stage'],idea.motionHintPt,section,lyric)
+      }else if(vocal&&i%4===2){
+        const shot=details[(seed+i)%details.length]
+        add('broll',shot,a,b,shot,/microfone|mãos/i.test(shot)?detailCam??camera(n).id:camera(n).id,[photo(n),'stage','microphone'],'Brief expressive detail cutaway',section,lyric)
+      }else if(vocal&&config.withBand&&musicians.length&&i%4===3){
+        const m=musicians[(seed+i)%musicians.length]
+        add('band','Acompanhamento · '+m.name,a,b,`Cinematic instrument detail and face of ${m.name}, playing naturally in their marked position`,closeCam(m.id)??camera(n).id,['band',photo(n),'stage'],'Short tracking move following the musical accent',section,lyric)
+      }
+    }
+  }
+  return result
+}
+
+export function addDetailCameras(layout:StageLayout,audience:boolean){
+  for(const e of layout.entities.filter(x=>x.kind==='musician'||x.kind==='singer'||x.kind==='prop'&&/microfone/i.test(x.name))){
+    if(layout.cameras.length>=30)break
+    if(layout.cameras.some(c=>c.name===('Close · '+e.name).slice(0,100)))continue
+    layout.cameras.push({id:randomUUID(),name:('Close · '+e.name).slice(0,100),position:{x:e.position.x+.7,y:e.position.y-2.5,z:1.55},target:{...e.position,z:e.position.z+1.35},fov:28,locked:false,photoRefId:null})
+  }
+  if(audience&&layout.cameras.length<32&&!layout.cameras.some(c=>c.name==='Plateia · contra-plano'))layout.cameras.push({id:randomUUID(),name:'Plateia · contra-plano',position:{x:0,y:-2,z:1.7},target:{x:0,y:-9,z:1.3},fov:48,locked:false,photoRefId:null})
+}

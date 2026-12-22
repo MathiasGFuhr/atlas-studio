@@ -1079,6 +1079,10 @@ export const IPC = {
     guide: 'atlasPreview:guide',
     waveform: 'atlasPreview:waveform',
     generate: 'atlasPreview:generate',
+    startAutomatic: 'atlasPreview:startAutomatic',
+    pauseAutomatic: 'atlasPreview:pauseAutomatic',
+    resumeAutomatic: 'atlasPreview:resumeAutomatic',
+    finishAutomatic: 'atlasPreview:finishAutomatic',
   },
   liveDirector: {
     getWorkspace: 'liveDirector:getWorkspace',

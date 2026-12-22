@@ -14,10 +14,12 @@ import type { EditorWaveform } from '../../../shared/editor/types'
 import { probeAudioDuration } from '../audio/audioProbe'
 import type { LiveDirectorProjectPlan } from '../../../shared/liveDirector/contracts'
 import { getFlowMusicSnapshot,analyzeFlowMusic } from '../flow/FlowMusicPlanService'
-import { StageLayoutSchema,toSceneDraft,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
+import { StageLayoutSchema,automationRunning,displayImage,toSceneDraft,type PreviewAutomaticConfig,type PreviewReferenceJob,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { defaultStage,spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { ensureSceneTiming,montageReady,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
+import { automaticScenes,referencePlan,addDetailCameras } from './automaticDirection'
+import { ownerStationGate } from '../security/ownerStationGate'
 
 const root=()=>path.join(getUserDataPath(),'atlas-preview')
 const safeId=(id:string)=>{if(!/^[a-zA-Z0-9_-]{1,96}$/.test(id))throw new Error('ID de Preview inválido.');return id}
@@ -33,6 +35,8 @@ const same=(a:unknown,b:unknown)=>JSON.stringify(canonical(a))===JSON.stringify(
 const imageExts=new Set(['.png','.jpg','.jpeg','.webp'])
 const audioExts=new Set(['.wav','.mp3','.m4a','.aac','.flac','.ogg'])
 const active=new Set<string>()
+const automaticWorkers=new Set<string>()
+const pauseRequested=new Set<string>()
 const waveformJobs=new Map<string,Promise<EditorWaveform>>()
 function hash(s:string|Buffer){return createHash('sha256').update(s).digest('hex')}
 function copyTo(id:string,source:string,kind:'images'|'references'|'audio'):string {
@@ -83,9 +87,9 @@ export function catalogPreview():PreviewCatalog {
   if(fs.existsSync(root()))for(const e of fs.readdirSync(root(),{withFileTypes:true}))if(e.isDirectory()){
     try{const p=read(e.name);previews.push({id:p.id,name:p.name,channelName:p.channelName,duration:p.duration,updatedAt:p.updatedAt,approvedRevision:p.approvedRevision})}catch{/* isolated incomplete project */}
   }
-  return {previews:previews.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)),sources:projectRepository.list({workspace:'music'}).flatMap(p=>{
+  return {previews:previews.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)),sources:projectRepository.list({workspace:'music'}).map(p=>{
     const tracks=musicRepository.list({projectId:p.id}).map(t=>({id:t.id,name:t.name,duration:t.duration}))
-    return tracks.length?[{id:p.id,name:p.name,channelName:p.channelName??null,tracks}]:[]
+    return {id:p.id,name:p.name,channelName:p.channelName??null,tracks}
   })}
 }
 export async function createPreview(input:{projectId:string;trackId:string;mode:PreviewProject['mode'];importLive:boolean}):Promise<PreviewProject>{
@@ -105,7 +109,7 @@ export async function createPreview(input:{projectId:string;trackId:string;mode:
   const masterPath=copyTo(id,track.originalPath,'audio')
   const second=live?.secondaryChannelId?readArtistCastForChannel(live.secondaryChannelId):null
   const layout=defaultStage(randomUUID,[cast?.stageName??source.channelName??'Cantor',...(second?[second.stageName]:[])],cast?.bandMembers??[])
-  const p:PreviewProject={schemaVersion:1,id,sourceProjectId:source.id,trackId:track.id,name:source.name+' · '+track.name,channelName:source.channelName??null,masterPath,masterUrl:toAtlasMediaUrl(masterPath),duration,mode:input.mode,revision:1,layoutId:layout.id,layouts:[layout],references:[],scenes:[],approvedRevision:null,flowProjectId:null,flowBatchId:null,createdAt:now(),updatedAt:now()}
+  const p:PreviewProject={schemaVersion:1,id,sourceProjectId:source.id,trackId:track.id,name:source.name+' · '+track.name,channelName:source.channelName??null,sourceChannelId:source.channelId,masterPath,masterUrl:toAtlasMediaUrl(masterPath),duration,mode:input.mode,revision:1,layoutId:layout.id,layouts:[layout],references:[],scenes:[],approvedRevision:null,flowProjectId:null,flowBatchId:null,createdAt:now(),updatedAt:now()}
   const addIf=(f:string|null|undefined,n:string,r:PreviewReference['role'])=>f&&fs.existsSync(f)?addReference(p,f,n,r):null
   const mainRef=addIf(cast?.characterSheetPath??cast?.primaryPhotoPath,'CharacterSheet · '+(cast?.stageName??'Cantor'),'singer')
   if(mainRef)layout.entities[0].referenceIds.push(mainRef.id)
@@ -165,14 +169,18 @@ export function syncPreview(id:string):PreviewProject{
       try{const f=copyTo(p.id,a.filePath,'images');s.images.push({id:randomUUID(),path:f,url:toAtlasMediaUrl(f),inputRevision:g.inputRevision,flowSceneId:remote.id,flowAssetId:a.id,createdAt:now()});changed=true}catch{/* incomplete download, retry on next read */}
     }
     const jobs=remote.jobs.filter(j=>j.step==='image'),last=jobs.at(-1)
-    const status:typeof g.status=last?.reconciliationRequired||remote.status==='paused'?'uncertain':remote.status==='generating_image'||jobs.some(j=>j.status==='running')?'running':remote.status==='queued'||jobs.some(j=>j.status==='queued')?'queued':s.images.some(i=>i.flowSceneId===remote.id)?'ready':remote.status==='cancelled'||last?.status==='cancelled'?'cancelled':remote.status==='failed'||last?.status==='failed'?'failed':g.status
+    const status:typeof g.status=last?.reconciliationRequired||remote.status==='paused'?'uncertain':remote.status==='generating_image'||jobs.some(j=>j.status==='running')?'running':remote.status==='queued'||jobs.some(j=>j.status==='queued')?'queued':s.images.some(i=>i.flowSceneId===remote.id)?'ready':remote.status==='cancelled'||last?.status==='cancelled'?'cancelled':remote.status==='failed'||last?.status==='failed'||(s.exactReferences&&remote.status==='draft'&&!remote.jobs.length&&!active.has(id))?'failed':g.status
     if(status!==g.status||((remote.errorMessage!=null||!['failed','uncertain'].includes(status))&&(g.error??null)!==(remote.errorMessage??null))){g.status=status;g.error=remote.errorMessage??(['failed','uncertain'].includes(status)?g.error:undefined);changed=true}
   }
-  return changed?save(p):p
+  if(changed)save(p)
+  if(p.automation&&!active.has(id))syncReferenceJobs(p)
+  if(automationRunning(p.automation)&&!automaticWorkers.has(id))p.automation!.interrupted=true
+  return p
 }
 export async function patchPreview(id:string,expected:number,op:PreviewEdit):Promise<PreviewProject>{
   if(active.has(id))throw new Error('Aguarde a preparação da geração terminar.')
   const p=syncPreview(id);checkRevision(p,expected)
+  if(p.automation&&p.automation.status!=='review')throw new Error('Conclua ou encerre a produção automática para editar a montagem.')
   if(op.kind==='layout'){
     const old=stage(p,p.layoutId)
     const draft=StageLayoutSchema.parse({...op.layout,id:old.id})
@@ -210,6 +218,24 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     const target=latest.scenes.find(x=>x.id===s.id);if(!target)throw new Error('Cena removida.')
     target.chosenImageId=image.id;return save(latest,true)
   }else if(op.kind==='mode'){p.mode=op.mode}
+  else if(op.kind==='approveDisplayed'){
+    if(p.scenes.some(s=>!displayImage(s)||displayImage(s)?.inputRevision!==s.inputRevision||['queued','running','uncertain'].includes(s.generation?.status??'')))throw new Error('Aguarde todos os frames da revisão atual.')
+    // An explicit user decision approves the displayed stills, never video.
+    active.add(id)
+    try{
+      for(const s of p.scenes){
+        const image=displayImage(s)!
+        if(s.chosenImageId===image.id)continue
+        if(image.flowSceneId&&image.flowAssetId){
+          const remote=flowVideoRepository.getScene(image.flowSceneId)
+          if(remote?.projectId!==p.flowProjectId||remote.mode!=='image_only'||remote.batchId!==p.flowBatchId||!remote.assets.some(a=>a.id===image.flowAssetId&&a.kind==='generated_image'&&a.approvalStatus!=='rejected'))throw new Error('Imagem indisponível no lote isolado.')
+          await flowVideoQueueService.approveSceneImage(image.flowSceneId,image.flowAssetId)
+        }
+        s.chosenImageId=image.id
+      }
+      return save(p,true)
+    }finally{active.delete(id)}
+  }
   else if(op.kind==='approve'){
     if(!montageReady(p))throw new Error('Preencha toda a música e aprove as imagens da revisão atual.')
     p.approvedRevision=p.revision
@@ -225,10 +251,12 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
 export function importPreviewReference(id:string,expected:number,file:string,role:PreviewReference['role']):PreviewProject{
   if(active.has(id))throw new Error('Aguarde a preparação da geração terminar.')
   const p=read(id);checkRevision(p,expected)
+  if(p.automation&&p.automation.status!=='review')throw new Error('Conclua ou encerre a produção automática para editar referências.')
   addReference(p,file,path.basename(file),role);return save(p,true)
 }
 export async function seedMusicCuts(id:string,expected:number,analyze:boolean):Promise<PreviewProject>{
   let p=read(id);checkRevision(p,expected)
+  if(automationRunning(p.automation))throw new Error('A produção automática está em andamento.')
   if(p.scenes.length)throw new Error('Para preservar sua direção, a montagem precisa estar vazia.')
   let plan=getFlowMusicSnapshot(p.sourceProjectId,p.trackId).plan
   if(!plan&&analyze)plan=await analyzeFlowMusic({projectId:p.sourceProjectId,trackId:p.trackId,language:'auto',maxCutSec:8})
@@ -268,11 +296,12 @@ function ensureFlow(p:PreviewProject){
   if(!batch||batch.projectId!==p.flowProjectId)throw new Error('Lote Flow não pertence ao Preview.')
   return batch
 }
-export async function generatePreviewImages(id:string,expected:number,sceneIds:string[],confirmedPaidRun:boolean,uploadConsent:boolean):Promise<PreviewProject>{
+export async function generatePreviewImages(id:string,expected:number,sceneIds:string[],confirmedPaidRun:boolean,uploadConsent:boolean,automatic=false):Promise<PreviewProject>{
   if(active.has(id))throw new Error('Já existe um envio em preparação para este Preview.')
   active.add(id)
   try{
     const p=syncPreview(id);checkRevision(p,expected)
+    if(!automatic&&p.automation&&p.automation.status!=='review')throw new Error('Pause a produção automática antes de enviar cenas manualmente.')
     if(!confirmedPaidRun)throw new Error('Confirme a geração no Flow antes de enviar as cenas.')
     if(!uploadConsent)throw new Error('Confirme o direito de uso das referências no Flow.')
     const targets=[...new Set(sceneIds)].map(sid=>p.scenes.find(s=>s.id===sid))
@@ -285,7 +314,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       const guide=guideFile(p,layout,camera)
       const registeredGuide=flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:guide,name:'Guia espacial · '+camera.name,type:'cenario',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true})
       const ids=[registeredGuide.id]
-      const explicitRefs=new Set([...s.referenceIds,...(camera.photoRefId?[camera.photoRefId]:[]),...(layout.backdropRefId?[layout.backdropRefId]:[]),...projectEntities(layout,camera).flatMap(e=>e.entity.referenceIds)])
+      const explicitRefs=new Set(s.exactReferences?s.referenceIds:[...s.referenceIds,...(camera.photoRefId?[camera.photoRefId]:[]),...(layout.backdropRefId?[layout.backdropRefId]:[]),...projectEntities(layout,camera).flatMap(e=>e.entity.referenceIds)])
       for(const rid of explicitRefs){
         const r=p.references.find(r=>r.id===rid);if(!r)throw new Error('Referência ausente no Preview.')
         const ref=flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:r.path,name:r.name,type:r.role==='singer'?'cantor':r.role==='band'?'banda':r.role==='stage'||r.role==='camera'?'cenario':'objeto',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true})
@@ -302,4 +331,228 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
     } catch(err){const latest=read(id);for(const s of latest.scenes){if(s.generation&&created.includes(s.generation.flowSceneId)){const remote=flowVideoRepository.getScene(s.generation.flowSceneId);s.generation.status=remote?.status==='draft'&&!remote.jobs.length?'failed':'uncertain';s.generation.error=err instanceof Error?err.message:String(err)}}save(latest);throw err}
     return syncPreview(id)
   }finally{active.delete(id)}
+}
+
+/** Prepare one independent visual continuity package. Only untouched musical cuts can be replaced. */
+export async function startAutomaticPreview(id:string,expected:number,config:PreviewAutomaticConfig,confirmedPaidRun:boolean,uploadConsent:boolean):Promise<PreviewProject>{
+  if(!confirmedPaidRun||!uploadConsent)throw new Error('Confirme a geração de imagens e o direito de uso das referências.')
+  if(active.has(id)||automaticWorkers.has(id))throw new Error('Já existe uma produção automática em andamento.')
+  const p=syncPreview(id);checkRevision(p,expected)
+  if(p.automation)throw new Error('Este Preview já tem uma produção automática. Retome-a ou crie outro Preview.')
+  if(p.scenes.some(s=>s.locked||s.inputRevision!==1||s.images.length||s.generation||s.imagePrompt||s.videoPrompt||s.referenceIds.length||s.motion.length||!/^Corte \d+$/.test(s.title)))throw new Error('Este Preview já contém direção manual. Crie um novo Preview para não sobrescrever suas cenas.')
+  const source=projectRepository.get(p.sourceProjectId)
+  if(!source)throw new Error('Projeto musical não encontrado.')
+  const main=readArtistCastForChannel(source.channelId)
+  const second=config.formation==='duo'&&config.secondaryChannelId?readArtistCastForChannel(config.secondaryChannelId):null
+  if(config.formation==='duo'&&(!second||second.channelId===source.channelId))throw new Error('Selecione o segundo cantor registrado, diferente do primeiro.')
+  if(config.withBand&&!main?.bandMembers.length)throw new Error('Cadastre a formação e instrumentos da banda no perfil do artista antes de gerar.')
+  p.sourceChannelId=source.channelId
+  const old=stage(p,p.layoutId),layout=structuredClone(old);layout.id=randomUUID()
+  const getSource=(role:PreviewReference['role'],file:string|null|undefined,name:string,existingIds:string[]=[])=>{
+    const existing=p.references.find(r=>existingIds.includes(r.id)&&r.role===role&&fs.existsSync(r.path))
+    if(existing)return existing.id
+    if(file&&fs.existsSync(file))return addReference(p,file,name,role).id
+    const imported=p.references.find(r=>r.role===role&&fs.existsSync(r.path))
+    return imported?.id
+  }
+  const primary=layout.entities.find(e=>e.kind==='singer')
+  if(!primary)throw new Error('Adicione o cantor ao StageSheet antes de gerar.')
+  if(layout.entities.filter(e=>e.kind==='singer').length>2)throw new Error('O modo automático aceita um ou dois cantores no StageSheet.')
+  if(!layout.entities.some(e=>e.kind==='prop'&&/microfone/i.test(e.name)))layout.entities.push({id:randomUUID(),name:'Microfone',kind:'prop',position:{x:primary.position.x,y:primary.position.y-.4,z:0},height:1.45,rotation:0,locked:false,referenceIds:[]})
+  const primaryId=getSource('singer',main?.characterSheetPath??main?.primaryPhotoPath,'Identidade · '+primary.name,primary.referenceIds)
+  if(!primaryId)throw new Error('Importe o CharacterSheet ou foto oficial do cantor em Cenário e câmeras.')
+  let secondaryId:string|undefined
+  if(second){
+    let entity=layout.entities.filter(e=>e.kind==='singer')[1]
+    if(entity&&entity.name!==second.stageName)throw new Error('O segundo cantor do StageSheet é diferente do canal escolhido.')
+    if(!entity){
+      entity={id:randomUUID(),name:second.stageName.slice(0,100),kind:'singer',position:{...primary.position,x:primary.position.x+2},rotation:primary.rotation,height:primary.height,locked:false,referenceIds:[]}
+      layout.entities.push(entity)
+    }
+    // Never substitute the primary singer's identity for the second singer.
+    secondaryId=entity.referenceIds.map(id=>p.references.find(r=>r.id===id&&r.role==='singer'&&r.id!==primaryId&&fs.existsSync(r.path))).find(Boolean)?.id
+    const file=second.characterSheetPath??second.primaryPhotoPath
+    if(!secondaryId&&file&&fs.existsSync(file))secondaryId=addReference(p,file,'Identidade · '+second.stageName,'singer').id
+    if(!secondaryId)throw new Error('Cadastre a foto ou CharacterSheet oficial do segundo cantor.')
+    if(!entity.referenceIds.includes(secondaryId))entity.referenceIds.push(secondaryId)
+    const props=layout.entities.filter(e=>e.kind==='prop'&&/microfone/i.test(e.name))
+    if(props.length<2)layout.entities.push({id:randomUUID(),name:'Microfone · '+second.stageName.slice(0,85),kind:'prop',position:{x:entity.position.x,y:entity.position.y-.4,z:0},rotation:0,height:1.45,locked:false,referenceIds:[]})
+  }else if(layout.entities.filter(e=>e.kind==='singer').length!==1)throw new Error('O StageSheet tem mais de um cantor; selecione a formação dupla ou ajuste o mapa.')
+  if(!config.withBand&&layout.entities.some(e=>e.kind==='musician'&&e.locked))throw new Error('Há músicos travados no StageSheet. Destrave ou selecione apresentação com banda.')
+  if(!config.withBand)layout.entities=layout.entities.filter(e=>e.kind!=='musician')
+  if(config.withBand&&!layout.entities.some(e=>e.kind==='musician')){
+    layout.entities.push(...defaultStage(randomUUID,[],main!.bandMembers).entities.filter(e=>e.kind==='musician'))
+  }
+  const bandId=config.withBand?getSource('band',main?.bandSheetPath,'Identidade · banda',layout.entities.filter(e=>e.kind==='musician').flatMap(e=>e.referenceIds)):undefined
+  if(config.withBand&&!bandId)throw new Error('Importe o BandSheet oficial antes de gerar o novo look da banda.')
+  if(!config.audience&&layout.entities.some(e=>e.kind==='audience'&&e.locked))throw new Error('Destrave a plateia do mapa ou habilite plateia na apresentação.')
+  if(!config.audience)layout.entities=layout.entities.filter(e=>e.kind!=='audience')
+  // Keep every user-placed camera; provide missing wide perspectives before adding detail views.
+  if(layout.cameras.length<4){
+    for(const camera of defaultStage(randomUUID,[],[]).cameras.slice(layout.cameras.length))layout.cameras.push(camera)
+  }
+  addDetailCameras(layout,config.audience)
+  validateLayout(p,StageLayoutSchema.parse(layout))
+  p.layouts.push(layout);p.layoutId=layout.id;p.mode='automatic'
+  const references=referencePlan(config,layout,main,second,{main:primaryId,second:secondaryId,band:bandId,
+    stage:layout.backdropRefId??undefined,
+    microphone:layout.entities.filter(e=>e.kind==='prop'&&/microfone/i.test(e.name)).flatMap(e=>e.referenceIds).find(r=>p.references.some(x=>x.id===r&&x.role==='object'))
+  })
+  const stageJob=references.find(r=>r.key==='stage')!
+  stageJob.prompt+=' Fixed equipment positions, in meters relative to the stage center: '+layout.entities.filter(e=>e.kind!=='audience').map(e=>e.name+': X='+e.position.x+', Y='+e.position.y).join('; ')+'. For the empty set render equipment only, no performers.'
+  p.automation={config,status:'analyzing',phase:'analyzing',references,sceneReferences:{}}
+  save(p,true);launchAutomatic(id);return p
+}
+
+function registerAutomaticRef(p:PreviewProject,r:PreviewReference){
+  return flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:r.path,name:r.name,type:r.role==='singer'?'cantor':r.role==='band'?'banda':r.role==='stage'||r.role==='camera'?'cenario':'objeto',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true}).id
+}
+function syncReferenceJobs(p:PreviewProject){
+  let changed=false
+  for(const job of p.automation!.references){
+    if(!job.flowSceneId||job.status==='ready')continue
+    const scene=flowVideoRepository.getScene(job.flowSceneId)
+    if(!scene||scene.projectId!==p.flowProjectId||scene.batchId!==p.flowBatchId||scene.mode!=='image_only'){
+      if(job.status!=='uncertain'){job.status='uncertain';job.error='Cena de referência indisponível para reconciliação.';changed=true}
+      continue
+    }
+    const asset=scene.assets.find(a=>a.kind==='generated_image'&&a.approvalStatus!=='rejected'&&fs.existsSync(a.filePath))
+    if(asset){
+      try{job.referenceId=addReference(p,asset.filePath,job.title,job.role).id;job.status='ready';job.error=undefined;changed=true;continue}catch{/* wait for the file to finish downloading */}
+    }
+    const last=scene.jobs.filter(j=>j.step==='image').at(-1)
+    const status=last?.reconciliationRequired||scene.status==='paused'?'uncertain':scene.status==='generating_image'||last?.status==='running'?'running':scene.status==='queued'||last?.status==='queued'?'queued':scene.status==='failed'||scene.status==='cancelled'||last?.status==='failed'||last?.status==='cancelled'||scene.status==='draft'&&!scene.jobs.length&&!active.has(p.id)?'failed':job.status
+    if(status!==job.status){job.status=status;job.error=scene.errorMessage??undefined;changed=true}
+  }
+  if(changed)save(p)
+}
+async function queueReferenceWave(p:PreviewProject,jobs:PreviewReferenceJob[]){
+  const batch=ensureFlow(p),layout=stage(p,p.layoutId),created:string[]=[]
+  try{
+    for(const job of jobs){
+      let prompt=job.prompt
+      const ids=[...job.sourceIds,...job.dependencies.map(k=>p.automation!.references.find(j=>j.key===k)!.referenceId!)]
+      const registered=ids.map(id=>{const r=p.references.find(r=>r.id===id);if(!r)throw new Error('Referência anterior ausente.');return registerAutomaticRef(p,r)})
+      if(job.cameraId){
+        const camera=layout.cameras.find(c=>c.id===job.cameraId)!
+        if(!camera)throw new Error('Câmera de referência não encontrada.')
+        registered.push(flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:guideFile(p,layout,camera),name:'Guia espacial · '+camera.name,type:'cenario',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true}).id)
+        prompt+='\n'+spatialPrompt(layout,camera)
+      }
+      const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(s=>s.id))
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:prompt,videoPrompt:'',refOverrides:{selectionMode:'exact',includeIds:[...new Set(registered)],excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1}})
+      const scene=after?.scenes.find(s=>!before.has(s.id))
+      if(!scene)throw new Error('Falha ao reservar referência no Flow.')
+      job.flowSceneId=scene.id;job.status='queued';created.push(scene.id);save(p)
+    }
+    await flowVideoQueueService.startBatch(batch.id,{onlySceneIds:created,confirmedPaidRun:true,bulk:created.length>1})
+  }catch(err){
+    const latest=read(p.id)
+    for(const job of latest.automation!.references.filter(j=>j.flowSceneId&&created.includes(j.flowSceneId))){
+      const scene=flowVideoRepository.getScene(job.flowSceneId!)
+      job.status=scene?.status==='draft'&&!scene.jobs.length?'failed':'uncertain';job.error=err instanceof Error?err.message:String(err)
+    }
+    save(latest);throw err
+  }
+}
+function bindGeneratedReferences(p:PreviewProject){
+  const a=p.automation!,layout=structuredClone(stage(p,p.layoutId))
+  layout.id=randomUUID()
+  const lookup=(key:string)=>a.references.find(r=>r.key===key)?.referenceId
+  const singers=layout.entities.filter(e=>e.kind==='singer')
+  singers.forEach((e,i)=>{const r=lookup(i?'singer2':'singer');if(r)e.referenceIds=[r]})
+  for(const e of layout.entities){const r=e.kind==='musician'?lookup('band'):e.kind==='prop'&&/microfone/i.test(e.name)?lookup('microphone'):undefined;if(r)e.referenceIds=[r]}
+  layout.backdropRefId=lookup('stage')??null
+  layout.cameras.slice(0,4).forEach((c,i)=>c.photoRefId=lookup(['front','left','right','rear'][i])??null)
+  p.layouts.push(layout);p.layoutId=layout.id
+  for(const s of p.scenes){
+    s.layoutId=layout.id
+    s.referenceIds=(a.sceneReferences[s.id]??[]).map(lookup).filter((r):r is string=>!!r)
+    s.exactReferences=true
+  }
+  a.phase='frames';a.status='frames';save(p,true)
+}
+function setAutomaticFailure(id:string,err:unknown){
+  const p=read(id);if(!p.automation)return
+  p.automation.status='failed';p.automation.error=err instanceof Error?err.message:String(err);save(p)
+}
+async function advanceAutomatic(id:string){
+  await ownerStationGate.assertAllowed()
+  let p=syncPreview(id),a=p.automation!
+  if(!automationRunning(a))return
+  if(pauseRequested.has(id)){a.status='paused';save(p);return}
+  if(a.phase==='analyzing'){
+    active.add(id)
+    try{
+      let plan=getFlowMusicSnapshot(p.sourceProjectId,p.trackId).plan
+      if(!plan)plan=await analyzeFlowMusic({projectId:p.sourceProjectId,trackId:p.trackId,language:'auto',maxCutSec:8})
+      p=read(id);a=p.automation!
+      const drafts=automaticScenes(p,plan,a.config,stage(p,p.layoutId))
+      p.scenes=[]
+      for(const {draft,keys} of drafts){validateScene(p,draft);const s=makeScene(draft);s.exactReferences=true;p.scenes.push(s);a.sceneReferences[s.id]=keys}
+      a.phase='references';a.status=pauseRequested.has(id)?'paused':'references';save(p,true)
+    }finally{active.delete(id)}
+    return
+  }
+  if(a.phase==='references'){
+    syncReferenceJobs(p)
+    if(a.references.some(j=>j.status==='failed'||j.status==='uncertain'))throw new Error('Uma referência não foi concluída. Confira o estado no Flow e retome quando estiver pronto.')
+    if(a.references.some(j=>j.status==='queued'||j.status==='running'))return
+    if(a.references.every(j=>j.status==='ready')){bindGeneratedReferences(p);return}
+    const next=a.references.filter(j=>j.status==='waiting'&&j.dependencies.every(k=>a.references.some(r=>r.key===k&&r.status==='ready'))).slice(0,3)
+    if(!next.length)throw new Error('Não foi possível resolver as dependências das referências.')
+    active.add(id);try{await queueReferenceWave(p,next)}finally{active.delete(id)}
+    return
+  }
+  if(p.scenes.some(s=>['failed','uncertain','cancelled'].includes(s.generation?.status??'')))throw new Error('Um frame não foi concluído. Confira o Flow e retome a produção.')
+  if(p.scenes.some(s=>['queued','running'].includes(s.generation?.status??'')))return
+  const next=p.scenes.filter(s=>displayImage(s)?.inputRevision!==s.inputRevision).slice(0,3)
+  if(!next.length){a.status='review';a.error=undefined;save(p);return}
+  await generatePreviewImages(id,p.revision,next.map(s=>s.id),true,true,true)
+}
+function launchAutomatic(id:string){
+  if(automaticWorkers.has(id))return
+  automaticWorkers.add(id);pauseRequested.delete(id)
+  const tick=async()=>{
+    try{await advanceAutomatic(id)}catch(err){try{setAutomaticFailure(id,err)}catch{/* project removed */}}
+    try{
+      const p=read(id)
+      if(automationRunning(p.automation)){const timer=setTimeout(tick,1800);timer.unref?.();return}
+    }catch{/* project unavailable */}
+    automaticWorkers.delete(id);pauseRequested.delete(id)
+  }
+  const timer=setTimeout(tick,0);timer.unref?.()
+}
+export function pauseAutomaticPreview(id:string,expected:number):PreviewProject{
+  const p=read(id);checkRevision(p,expected)
+  if(!p.automation||!automationRunning(p.automation))return p
+  pauseRequested.add(id)
+  if(!active.has(id)){p.automation.status='paused';save(p)}
+  return p
+}
+export function resumeAutomaticPreview(id:string,expected:number,confirmedPaidRun:boolean,uploadConsent:boolean):PreviewProject{
+  if(!confirmedPaidRun||!uploadConsent)throw new Error('Confirme a retomada da geração e uso das referências.')
+  if(active.has(id)||automaticWorkers.has(id))throw new Error('Aguarde a etapa atual finalizar.')
+  const p=syncPreview(id),a=p.automation;checkRevision(p,expected)
+  if(!a||a.status==='review')throw new Error('Não existe produção automática pendente.')
+  syncReferenceJobs(p)
+  // Uncertain submissions must be reconciled against real provider evidence, never duplicated.
+  if(a.references.some(j=>j.status==='uncertain')||p.scenes.some(s=>s.generation?.status==='uncertain'))throw new Error('Há geração sem confirmação. Reconcilie a cena no Flow antes de retomar.')
+  for(const j of a.references.filter(r=>r.status==='failed')){j.status='waiting';j.flowSceneId=undefined;j.error=undefined}
+  for(const s of p.scenes.filter(s=>['failed','cancelled'].includes(s.generation?.status??'')))s.generation=null
+  a.status=a.phase;a.error=undefined;a.interrupted=false;save(p);launchAutomatic(id);return p
+}
+
+export function finishAutomaticPreview(id:string,expected:number):PreviewProject{
+  if(active.has(id)||automaticWorkers.has(id))throw new Error('Pause e aguarde a etapa atual antes de encerrar.')
+  const p=syncPreview(id);checkRevision(p,expected)
+  if(!p.automation)return p
+  syncReferenceJobs(p)
+  if(p.automation.references.some(r=>['queued','running','uncertain'].includes(r.status))||p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??'')))throw new Error('Aguarde as gerações enviadas ou reconcilie-as no Flow antes de encerrar.')
+  p.automation.status='review';p.automation.interrupted=false;p.automation.error=undefined
+  if(p.automation.phase==='references'){
+    // Keep available generated references, without creating new requests.
+    for(const s of p.scenes)s.referenceIds=(p.automation.sceneReferences[s.id]??[]).flatMap(k=>p.automation!.references.find(r=>r.key===k)?.referenceId??[])
+  }
+  return save(p,true)
 }
