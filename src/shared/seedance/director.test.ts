@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { availableSeedanceRoles, availableSeedanceShots, directSeedanceScenes, directSeedanceShot, partitionSeedanceWindows, profileSeedanceWindows, seedanceReferencePrompts, seedanceVisualDirection, SEEDANCE_ROLES, type SeedanceArtContext } from './director'
+import { availableSeedanceRoles, availableSeedanceShots, directSeedanceScenes, directSeedanceShot, partitionSeedanceWindows, profileSeedanceWindows, seedanceFormatLabel, seedanceFormationLabel, seedanceReferencePrompts, seedanceRoleLabel, seedanceShotLabel, seedanceVisualDirection, seedanceVocalistLabel, SEEDANCE_ROLES, type SeedanceArtContext } from './director'
 
 const art: SeedanceArtContext = { artist: 'Artista de teste', brief: 'amber theatre', identity: 'same face', band: 'four musicians', equipment: 'black microphone' }
 describe('Seedance director', () => {
@@ -67,8 +67,90 @@ describe('Seedance director', () => {
     expect(directSeedanceShot(w[0],art,'lights',0,'001').prompt).not.toContain('Detected audio accents')
   })
   it('directs authentic technique only for known instruments', () => {
-    const c={...art,band:'Ana: bateria; Luis: guitarra; João: baixo; Maria: teclado'}
-    const takes=fullShow.slice(0,4).map((w,i)=>directSeedanceShot(w,c,'band',i,String(i)))
-    expect(takes[0].prompt).toContain('stick rebound');expect(takes[1].prompt).toContain('fretting and picking');expect(takes[2].prompt).toContain('controlled plucking');expect(takes[3].prompt).toContain('distinct key presses')
+    const c={...art,band:'Ana: bateria; Luis: guitarra; João: baixo; Maria: teclado; Pedro: sanfona'}
+    const takes=fullShow.slice(0,5).map((w,i)=>directSeedanceShot(w,c,'band',i,String(i)))
+    expect(takes[0].prompt).toContain('stick or hand rebound');expect(takes[1].prompt).toContain('fretting and picking');expect(takes[2].prompt).toContain('controlled plucking');expect(takes[3].prompt).toContain('distinct key presses');expect(takes[4].prompt).toContain('accordion player')
+  })
+  it('supports vocal duo formation with dedicated co-singer reference and vocalist focus', () => {
+    const duoCtx: SeedanceArtContext = {
+      ...art,
+      artist: 'Lucas',
+      secondaryArtist: 'Mateus',
+      secondaryIdentity: 'bearded tenor with warm smile',
+      duo: true,
+      withBand: false,
+      audience: true,
+      format: 'show',
+    }
+    expect(availableSeedanceRoles(duoCtx)).toEqual(['singer', 'co_singer', 'stage', 'microphone', 'audience'])
+    expect(seedanceFormationLabel(duoCtx)).toBe('Somente dupla')
+    expect(seedanceFormationLabel({ ...duoCtx, withBand: true })).toBe('Dupla e banda')
+    expect(seedanceRoleLabel('singer', duoCtx)).toBe('CharacterSheet · 1º cantor (Lucas)')
+    expect(seedanceRoleLabel('co_singer', duoCtx)).toBe('CharacterSheet · 2º cantor (Mateus)')
+    expect(seedanceShotLabel('rear', duoCtx)).toBe('Dupla de costas')
+    expect(seedanceVocalistLabel('both', duoCtx)).toBe('Dupla junta')
+    expect(seedanceVocalistLabel('secondary', duoCtx)).toBe('2º cantor (Mateus)')
+
+    const refs = seedanceReferencePrompts(duoCtx)
+    expect(refs.singer).toContain('FIRST lead vocalist of the duo (Lucas)')
+    expect(refs.co_singer).toContain('SECOND lead vocalist of the duo (Mateus)')
+    expect(refs.co_singer).toContain('bearded tenor with warm smile')
+
+    const scenes = directSeedanceScenes(fullShow, duoCtx)
+    const vocals = scenes.filter(s => s.shot === 'vocal')
+    expect(vocals).toHaveLength(5)
+    expect(new Set(vocals.map(s => s.vocalist))).toEqual(new Set(['primary', 'secondary', 'both']))
+
+    const bothTake = directSeedanceShot(fullShow[3], duoCtx, 'vocal', 0, '004', 'both')
+    expect(bothTake.vocalist).toBe('both')
+    expect(bothTake.references).toEqual(['singer', 'co_singer', 'stage', 'microphone'])
+    expect(bothTake.prompt).toContain('@Image1 = exact first vocalist identity and wardrobe')
+    expect(bothTake.prompt).toContain('@Image2 = exact second vocalist identity and wardrobe')
+    expect(bothTake.prompt).toContain('first vocalist camera-left')
+
+    const primaryTake = directSeedanceShot(fullShow[1], duoCtx, 'vocal', 0, '002', 'primary')
+    expect(primaryTake.references).toEqual(['singer', 'stage', 'microphone'])
+    expect(primaryTake.prompt).toContain('First vocalist (Lucas) is the sole focal subject')
+
+    const secondaryTake = directSeedanceShot(fullShow[2], duoCtx, 'vocal', 0, '003', 'secondary')
+    expect(secondaryTake.references).toEqual(['co_singer', 'stage', 'microphone'])
+    expect(secondaryTake.prompt).toContain('Second vocalist (Mateus) is the sole focal subject')
+
+    const stageTake = directSeedanceShot(fullShow[0], duoCtx, 'stage', 0, '001')
+    expect(stageTake.references).toContain('singer')
+    expect(stageTake.references).toContain('co_singer')
+  })
+  it('supports acoustic recording format with intimate aesthetics for solo and duo', () => {
+    const acousticDuo: SeedanceArtContext = {
+      ...art,
+      artist: 'Lucas',
+      secondaryArtist: 'Mateus',
+      brief: '',
+      duo: true,
+      withBand: false,
+      audience: false,
+      format: 'acoustic',
+    }
+    expect(seedanceFormatLabel('acoustic')).toBe('Gravação acústica')
+    expect(availableSeedanceRoles(acousticDuo)).toEqual(['singer', 'co_singer', 'stage', 'microphone'])
+    const direction = seedanceVisualDirection(acousticDuo)
+    expect(direction).toContain('acoustic live-session recording')
+    expect(direction).toContain('Vocal duo: Lucas and Mateus')
+    expect(direction).toContain('no arena lasers, harsh strobes')
+    expect(direction).toContain('No audience or spectators')
+
+    const refPrompts = seedanceReferencePrompts(acousticDuo)
+    expect(refPrompts.stage).toContain('EMPTY intimate acoustic recording set')
+    expect(refPrompts.stage).toContain('two lead vocalists')
+    expect(refPrompts.singer).toContain('acoustic session outfit')
+
+    const scenes = directSeedanceScenes(fullShow, acousticDuo)
+    expect(scenes.every(s => s.prompt.includes('intimate acoustic live-session take'))).toBe(true)
+    expect(scenes.every(s => !s.references.includes('band') && !s.references.includes('audience'))).toBe(true)
+
+    const acousticWithAudience: SeedanceArtContext = { ...acousticDuo, audience: true, withBand: true }
+    expect(seedanceRoleLabel('audience', acousticWithAudience)).toBe('Plateia intimista')
+    expect(seedanceReferencePrompts(acousticWithAudience).audience).toContain('intimate seated/gathered audience')
+    expect(seedanceReferencePrompts(acousticWithAudience).band).toContain('authentic acoustic/unplugged instruments')
   })
 })

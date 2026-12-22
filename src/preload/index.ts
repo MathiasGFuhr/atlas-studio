@@ -674,7 +674,7 @@ const api = {
     importReference: (input: { projectId: string; role: import('../shared/seedance/director').SeedanceRole; filePath: string; asSource: boolean }) => ipcRenderer.invoke(IPC.seedance.importReference, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
     generateReference: (input: { projectId: string; role: import('../shared/seedance/director').SeedanceRole; confirmed: true }) => ipcRenderer.invoke(IPC.seedance.generateReference, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
     approveReference: (input: { projectId: string; role: import('../shared/seedance/director').SeedanceRole; assetId: string }) => ipcRenderer.invoke(IPC.seedance.approveReference, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
-    updateScene: (input: { projectId: string; sceneId: string; shot?: import('../shared/seedance/director').SeedanceShot; prompt?: string }) => ipcRenderer.invoke(IPC.seedance.updateScene, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
+    updateScene: (input: { projectId: string; sceneId: string; shot?: import('../shared/seedance/director').SeedanceShot; vocalist?: import('../shared/seedance/director').SeedanceVocalistFocus; prompt?: string }) => ipcRenderer.invoke(IPC.seedance.updateScene, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
     importVideo: (input: { projectId: string; sceneId: string; filePath: string }) => ipcRenderer.invoke(IPC.seedance.importVideo, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
     openFolder: (projectId: string) => ipcRenderer.invoke(IPC.seedance.openFolder, projectId) as Promise<boolean>,
   },

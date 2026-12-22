@@ -14,8 +14,8 @@ import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
 import { isMusicQcBlocking } from '../../../shared/aiStudio/musicQualityControl'
 import { createExactReferenceSelection } from '../../../shared/flowVideo'
 import {
-  availableSeedanceRoles, directSeedanceScenes, directSeedanceShot, partitionSeedanceWindows, profileSeedanceWindows, SEEDANCE_ROLE_LABELS, seedanceReferencePrompts, seedanceVisualDirection,
-  type SeedanceAnalyzeInput, type SeedancePlan, type SeedanceRole, type SeedanceShot, type SeedanceWorkspace,
+  availableSeedanceRoles, directSeedanceScenes, directSeedanceShot, isDuo, partitionSeedanceWindows, profileSeedanceWindows, seedanceReferencePrompts, seedanceRoleLabel, seedanceVisualDirection, seedanceVocalistLabel,
+  type SeedanceAnalyzeInput, type SeedancePlan, type SeedanceRole, type SeedanceShot, type SeedanceVocalistFocus, type SeedanceWorkspace,
 } from '../../../shared/seedance/director'
 
 const progress = new Map<string, string>()
@@ -51,8 +51,9 @@ function savePlan(plan: SeedancePlan) {
   atomicWrite(path.join(plan.directory, 'plano.json'), JSON.stringify(plan, null, 2))
   const refMap = new Map(plan.references.map(r => [r.role, r.filePath]))
   const roteiro = plan.scenes.map(scene => {
-    const refLines = scene.references.map((role, index) => `@Image${index+1}: ${refMap.get(role) || SEEDANCE_ROLE_LABELS[role] + ' (pendente)'}`)
-    return `CENA ${scene.id} — ${scene.startSec.toFixed(3)}s–${scene.endSec.toFixed(3)}s | gerar ${scene.generationSec}s\n${refLines.join('\n')}\n@Audio1: ${scene.audioPath}\n\n${scene.prompt}`
+    const refLines = scene.references.map((role, index) => `@Image${index+1}: ${refMap.get(role) || seedanceRoleLabel(role, plan.artContext) + ' (pendente)'}`)
+    const vocalTag = scene.vocalist ? ` · ${seedanceVocalistLabel(scene.vocalist, plan.artContext)}` : ''
+    return `CENA ${scene.id} — ${scene.startSec.toFixed(3)}s–${scene.endSec.toFixed(3)}s | gerar ${scene.generationSec}s${vocalTag}\n${refLines.join('\n')}\n@Audio1: ${scene.audioPath}\n\n${scene.prompt}`
   }).join('\n\n--------------------\n\n')
   atomicWrite(path.join(plan.directory, 'PROMPTS_SEEDANCE.txt'), roteiro)
   atomicWrite(path.join(plan.directory, 'DIRECAO_VISUAL.txt'), seedanceVisualDirection(plan.artContext))
@@ -147,18 +148,31 @@ export async function analyzeSeedanceMusic(input: SeedanceAnalyzeInput): Promise
         startSec: c.editStartSec, endSec: c.editEndSec, vocal: c.requiresLipSync || c.intervalClass === 'lead_vocal' || c.intervalClass === 'spoken',
         lyric: c.lyricExcerpt, section: c.section ?? c.label,
       }))), inspection.analysis)
+      const duo = Boolean(input.duo)
+      const secondaryChannelId = duo && input.secondaryChannelId && input.secondaryChannelId !== project.channelId ? input.secondaryChannelId : null
       const cast = readArtistCastForChannel(project.channelId)
+      const secondaryCast = secondaryChannelId ? readArtistCastForChannel(secondaryChannelId) : null
+      const primaryArtist = cast?.stageName ?? project.channelName ?? project.name
+      const secondaryArtist = secondaryCast?.stageName ?? ''
       const context = {
-        audience: input.audience ?? true, withBand: input.withBand ?? true, format: input.format ?? 'show' as const,
+        audience: input.audience ?? true, withBand: input.withBand ?? true, duo, format: input.format ?? 'show' as const,
+        ...(secondaryChannelId ? { secondaryChannelId } : {}),
         productionKey: project.id + ':' + path.basename(input.audioPath, path.extname(input.audioPath)),
-        artist: cast?.stageName ?? project.channelName ?? project.name,
+        artist: primaryArtist,
+        ...(secondaryArtist ? { secondaryArtist } : {}),
         brief: input.brief, identity: [cast?.immutableTraits, cast?.distinctiveMarks, cast?.wardrobeNotes, cast?.singerSheetSummary].filter(Boolean).join('; '),
+        ...(secondaryCast ? { secondaryIdentity: [secondaryCast.immutableTraits, secondaryCast.distinctiveMarks, secondaryCast.wardrobeNotes, secondaryCast.singerSheetSummary].filter(Boolean).join('; ') } : {}),
         band: cast?.bandMembers.map(m => `${m.name}: ${m.instrument} ${m.appearanceNotes ?? ''}`).join('; ') ?? '',
-        equipment: cast?.officialEquipmentNotes ?? '', musicalStyle: cast?.musicalStyleNotes ?? '',
+        equipment: [cast?.officialEquipmentNotes, secondaryCast?.officialEquipmentNotes].filter(Boolean).join(' | '),
+        musicalStyle: [cast?.musicalStyleNotes, secondaryCast?.musicalStyleNotes].filter(Boolean).join(' · '),
       }
       const referencePrompts = seedanceReferencePrompts(context)
       const references = availableSeedanceRoles(context).map(role => {
-        const source = role === 'singer' ? cast?.characterSheetPath ?? cast?.primaryPhotoPath : role === 'band' ? cast?.bandSheetPath : null
+        const source = role === 'singer'
+          ? cast?.characterSheetPath ?? cast?.primaryPhotoPath
+          : role === 'co_singer'
+            ? secondaryCast?.characterSheetPath ?? secondaryCast?.primaryPhotoPath
+            : role === 'band' ? cast?.bandSheetPath : null
         const sourcePath = source && fs.existsSync(source) && imageExtensions.has(path.extname(source).toLowerCase())
           ? copyMedia(source, path.join(directory, 'referencias'), `${role}-original`, imageExtensions) : null
         return { role, prompt: referencePrompts[role], sourcePath, filePath: null, sceneId: null }
@@ -172,8 +186,9 @@ export async function analyzeSeedanceMusic(input: SeedanceAnalyzeInput): Promise
         await runFfmpeg(['-nostdin', '-y', '-i', masterPath, '-af', `atrim=start_sample=${Math.round(scene.startSec * 48000)}:end_sample=${Math.round(scene.endSec * 48000)},asetpts=PTS-STARTPTS`, '-c:a', 'pcm_s16le', audioPath])
         scenes.push({ ...scene, audioPath, videoPath: null })
       }
+      const displayArtist = duo && secondaryArtist ? `${primaryArtist} & ${secondaryArtist}` : primaryArtist
       const plan: SeedancePlan = { id, projectId: input.projectId, title: path.basename(input.audioPath, path.extname(input.audioPath)),
-        artist: context.artist, brief: input.brief, artContext: context, durationSec, bpm: analysis?.estimatedBpm ?? null, analysisWarning: warning,
+        artist: displayArtist, brief: input.brief, artContext: context, durationSec, bpm: analysis?.estimatedBpm ?? null, analysisWarning: warning,
         masterPath, directory, references, scenes, flowProjectId: null, flowBatchId: null, createdAt: new Date().toISOString() }
       savePlan(plan)
       atomicWrite(path.join(root, 'active.txt'), id)
@@ -218,7 +233,7 @@ export async function generateSeedanceReference(projectId: string, role: Seedanc
     const plan = requirePlan(projectId)
     const ref = plan.references.find(r => r.role === role)
     if (!ref) throw new Error('Esta referência não pertence à configuração de produção.')
-    if ((role === 'singer' || role === 'band') && !ref.sourcePath) throw new Error('Anexe primeiro a ficha oficial do artista/banda para preservar a identidade.')
+    if ((role === 'singer' || role === 'co_singer' || role === 'band') && !ref.sourcePath) throw new Error('Anexe primeiro a ficha oficial do artista/banda para preservar a identidade.')
     const stagePath = plan.references.find(r => r.role === 'stage')?.filePath
     if (role === 'audience' && !stagePath) throw new Error('Aprove o cenário antes de gerar a plateia.')
     const prior = ref.sceneId ? flowVideoRepository.getScene(ref.sceneId) : null
@@ -237,7 +252,7 @@ export async function generateSeedanceReference(projectId: string, role: Seedanc
     for (const input of inputs) await verifyImage(input)
     const items = inputs.map(localPath => flowImagesRegistry.registerImage({
       projectId: plan.flowProjectId!, localPath, name: `Seedance ${role} · referência autorizada`,
-      type: role === 'singer' ? 'cantor' : role === 'band' ? 'banda' : 'cenario',
+      type: role === 'singer' || role === 'co_singer' ? 'cantor' : role === 'band' ? 'banda' : 'cenario',
       origin: 'flow_tag', approvalStatus: 'approved', reusable: true, uploadRightsConsented: true,
     }))
     const previousIds = new Set(flowVideoRepository.getBatch(plan.flowBatchId)?.scenes.map(s => s.id))
@@ -285,13 +300,20 @@ export async function importSeedanceVideo(projectId: string, sceneId: string, fi
   })
 }
 
-export async function updateSeedanceScene(projectId: string, sceneId: string, patch: { shot?: SeedanceShot; prompt?: string }) {
+export async function updateSeedanceScene(projectId: string, sceneId: string, patch: { shot?: SeedanceShot; vocalist?: SeedanceVocalistFocus; prompt?: string }) {
   return exclusive(projectId, async () => {
     const plan = requirePlan(projectId)
     const scene = plan.scenes.find(s => s.id === sceneId)
     if (!scene) throw new Error('Cena não pertence a este projeto.')
-    if (patch.shot && patch.shot !== scene.shot) {
-      const next = directSeedanceShot(scene, plan.artContext, patch.shot, Number(scene.id) - 1, scene.id)
+    if (patch.vocalist && !isDuo(plan.artContext)) throw new Error('Foco vocal individual só está disponível em produções com dupla.')
+    const targetShot = patch.shot ?? scene.shot
+    if (patch.vocalist && targetShot !== 'vocal') throw new Error('O foco vocal se aplica somente a tomadas de performance vocal.')
+    const shotChanged = Boolean(patch.shot && patch.shot !== scene.shot)
+    const vocalistChanged = Boolean(patch.vocalist && patch.vocalist !== scene.vocalist)
+    if (shotChanged || vocalistChanged) {
+      const targetVocalist = isDuo(plan.artContext) && targetShot === 'vocal' ? (patch.vocalist ?? scene.vocalist ?? 'both') : undefined
+      const next = directSeedanceShot(scene, plan.artContext, targetShot, Number(scene.id) - 1, scene.id, targetVocalist)
+      delete scene.vocalist
       Object.assign(scene, next)
       scene.videoPath = null // prior version remains in videos/; this direction needs a new take
     }

@@ -1,7 +1,7 @@
 import { ipcMain, shell } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
-import { SEEDANCE_ROLES, SEEDANCE_SHOTS } from '../../shared/seedance/director'
+import { SEEDANCE_FORMATS, SEEDANCE_ROLES, SEEDANCE_SHOTS, SEEDANCE_VOCALIST_FOCUSES } from '../../shared/seedance/director'
 import { ownerStationGate } from '../services/security/ownerStationGate'
 import { analyzeSeedanceMusic, approveSeedanceReference, generateSeedanceReference, getSeedanceWorkspace, importSeedanceReference, importSeedanceVideo, updateSeedanceScene } from '../services/seedance/SeedanceDirectorService'
 
@@ -11,7 +11,9 @@ const role = z.enum(SEEDANCE_ROLES)
 const ref = z.object({ projectId: project, role }).strict()
 const analyze = z.object({
   projectId: project, audioPath: file, brief: z.string().trim().max(1600), language: z.enum(['pt', 'en', 'es', 'auto']),
-  audience: z.boolean().optional(), withBand: z.boolean().optional(), format: z.enum(['show', 'clip']).optional(),
+  audience: z.boolean().optional(), withBand: z.boolean().optional(), duo: z.boolean().optional(),
+  format: z.enum(SEEDANCE_FORMATS).optional(),
+  secondaryChannelId: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/).nullable().optional(),
 }).strict()
 let registered = false
 export function registerSeedanceHandlers() {
@@ -45,9 +47,10 @@ export function registerSeedanceHandlers() {
     const data = z.object({
       projectId: project, sceneId: z.string().regex(/^\d{3,4}$/),
       shot: z.enum(SEEDANCE_SHOTS).optional(),
+      vocalist: z.enum(SEEDANCE_VOCALIST_FOCUSES).optional(),
       prompt: z.string().trim().min(20).max(12000).optional(),
     }).strict().parse(input)
-    return updateSeedanceScene(data.projectId, data.sceneId, { shot: data.shot, prompt: data.prompt })
+    return updateSeedanceScene(data.projectId, data.sceneId, { shot: data.shot, vocalist: data.vocalist, prompt: data.prompt })
   })
   ipcMain.handle(IPC.seedance.importVideo, async (_e, input: unknown) => {
     await ownerStationGate.assertAllowed()

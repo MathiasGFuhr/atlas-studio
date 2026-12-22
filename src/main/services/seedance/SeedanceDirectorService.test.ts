@@ -13,7 +13,26 @@ vi.mock('../../repositories/projectRepository', () => ({
 vi.mock('../../repositories/flowVideoRepository', () => ({ flowVideoRepository: { getScene: () => null, getBatch: () => null } }))
 vi.mock('../../repositories/flowImagesRegistry', () => ({ flowImagesRegistry: {} }))
 vi.mock('../flow/video/FlowVideoQueueService', () => ({ flowVideoQueueService: { createBatch: mocked.createBatch, startBatch: mocked.startBatch } }))
-vi.mock('../liveDirector/LiveDirectorService', () => ({ readArtistCastForChannel: () => null }))
+vi.mock('../liveDirector/LiveDirectorService', () => ({
+  readArtistCastForChannel: (channelId: string | null) =>
+    channelId === 'partner'
+      ? {
+          stageName: 'Parceiro Acústico',
+          formationType: 'solo',
+          characterSheetPath: null,
+          primaryPhotoPath: null,
+          bandSheetPath: null,
+          immutableTraits: 'barba curta, olhos castanhos',
+          distinctiveMarks: '',
+          wardrobeNotes: 'camisa de linho bege',
+          musicalStyleNotes: 'sertanejo acústico',
+          singerSheetSummary: '',
+          bandSheetSummary: '',
+          officialEquipmentNotes: 'microfone condensador valvulado',
+          bandMembers: [],
+        }
+      : null,
+}))
 vi.mock('../aiStudio/MusicAnalysisPipelineService', () => ({ runRobustMusicTranscriptionAndAlignment: () => Promise.reject(new Error('No local transcription model')) }))
 vi.mock('../audio/ffmpeg', () => ({
   runFfmpeg: async (args: string[]) => {
@@ -68,6 +87,31 @@ describe('Seedance workspace integration (local media, no provider)', () => {
     expect((await importSeedanceReference('project', 'stage', image, false)).references.find(r => r.role === 'stage')?.status).toBe('approved')
     await expect(generateSeedanceReference('project', 'audience')).rejects.toThrow('configuração de produção')
     await expect(updateSeedanceScene('project', second.plan!.scenes[0].id, { shot: 'crowd' })).rejects.toThrow('configuração de produção')
+    await expect(updateSeedanceScene('project', second.plan!.scenes[0].id, { vocalist: 'secondary' })).rejects.toThrow('dupla')
+    // Acoustic vocal duo with optional partner channel
+    const acousticDuo = await analyzeSeedanceMusic({
+      projectId: 'project', audioPath: original, brief: 'sala de madeira com violões e luz âmbar',
+      language: 'pt', audience: false, withBand: false, duo: true, format: 'acoustic', secondaryChannelId: 'partner',
+    })
+    expect(acousticDuo.plan?.artist).toBe('Artista & Parceiro Acústico')
+    expect(acousticDuo.plan?.artContext.format).toBe('acoustic')
+    expect(acousticDuo.plan?.artContext.duo).toBe(true)
+    expect(acousticDuo.plan?.artContext.secondaryArtist).toBe('Parceiro Acústico')
+    expect(acousticDuo.plan?.references.map(ref => ref.role)).toEqual(['singer', 'co_singer', 'stage', 'microphone'])
+    await expect(generateSeedanceReference('project', 'co_singer')).rejects.toThrow('ficha oficial')
+    expect(fs.readFileSync(path.join(acousticDuo.plan!.directory, 'DIRECAO_VISUAL.txt'), 'utf8')).toContain('acoustic live-session recording')
+    expect(fs.readFileSync(path.join(acousticDuo.plan!.directory, 'DIRECAO_VISUAL.txt'), 'utf8')).toContain('Vocal duo: Artista and Parceiro Acústico')
+    const vocalScene = acousticDuo.plan!.scenes.find(s => s.shot === 'vocal') ?? acousticDuo.plan!.scenes[0]
+    const toSecondary = await updateSeedanceScene('project', vocalScene.id, { shot: 'vocal', vocalist: 'secondary' })
+    const updatedSecondary = toSecondary.plan!.scenes.find(s => s.id === vocalScene.id)!
+    expect(updatedSecondary.vocalist).toBe('secondary')
+    expect(updatedSecondary.references).toEqual(['co_singer', 'stage', 'microphone'])
+    expect(updatedSecondary.prompt).toContain('Parceiro Acústico')
+    const toBoth = await updateSeedanceScene('project', vocalScene.id, { vocalist: 'both' })
+    const updatedBoth = toBoth.plan!.scenes.find(s => s.id === vocalScene.id)!
+    expect(updatedBoth.vocalist).toBe('both')
+    expect(updatedBoth.references).toEqual(['singer', 'co_singer', 'stage', 'microphone'])
+    expect(fs.readFileSync(path.join(acousticDuo.plan!.directory, 'PROMPTS_SEEDANCE.txt'), 'utf8')).toContain('Dupla junta')
     expect(fs.existsSync(path.join(plan.directory, 'plano.json'))).toBe(true)
     expect(mocked.create).not.toHaveBeenCalled()
     expect(mocked.createBatch).not.toHaveBeenCalled()

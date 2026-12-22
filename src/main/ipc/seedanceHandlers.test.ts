@@ -36,4 +36,26 @@ describe('Seedance IPC owner station enforcement', () => {
     await spies.handlers.get(IPC.seedance.getWorkspace)!(null, 'test')
     expect(spies.service).toHaveBeenCalledWith('test')
   })
+  it('accepts acoustic format, duo formation, co_singer role and vocalist focus while rejecting invalid values', async () => {
+    spies.assertAllowed.mockResolvedValue(undefined)
+    spies.service.mockClear()
+    await spies.handlers.get(IPC.seedance.analyze)!(null, {
+      projectId: 'proj-1', audioPath: 'C:/audio/song.wav', brief: 'acústico intimista', language: 'pt',
+      audience: false, withBand: false, duo: true, format: 'acoustic', secondaryChannelId: 'partner_2',
+    })
+    expect(spies.service).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: 'proj-1', duo: true, withBand: false, audience: false, format: 'acoustic', secondaryChannelId: 'partner_2',
+    }))
+    await expect(spies.handlers.get(IPC.seedance.analyze)!(null, {
+      projectId: 'proj-1', audioPath: 'C:/audio/song.wav', brief: '', language: 'pt', format: 'invalid',
+    })).rejects.toThrow()
+    await expect(spies.handlers.get(IPC.seedance.analyze)!(null, {
+      projectId: 'proj-1', audioPath: 'C:/audio/song.wav', brief: '', language: 'pt', secondaryChannelId: '../bad',
+    })).rejects.toThrow()
+    await spies.handlers.get(IPC.seedance.generateReference)!(null, { projectId: 'proj-1', role: 'co_singer', confirmed: true })
+    expect(spies.service).toHaveBeenCalledWith('proj-1', 'co_singer')
+    await spies.handlers.get(IPC.seedance.updateScene)!(null, { projectId: 'proj-1', sceneId: '001', shot: 'vocal', vocalist: 'secondary' })
+    expect(spies.service).toHaveBeenCalledWith('proj-1', '001', { shot: 'vocal', vocalist: 'secondary', prompt: undefined })
+    await expect(spies.handlers.get(IPC.seedance.updateScene)!(null, { projectId: 'proj-1', sceneId: '001', vocalist: 'third' })).rejects.toThrow()
+  })
 })

@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Clapperboard, Copy, Film, FolderOpen, ImagePlus, Loader2, Music2, Plus, Upload } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
-import { availableSeedanceShots, hasAudience, hasBand, seedanceVisualDirection, SEEDANCE_ROLE_LABELS, SEEDANCE_SHOT_LABELS, type SeedanceRole, type SeedanceShot, type SeedanceWorkspace } from '../../shared/seedance/director'
+import {
+  availableSeedanceShots, hasAudience, hasBand, isDuo,
+  SEEDANCE_FORMATS, SEEDANCE_FORMAT_LABELS, SEEDANCE_VOCALIST_FOCUSES,
+  seedanceFormatLabel, seedanceFormationLabel, seedanceRoleLabel, seedanceShotLabel, seedanceVisualDirection, seedanceVocalistLabel,
+  type SeedanceFormat, type SeedanceRole, type SeedanceShot, type SeedanceVocalistFocus, type SeedanceWorkspace,
+} from '../../shared/seedance/director'
 import type { Channel, Project } from '../../shared/types'
 import { getAtlasApi } from '../lib/api'
 import { PageShell } from '../components/PageShell'
@@ -29,7 +34,9 @@ export function SeedanceDirectorPage() {
   const [brief, setBrief] = useState('')
   const [audience, setAudience] = useState(true)
   const [withBand, setWithBand] = useState(true)
-  const [format, setFormat] = useState<'show' | 'clip'>('show')
+  const [duo, setDuo] = useState(false)
+  const [secondaryChannelId, setSecondaryChannelId] = useState('')
+  const [format, setFormat] = useState<SeedanceFormat>('show')
   const [language, setLanguage] = useState<'pt' | 'en' | 'es' | 'auto'>('pt')
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -46,7 +53,7 @@ export function SeedanceDirectorPage() {
   }, [api])
   useEffect(() => { void loadProjects().catch(e => setError(String(e.message ?? e))) }, [loadProjects])
   useEffect(() => {
-    setWorkspace(null); setError(''); setNotice(''); setTab('music'); setSceneId(''); setBrief(''); setAudience(true); setWithBand(true); setFormat('show')
+    setWorkspace(null); setError(''); setNotice(''); setTab('music'); setSceneId(''); setBrief(''); setAudience(true); setWithBand(true); setDuo(false); setSecondaryChannelId(''); setFormat('show')
     if (!projectId) return
     let cancelled = false
     let initialized = false
@@ -56,7 +63,12 @@ export function SeedanceDirectorPage() {
         if (!cancelled && active.current === projectId) {
           setWorkspace(next)
           if (!initialized && next.plan) {
-            setBrief(next.plan.brief); setAudience(hasAudience(next.plan.artContext)); setWithBand(hasBand(next.plan.artContext)); setFormat(next.plan.artContext.format ?? 'show')
+            setBrief(next.plan.brief)
+            setAudience(hasAudience(next.plan.artContext))
+            setWithBand(hasBand(next.plan.artContext))
+            setDuo(isDuo(next.plan.artContext))
+            setSecondaryChannelId(next.plan.artContext.secondaryChannelId ?? '')
+            setFormat(next.plan.artContext.format ?? 'show')
           }
           initialized = true
         }
@@ -94,7 +106,10 @@ export function SeedanceDirectorPage() {
     const audioPath = await api.dialog.selectAudio({ projectId })
     if (!audioPath) return
     if (plan && !window.confirm('Preparar outra versão? A versão anterior permanecerá salva na pasta do Seedance.')) return
-    const next = await api.seedance.analyze({ projectId, audioPath, brief, language, audience, withBand, format })
+    const next = await api.seedance.analyze({
+      projectId, audioPath, brief, language, audience, withBand, duo, format,
+      secondaryChannelId: duo && secondaryChannelId ? secondaryChannelId : null,
+    })
     update(next); setSceneId(''); setTab('references'); setNotice('Música analisada. Cortes e prompts preparados.')
   })
   const importRef = (role: SeedanceRole, asSource: boolean) => void run(role, async () => {
@@ -110,6 +125,23 @@ export function SeedanceDirectorPage() {
     const created = await api.projects.create({ name: newName.trim(), channelId: newArtist || null, projectType: 'music' })
     await loadProjects(); chooseProject(created.id); setCreating(false); setNewName('')
   })
+
+  const formationValue = duo ? (withBand ? 'duo_band' : 'duo') : (withBand ? 'solo_band' : 'solo')
+  const handleFormationChange = (next: string) => {
+    const nextDuo = next === 'duo_band' || next === 'duo'
+    const nextBand = next === 'solo_band' || next === 'duo_band'
+    setDuo(nextDuo)
+    setWithBand(nextBand)
+    if (!nextDuo) setSecondaryChannelId('')
+  }
+  const secondaryChannelOptions = channels.filter(c => c.id !== selected?.channelId)
+  const briefPlaceholder = format === 'acoustic'
+    ? duo
+      ? 'Ex.: gravação acústica intimista em sala de madeira quente, dupla com violões, luz de filamento âmbar; preserve a identidade dos dois artistas…'
+      : 'Ex.: gravação acústica intimista em sala de madeira quente, luz de filamento âmbar, clima acolhedor; preserve a identidade do artista…'
+    : duo
+      ? 'Ex.: show intimista em teatro lotado com dupla, palco âmbar e azul, figurinos coordenados; preserve a identidade dos dois artistas…'
+      : 'Ex.: show gospel intimista em teatro lotado, palco âmbar e azul, figurino elegante; preserve a identidade do artista…'
 
   return (
     <PageShell>
@@ -159,11 +191,33 @@ export function SeedanceDirectorPage() {
               <h2 className="text-lg font-semibold text-text">Música original</h2>
               <p className="mt-1 text-sm text-muted">{selected?.name ?? 'Projeto selecionado'}</p>
               <div className="mt-5 grid gap-3 sm:grid-cols-2">
-                <label className="space-y-1.5 text-sm text-muted">Formato<select className={field} value={format} disabled={isBusy} onChange={e => setFormat(e.target.value as typeof format)}><option value="show">Show ao vivo</option><option value="clip">Clipe musical</option></select></label>
-                <label className="space-y-1.5 text-sm text-muted">Plateia<select className={field} value={audience ? 'yes' : 'no'} disabled={isBusy} onChange={e => setAudience(e.target.value === 'yes')}><option value="yes">Com plateia</option><option value="no">Sem plateia</option></select></label>
-                <label className="space-y-1.5 text-sm text-muted sm:col-span-2">Formação<select className={field} value={withBand ? 'yes' : 'no'} disabled={isBusy} onChange={e => setWithBand(e.target.value === 'yes')}><option value="yes">Cantor(a) e banda</option><option value="no">Somente cantor(a)</option></select></label>
+                <label className="space-y-1.5 text-sm text-muted">Formato
+                  <select className={field} value={format} disabled={isBusy} onChange={e => setFormat(e.target.value as SeedanceFormat)}>
+                    {SEEDANCE_FORMATS.map(key => <option key={key} value={key}>{SEEDANCE_FORMAT_LABELS[key]}</option>)}
+                  </select>
+                </label>
+                <label className="space-y-1.5 text-sm text-muted">Plateia
+                  <select className={field} value={audience ? 'yes' : 'no'} disabled={isBusy} onChange={e => setAudience(e.target.value === 'yes')}>
+                    <option value="yes">Com plateia</option>
+                    <option value="no">Sem plateia</option>
+                  </select>
+                </label>
+                <label className="space-y-1.5 text-sm text-muted sm:col-span-2">Formação
+                  <select className={field} value={formationValue} disabled={isBusy} onChange={e => handleFormationChange(e.target.value)}>
+                    <option value="solo_band">Cantor(a) e banda</option>
+                    <option value="solo">Somente cantor(a)</option>
+                    <option value="duo_band">Dupla e banda</option>
+                    <option value="duo">Somente dupla</option>
+                  </select>
+                </label>
+                {duo && <label className="space-y-1.5 text-sm text-muted sm:col-span-2">2º cantor da dupla (opcional)
+                  <select className={field} value={secondaryChannelId} disabled={isBusy} onChange={e => setSecondaryChannelId(e.target.value)}>
+                    <option value="">Definir nas referências (ficha manual)</option>
+                    {secondaryChannelOptions.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                </label>}
               </div>
-              <label className="mt-4 block space-y-1.5 text-sm text-muted">Direção artística <textarea className={field} rows={5} maxLength={1600} placeholder="Ex.: show gospel intimista em teatro lotado, palco âmbar e azul, figurino elegante; preserve a identidade do artista…" value={brief} onChange={e => setBrief(e.target.value)} disabled={isBusy} /></label>
+              <label className="mt-4 block space-y-1.5 text-sm text-muted">Direção artística <textarea className={field} rows={5} maxLength={1600} placeholder={briefPlaceholder} value={brief} onChange={e => setBrief(e.target.value)} disabled={isBusy} /></label>
               <label className="mt-4 block space-y-1.5 text-sm text-muted">Idioma da música<select className={field} value={language} onChange={e => setLanguage(e.target.value as typeof language)} disabled={isBusy}><option value="pt">Português</option><option value="en">Inglês</option><option value="es">Espanhol</option><option value="auto">Automático</option></select></label>
               <button className={`${primary} mt-5 w-full`} disabled={isBusy} onClick={upload}>{isBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}{isBusy ? 'Preparando música…' : plan ? 'Enviar outra música' : 'Enviar música e criar cortes'}</button>
               {workspace?.progress && <p role="status" className="mt-3 text-sm text-muted">{workspace.progress}</p>}
@@ -173,12 +227,12 @@ export function SeedanceDirectorPage() {
               {plan ? <>
                 <h2 className="text-xl font-semibold text-text">{plan.title}</h2>
                 <p className="mt-1 text-sm text-muted">{plan.artist} · {time(plan.durationSec)} {plan.bpm ? `· ${Math.round(plan.bpm)} BPM` : ''}</p>
-                <p className="mt-2 text-sm text-muted">{plan.artContext.format === 'clip' ? 'Clipe' : 'Show ao vivo'} · {hasAudience(plan.artContext) ? 'Com plateia' : 'Sem plateia'} · {hasBand(plan.artContext) ? 'Com banda' : 'Solo'}</p>
+                <p className="mt-2 text-sm text-muted">{seedanceFormatLabel(plan.artContext.format)} · {hasAudience(plan.artContext) ? 'Com plateia' : 'Sem plateia'} · {seedanceFormationLabel(plan.artContext)}</p>
                 <audio className="mt-4 w-full" controls preload="metadata" src={toLocalAtlasMediaUrl(plan.masterPath)} />
                 <div className="mt-5 flex flex-wrap gap-4 text-sm text-muted"><span><strong className="text-text">{plan.scenes.length}</strong> tomadas</span><span><strong className="text-text">{vocalCount}</strong> vocais</span><span><strong className="text-text">{plan.scenes.length - vocalCount}</strong> B-rolls</span></div>
                 {plan.analysisWarning && <p className="mt-3 text-sm text-warning">{plan.analysisWarning}</p>}
                 <div className="mt-5 flex h-5 gap-0.5 overflow-hidden rounded-lg" aria-label="Timeline de tomadas">
-                  {plan.scenes.map(s => <div key={s.id} title={`${s.id} · ${SEEDANCE_SHOT_LABELS[s.shot]} · ${time(s.startSec)}`} className={s.shot === 'vocal' ? 'bg-accent' : 'bg-track-video'} style={{ flex: s.durationSec }} />)}
+                  {plan.scenes.map(s => <div key={s.id} title={`${s.id} · ${seedanceShotLabel(s.shot, plan.artContext)}${s.vocalist ? ` (${seedanceVocalistLabel(s.vocalist, plan.artContext)})` : ''} · ${time(s.startSec)}`} className={s.shot === 'vocal' ? 'bg-accent' : 'bg-track-video'} style={{ flex: s.durationSec }} />)}
                 </div>
                 <div className="mt-2 flex justify-between text-xs text-muted"><span>0:00</span><span>{time(plan.durationSec)}</span></div>
                 <button className={`${secondary} mt-5`} onClick={() => setTab('references')}>Revisar referências <ChevronRight className="h-4 w-4" /></button>
@@ -186,21 +240,22 @@ export function SeedanceDirectorPage() {
             </section>
           </div>}
           {tab === 'references' && plan && <section className={panel}>
-            <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold text-text">Referências do show</h2><p className="mt-1 text-sm text-muted">Aprove as imagens da produção. Cada tomada usa as referências necessárias, respeitando a identidade e o cenário.</p></div><button className={secondary} onClick={() => setTab('scenes')}>Ver tomadas <ChevronRight className="h-4 w-4" /></button></div>
+            <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold text-text">{plan.artContext.format === 'acoustic' ? 'Referências da gravação acústica' : plan.artContext.format === 'clip' ? 'Referências do clipe' : 'Referências do show'}</h2><p className="mt-1 text-sm text-muted">Aprove as imagens da produção. Cada tomada usa as referências necessárias, respeitando a identidade e o cenário.</p></div><button className={secondary} onClick={() => setTab('scenes')}>Ver tomadas <ChevronRight className="h-4 w-4" /></button></div>
             <details className="mt-4 rounded-lg bg-elevated p-3 text-sm text-text"><summary className="cursor-pointer font-medium">Direção visual da produção</summary><p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-muted">{seedanceVisualDirection(plan.artContext)}</p></details>
             <div className="mt-5 grid gap-5 lg:grid-cols-2 2xl:grid-cols-3">
               {workspace?.references.map(ref => {
                 const image = ref.previewPath || ref.filePath || ref.sourcePath
-                const title = SEEDANCE_ROLE_LABELS[ref.role]
+                const title = seedanceRoleLabel(ref.role, plan.artContext)
                 const inFlight = activeStatuses.has(ref.status)
-                const needsSource = (ref.role === 'singer' || ref.role === 'band') && !ref.sourcePath
+                const requiresSheet = ref.role === 'singer' || ref.role === 'co_singer' || ref.role === 'band'
+                const needsSource = requiresSheet && !ref.sourcePath
                 const needsStage = ref.role === 'audience' && !workspace.references.find(r => r.role === 'stage')?.filePath
                 return <article key={ref.role} className="min-w-0 overflow-hidden rounded-xl bg-elevated">
                   <div className="relative aspect-video bg-input">{image ? <img src={toLocalAtlasMediaUrl(image, 720)} className="h-full w-full object-contain" alt={title} /> : <div className="grid h-full place-items-center text-muted"><ImagePlus className="h-8 w-8" aria-hidden="true" /></div>}</div>
                   <div className="space-y-3 p-4">
                     <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="font-semibold text-text">{title}</h3><span className={`text-xs ${ref.status === 'approved' ? 'text-success' : 'text-muted'}`}>{ref.status === 'approved' && <Check className="mr-1 inline h-3 w-3" />}{labels[ref.status] || ref.status}</span></div>
                     <div className="flex flex-wrap gap-2">
-                      {(ref.role === 'singer' || ref.role === 'band') && <button className={secondary} disabled={isBusy || inFlight} onClick={() => importRef(ref.role, true)}>{ref.sourcePath ? 'Trocar ficha oficial' : 'Anexar ficha oficial'}</button>}
+                      {requiresSheet && <button className={secondary} disabled={isBusy || inFlight} onClick={() => importRef(ref.role, true)}>{ref.sourcePath ? 'Trocar ficha oficial' : 'Anexar ficha oficial'}</button>}
                       <button className={secondary} disabled={isBusy || inFlight} onClick={() => importRef(ref.role, false)}>Importar imagem pronta</button>
                       <button className={primary} disabled={isBusy || inFlight || needsSource || needsStage} onClick={() => generateRef(ref.role)}>{inFlight ? 'Gerando…' : ref.filePath || ref.previewPath ? 'Gerar outra' : 'Gerar imagem'}</button>
                       {ref.assetId && ref.previewPath && <button className={primary} disabled={isBusy || inFlight} onClick={() => void run(ref.role, async () => update(await api.seedance.approveReference({ projectId, role: ref.role, assetId: ref.assetId! })))}><Check className="h-4 w-4" /> Aprovar</button>}
@@ -219,20 +274,31 @@ export function SeedanceDirectorPage() {
             <section className={panel}>
               <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold text-text">Roteiro · {plan.scenes.length} cenas</h2><button className={secondary} onClick={() => void copy(plan.scenes.map(s => `Cena ${s.id} · ${s.generationSec}s\n${s.prompt}`).join('\n\n'), 'Todos os prompts copiados.')}><Copy className="h-4 w-4" /> Todos</button></div>
               <div className="mt-4 max-h-[65vh] space-y-1 overflow-y-auto">
-                {plan.scenes.map(s => <button key={s.id} aria-pressed={scene.id === s.id} onClick={() => setSceneId(s.id)} className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left focus-visible:ring-2 focus-visible:ring-accent ${scene.id === s.id ? 'bg-elevated' : 'hover:bg-hover'}`}><span className={`w-1 self-stretch rounded-full ${s.shot === 'vocal' ? 'bg-accent' : 'bg-track-video'}`} /><span className="font-semibold tabular-nums text-text">{s.id}</span><span className="min-w-0 flex-1"><span className="block truncate text-sm text-text">{SEEDANCE_SHOT_LABELS[s.shot]}</span><span className="text-xs tabular-nums text-muted">{time(s.startSec)} – {time(s.endSec)}</span></span><span className="text-xs text-muted">{s.generationSec}s</span>{s.videoPath && <Check className="h-4 w-4 text-success" aria-label="Vídeo importado" />}</button>)}
+                {plan.scenes.map(s => <button key={s.id} aria-pressed={scene.id === s.id} onClick={() => setSceneId(s.id)} className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left focus-visible:ring-2 focus-visible:ring-accent ${scene.id === s.id ? 'bg-elevated' : 'hover:bg-hover'}`}><span className={`w-1 self-stretch rounded-full ${s.shot === 'vocal' ? 'bg-accent' : 'bg-track-video'}`} /><span className="font-semibold tabular-nums text-text">{s.id}</span><span className="min-w-0 flex-1"><span className="block truncate text-sm text-text">{seedanceShotLabel(s.shot, plan.artContext)}{s.vocalist ? ` · ${seedanceVocalistLabel(s.vocalist, plan.artContext)}` : ''}</span><span className="text-xs tabular-nums text-muted">{time(s.startSec)} – {time(s.endSec)}</span></span><span className="text-xs text-muted">{s.generationSec}s</span>{s.videoPath && <Check className="h-4 w-4 text-success" aria-label="Vídeo importado" />}</button>)}
               </div>
             </section>
             <section className={panel}>
-              <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold text-text">Cena {scene.id} · {SEEDANCE_SHOT_LABELS[scene.shot]}</h2><p className="mt-1 text-sm text-muted">{scene.section} · vídeo {scene.generationSec}s · corte {scene.durationSec.toFixed(2)}s</p></div><button className={primary} onClick={() => void copy(promptDraft, `Prompt da cena ${scene.id} copiado.`)}><Copy className="h-4 w-4" /> Copiar prompt</button></div>
-              <label className="mt-4 block space-y-1.5 text-sm text-muted">Tipo de tomada
-                <select className={field} value={scene.shot} disabled={isBusy} onChange={e => {
-                  const shot = e.target.value as SeedanceShot
-                  void run('edit', async () => {
-                    if ((promptDraft !== scene.prompt || scene.videoPath) && !window.confirm('Trocar o tipo recria o prompt e as referências. A versão anterior do vídeo será preservada na pasta. Continuar?')) return
-                    update(await api.seedance.updateScene({ projectId, sceneId: scene.id, shot }))
-                  })
-                }}>{availableSeedanceShots(plan.artContext).map(key => <option key={key} value={key}>{SEEDANCE_SHOT_LABELS[key]}</option>)}</select>
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold text-text">Cena {scene.id} · {seedanceShotLabel(scene.shot, plan.artContext)}{scene.vocalist ? ` · ${seedanceVocalistLabel(scene.vocalist, plan.artContext)}` : ''}</h2><p className="mt-1 text-sm text-muted">{scene.section} · vídeo {scene.generationSec}s · corte {scene.durationSec.toFixed(2)}s</p></div><button className={primary} onClick={() => void copy(promptDraft, `Prompt da cena ${scene.id} copiado.`)}><Copy className="h-4 w-4" /> Copiar prompt</button></div>
+              <div className={`mt-4 grid gap-3 ${isDuo(plan.artContext) && scene.shot === 'vocal' ? 'sm:grid-cols-2' : ''}`}>
+                <label className="block space-y-1.5 text-sm text-muted">Tipo de tomada
+                  <select className={field} value={scene.shot} disabled={isBusy} onChange={e => {
+                    const shot = e.target.value as SeedanceShot
+                    void run('edit', async () => {
+                      if ((promptDraft !== scene.prompt || scene.videoPath) && !window.confirm('Trocar o tipo recria o prompt e as referências. A versão anterior do vídeo será preservada na pasta. Continuar?')) return
+                      update(await api.seedance.updateScene({ projectId, sceneId: scene.id, shot }))
+                    })
+                  }}>{availableSeedanceShots(plan.artContext).map(key => <option key={key} value={key}>{seedanceShotLabel(key, plan.artContext)}</option>)}</select>
+                </label>
+                {isDuo(plan.artContext) && scene.shot === 'vocal' && <label className="block space-y-1.5 text-sm text-muted">Foco vocal da dupla
+                  <select className={field} value={scene.vocalist ?? 'both'} disabled={isBusy} onChange={e => {
+                    const vocalist = e.target.value as SeedanceVocalistFocus
+                    void run('edit', async () => {
+                      if ((promptDraft !== scene.prompt || scene.videoPath) && !window.confirm('Trocar o foco vocal recria o prompt e as referências. A versão anterior do vídeo será preservada na pasta. Continuar?')) return
+                      update(await api.seedance.updateScene({ projectId, sceneId: scene.id, vocalist }))
+                    })
+                  }}>{SEEDANCE_VOCALIST_FOCUSES.map(focus => <option key={focus} value={focus}>{seedanceVocalistLabel(focus, plan.artContext)}</option>)}</select>
+                </label>}
+              </div>
               {scene.lyric && <p className="mt-3 text-sm text-muted">Trecho: {scene.lyric}</p>}
               <audio key={scene.audioPath} className="mt-4 w-full" controls preload="metadata" src={toLocalAtlasMediaUrl(scene.audioPath)} />
               <button className={`${secondary} mt-2`} onClick={() => void copy(scene.audioPath, 'Caminho do áudio copiado para envio.')}><Copy className="h-4 w-4" /> Copiar caminho do áudio</button>
@@ -240,7 +306,8 @@ export function SeedanceDirectorPage() {
               <div className="mt-3 flex flex-wrap gap-3">
                 {scene.references.map((role, i) => {
                   const ref = workspace?.references.find(r => r.role === role)
-                  return <button key={role} className="w-28 overflow-hidden rounded-lg bg-elevated text-left focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50" disabled={!ref?.filePath} onClick={() => void copy(ref!.filePath!, `Caminho de @Image${i + 1} copiado.`)}><div className="aspect-video bg-input">{ref?.filePath ? <img className="h-full w-full object-cover" alt={SEEDANCE_ROLE_LABELS[role]} src={toLocalAtlasMediaUrl(ref.filePath, 240)} /> : <span className="grid h-full place-items-center text-xs text-warning">Pendente</span>}</div><span className="block p-2 text-xs text-text">@Image{i + 1} · {SEEDANCE_ROLE_LABELS[role]}</span></button>
+                  const roleTitle = seedanceRoleLabel(role, plan.artContext)
+                  return <button key={role} className="w-32 overflow-hidden rounded-lg bg-elevated text-left focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50" disabled={!ref?.filePath} onClick={() => void copy(ref!.filePath!, `Caminho de @Image${i + 1} copiado.`)}><div className="aspect-video bg-input">{ref?.filePath ? <img className="h-full w-full object-cover" alt={roleTitle} src={toLocalAtlasMediaUrl(ref.filePath, 240)} /> : <span className="grid h-full place-items-center text-xs text-warning">Pendente</span>}</div><span className="block p-2 text-xs text-text">@Image{i + 1} · {roleTitle}</span></button>
                 })}
               </div>
               <label className="mt-5 block space-y-1.5 text-sm font-semibold text-text">Prompt Seedance
