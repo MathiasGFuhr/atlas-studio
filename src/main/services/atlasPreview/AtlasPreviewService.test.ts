@@ -7,6 +7,7 @@ import { STAGE_NAME_MAX_LENGTH, StageLayoutSchema, toSceneDraft, type SceneDraft
 const mocks=vi.hoisted(()=>({
   root:'',audio:'',created:0,duration:10,
   createBatch:vi.fn(),getBatch:vi.fn(),getScene:vi.fn(),addScene:vi.fn(),startBatch:vi.fn(),approve:vi.fn(),register:vi.fn(),
+  reconcileSceneImage:vi.fn(),acknowledgeSceneReconciliation:vi.fn(),
   musicPlan:vi.fn(),cast:vi.fn(),source:vi.fn(),track:vi.fn(),projects:vi.fn(),tracks:vi.fn()
 }))
 vi.mock('../../paths',()=>({getUserDataPath:()=>mocks.root}))
@@ -14,13 +15,13 @@ vi.mock('../../repositories/projectRepository',()=>({projectRepository:{get:mock
 vi.mock('../../repositories/musicRepository',()=>({musicRepository:{get:mocks.track,list:mocks.tracks}}))
 vi.mock('../../repositories/flowImagesRegistry',()=>({flowImagesRegistry:{registerImage:mocks.register}}))
 vi.mock('../../repositories/flowVideoRepository',()=>({flowVideoRepository:{getBatch:mocks.getBatch,getScene:mocks.getScene}}))
-vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{createBatch:mocks.createBatch,addScene:mocks.addScene,startBatch:mocks.startBatch,approveSceneImage:mocks.approve}}))
+vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{createBatch:mocks.createBatch,addScene:mocks.addScene,startBatch:mocks.startBatch,approveSceneImage:mocks.approve,reconcileSceneImage:mocks.reconcileSceneImage,acknowledgeSceneReconciliation:mocks.acknowledgeSceneReconciliation}}))
 vi.mock('../liveDirector/LiveDirectorService',()=>({readArtistCastForChannel:mocks.cast}))
 vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { getPreviewProjectDir, catalogPreview, createPreview, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference } from './AtlasPreviewService'
+import { getPreviewProjectDir, catalogPreview, createPreview, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow } from './AtlasPreviewService'
 
 let remoteScenes:any[]
 beforeEach(()=>{
@@ -637,5 +638,90 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=await patchPreview(p.id,p.revision,{kind:'imageModel',imageModel:null})
    expect(p.imageModel).toBeNull()
    expect(p.approvedRevision).toBe(approvedRev)
+ })
+ it('does not mark paused Flow scenes with 0 jobs or definitively failed jobs as uncertain, allowing immediate resume',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+   await vi.advanceTimersByTimeAsync(1801)
+   expect(remoteScenes.length).toBeGreaterThanOrEqual(2)
+   // Cena 0 pausada na fila antes de abrir qualquer job; Cena 1 pausada com job definitivamente falho (ex.: cota atingida)
+   remoteScenes[0].status='paused'
+   remoteScenes[0].jobs=[]
+   remoteScenes[1].status='paused'
+   remoteScenes[1].jobs=[{step:'image',status:'failed',reconciliationRequired:false}]
+   remoteScenes[1].errorMessage='Quota reached for Nano Banana 3'
+   for(let i=2;i<remoteScenes.length;i++)finish(i)
+   await vi.advanceTimersByTimeAsync(3600)
+   p=syncPreview(p.id)
+   expect(p.automation?.status).toBe('failed')
+   expect(p.automation?.references.some(r=>r.status==='uncertain')).toBe(false)
+   expect(p.automation?.references.filter(r=>r.status==='failed')).toHaveLength(2)
+
+   // Troca para Nano Banana 2.1 e retoma imediatamente sem deadlock de reconciliação
+   p=await patchPreview(p.id,p.revision,{kind:'imageModel',imageModel:'Nano Banana 2.1'})
+   p=resumeAutomaticPreview(p.id,p.revision,true,true)
+   expect(p.automation?.status).toBe('references')
+ })
+ it('reconciles uncertain scenes against Flow evidence with 0 credits and allows explicit unlock after manual verification',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+   // Avança até a fase de frames (com 2+ frames enfileirados)
+   for(let i=0;i<24&&p.automation?.phase!=='frames';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+     p=syncPreview(p.id)
+   }
+   await vi.advanceTimersByTimeAsync(1801)
+   p=syncPreview(p.id)
+   const frameFlowIds=p.scenes.filter(s=>s.generation?.flowSceneId).map(s=>s.generation!.flowSceneId)
+   expect(frameFlowIds.length).toBeGreaterThanOrEqual(2)
+   const firstIdx=remoteScenes.findIndex(r=>r.id===frameFlowIds[0])
+   const secondIdx=remoteScenes.findIndex(r=>r.id===frameFlowIds[1])
+   // Frame 0: terminou no Flow mas precisava reconciliar; Frame 1: post_submit_uncertain genuíno
+   remoteScenes[firstIdx].status='paused'
+   remoteScenes[firstIdx].jobs=[{step:'image',status:'reconciliation_required',reconciliationRequired:true}]
+   remoteScenes[secondIdx].status='paused'
+   remoteScenes[secondIdx].jobs=[{step:'image',status:'reconciliation_required',reconciliationRequired:true}]
+   for(const id of frameFlowIds.slice(2)){
+     const idx=remoteScenes.findIndex(r=>r.id===id)
+     if(idx>=0)finish(idx)
+   }
+   await vi.advanceTimersByTimeAsync(3600)
+   p=syncPreview(p.id)
+   expect(p.automation?.status).toBe('failed')
+   expect(p.scenes.filter(s=>s.generation?.status==='uncertain')).toHaveLength(2)
+   expect(()=>resumeAutomaticPreview(p.id,p.revision,true,true)).toThrow(/Reconcilie/)
+
+   // 1) Reconciliação por evidência (confirmResetUnverified=false): recupera frame 0 sem gastar créditos; frame 1 continua bloqueado
+   const startCallsBefore=mocks.startBatch.mock.calls.length
+   mocks.reconcileSceneImage.mockImplementation(async(sceneId:string)=>{
+     if(sceneId===frameFlowIds[0]){finish(firstIdx);return 'handled'}
+     return 'blocked_transient'
+   })
+   p=await reconcilePreviewFlow(p.id,p.revision,false)
+   expect(mocks.startBatch.mock.calls.length).toBe(startCallsBefore)
+   expect(mocks.reconcileSceneImage).toHaveBeenCalledWith(frameFlowIds[0])
+   expect(mocks.reconcileSceneImage).toHaveBeenCalledWith(frameFlowIds[1])
+   expect(p.scenes.find(s=>s.generation?.flowSceneId===frameFlowIds[0])?.generation?.status).toBe('ready')
+   expect(p.scenes.filter(s=>s.generation?.status==='uncertain')).toHaveLength(1)
+   expect(()=>resumeAutomaticPreview(p.id,p.revision,true,true)).toThrow(/Reconcilie/)
+
+   // 2) Liberação explícita após conferência humana no Flow (confirmResetUnverified=true)
+   mocks.acknowledgeSceneReconciliation.mockImplementation((sceneId:string)=>{
+     const target=remoteScenes.find(r=>r.id===sceneId)
+     if(target){target.status='failed';target.jobs=[{step:'image',status:'failed',reconciliationRequired:false}]}
+     return null
+   })
+   p=await reconcilePreviewFlow(p.id,p.revision,true)
+   expect(mocks.acknowledgeSceneReconciliation).toHaveBeenCalledWith(frameFlowIds[1])
+   expect(p.scenes.filter(s=>s.generation?.status==='uncertain')).toHaveLength(0)
+   expect(p.automation?.error).toBeUndefined()
+
+   // Agora pode trocar o modelo para Nano Banana 2.1 e retomar normalmente
+   p=await patchPreview(p.id,p.revision,{kind:'imageModel',imageModel:'Nano Banana 2.1'})
+   p=resumeAutomaticPreview(p.id,p.revision,true,true)
+   expect(p.automation?.status).toBe('frames')
  })
 })

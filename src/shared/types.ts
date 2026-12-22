@@ -1086,6 +1086,7 @@ export const IPC = {
     regenerateReference: 'atlasPreview:regenerateReference',
     selectReferenceVersion: 'atlasPreview:selectReferenceVersion',
     importAutomaticReference: 'atlasPreview:importAutomaticReference',
+    reconcileFlow: 'atlasPreview:reconcileFlow',
     videoGet: 'atlasPreview:videoGet',
     videoPrepare: 'atlasPreview:videoPrepare',
     videoControl: 'atlasPreview:videoControl',

@@ -1752,6 +1752,62 @@ export class FlowVideoQueueService {
     return this.startBatch(scene.batchId, { onlySceneIds: [sceneId], confirmedPaidRun })
   }
 
+  /** Consulta o provedor por evidência real para uma cena de imagem antes de qualquer reenvio (0 créditos). */
+  async reconcileSceneImage(sceneId: string): Promise<'proceed' | 'handled' | 'blocked_transient'> {
+    const scene = flowVideoRepository.getScene(sceneId)
+    if (!scene) return 'proceed'
+    const batch = flowVideoRepository.getBatch(scene.batchId)
+    if (!batch) return 'proceed'
+    const provider = this.getActiveProvider(batch.providerId)
+    const outcome = await this.tryReconcileExistingSceneStepJob(batch, scene, 'image', provider)
+    if (outcome === 'proceed') {
+      const latest = flowVideoRepository.getScene(sceneId)
+      const hasBlockingJob = latest?.jobs.some(
+        (j) =>
+          j.step === 'image' &&
+          (j.reconciliationRequired ||
+            j.status === 'reconciliation_required' ||
+            j.status === 'running' ||
+            j.status === 'queued'),
+      )
+      if (
+        latest &&
+        !hasBlockingJob &&
+        (latest.status === 'paused' || latest.status === 'generating_image' || latest.status === 'queued')
+      ) {
+        flowVideoRepository.updateScene(sceneId, { status: 'failed', activeJobId: null })
+        await this.emitSnapshot(batch.projectId, batch.id)
+      }
+    }
+    return outcome
+  }
+
+  /** Limpa explicitamente a trava de reconciliação após conferência humana no Flow, sem disparar novo envio. */
+  acknowledgeSceneReconciliation(sceneId: string): FlowVideoBatch | null {
+    const scene = flowVideoRepository.getScene(sceneId)
+    if (!scene) return null
+    const batch = flowVideoRepository.getBatch(scene.batchId)
+    if (!batch) return null
+    for (const job of scene.jobs) {
+      if (job.reconciliationRequired || job.status === 'reconciliation_required') {
+        flowVideoRepository.updateJob(job.id, {
+          reconciliationRequired: false,
+          status: 'failed',
+          finishedAt: job.finishedAt ?? new Date().toISOString(),
+        })
+      }
+    }
+    if (scene.status === 'paused' || scene.status === 'queued' || scene.status === 'draft') {
+      flowVideoRepository.updateScene(sceneId, {
+        status: 'failed',
+        activeJobId: null,
+      })
+    }
+    const updated = flowVideoRepository.getBatch(scene.batchId)
+    if (updated) void this.emitSnapshot(updated.projectId, updated.id)
+    return updated
+  }
+
   async pumpBatch(batchId: string): Promise<void> {
     if (this.pumpingBatches.has(batchId)) {
       // Uma conclusão pode chegar enquanto outra cena está sendo despachada.

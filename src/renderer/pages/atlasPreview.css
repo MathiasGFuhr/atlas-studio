@@ -76,6 +76,10 @@
 .ap-project-card span{font-size:12px;opacity:.7}
 .ap-error{border:1px solid #e89090;background:#d36a6a14;border-radius:8px;padding:10px;color:inherit;overflow-wrap:anywhere;font-size:12px}
 .ap-error button{margin-left:10px;text-decoration:underline}
+.ap-reconcile-box{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border:1px solid var(--color-caution);background:var(--color-caution-subtle);border-radius:8px;padding:12px 14px}
+.ap-reconcile-box>div:first-child{display:grid;gap:4px;min-width:0;flex:1}
+.ap-reconcile-box strong{font-size:13px;color:var(--color-text)}
+.ap-reconcile-box p{font-size:12px;color:var(--color-muted);overflow-wrap:anywhere}
 .ap-spin{animation:ap-spin 1.4s linear infinite}@keyframes ap-spin{to{transform:rotate(360deg)}}
 @media(max-width:950px){.ap-stage-layout,.ap-edit-grid{grid-template-columns:1fr}
 .ap-inspector{max-height:none}

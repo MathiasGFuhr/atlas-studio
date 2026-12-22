@@ -230,6 +230,25 @@ export async function previewWaveform(id:string):Promise<EditorWaveform>{
   waveformJobs.set(id,job)
   try{return await job}finally{waveformJobs.delete(id)}
 }
+function resolveRemoteImageStatus(
+  remote: ReturnType<typeof flowVideoRepository.getScene>,
+  hasSavedImage: boolean,
+  activeDispatch: boolean,
+  exactReferences: boolean,
+  currentStatus: PreviewScene['generation'] extends infer G ? (G extends { status: infer S } ? S : never) : never,
+): 'queued'|'running'|'ready'|'failed'|'cancelled'|'uncertain' {
+  if(!remote)return 'uncertain'
+  const jobs=remote.jobs.filter(j=>j.step==='image'),last=jobs.at(-1)
+  const hasUncertainJob=jobs.some(j=>j.reconciliationRequired||j.status==='reconciliation_required')
+  const pausedWithUnresolvedJob=remote.status==='paused'&&jobs.length>0&&!['failed','cancelled','completed'].includes(last?.status??'')
+  if(hasUncertainJob||pausedWithUnresolvedJob)return 'uncertain'
+  if(remote.status==='generating_image'||jobs.some(j=>j.status==='running'))return 'running'
+  if(remote.status==='queued'||jobs.some(j=>j.status==='queued'))return 'queued'
+  if(hasSavedImage)return 'ready'
+  if(remote.status==='cancelled'||last?.status==='cancelled')return 'cancelled'
+  if(remote.status==='failed'||remote.status==='paused'||last?.status==='failed'||(exactReferences&&remote.status==='draft'&&!remote.jobs.length&&!activeDispatch))return 'failed'
+  return currentStatus
+}
 export function syncPreview(id:string):PreviewProject{
   const p=read(id);let changed=false
   if(!p.captions?.length){
@@ -244,8 +263,7 @@ export function syncPreview(id:string):PreviewProject{
       if(s.images.some(i=>i.flowAssetId===a.id)||!fs.existsSync(a.filePath))continue
       try{const f=copyTo(p.id,a.filePath,'images');s.images.push({id:randomUUID(),path:f,url:toAtlasMediaUrl(f),inputRevision:g.inputRevision,flowSceneId:remote.id,flowAssetId:a.id,createdAt:now()});changed=true}catch{/* incomplete download, retry on next read */}
     }
-    const jobs=remote.jobs.filter(j=>j.step==='image'),last=jobs.at(-1)
-    const status:typeof g.status=last?.reconciliationRequired||remote.status==='paused'?'uncertain':remote.status==='generating_image'||jobs.some(j=>j.status==='running')?'running':remote.status==='queued'||jobs.some(j=>j.status==='queued')?'queued':s.images.some(i=>i.flowSceneId===remote.id)?'ready':remote.status==='cancelled'||last?.status==='cancelled'?'cancelled':remote.status==='failed'||last?.status==='failed'||(s.exactReferences&&remote.status==='draft'&&!remote.jobs.length&&!active.has(id))?'failed':g.status
+    const status=resolveRemoteImageStatus(remote,s.images.some(i=>i.flowSceneId===remote.id),active.has(id),Boolean(s.exactReferences),g.status)
     if(status!==g.status||((remote.errorMessage!=null||!['failed','uncertain'].includes(status))&&(g.error??null)!==(remote.errorMessage??null))){g.status=status;g.error=remote.errorMessage??(['failed','uncertain'].includes(status)?g.error:undefined);changed=true}
   }
   if(changed)save(p)
@@ -457,7 +475,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       created.push(found.id);save(p)
     }
     await flowVideoQueueService.startBatch(batch.id,{onlySceneIds:created,confirmedPaidRun,bulk:created.length>1})
-    } catch(err){const latest=read(id);for(const s of latest.scenes){if(s.generation&&created.includes(s.generation.flowSceneId)){const remote=flowVideoRepository.getScene(s.generation.flowSceneId);s.generation.status=remote?.status==='draft'&&!remote.jobs.length?'failed':'uncertain';s.generation.error=err instanceof Error?err.message:String(err)}}save(latest);throw err}
+    } catch(err){const latest=read(id);for(const s of latest.scenes){if(s.generation&&created.includes(s.generation.flowSceneId)){const remote=flowVideoRepository.getScene(s.generation.flowSceneId);const safeFail=remote?.status==='failed'||(remote?.status==='draft'&&!remote.jobs.length);s.generation.status=safeFail?'failed':'uncertain';s.generation.error=err instanceof Error?err.message:String(err)}}save(latest);throw err}
     return syncPreview(id)
   }finally{active.delete(id)}
 }
@@ -573,8 +591,8 @@ function syncReferenceJobs(p:PreviewProject){
         changed=true;continue
       }catch{/* wait for the file to finish downloading */}
     }
-    const last=scene.jobs.filter(j=>j.step==='image').at(-1)
-    const status=last?.reconciliationRequired||scene.status==='paused'?'uncertain':scene.status==='generating_image'||last?.status==='running'?'running':scene.status==='queued'||last?.status==='queued'?'queued':scene.status==='failed'||scene.status==='cancelled'||last?.status==='failed'||last?.status==='cancelled'||scene.status==='draft'&&!scene.jobs.length&&!active.has(p.id)?'failed':job.status
+    const mapped=resolveRemoteImageStatus(scene,false,active.has(p.id),true,job.status==='waiting'?'queued':job.status)
+    const status:PreviewReferenceJob['status']=mapped==='cancelled'?'failed':mapped
     if(job.pendingRegenerate&&status==='failed'){
       job.pendingRegenerate=undefined
       job.referenceId=undefined
@@ -612,7 +630,8 @@ async function queueReferenceWave(p:PreviewProject,jobs:PreviewReferenceJob[]){
     const latest=read(p.id)
     for(const job of latest.automation!.references.filter(j=>j.flowSceneId&&created.includes(j.flowSceneId))){
       const scene=flowVideoRepository.getScene(job.flowSceneId!)
-      job.status=scene?.status==='draft'&&!scene.jobs.length?'failed':'uncertain';job.error=err instanceof Error?err.message:String(err)
+      const safeFail=scene?.status==='failed'||(scene?.status==='draft'&&!scene.jobs.length)
+      job.status=safeFail?'failed':'uncertain';job.error=err instanceof Error?err.message:String(err)
     }
     save(latest);throw err
   }
@@ -832,4 +851,55 @@ export function importAutomaticReference(id:string,expected:number,key:string,fi
     return p
   }
   return save(p,true)
+}
+
+export async function reconcilePreviewFlow(id:string,expected:number,confirmResetUnverified=false):Promise<PreviewProject>{
+  if(active.has(id))throw new Error('Aguarde o envio atual terminar antes de reconciliar o Flow.')
+  const p=syncPreview(id);checkRevision(p,expected)
+  const uncertainRefs=(p.automation?.references??[]).filter(j=>j.status==='uncertain')
+  const uncertainScenes=p.scenes.filter(s=>s.generation?.status==='uncertain')
+  active.add(id)
+  try{
+    if(typeof flowVideoQueueService.reconcileSceneImage==='function'){
+      for(const job of uncertainRefs){
+        if(job.flowSceneId)await flowVideoQueueService.reconcileSceneImage(job.flowSceneId).catch(()=>'blocked_transient')
+      }
+      for(const scene of uncertainScenes){
+        if(scene.generation?.flowSceneId)await flowVideoQueueService.reconcileSceneImage(scene.generation.flowSceneId).catch(()=>'blocked_transient')
+      }
+    }
+  }finally{active.delete(id)}
+  let updated=syncPreview(id)
+  if(confirmResetUnverified){
+    let changed=false
+    for(const job of updated.automation?.references??[]){
+      if(job.status!=='uncertain')continue
+      if(job.flowSceneId&&typeof flowVideoQueueService.acknowledgeSceneReconciliation==='function'){
+        flowVideoQueueService.acknowledgeSceneReconciliation(job.flowSceneId)
+      }
+      job.status='failed'
+      job.flowSceneId=undefined
+      job.error='Liberada após conferência no Flow. Clique em Retomar produção ou Regenerar.'
+      changed=true
+    }
+    for(const scene of updated.scenes){
+      if(scene.generation?.status!=='uncertain')continue
+      if(scene.generation.flowSceneId&&typeof flowVideoQueueService.acknowledgeSceneReconciliation==='function'){
+        flowVideoQueueService.acknowledgeSceneReconciliation(scene.generation.flowSceneId)
+      }
+      scene.generation=null
+      changed=true
+    }
+    if(changed){
+      if(updated.automation&&updated.automation.status==='failed')updated.automation.error=undefined
+      save(updated,false)
+      updated=syncPreview(id)
+    }
+  }
+  const stillUncertain=(updated.automation?.references.some(j=>j.status==='uncertain')??false)||updated.scenes.some(s=>s.generation?.status==='uncertain')
+  if(!stillUncertain&&updated.automation?.error){
+    updated.automation.error=undefined
+    save(updated,false)
+  }
+  return updated
 }

@@ -19,11 +19,13 @@ function jobVersions(job:PreviewReferenceJob,references:PreviewReference[]):Prev
   }
   return out
 }
-export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel,onStart,onPause,onResume,onFinish,onTimeline,onRegenerateReference,onSelectReferenceVersion,onImportReference}:{
+export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel,onStart,onPause,onResume,onFinish,onReconcile,onTimeline,onRegenerateReference,onSelectReferenceVersion,onImportReference}:{
   p:PreviewProject;busy:boolean
   imageModelOptions:{id:string;label:string}[]
   onChangeImageModel:(model:string|null)=>void
-  onStart:(c:PreviewAutomaticConfig)=>void;onPause:()=>void;onResume:()=>void;onFinish:()=>void;onTimeline:()=>void
+  onStart:(c:PreviewAutomaticConfig)=>void;onPause:()=>void;onResume:()=>void;onFinish:()=>void
+  onReconcile:(confirmResetUnverified:boolean)=>Promise<unknown>|void
+  onTimeline:()=>void
   onRegenerateReference:(input:PreviewReferenceRegenerateInput)=>Promise<unknown>|void
   onSelectReferenceVersion:(key:string,referenceId:string)=>Promise<unknown>|void
   onImportReference:(key:string)=>Promise<PreviewProject|undefined>|void
@@ -51,6 +53,10 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
   const editExists=p.scenes.some(s=>s.locked||s.inputRevision!==1||s.images.length||s.generation||s.imagePrompt||s.videoPrompt||s.referenceIds.length||s.motion.length||!/^Corte \d+$/.test(s.title))
   const running=automationRunning(a)&&!a?.interrupted
   const scenesBusy=p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??''))
+  const uncertainItems=[
+    ...(a?.references.filter(j=>j.status==='uncertain').map(j=>({label:j.title,detail:j.error}))??[]),
+    ...p.scenes.filter(s=>s.generation?.status==='uncertain').map(s=>({label:s.title,detail:s.generation?.error})),
+  ]
   const allRefsReady=Boolean(a&&a.references.every(r=>r.status==='ready'))
   const activeJob=modalKey&&a?a.references.find(j=>j.key===modalKey)??null:null
   const activeVersions=activeJob?jobVersions(activeJob,p.references):[]
@@ -115,6 +121,16 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
         <Button secondary onClick={onTimeline}><Play size={15}/> Abrir timeline</Button></div></div>
         <div className="ap-auto-progress"><div><span>Referências</span><progress max={Math.max(1,a.references.length)} value={a.references.filter(r=>r.status==='ready').length}/></div><div><span>Frames</span><progress max={Math.max(1,p.scenes.length)} value={ready}/></div></div>
         {a.error&&<p className="ap-error">{a.error}</p>}
+        {uncertainItems.length>0&&<div className="ap-reconcile-box" role="region" aria-label="Reconciliação no Flow">
+          <div>
+            <strong>{uncertainItems.length} geração(ões) sem confirmação no Flow</strong>
+            <p>{uncertainItems.slice(0,4).map(i=>i.label).join(', ')}{uncertainItems.length>4?` (+${uncertainItems.length-4})`:''}{uncertainItems[0]?.detail?` · ${uncertainItems[0].detail}`:''}</p>
+          </div>
+          <div className="ap-stage-toolbar">
+            <Button disabled={busy} onClick={()=>void onReconcile(false)}><RefreshCw size={14}/> Reconciliar no Flow</Button>
+            <Button secondary disabled={busy} onClick={()=>{if(window.confirm('Você já conferiu no Google Flow que não há duplicação e deseja liberar estas cenas sem confirmação para poder retomar a geração?'))void onReconcile(true)}}>Já conferi no Flow — liberar para reenviar</Button>
+          </div>
+        </div>}
         <p className="ap-caption">{a.status==='review'?'Revise a montagem, altere prompts, regenere ou importe do PC qualquer referência ou cena necessária. Nenhum vídeo foi gerado.':a.status==='paused'&&allRefsReady&&ready<p.scenes.length?'Referências prontas para revisão. Regenere no Flow ou importe do PC qualquer imagem que não ficou como você quer; quando aprovar todas, clique em Retomar produção para gerar os frames.':'A geração continua mesmo ao abrir a timeline. Pausar impede novos envios; tarefas já enviadas podem terminar.'}</p>
       </section>
       <section className="ap-panel">

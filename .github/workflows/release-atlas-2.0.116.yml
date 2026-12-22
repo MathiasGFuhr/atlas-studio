@@ -1,0 +1,271 @@
+name: Validar e publicar Atlas Studio 2.0.116 (Windows)
+
+on:
+  push:
+    branches:
+      - release/atlas-2.0.116
+      - test/atlas-2.0.116
+
+concurrency:
+  group: atlas-release-2.0.116
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && (github.ref == 'refs/heads/release/atlas-2.0.116' || github.ref == 'refs/heads/test/atlas-2.0.116')
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Conferir versão e instalar dependências
+        shell: pwsh
+        run: |
+          if ((node -p "require('./package.json').version") -ne '2.0.116') { throw 'Versão inesperada' }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force workspace | Out-Null
+      - name: Preparar binários do Electron e FFmpeg antes dos testes paralelos
+        shell: pwsh
+        run: |
+          # A CDN/network failure is transient; retry only the pinned installers.
+          $electronReady = $false
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            node node_modules/electron/install.js
+            if ($LASTEXITCODE -eq 0 -and (Test-Path node_modules/electron/dist/electron.exe) -and (Test-Path node_modules/electron/path.txt)) {
+              $electronReady = $true
+              break
+            }
+            Write-Warning "Download do Electron falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          if (!$electronReady) { throw 'Electron não instalado após quatro tentativas' }
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            if (Test-Path node_modules/ffmpeg-static/ffmpeg.exe) { break }
+            node node_modules/ffmpeg-static/install.js
+            if ($LASTEXITCODE -eq 0 -and (Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { break }
+            Write-Warning "Download do FFmpeg falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { throw 'FFmpeg não instalado' }
+          & node_modules/ffmpeg-static/ffmpeg.exe -version
+      - name: Testar sincronização de projetos e sidebar no Electron
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/test-project-sidebar.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Provisionar Creative Runtime isolado para os testes multimídia
+        shell: pwsh
+        run: |
+          $runtime = Join-Path $env:RUNNER_TEMP 'atlas-creative-runtime'
+          "ATLAS_CREATIVE_RUNTIME_HOME=$runtime" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $venv = Join-Path $runtime 'envs/python-vision'
+          # O conjunto de versões é o aprovado por DependencyManagerService.
+          py -3.11 -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = Join-Path $venv 'Scripts/python.exe'
+          & $python -m pip install --disable-pip-version-check --only-binary=:all: numpy==1.26.4 opencv-python-headless==4.11.0.86 scenedetect==0.6.6 onnxruntime==1.21.1 pillow==11.2.1 scipy==1.15.2 librosa==0.11.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -I -c "import cv2, scenedetect, onnxruntime, PIL, scipy, librosa"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $motion = Join-Path $runtime 'envs/node-motion'
+          New-Item -ItemType Directory -Force $motion | Out-Null
+          npm install --prefix $motion --no-save --no-package-lock --ignore-scripts three@0.174.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validar TypeScript antes da suíte
+        shell: pwsh
+        run: |
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Suíte Vitest completa (todos os testes de src) e regressões auxiliares
+        shell: pwsh
+        run: |
+          node scripts/build-ai-studio-mcp.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check scripts/flow-ui-snapshot.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/prepare-dev-package.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test -- --maxWorkers=2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Gerar instalador Windows sem publicar
+        shell: pwsh
+        run: |
+          npm run extension:build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Only repeat packaging: source and extension have already compiled.
+          $packaged = $false
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            & node_modules/.bin/electron-builder.cmd --win --publish never
+            if ($LASTEXITCODE -eq 0) { $packaged = $true; break }
+            Write-Warning "Empacotamento falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) {
+              if (Test-Path release) { Remove-Item release -Recurse -Force }
+              Start-Sleep -Seconds (15 * $attempt)
+            }
+          }
+          if (!$packaged) { throw 'Empacotamento Windows falhou após quatro tentativas' }
+          node scripts/check-build-freshness.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testar rolagem real da timeline no Electron
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/verify-timeline-scroll.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testar navegação e edição de cenas Atlas Preview no Electron
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/verify-preview-timeline-scroll.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testar barra horizontal de ferramentas do Editor no Electron
+        shell: pwsh
+        run: |
+          node scripts/test-editor-library-toolbar.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testar responsividade real dos cards de projetos no Electron
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/verify-project-cards.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testar central de produção real no Electron
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/verify-production-hub.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verificar abertura do Atlas oficial empacotado em perfil isolado
+        env:
+          ATLAS_SMOKE_PACKAGED_STABLE: '1'
+        run: node scripts/cinematic/preview/boot-check.mjs . 19486 atlas-window-caption.png
+      - name: Preservar captura da moldura validada
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AtlasStudio-2.0.116-moldura
+          path: atlas-window-caption.png
+          if-no-files-found: error
+          retention-days: 7
+      - name: Validar arquivos do atualizador
+        shell: pwsh
+        run: |
+          @'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const yaml = require('js-yaml');
+          const base = 'AtlasStudio-Setup-2.0.116.exe';
+          const installer = 'release/' + base;
+          const manifest = yaml.load(fs.readFileSync('release/latest.yml', 'utf8'));
+          const file = manifest.files?.find(f => f.url === base);
+          const hash = crypto.createHash('sha512').update(fs.readFileSync(installer)).digest('base64');
+          if (manifest.version !== '2.0.116' || manifest.path !== base || manifest.sha512 !== hash || !file || file.sha512 !== hash || file.size !== fs.statSync(installer).size || fs.statSync(installer + '.blockmap').size <= 0) {
+            throw new Error('Manifesto ou artefatos de atualização inválidos.');
+          }
+          const config = yaml.load(fs.readFileSync('release/win-unpacked/resources/app-update.yml', 'utf8'));
+          if (config.provider !== 'github' || config.owner !== 'MathiasGFuhr' || config.repo !== 'atlas-studio' || (config.channel && config.channel !== 'latest') || config.updaterCacheDirName !== 'atlas-studio-updater') {
+            throw new Error('Configuração do atualizador estável incorreta.');
+          }
+          console.log('Instalador, manifesto e canal estável 2.0.116 verificados.');
+          '@ | node
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preservar instalador validado como artefato de recuperação
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AtlasStudio-2.0.116-Windows-verificado
+          path: |
+            release/AtlasStudio-Setup-2.0.116.exe
+            release/AtlasStudio-Setup-2.0.116.exe.blockmap
+            release/latest.yml
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Criar release rascunho e publicar somente após conferir os três arquivos
+        if: github.ref == 'refs/heads/release/atlas-2.0.116'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $tag = 'v2.0.116'
+          # Validação e promoção exatas da base oficial 2.0.115.
+          $headBefore = gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar main.' }
+          $latest = gh api "repos/$repo/releases/latest" --jq '.tag_name'
+          if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar latest.' }
+          $allowed = ($headBefore -eq '5339e0553c1dac7dbbda2dc17dc595eaaad1dfb6' -and $latest -eq 'v2.0.115')
+          if (!$allowed) { throw 'Main ou latest mudou inesperadamente; preservar alterações externas.' }
+          $validatedBaseHead = $headBefore
+          $validatedBaseTag = $latest
+          $remoteTag = git ls-remote --tags origin "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar a tag.' }
+          if ($remoteTag) {
+            if (($remoteTag -split "\s+")[0] -ne $env:GITHUB_SHA) { throw "Tag já aponta a outro commit. Não sobrescrever." }
+          } else {
+            gh api --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$env:GITHUB_SHA" --jq '.ref'
+            if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar a tag de release.' }
+          }
+          $draft = $null
+          for ($i = 0; $i -lt 3; $i++) {
+            $existing = gh release view $tag --repo $repo --json isDraft,tagName,targetCommitish 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              $draft = $existing | ConvertFrom-Json
+              if (!$draft.isDraft -or $draft.tagName -ne $tag) { throw 'Release não é um rascunho esperado; não modificar.' }
+              break
+            }
+            gh api --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "name=Atlas Studio 2.0.116" -F draft=true -F prerelease=false -f 'body=Atlas Studio 2.0.116 sobre a base oficial 2.0.115: elimina o deadlock de "Há geração sem confirmação. Reconcilie a cena no Flow antes de retomar." no Atlas Preview — deixa de classificar cenas Flow pausadas sem job ou já falhas definitivamente como incertas, adiciona reconciliação por evidência real no Flow (0 créditos) e liberação explícita após conferência humana diretamente nas abas Produção automática e Montagem (canal protegido atlasPreview:reconcileFlow). Preserva o seletor de modelo de imagem (Nano Banana 3 / 2.1 / 2 Lite / 2 / Imagen 4), regeneração e importação de referências, aprovação da montagem e Live Director inalterados.' --jq '.id'
+            if ($LASTEXITCODE -ne 0) { Start-Sleep -Seconds (5 * ($i + 1)); continue }
+            $existing = gh release view $tag --repo $repo --json isDraft,tagName,targetCommitish
+            if ($LASTEXITCODE -eq 0) { $draft = $existing | ConvertFrom-Json; break }
+          }
+          if (!$draft -or !$draft.isDraft -or $draft.tagName -ne $tag) { throw 'GitHub não criou rascunho verificável. Artefato validado preservado.' }
+          $files = @('AtlasStudio-Setup-2.0.116.exe', 'AtlasStudio-Setup-2.0.116.exe.blockmap', 'latest.yml')
+          $remote = gh release view $tag --repo $repo --json assets | ConvertFrom-Json
+          foreach ($file in $files) {
+            if ($remote.assets.name -contains $file) { throw "Artefato existente inesperado: $file. Não sobrescrever." }
+          }
+          foreach ($file in $files) {
+            gh release upload $tag "release/$file" --repo $repo
+            if ($LASTEXITCODE -ne 0) { throw "Falha ao enviar $file; rascunho preservado." }
+          }
+          $remote = gh release view $tag --repo $repo --json assets,isDraft | ConvertFrom-Json
+          if (!$remote.isDraft -or $remote.assets.Count -ne 3) { throw 'Release parcial ou inesperada.' }
+          foreach ($file in $files) {
+            $asset = $remote.assets | Where-Object { $_.name -eq $file }
+            if (!$asset -or $asset.size -ne (Get-Item "release/$file").Length) { throw "Tamanho remoto incorreto: $file" }
+          }
+          $headBefore = gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or $headBefore -ne $validatedBaseHead) { throw 'A branch main mudou; não publicar antes de preservar alterações externas.' }
+          $latestBeforePublish = gh api "repos/$repo/releases/latest" --jq '.tag_name'
+          if ($LASTEXITCODE -ne 0 -or $latestBeforePublish -ne $validatedBaseTag) { throw 'Latest mudou durante o build; preserve o rascunho para revisar.' }
+          # Todos os testes, empacotamento e três assets já foram validados.
+          # Fast-forward sem force: se main mudou, preservar alterações externas.
+          if ($headBefore -ne $env:GITHUB_SHA) {
+            gh api --method PATCH "repos/$repo/git/refs/heads/main" -f "sha=$env:GITHUB_SHA" -F force=false --jq '.object.sha'
+            if ($LASTEXITCODE -ne 0) { throw 'Falha ao promover main sem force; rascunho preservado.' }
+          }
+          $mainBeforePublish = gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or $mainBeforePublish -ne $env:GITHUB_SHA) { throw 'Main não aponta ao commit validado; não publicar.' }
+          gh release edit $tag --repo $repo --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar rascunho validado.' }
+          $published = gh release view $tag --repo $repo --json isDraft,isPrerelease,tagName,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $published.isDraft -or $published.isPrerelease -or $published.tagName -ne $tag -or $published.assets.Count -ne 3) { throw 'Não foi possível confirmar release estável com todos os artefatos.' }
+          $latestAfter = gh api "repos/$repo/releases/latest" --jq '.tag_name'
+          if ($LASTEXITCODE -ne 0 -or $latestAfter -ne $tag) { throw 'Latest não aponta para a atualização validada.' }
+          $mainAfter = gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or $mainAfter -ne $env:GITHUB_SHA) { throw 'Release publicada; main mudou depois da promoção, verificar.' }

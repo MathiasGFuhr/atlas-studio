@@ -700,6 +700,7 @@ const api = {
     regenerateReference: (id:string,revision:number,input:PreviewReferenceRegenerateInput) => ipcRenderer.invoke(IPC.atlasPreview.regenerateReference,id,revision,input) as Promise<PreviewProject>,
     selectReferenceVersion: (id:string,revision:number,key:string,referenceId:string) => ipcRenderer.invoke(IPC.atlasPreview.selectReferenceVersion,id,revision,key,referenceId) as Promise<PreviewProject>,
     importAutomaticReference: (id:string,revision:number,key:string) => ipcRenderer.invoke(IPC.atlasPreview.importAutomaticReference,id,revision,key) as Promise<PreviewProject|null>,
+    reconcileFlow: (id:string,revision:number,confirmResetUnverified=false) => ipcRenderer.invoke(IPC.atlasPreview.reconcileFlow,id,revision,confirmResetUnverified) as Promise<PreviewProject>,
     videoGet: (id:string) => ipcRenderer.invoke(IPC.atlasPreview.videoGet,id) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction|null>,
     videoPrepare: (id:string,revision:number) => ipcRenderer.invoke(IPC.atlasPreview.videoPrepare,id,revision) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction>,
     videoControl: (id:string,revision:number,action:'start'|'pause'|'cancel'|'retry'|'deliver',confirmed:boolean,sceneId?:string) => ipcRenderer.invoke(IPC.atlasPreview.videoControl,id,revision,action,confirmed,sceneId) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction>,

@@ -4,7 +4,7 @@ import { IPC } from '../../shared/types'
 import { PreviewEditSchema, PreviewModeSchema, PreviewAutomaticConfigSchema, PreviewReferenceRegenerateInputSchema } from '../../shared/atlasPreview/contracts'
 import { PreviewAiSendInputSchema } from '../../shared/atlasPreview/chat'
 import { ownerStationGate } from '../services/security/ownerStationGate'
-import { catalogPreview, createPreview, syncPreview, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview, regenerateAutomaticReference, selectAutomaticReferenceVersion, importAutomaticReference, readPreviewPlan } from '../services/atlasPreview/AtlasPreviewService'
+import { catalogPreview, createPreview, syncPreview, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview, regenerateAutomaticReference, selectAutomaticReferenceVersion, importAutomaticReference, reconcilePreviewFlow, readPreviewPlan } from '../services/atlasPreview/AtlasPreviewService'
 import { resolveProjectDialogPath } from '../services/storage/projectDialogPath'
 import { clearPreviewChat, getPreviewChat, sendPreviewChat, type PreviewChatRuntimeDeps } from '../services/atlasPreview/AtlasPreviewChatService'
 
@@ -49,6 +49,7 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps = {}){
     if(selection.canceled||!selection.filePaths[0])return null
     return importAutomaticReference(pid,revision,refKey,selection.filePaths[0])
   })
+  ipcMain.handle(IPC.atlasPreview.reconcileFlow,async(_e,p,r,confirmReset)=>{await ownerStationGate.assertAllowed();return reconcilePreviewFlow(id.parse(p),rev.parse(r),z.boolean().optional().default(false).parse(confirmReset))})
   ipcMain.handle(IPC.atlasPreview.videoGet,async(_e,p)=>{await ownerStationGate.assertAllowed();return getPreviewVideos(id.parse(p))})
   ipcMain.handle(IPC.atlasPreview.videoPrepare,async(_e,p,r)=>{await ownerStationGate.assertAllowed();return preparePreviewVideos(id.parse(p),rev.parse(r))})
   ipcMain.handle(IPC.atlasPreview.videoControl,async(_e,p,r,a,confirmed,scene)=>{await ownerStationGate.assertAllowed();return controlPreviewVideos(id.parse(p),rev.parse(r),z.enum(['start','pause','cancel','retry','deliver']).parse(a),z.boolean().parse(confirmed),id.optional().parse(scene))})

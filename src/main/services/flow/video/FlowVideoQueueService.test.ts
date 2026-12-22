@@ -1577,4 +1577,84 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     }
   })
 
+  it('reconcilia cena de imagem por evidência (falha definitiva -> failed, incerto -> mantém pausado até acknowledgeSceneReconciliation)', async () => {
+    const project = projectRepository.create({ name: 'Reconcile Scene Image', projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, mode: 'image_only', approvalPolicy: 'manual' })
+    service.addScene(batch.id, { mode: 'image_only', imagePrompt: 'Cena falha definitiva' })
+    service.addScene(batch.id, { mode: 'image_only', imagePrompt: 'Cena incerta pos-envio' })
+    const [sceneFail, sceneUncertain] = flowVideoRepository.getBatch(batch.id)!.scenes
+
+    const jobFail = flowVideoRepository.createJob({
+      projectId: project.id,
+      batchId: batch.id,
+      sceneId: sceneFail!.id,
+      step: 'image',
+      idempotencyKey: 'reconcile-fail-1',
+      providerId: mockProvider.id,
+      isMock: true,
+      requestPayload: {},
+      refsSnapshot: [],
+    })
+    flowVideoRepository.updateJob(jobFail.id, {
+      externalJobId: 'ext-definitive-fail',
+      status: 'reconciliation_required',
+      reconciliationRequired: true,
+    })
+    flowVideoRepository.updateScene(sceneFail!.id, { status: 'paused', activeJobId: null, errorMessage: 'Aguardando confirmação' })
+
+    const jobUncertain = flowVideoRepository.createJob({
+      projectId: project.id,
+      batchId: batch.id,
+      sceneId: sceneUncertain!.id,
+      step: 'image',
+      idempotencyKey: 'reconcile-uncertain-1',
+      providerId: mockProvider.id,
+      isMock: true,
+      requestPayload: {},
+      refsSnapshot: [],
+    })
+    flowVideoRepository.updateJob(jobUncertain.id, {
+      externalJobId: 'ext-post-submit-uncertain',
+      status: 'reconciliation_required',
+      reconciliationRequired: true,
+    })
+    flowVideoRepository.updateScene(sceneUncertain!.id, { status: 'paused', activeJobId: null, errorMessage: 'Aguardando confirmação' })
+
+    const submitSpy = vi.spyOn(mockProvider, 'submitImage')
+    vi.spyOn(mockProvider, 'getJob').mockImplementation(async (externalJobId) => {
+      if (externalJobId === 'ext-definitive-fail') {
+        return { externalJobId, status: 'failed', errorMessage: 'Nano Banana 3 quota exceeded' }
+      }
+      return {
+        externalJobId,
+        status: 'failed',
+        errorCode: 'post_submit_uncertain',
+        errorMessage: 'Submit sem confirmação final no Flow',
+      }
+    })
+
+    // 1) Falha definitiva comprovada pelo provedor -> limpa trava sem disparar novo envio
+    const outcomeFail = await service.reconcileSceneImage(sceneFail!.id)
+    expect(outcomeFail).toBe('proceed')
+    expect(submitSpy).not.toHaveBeenCalled()
+    const updatedFail = flowVideoRepository.getScene(sceneFail!.id)!
+    expect(updatedFail.status).toBe('failed')
+    expect(updatedFail.jobs.find((j) => j.id === jobFail.id)?.reconciliationRequired).toBe(false)
+    expect(updatedFail.jobs.find((j) => j.id === jobFail.id)?.status).toBe('failed')
+
+    // 2) post_submit_uncertain -> mantém pausado e bloqueado até confirmação humana explícita
+    const outcomeUncertain = await service.reconcileSceneImage(sceneUncertain!.id)
+    expect(outcomeUncertain).toBe('blocked_transient')
+    expect(flowVideoRepository.getScene(sceneUncertain!.id)?.status).toBe('paused')
+    expect(flowVideoRepository.getScene(sceneUncertain!.id)?.jobs.find((j) => j.id === jobUncertain.id)?.reconciliationRequired).toBe(true)
+
+    // 3) Confirmação humana explícita libera cena sem enviar automaticamente
+    service.acknowledgeSceneReconciliation(sceneUncertain!.id)
+    expect(submitSpy).not.toHaveBeenCalled()
+    const unlocked = flowVideoRepository.getScene(sceneUncertain!.id)!
+    expect(unlocked.status).toBe('failed')
+    expect(unlocked.jobs.find((j) => j.id === jobUncertain.id)?.reconciliationRequired).toBe(false)
+    expect(unlocked.jobs.find((j) => j.id === jobUncertain.id)?.status).toBe('failed')
+  })
+
 })
