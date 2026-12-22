@@ -519,7 +519,7 @@ function existingFile(candidate: unknown): string | null {
 }
 
 /** Lê o perfil oficial do cantor/banda (`artist_profiles` + `channels`) vinculado ao canal escolhido. */
-function readArtistCastForChannel(channelId: string | null): LiveDirectorArtistCast | null {
+export function readArtistCastForChannel(channelId: string | null): LiveDirectorArtistCast | null {
   if (!channelId) return null
   try {
     const db = getDb()
