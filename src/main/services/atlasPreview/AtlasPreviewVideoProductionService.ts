@@ -1,0 +1,375 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomUUID, createHash } from 'node:crypto'
+import { planPreviewVideos, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
+import { projectTimeline } from '../../../shared/atlasPreview/timeline'
+import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
+import { createExactReferenceSelection, toRefSnapshot, DEFAULT_VIDEO_GENERATION_SETTINGS, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS } from '../../../shared/flowVideo'
+import type { EditorTimeline } from '../../../shared/editor/types'
+import { insertTextClip } from '../../../shared/editor/timelineOps'
+import { automationRunning, type PreviewProject } from '../../../shared/atlasPreview/contracts'
+import { comfyQueueService } from '../comfy'
+import { sqliteComfyStore } from '../comfy/comfyStore'
+import { flowVideoQueueService } from '../flow/video/FlowVideoQueueService'
+import { flowVideoRepository } from '../../repositories/flowVideoRepository'
+import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
+import { editorRepository } from '../../repositories/editorRepository'
+import { importEditorMedia, probeEditorMedia } from '../editor/editorMedia'
+import { runFfmpeg } from '../audio/ffmpeg'
+import { toAtlasMediaUrl } from '../media/localImageUrl'
+import { ownerStationGate } from '../security/ownerStationGate'
+import { getPreviewProjectDir, readPreviewPlan, ensurePreviewVideoFlow } from './AtlasPreviewService'
+
+const root=(id:string)=>path.join(getPreviewProjectDir(id),'video-production')
+const statePath=(id:string)=>path.join(root(id),'state.json')
+const sessions=new Set<string>()
+const locks=new Map<string,Promise<unknown>>()
+let timer:ReturnType<typeof setInterval>|undefined
+const message=(e:unknown)=>e instanceof Error?e.message:String(e)
+const exists=(f:string)=>{try{return fs.statSync(f).isFile()&&fs.statSync(f).size>0}catch{return false}}
+function read(id:string):PreviewVideoProduction|null{
+  const file=statePath(id)
+  if(!fs.existsSync(file))return null
+  const value=JSON.parse(fs.readFileSync(file,'utf8')) as PreviewVideoProduction
+  if(value.previewId!==id||!Array.isArray(value.scenes))throw new Error('Estado da produção de vídeos inválido.')
+  return value
+}
+function write(state:PreviewVideoProduction){
+  const file=statePath(state.previewId);fs.mkdirSync(path.dirname(file),{recursive:true})
+  const temp=file+'.'+randomUUID()+'.tmp'
+  fs.writeFileSync(temp,JSON.stringify(state,null,2));fs.renameSync(temp,file)
+  return state
+}
+function archive(state:PreviewVideoProduction){
+  const dir=path.join(root(state.previewId),'history');fs.mkdirSync(dir,{recursive:true})
+  fs.writeFileSync(path.join(dir,`revision-${state.revision}-${randomUUID()}.json`),JSON.stringify(state,null,2))
+}
+async function exclusive<T>(id:string,fn:()=>Promise<T>):Promise<T>{
+  if(locks.has(id))throw new Error('Aguarde a sincronização da produção de vídeos.')
+  const operation=Promise.resolve().then(fn);locks.set(id,operation)
+  try{return await operation}finally{locks.delete(id)}
+}
+function currentApproved(id:string,revision:number){
+  const p=readPreviewPlan(id)
+  if(p.revision!==revision||p.approvedRevision!==revision||automationRunning(p.automation))throw new Error('Aprove a montagem atual antes de produzir vídeos.')
+  return p
+}
+function checkAssets(p:PreviewProject,state:PreviewVideoProduction){
+  if(!exists(p.masterPath)||state.scenes.some(s=>s.status!=='skipped'&&!exists(s.framePath)))throw new Error('Música ou frame aprovado ausente no disco.')
+}
+function settingsKeys(p:PreviewProject){
+  const cfg=sqliteComfyStore.getConfig()
+  const flow=p.flowBatchId?flowVideoRepository.getBatch(p.flowBatchId)?.defaultSettings:undefined
+  // No credentials are persisted in the production plan.
+  return {
+    comfyPreset:cfg.workflowPreset,
+    comfySettingsKey:createHash('sha256').update(JSON.stringify([cfg.workflowPreset,cfg.workflowMapping,cfg.durationPadding,cfg.trimToAudio,cfg.cropTo1080p,sqliteComfyStore.getWorkflow()])).digest('hex'),
+    flowModel:flow?.videoModel??undefined,
+    flowSettingsKey:createHash('sha256').update(JSON.stringify([{...DEFAULT_VIDEO_GENERATION_SETTINGS,...flow},flowVideoQueueService.getActiveProviderId()])).digest('hex'),
+  }
+}
+function fingerprint(s:PreviewVideoScene,settingsKey?:string){
+  // Hash avoids gigantic paths and accounts for the prompt, timing, frame and workflow.
+  return createHash('sha256').update(s.fingerprint).update(settingsKey??'').digest('hex')
+}
+function flowDurations(p:PreviewProject){
+  const settings=p.flowBatchId?flowVideoRepository.getBatch(p.flowBatchId)?.defaultSettings:undefined
+  const model=GOOGLE_FLOW_FALLBACK_VIDEO_MODELS.find(m=>m.id===settings?.videoModel)
+  return model?.durations?.length?model.durations:[8]
+}
+function validatePlan(p:PreviewProject,state:PreviewVideoProduction){
+  checkAssets(p,state)
+  const max=Math.max(...flowDurations(p))
+  for(const s of state.scenes){
+    if(s.status==='skipped')continue
+    if(s.engine==='flow'&&s.track==='singer')throw new Error(`${s.title}: use ComfyUI para LipSync com áudio original.`)
+    if(s.engine==='flow'&&s.end-s.start>max+1e-6)throw new Error(`${s.title}: o modelo Flow selecionado admite até ${max}s. Divida a cena na timeline ou escolha ComfyUI.`)
+  }
+}
+export async function preparePreviewVideos(id:string,revision:number){
+  return exclusive(id,async()=>{
+    const p=currentApproved(id,revision),old=read(id),keys=settingsKeys(p)
+    if(old?.revision===revision&&old.comfySettingsKey===keys.comfySettingsKey&&old.flowSettingsKey===keys.flowSettingsKey)return old
+    if(old?.batch||old?.status==='running'||old?.status==='uncertain')throw new Error('Resolva ou encerre o lote anterior antes de preparar outra revisão.')
+    const state=Object.assign(planPreviewVideos(p,keys.comfyPreset),keys)
+    if(old?.revision===revision)state.deliveryNumber=old.deliveryNumber+1
+    // Reuse only exact unchanged generated inputs with verified files from the old revision.
+    for(const s of state.scenes){
+      s.fingerprint=fingerprint(s,s.engine==='comfy'?keys.comfySettingsKey:keys.flowSettingsKey)
+      const previous=old?.scenes.find(x=>x.sceneId===s.sceneId&&x.fingerprint===s.fingerprint&&x.status==='ready'&&x.video&&exists(x.video.path))
+      if(previous&&s.status==='waiting'){s.status='ready';s.video=previous.video}
+    }
+    validatePlan(p,state)
+    if(old)archive(old)
+    return write(state)
+  })
+}
+async function saveVideo(state:PreviewVideoProduction,s:PreviewVideoScene,source:string){
+  if(!exists(source))throw new Error('O provedor não entregou um arquivo de vídeo válido.')
+  const probe=await probeEditorMedia(source)
+  if(probe.kind!=='video'||probe.width<=0||probe.height<=0||!Number.isFinite(probe.duration)||probe.duration+0.05<s.end-s.start)throw new Error('Vídeo inválido ou curto demais para ocupar a cena sem perder sincronismo.')
+  const directory=path.join(root(state.previewId),'revision-'+state.revision,'videos')
+  fs.mkdirSync(directory,{recursive:true})
+  const target=path.join(directory,`${s.number}-${randomUUID()}${path.extname(source)}`)
+  fs.copyFileSync(source,target)
+  if(s.video)(s.previousVideos??=[]).push(s.video)
+  s.video={path:target,url:toAtlasMediaUrl(target),duration:probe.duration,width:probe.width,height:probe.height,fps:probe.fps}
+  s.status='ready';delete s.error
+}
+async function refresh(state:PreviewVideoProduction){
+  const batch=state.batch
+  if(!batch)return
+  if(!batch.id&&batch.location){
+    if(batch.engine==='comfy')batch.id=comfyQueueService.listViews().find(v=>v.batch.outputDir===batch.location)?.batch.id
+    else if(batch.flowProjectId)batch.id=flowVideoRepository.listBatches(batch.flowProjectId).find(b=>b.title===batch.location)?.id
+  }
+  if(!batch.id){
+    state.status='uncertain';state.error='Envio interrompido antes de confirmar o ID do lote. Confira a fila do provedor; não será repetido automaticamente.'
+    for(const s of state.scenes.filter(x=>batch.sceneIds.includes(x.sceneId)&&x.status!=='ready'))s.status='uncertain'
+    write(state);return
+  }
+  const targets=state.scenes.filter(s=>batch.sceneIds.includes(s.sceneId))
+  let settled=true
+  if(batch.engine==='comfy'){
+    const view=comfyQueueService.view(batch.id)
+    if(!view){state.status='uncertain';state.error='Lote ComfyUI não encontrado. Não será reenviado.';write(state);return}
+    for(const s of targets){
+      if(s.status==='ready'||s.status==='failed')continue
+      const job=view.jobs.find(j=>j.refId===s.sceneId)
+      if(!job){s.status='uncertain';settled=false;continue}
+      if(job.status==='done'){
+        try{await saveVideo(state,s,job.outputPath??'')}catch(e){s.status='failed';s.error=message(e)}
+      }else if(job.status==='error'||job.status==='canceled'){s.status='failed';s.error=job.error??'Geração encerrada.'}
+      else{s.status=job.status==='pending'?'queued':'running';settled=false}
+    }
+    if(view.batch.status==='paused'&&state.status==='running'){state.status='paused';if(view.batch.lastError)state.error=view.batch.lastError;sessions.delete(state.previewId)}
+    if(view.batch.status==='running')settled=false
+  }else{
+    const remote=flowVideoRepository.getBatch(batch.id)
+    if(!remote){state.status='uncertain';state.error='Lote Flow não encontrado. Não será reenviado.';write(state);return}
+    for(const s of targets){
+      if(s.status==='ready'||s.status==='failed')continue
+      const r=remote.scenes.find(x=>x.id===batch.flowSceneIds?.[s.sceneId])
+      if(!r){if(remote.status!=='running'&&!remote.scenes.some(x=>x.jobs.some(j=>j.status==='queued'||j.status==='running'||j.reconciliationRequired))){s.status='failed';s.error='Cena não enviada ao Flow.'}else{s.status='uncertain';settled=false}continue}
+      if(r.jobs.some(j=>j.reconciliationRequired||j.status==='reconciliation_required')){
+        s.status='uncertain';s.error='O Flow precisa reconciliar a tarefa anterior.';settled=false;state.status='uncertain'
+      }else if(r.status==='completed'){
+        const result=r.assets.find(a=>a.id===r.selectedVideoAssetId&&a.kind==='animated_video'&&!a.isMock)
+          ?? [...r.assets].reverse().find(a=>a.kind==='animated_video'&&!a.isMock&&a.approvalStatus!=='rejected')
+        try{await saveVideo(state,s,result?.filePath??'')}catch(e){s.status='failed';s.error=message(e)}
+      }else if(r.status==='failed'||r.status==='cancelled'){s.status='failed';s.error=r.errorMessage??'Geração encerrada.'}
+      else{s.status=['generating_video','generating_image'].includes(r.status)?'running':'queued';settled=false}
+    }
+    if(remote.status==='paused'&&state.status==='running'){state.status='paused';sessions.delete(state.previewId)}
+    if(remote.status==='running')settled=false
+  }
+  if(settled)delete state.batch
+  if(state.status==='uncertain'){
+    sessions.delete(state.previewId)
+    if(!state.batch&&!state.scenes.some(s=>s.status==='uncertain')){state.status='paused';delete state.error}
+  }
+  write(state)
+}
+async function startComfy(p:PreviewProject,state:PreviewVideoProduction,targets:PreviewVideoScene[]){
+  const dir=path.join(root(p.id),'revision-'+state.revision,'comfy-'+randomUUID(),'lipsync')
+  fs.mkdirSync(dir,{recursive:true})
+  const cfg=sqliteComfyStore.getConfig(),plans=[]
+  if(!sqliteComfyStore.getWorkflow()||!cfg.workflowMapping)throw new Error('Selecione e configure o workflow do ComfyUI antes de gerar.')
+  if(!cfg.lipsyncRunpodAutomatic&&!cfg.baseUrl)throw new Error('Configure a URL do ComfyUI ou a GPU automática RunPod.')
+  if(comfyQueueService.listViews().some(v=>v.batch.projectId===null&&['running','paused'].includes(v.batch.status)))throw new Error('Outro lote isolado do ComfyUI está ativo. Termine-o antes de iniciar este Preview.')
+  for(const s of targets){
+    const audio=path.join(dir,`audio-${s.number}.wav`)
+    await runFfmpeg(['-y','-ss',s.start.toFixed(6),'-i',p.masterPath,'-t',(s.end-s.start).toFixed(6),'-vn','-c:a','pcm_s16le',audio])
+    plans.push({refId:s.sceneId,sceneNumber:s.number,imagePath:s.framePath,audioPath:audio,prompt:s.prompt,duration:comfyDurationSeconds(s.end-s.start,Math.max(1,cfg.durationPadding))!})
+  }
+  await ownerStationGate.assertAllowed();currentApproved(p.id,state.revision)
+  if(!sessions.has(p.id))throw new Error('Produção pausada antes do envio.')
+  state.batch={engine:'comfy',token:randomUUID(),sceneIds:targets.map(s=>s.sceneId),location:dir}
+  write(state)
+  // Null source ID keeps existing Live Director and editor ingestion untouched.
+  const view=comfyQueueService.startBatch({projectId:null,outputDir:dir,scenes:plans,reuseExistingOutputs:false,queueSizeLimit:3})
+  state.batch.id=view.batch.id
+  for(const s of targets)s.status='queued'
+  write(state)
+}
+async function startFlow(p:PreviewProject,state:PreviewVideoProduction,targets:PreviewVideoScene[]){
+  const frameBatch=ensurePreviewVideoFlow(p.id,state.revision)
+  const cfg={...DEFAULT_VIDEO_GENERATION_SETTINGS,...frameBatch.defaultSettings,aspectRatio:'16:9',imageVariants:1}
+  const provider=flowVideoQueueService.getActiveProvider()
+  if(provider.isMock)throw new Error('Selecione um provedor Flow real para produzir vídeos.')
+  const caps=await (provider.capabilitiesForDispatch?.()??provider.capabilities())
+  if(!caps.connected||!caps.authenticated||!caps.imageToVideo.supported)throw new Error(caps.authHint||'O Flow não está pronto para animar imagens.')
+  const model=caps.imageToVideo.models.find(m=>m.id===cfg.videoModel)??(!cfg.videoModel?(caps.imageToVideo.models.find(m=>/veo 3\.1.*lite.*lower priority/i.test(m.id))??caps.imageToVideo.models.find(m=>/veo 3\.1.*lite/i.test(m.id))??caps.imageToVideo.models[0]):undefined)
+  if(!model)throw new Error('Modelo de animação do Flow indisponível.')
+  state.flowModel=model.id
+  const durations=model.durations?.length?model.durations:flowDurations(p)
+  const durationByScene=new Map(targets.map(s=>[s.sceneId,[...durations].sort((a,b)=>a-b).find(d=>d+1e-6>=s.end-s.start)]))
+  if([...durationByScene.values()].some(d=>!d))throw new Error('Há cenas mais longas que o modelo Flow ativo. Divida ou escolha ComfyUI.')
+  await ownerStationGate.assertAllowed();currentApproved(p.id,state.revision)
+  if(!sessions.has(p.id))throw new Error('Produção pausada antes do envio.')
+  const token=randomUUID(),title='Atlas Preview · Vídeos · revisão '+state.revision+' · '+token.slice(0,8)
+  state.batch={engine:'flow',token,sceneIds:targets.map(s=>s.sceneId),flowSceneIds:{},location:title,flowProjectId:frameBatch.projectId}
+  write(state)
+  const batch=flowVideoQueueService.createBatch({projectId:frameBatch.projectId,title,mode:'image_then_animate',approvalPolicy:'auto_first_valid',batchWaitPolicy:'continue_others',concurrency:3,
+    flowProjectMode:frameBatch.flowProjectId?'existing':'create_new',flowProjectId:frameBatch.flowProjectId??null,flowProjectTitle:frameBatch.flowProjectTitle??p.name})
+  state.batch.id=batch.id;write(state)
+  for(const s of targets){
+    const ref=flowImagesRegistry.registerImage({projectId:batch.projectId,localPath:s.framePath,name:'Frame aprovado · '+s.title,type:'imagem_aprovada',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true})
+    const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
+    const created=flowVideoQueueService.addScene(batch.id,{mode:'image_then_animate',surface:'videos',imagePrompt:'',videoPrompt:s.prompt,motionPrompt:s.prompt,useApprovedImageId:ref.id,
+      refOverrides:{...createExactReferenceSelection([]),editorReferenceLock:true,editorStartFrameSnapshot:toRefSnapshot(ref)},
+      settings:{...cfg,videoModel:model.id,durationSec:durationByScene.get(s.sceneId)!}})
+    const scene=created?.scenes.find(x=>!before.has(x.id));if(!scene)throw new Error('Não foi possível criar a cena de vídeo no Flow.')
+    state.batch.flowSceneIds![s.sceneId]=scene.id
+    write(state)
+  }
+  await ownerStationGate.assertAllowed();currentApproved(p.id,state.revision)
+  if(!sessions.has(p.id))throw new Error('Produção pausada antes do envio.')
+  await flowVideoQueueService.startBatch(batch.id,{confirmedPaidRun:true,bulk:true})
+  for(const s of targets)s.status='queued'
+  write(state)
+}
+async function deliver(p:PreviewProject,state:PreviewVideoProduction){
+  if(state.delivered)return
+  if(state.scenes.some(s=>s.status!=='skipped'&&(s.status!=='ready'||!s.video||!exists(s.video.path))))throw new Error('Aguarde todos os vídeos visíveis.')
+  const name=`Atlas Preview · ${p.name} · ${p.id.slice(0,8)} R${state.revision} V${state.deliveryNumber}`
+  let editor=state.editorProjectId?editorRepository.getProject(state.editorProjectId):null
+  if(!editor){
+    // Recover the empty dedicated project if the process stopped before its ID was written.
+    editor=editorRepository.listProjects().find(e=>e.name===name&&!e.musicProjectId&&!e.musicTrackId)??editorRepository.createProject({name,aspect:'16:9',channelId:p.sourceChannelId})
+    state.editorProjectId=editor.id;write(state)
+  }
+  if(editor.timeline.clips.length){
+    // Never overwrite a timeline the user may already be editing.
+    if(editor.hasAiOriginalSnapshot){state.delivered=true;write(state);return}
+    throw new Error('O projeto de destino já contém edição. Nenhuma montagem foi sobrescrita.')
+  }
+  const ready=state.scenes.filter(s=>s.status==='ready'&&s.video)
+  const files=[p.masterPath,...ready.map(s=>s.video!.path)]
+  const imported=await importEditorMedia({projectId:editor.id,paths:files,origin:'file'})
+  if(imported.errors.length||imported.assets.length!==files.length)throw new Error('Falha ao importar mídias no Editor: '+imported.errors.join('; '))
+  await ownerStationGate.assertAllowed();currentApproved(p.id,state.revision)
+  const data=projectTimeline(p,new Map(ready.map(s=>[s.sceneId,s.video!])))
+  const included=new Set(ready.map(s=>s.sceneId))
+  const bySource=new Map(imported.assets.map(a=>[path.resolve(a.sourcePath),a]))
+  const clips=data.timeline.clips.filter(c=>c.id==='master'||included.has(c.id)).map(c=>{
+    const source=data.assets.get(c.assetId)!
+    const asset=bySource.get(path.resolve(source.sourcePath))
+    if(!asset)throw new Error('Mídia não encontrada no Editor.')
+    return {...c,assetId:asset.id,sourceDuration:asset.duration}
+  })
+  let timeline:EditorTimeline={...data.timeline,clips,tracks:[{id:'captions',kind:'text' as const,name:'Legenda',muted:false,hidden:false,locked:false},...data.timeline.tracks]}
+  for(const c of p.captions??[]){
+    if(c.end<=c.start||c.start>=p.duration)continue
+    const result=insertTextClip(timeline,'classic-bold',{trackId:'captions',start:c.start,duration:Math.min(c.end,p.duration)-c.start,exactStart:true,title:c.text,subtitle:''})
+    timeline=result.timeline
+    const clip=timeline.clips.find(x=>x.id===result.clipId)
+    if(clip?.text){clip.text.yPercent=88;clip.text.motionId=null;clip.text.align='center';clip.text.titleStyle={fontSizePercent:3.5,color:'#ffffff',textTransform:'none'};clip.text.showPlate=false}
+  }
+  const fresh=editorRepository.getProject(editor.id)
+  if(!fresh||fresh.timeline.clips.length)throw new Error('A timeline de destino foi alterada. Nenhuma edição manual foi sobrescrita.')
+  const updated=editorRepository.updateProject(editor.id,{timeline,expectedVersion:fresh.timelineVersion})
+  if(!updated)throw new Error('Não foi possível salvar a timeline no Editor.')
+  editorRepository.recordAiAssembledTimeline(editor.id,timeline)
+  state.delivered=true;delete state.error;write(state)
+}
+function pauseProvider(state:PreviewVideoProduction){
+  if(!state.batch?.id)return
+  if(state.batch.engine==='comfy')comfyQueueService.pause(state.batch.id)
+  else flowVideoQueueService.pauseBatch(state.batch.id)
+}
+async function advance(id:string){
+  const state=read(id);if(!state){sessions.delete(id);return null}
+  await refresh(state)
+  if(!sessions.has(id))return state
+  if(state.status!=='running'){sessions.delete(id);return state}
+  try{
+    await ownerStationGate.assertAllowed()
+    const p=currentApproved(id,state.revision)
+    if(state.batch)return state
+    if(state.scenes.some(s=>s.status==='uncertain')){state.status='uncertain';sessions.delete(id);return write(state)}
+    const waiting=state.scenes.filter(s=>s.status==='waiting')
+    // One engine at a time, so the two queues never double the configured concurrency.
+    if(waiting.length){
+      validatePlan(p,state)
+      const keys=settingsKeys(p)
+      if(waiting.some(s=>s.engine==='comfy')&&state.comfySettingsKey!==keys.comfySettingsKey||waiting.some(s=>s.engine==='flow')&&state.flowSettingsKey!==keys.flowSettingsKey)
+        throw new Error('O workflow ou modelo mudou. Atualize o plano de vídeos antes de iniciar.')
+      const engine=waiting.some(s=>s.engine==='comfy')?'comfy':'flow'
+      const targets=waiting.filter(s=>s.engine===engine)
+      if(engine==='comfy')await startComfy(p,state,targets)
+      else await startFlow(p,state,targets)
+      return state
+    }
+    if(state.scenes.some(s=>s.status==='failed')){state.status='failed';sessions.delete(id);return write(state)}
+    await deliver(p,state);state.status='complete';sessions.delete(id);return write(state)
+  }catch(e){
+    state.error=message(e)
+    if(state.batch&&!state.batch.id)state.status='uncertain'
+    else{pauseProvider(state);state.status='paused'}
+    sessions.delete(id);return write(state)
+  }
+}
+function schedule(id:string){
+  sessions.add(id)
+  if(!timer){timer=setInterval(()=>{
+    for(const id of sessions)if(!locks.has(id))void exclusive(id,()=>advance(id)).catch(()=>sessions.delete(id))
+    if(!sessions.size&&timer){clearInterval(timer);timer=undefined}
+  },2000);timer.unref()}
+}
+export async function getPreviewVideos(id:string){
+  if(locks.has(id))return read(id)
+  return exclusive(id,async()=>{
+    const state=read(id);if(!state)return null
+    await refresh(state)
+    if(state.status==='running'&&!sessions.has(id)){pauseProvider(state);state.status='paused';write(state)}
+    return state
+  })
+}
+export async function controlPreviewVideos(id:string,revision:number,action:'start'|'pause'|'cancel'|'retry'|'deliver',confirmed:boolean,sceneId?:string){
+  if(action==='pause'||action==='cancel'){
+    const current=read(id)
+    if(current?.revision===revision){sessions.delete(id);await locks.get(id)?.catch(()=>undefined)}
+  }
+  return exclusive(id,async()=>{
+    const state=read(id)
+    if(!state||state.revision!==revision)throw new Error('Prepare a revisão antes de produzir vídeos.')
+    if(action==='pause'){sessions.delete(id);if(state.status==='complete')return state;pauseProvider(state);state.status='paused';return write(state)}
+    if(action==='cancel'){
+      sessions.delete(id)
+      if(state.batch&&!state.batch.id)throw new Error('Envio incerto: confira a fila do provedor antes de qualquer novo envio.')
+      if(state.batch?.id){
+        if(state.batch.engine==='comfy')await comfyQueueService.cancel(state.batch.id)
+        else await flowVideoQueueService.cancelPendingOrActive(state.batch.id)
+      }
+      state.status='paused';await refresh(state)
+      if(!state.batch)for(const s of state.scenes.filter(x=>x.status==='waiting')){s.status='failed';s.error='Produção interrompida.'}
+      return write(state)
+    }
+    const p=currentApproved(id,revision)
+    if(action==='deliver'){await deliver(p,state);state.status='complete';return write(state)}
+    if(!confirmed)throw new Error('Autorize custos de GPU/Flow e envio das referências antes de iniciar.')
+    if(sessions.has(id))return state
+    await refresh(state)
+    if(state.status==='uncertain'||state.scenes.some(s=>s.status==='uncertain'))throw new Error('Há uma tarefa incerta; confirme o resultado no provedor antes de reenviar.')
+    if(action==='retry'){
+      if(state.batch)throw new Error('Aguarde o lote atual terminar.')
+      const targets=state.scenes.filter(s=>sceneId?s.sceneId===sceneId&&(s.status==='failed'||s.status==='ready'):s.status==='failed')
+      if(!targets.length)throw new Error('Não há cenas elegíveis para regenerar.')
+      if(state.delivered){archive(state);state.deliveryNumber++;delete state.editorProjectId;state.delivered=false}
+      for(const s of targets){s.status='waiting';delete s.error}
+    }else if(state.status==='complete'||state.status==='failed')throw new Error('Use regenerar para as cenas desejadas.')
+    validatePlan(p,state)
+    if(state.batch?.id){
+      if(state.batch.engine==='comfy')comfyQueueService.resume(state.batch.id)
+      else{
+        const flow=flowVideoRepository.getBatch(state.batch.id)
+        if(!flow||Object.keys(state.batch.flowSceneIds??{}).length!==state.batch.sceneIds.length)throw new Error('Lote Flow incompleto; encerre o lote antes de gerar novamente.')
+        if(flow.scenes.some(s=>s.status==='draft'))await flowVideoQueueService.startBatch(flow.id,{confirmedPaidRun:true,bulk:true})
+        else await flowVideoQueueService.resumeBatch(state.batch.id)
+      }
+    }
+    state.status='running';delete state.error;write(state);schedule(id)
+    return state
+  })
+}

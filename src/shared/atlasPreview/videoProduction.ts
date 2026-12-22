@@ -1,0 +1,63 @@
+import { buildSpecializedLtxPerformancePrompt, inferInstrumentLtxMode, normalizeLtxVersion } from '../aiStudio/ltxPerformancePromptEngine'
+import { PREVIEW_TRACKS, selectedImage, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
+import { productionManifest } from './timeline'
+
+export type PreviewVideoStatus = 'waiting'|'queued'|'running'|'ready'|'failed'|'uncertain'|'skipped'
+export type PreviewVideoFile = { path:string; url:string; duration:number; width:number; height:number; fps:number }
+export interface PreviewVideoScene {
+  sceneId:string; number:number; title:string; track:PreviewTrack; engine:'comfy'|'flow'; start:number; end:number
+  framePath:string; prompt:string; fingerprint:string; status:PreviewVideoStatus
+  video?:PreviewVideoFile; previousVideos?:PreviewVideoFile[]; error?:string
+}
+export interface PreviewVideoProduction {
+  previewId:string; revision:number; status:'prepared'|'running'|'paused'|'failed'|'complete'|'uncertain'
+  scenes:PreviewVideoScene[]; editorProjectId?:string; delivered?:boolean; error?:string
+  /** Durable reservation; never repeat an ambiguous submission. */
+  batch?:{engine:'comfy'|'flow'; token:string; id?:string; sceneIds:string[]; flowSceneIds?:Record<string,string>; location?:string; flowProjectId?:string}
+  deliveryNumber:number
+  comfyPreset?:string; flowModel?:string; comfySettingsKey?:string; flowSettingsKey?:string
+}
+const priority=(track:PreviewTrack)=>PREVIEW_TRACKS.findIndex(t=>t.id===track)
+export function fullyCovered(scene:PreviewScene,scenes:PreviewScene[]):boolean {
+  let cursor=scene.start
+  for(const other of scenes.filter(s=>priority(s.track)<priority(scene.track)&&s.end>scene.start&&s.start<scene.end).sort((a,b)=>a.start-b.start)){
+    if(other.start>cursor+1e-6)return false
+    cursor=Math.max(cursor,other.end)
+    if(cursor>=scene.end-1e-6)return true
+  }
+  return false
+}
+
+export function buildPreviewVideoPrompt(p:PreviewProject,s:PreviewScene,preset?:string):string {
+  const duration=s.end-s.start
+  const camera=p.layouts.find(l=>l.id===s.layoutId)?.cameras.find(c=>c.id===s.cameraId)
+  const motion=s.motion.map(m=>`${m.start.toFixed(2)}–${m.end.toFixed(2)}s: ${m.camera}; ${m.action}`).join('\n')
+  const direction=[s.videoPrompt.trim()||s.imagePrompt.trim()||s.title,motion].filter(Boolean).join('\n')
+  const continuity='Animate the exact approved first frame. Preserve every visible identity, wardrobe, instrument, microphone, stage layout, lighting and spatial relationship. Do not relocate performers or create new people or props. Maintain a continuous shot and follow only the requested camera movement.'
+  if(s.engine==='flow'||s.track==='broll'||s.track==='audience'){
+    return [direction,continuity,s.track==='audience'?'Natural audience reactions timed to the musical energy; no invented dialogue.':s.track==='broll'?'Natural cinematic motion; no invented dialogue.':'',camera?`Starting camera: ${camera.name}.`:''].filter(Boolean).join('\n')
+  }
+  const vocals=(p.captions??[]).filter(c=>c.start<s.end&&c.end>s.start).map(c=>({startSec:Math.max(0,c.start-s.start),endSec:Math.min(duration,c.end-s.start)}))
+  const hints=[s.title,s.videoPrompt,s.imagePrompt].join(' ')
+  const mode=s.track==='band'?inferInstrumentLtxMode([hints]):/\b(dueto|duet)\b/i.test(hints)?'duet':/\b(fala|spoken|speech|narration)\b/i.test(hints)?'speech':'singing'
+  const specialized=buildSpecializedLtxPerformancePrompt({mode,workflowPreset:normalizeLtxVersion(preset),generationDurationSec:duration,
+    baseVisualPrompt:direction,cameraMotion:motion||undefined,cameraAngle:camera?.name,
+    vocalIntervals:s.track==='singer'?(vocals.length?vocals:[{startSec:0,endSec:duration}]):[],
+    experimentalIncludeLyrics:false})
+  return [specialized.prompt,direction,continuity].filter(Boolean).join('\n')
+}
+
+export function planPreviewVideos(p:PreviewProject,preset?:string):PreviewVideoProduction {
+  productionManifest(p)
+  const scenes=[...p.scenes].sort((a,b)=>a.start-b.start||priority(a.track)-priority(b.track)||a.id.localeCompare(b.id)).map((s,i):PreviewVideoScene=>{
+    const skipped=fullyCovered(s,p.scenes)
+    const prompt=buildPreviewVideoPrompt(p,s,preset)
+    const framePath=selectedImage(s)!.path
+    const error=!skipped&&s.engine==='flow'&&s.track==='singer'?'Use ComfyUI para LipSync com o áudio original; o Flow não recebe o trecho de áudio sincronizado.':undefined
+    return {sceneId:s.id,number:i+1,title:s.title,track:s.track,engine:s.engine,start:s.start,end:s.end,framePath,prompt,
+      fingerprint:JSON.stringify([p.masterPath,s.start,s.end,s.track,s.engine,selectedImage(s)!.id,s.layoutId,s.cameraId,prompt,s.engine==='comfy'?preset:null]),
+      status:skipped?'skipped':error?'failed':'waiting',error}
+  })
+  return {previewId:p.id,revision:p.revision,status:'prepared',scenes,deliveryNumber:1}
+}
+export const previewVideoLabel=(s:PreviewVideoScene)=>({waiting:'Aguardando vídeo',queued:'Vídeo na fila',running:'Gerando vídeo…',ready:'Vídeo pronto',failed:'Falha no vídeo',uncertain:'Verificar geração',skipped:'Coberta por outra cena'}[s.status])

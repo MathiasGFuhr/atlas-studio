@@ -226,3 +226,23 @@
 .ap-chat-composer{display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--ap-line)}
 .ap-chat-composer textarea{font-size:12px;line-height:1.4;min-height:54px;max-height:130px;resize:vertical}
 .ap-chat-composer .ap-button{align-self:flex-end}
+
+/* Production controls use the same quiet work surface as the image montage. */
+.ap-video-production h2{display:flex;align-items:center;gap:8px}
+.ap-video-production .ap-panel-head{align-items:flex-start;flex-wrap:wrap;gap:10px}
+.ap-video-production .ap-caption{line-height:1.45}
+.ap-video-progress{width:100%;height:6px;accent-color:var(--color-accent)}
+.ap-video-summary,.ap-video-ready{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.ap-video-ready{color:var(--color-success);font-size:12px;font-weight:650}
+.ap-video-plan{display:grid;max-height:350px;overflow:auto;gap:0;border:1px solid var(--ap-line);border-radius:7px}
+.ap-video-row{display:grid;grid-template-columns:minmax(155px,1.5fr) minmax(72px,.5fr) minmax(100px,.8fr) minmax(70px,.5fr);gap:10px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--ap-line)}
+.ap-video-row:last-child{border-bottom:0}
+.ap-video-row-title{text-align:left;display:grid;gap:4px;color:inherit;min-width:0;cursor:pointer}
+.ap-video-row-title strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ap-video-row-title span{font-size:12px;color:var(--color-text-muted);font-variant-numeric:tabular-nums}
+.ap-video-row details[open]{grid-column:1/-1}
+.ap-video-selected{border:1px solid var(--ap-line);border-radius:7px;padding:10px;display:grid;gap:8px}
+.ap-video-production summary{cursor:pointer;color:var(--color-text);font-size:12px;font-weight:600}
+.ap-video-production pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;font-family:inherit;font-size:12px;line-height:1.5;background:var(--color-elevated);padding:12px;border-radius:5px}
+.ap-editor-link{text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+@media(max-width:750px){.ap-video-row{grid-template-columns:minmax(0,1fr) auto}.ap-video-row details{grid-column:1/-1}}

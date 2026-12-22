@@ -1,0 +1,126 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { beforeEach,afterEach,describe,it,expect,vi } from 'vitest'
+import type { PreviewProject, PreviewScene } from '../../../shared/atlasPreview/contracts'
+import { defaultStage } from '../../../shared/atlasPreview/stageGeometry'
+import { createEmptyTimeline } from '../../../shared/editor/timelineOps'
+
+const mock=vi.hoisted(()=>({
+  root:'',p:null as unknown as PreviewProject,
+  comfyStart:vi.fn(),comfyView:vi.fn(),comfyPause:vi.fn(),comfyResume:vi.fn(),comfyCancel:vi.fn(),comfyList:vi.fn(),
+  flowCreate:vi.fn(),flowAdd:vi.fn(),flowStart:vi.fn(),flowPause:vi.fn(),flowResume:vi.fn(),flowCancel:vi.fn(),flowGet:vi.fn(),register:vi.fn(),
+  checkOwner:vi.fn(),ffmpeg:vi.fn(),probe:vi.fn(),importMedia:vi.fn(),editorCreate:vi.fn(),editorGet:vi.fn(),editorList:vi.fn(),editorUpdate:vi.fn(),editorRecord:vi.fn(),
+  capabilities:vi.fn(),ensureFlow:vi.fn(),
+}))
+vi.mock('./AtlasPreviewService',()=>({getPreviewProjectDir:()=>mock.root,readPreviewPlan:()=>structuredClone(mock.p),ensurePreviewVideoFlow:mock.ensureFlow}))
+vi.mock('../security/ownerStationGate',()=>({ownerStationGate:{assertAllowed:mock.checkOwner}}))
+vi.mock('../comfy',()=>({comfyQueueService:{startBatch:mock.comfyStart,view:mock.comfyView,pause:mock.comfyPause,resume:mock.comfyResume,cancel:mock.comfyCancel,listViews:mock.comfyList}}))
+vi.mock('../comfy/comfyStore',()=>({sqliteComfyStore:{getConfig:()=>({workflowPreset:'ltx-2.3-hq-a',durationPadding:1,queueSize:7,workflowMapping:{},baseUrl:'http://comfy'}),getWorkflow:()=>({})}}))
+vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{
+  getActiveProviderId:()=> 'flowpilot',getActiveProvider:()=>({isMock:false,capabilitiesForDispatch:mock.capabilities}),
+  createBatch:mock.flowCreate,addScene:mock.flowAdd,startBatch:mock.flowStart,pauseBatch:mock.flowPause,resumeBatch:mock.flowResume,cancelPendingOrActive:mock.flowCancel,
+}}))
+vi.mock('../../repositories/flowVideoRepository',()=>({flowVideoRepository:{getBatch:mock.flowGet}}))
+vi.mock('../../repositories/flowImagesRegistry',()=>({flowImagesRegistry:{registerImage:mock.register}}))
+vi.mock('../audio/ffmpeg',()=>({runFfmpeg:mock.ffmpeg}))
+vi.mock('../editor/editorMedia',()=>({probeEditorMedia:mock.probe,importEditorMedia:mock.importMedia}))
+vi.mock('../../repositories/editorRepository',()=>({editorRepository:{createProject:mock.editorCreate,getProject:mock.editorGet,listProjects:mock.editorList,updateProject:mock.editorUpdate,recordAiAssembledTimeline:mock.editorRecord}}))
+vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>'atlas-media://'+f}))
+import { getPreviewVideos,preparePreviewVideos,controlPreviewVideos } from './AtlasPreviewVideoProductionService'
+
+let comfy:any,flow:any,editor:any,sourceVideo:string
+const tick=()=>vi.advanceTimersByTimeAsync(2000)
+beforeEach(()=>{
+  vi.useFakeTimers();vi.clearAllMocks()
+  mock.root=fs.mkdtempSync(path.join(os.tmpdir(),'atlas-preview-video-'))
+  const music=path.join(mock.root,'master.wav'),frame=path.join(mock.root,'frame.png')
+  sourceVideo=path.join(mock.root,'render.mp4')
+  for(const f of [music,frame,sourceVideo])fs.writeFileSync(f,'fixture')
+  let n=0
+  const layout=defaultStage(()=>String(++n),['Daniel'],[])
+  const make=(id:string,track:PreviewScene['track'],start:number,end:number,engine:PreviewScene['engine']):PreviewScene=>({
+    id,track,start,end,engine,title:id,layoutId:layout.id,cameraId:layout.cameras[0].id,videoPrompt:'Slow dolly',imagePrompt:'Concert',referenceIds:[],motion:[],locked:false,
+    inputRevision:1,images:[{id:'img-'+id,path:frame,url:'atlas-media://frame',inputRevision:1,createdAt:'now'}],chosenImageId:'img-'+id,generation:null,
+  })
+  mock.p={schemaVersion:1,id:'preview',sourceProjectId:'live-music',trackId:'music',sourceChannelId:'channel',name:'Música',channelName:'Daniel',masterPath:music,masterUrl:'atlas-media://master',duration:10,mode:'manual',revision:1,approvedRevision:1,
+    layoutId:layout.id,layouts:[layout],references:[],scenes:[make('cantor','singer',0,6,'comfy'),make('plateia','audience',6,10,'flow')],captions:[{start:1,end:3,text:'Verso'}],flowProjectId:'flow-preview',flowBatchId:'frames',createdAt:'now',updatedAt:'now'}
+  comfy=null;flow=null;editor=null
+  mock.checkOwner.mockResolvedValue(undefined)
+  mock.ensureFlow.mockReturnValue({id:'frames',projectId:'flow-preview',flowProjectId:'remote-preview',defaultSettings:{videoModel:'Veo 3.1 - Lite [Lower Priority]'}})
+  mock.ffmpeg.mockImplementation(async(args:string[])=>fs.writeFileSync(args.at(-1)!,'wav'))
+  mock.probe.mockResolvedValue({kind:'video',duration:8,width:1600,height:896,fps:30})
+  mock.comfyStart.mockImplementation(input=>{
+    comfy={batch:{id:'comfy-batch',status:'running'},jobs:input.scenes.map((s:any)=>({refId:s.refId,status:'pending'}))}
+    return comfy
+  })
+  mock.comfyView.mockImplementation(()=>comfy)
+  mock.comfyList.mockImplementation(()=>comfy?[comfy]:[])
+  mock.comfyPause.mockImplementation(()=>{if(comfy)comfy.batch.status='paused'})
+  mock.flowGet.mockImplementation(id=>id==='frames'?mock.ensureFlow():flow)
+  mock.capabilities.mockResolvedValue({connected:true,authenticated:true,imageToVideo:{supported:true,models:[{id:'Veo 3.1 - Lite [Lower Priority]',durations:[4,6,8]}]}})
+  mock.flowCreate.mockImplementation(input=>flow={...input,id:'flow-videos',status:'idle',scenes:[]})
+  mock.flowAdd.mockImplementation((_id,input)=>{flow.scenes.push({...input,id:'flow-scene-'+flow.scenes.length,status:'draft',jobs:[],assets:[]});return flow})
+  mock.register.mockImplementation(input=>({...input,id:'ref-approved',fileHash:'hash',exists:true}))
+  mock.flowStart.mockImplementation(async()=>{flow.status='running';flow.scenes.forEach((s:any)=>s.status='generating_video');return flow})
+  mock.importMedia.mockImplementation(async input=>({errors:[],assets:input.paths.map((f:string,i:number)=>({id:'asset-'+i,sourcePath:f,duration:i===0?10:8}))}))
+  mock.editorCreate.mockImplementation(input=>editor={...input,id:'editor-preview',timeline:createEmptyTimeline(),timelineVersion:1})
+  mock.editorGet.mockImplementation(()=>editor)
+  mock.editorList.mockReturnValue([])
+  mock.editorUpdate.mockImplementation((_id,patch)=>{editor={...editor,timeline:patch.timeline,timelineVersion:2};return editor})
+  mock.editorRecord.mockImplementation(()=>{editor.hasAiOriginalSnapshot=true})
+})
+afterEach(()=>{vi.useRealTimers();fs.rmSync(mock.root,{recursive:true,force:true})})
+
+describe('Atlas Preview - produção isolada até o Editor',()=>{
+  it('requires approval and explicit cost consent, then sends exact cuts, uses the selected frame and delivers a muted synchronized edit just once',async()=>{
+    mock.p.approvedRevision=null
+    await expect(preparePreviewVideos('preview',1)).rejects.toThrow(/Aprove/)
+    mock.p.approvedRevision=1
+    const prepared=await preparePreviewVideos('preview',1)
+    expect(prepared.status).toBe('prepared')
+    expect(mock.comfyStart).not.toHaveBeenCalled();expect(mock.flowCreate).not.toHaveBeenCalled()
+    await expect(controlPreviewVideos('preview',1,'start',false)).rejects.toThrow(/Autorize/)
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    expect(mock.ffmpeg).toHaveBeenCalledWith(expect.arrayContaining(['-ss','0.000000','-t','6.000000']))
+    expect(mock.comfyStart).toHaveBeenCalledWith(expect.objectContaining({projectId:null,queueSizeLimit:3,reuseExistingOutputs:false,scenes:[expect.objectContaining({refId:'cantor',imagePath:mock.p.scenes[0].images[0].path,duration:7,prompt:expect.stringMatching(/mouth|lip|jaw/i)})]}))
+    expect(mock.flowStart).not.toHaveBeenCalled()
+    comfy.jobs[0]={...comfy.jobs[0],status:'done',outputPath:sourceVideo};comfy.batch.status='done'
+    await tick()
+    expect(mock.flowCreate).toHaveBeenCalledWith(expect.objectContaining({mode:'image_then_animate',concurrency:3,projectId:'flow-preview',flowProjectId:'remote-preview'}))
+    expect(mock.flowAdd).toHaveBeenCalledWith('flow-videos',expect.objectContaining({useApprovedImageId:'ref-approved',settings:expect.objectContaining({videoModel:'Veo 3.1 - Lite [Lower Priority]',durationSec:4}),refOverrides:expect.objectContaining({editorReferenceLock:true,includeIds:[],editorStartFrameSnapshot:expect.objectContaining({id:'ref-approved',localPath:mock.p.scenes[1].images[0].path})})}))
+    expect(mock.flowStart).toHaveBeenCalledTimes(1)
+    flow.scenes[0].status='completed';flow.scenes[0].selectedVideoAssetId='v';flow.scenes[0].assets=[{id:'v',kind:'animated_video',isMock:false,filePath:sourceVideo}];flow.status='completed'
+    await tick()
+    const final=await getPreviewVideos('preview')
+    expect(final).toMatchObject({status:'complete',delivered:true,editorProjectId:'editor-preview'})
+    // Deliberately do not link the music project: other engines must retain their existing editor destination.
+    expect(mock.editorCreate).toHaveBeenCalledWith(expect.objectContaining({channelId:'channel'}))
+    expect(mock.editorCreate.mock.calls[0][0]).not.toHaveProperty('musicProjectId')
+    const clips=editor.timeline.clips
+    expect(clips.find((c:any)=>c.id==='cantor')).toMatchObject({start:0,inPoint:0,outPoint:6,muted:true,volume:0})
+    expect(clips.find((c:any)=>c.id==='plateia')).toMatchObject({start:6,inPoint:0,outPoint:4,muted:true,volume:0})
+    expect(clips.find((c:any)=>c.id==='master')).toMatchObject({start:0,outPoint:10,muted:false,volume:1})
+    expect(clips.find((c:any)=>c.role==='text')).toMatchObject({start:1,outPoint:2,text:{title:'Verso'}})
+    await getPreviewVideos('preview');await tick()
+    expect(mock.editorUpdate).toHaveBeenCalledTimes(1)
+    expect(mock.comfyStart).toHaveBeenCalledTimes(1)
+  })
+  it('does not initiate a second engine when the approved revision changes during production',async()=>{
+    await preparePreviewVideos('preview',1)
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    mock.p.revision=2;mock.p.approvedRevision=null
+    await tick()
+    const state=await getPreviewVideos('preview')
+    expect(state?.status).toBe('paused')
+    expect(mock.comfyPause).toHaveBeenCalledWith('comfy-batch')
+    expect(mock.flowStart).not.toHaveBeenCalled()
+    expect(mock.editorCreate).not.toHaveBeenCalled()
+  })
+  it('refuses a Flow scene too long for its configured model before spending credits or renting GPUs',async()=>{
+    mock.p.scenes=[{...mock.p.scenes[1],start:0,end:10}]
+    await expect(preparePreviewVideos('preview',1)).rejects.toThrow(/até 8s/)
+    expect(mock.comfyStart).not.toHaveBeenCalled()
+    expect(mock.flowStart).not.toHaveBeenCalled()
+  })
+})

@@ -55,3 +55,41 @@ describe('Atlas Preview: montagem sem geração de vídeo',()=>{
   expect(()=>ensureSceneTiming(scene({motion:[{start:0,end:2,camera:'',action:''},{start:2,end:10,camera:'',action:''}]}),10)).not.toThrow()
  })
 })
+
+import { buildPreviewVideoPrompt, fullyCovered, planPreviewVideos } from './videoProduction'
+describe('Produção de vídeo do Atlas Preview',()=>{
+  it('does not generate fully covered scenes (including the union of overlays); keeps partial scenes',()=>{
+    const base=scene({id:'base',start:0,end:10}),a=scene({id:'a',track:'band',start:0,end:4}),b=scene({id:'b',track:'audience',start:4,end:10,engine:'flow'})
+    const p={...project([base,a,b]),approvedRevision:1}
+    expect(fullyCovered(base,p.scenes)).toBe(true)
+    expect(planPreviewVideos(p).scenes.find(s=>s.sceneId==='base')?.status).toBe('skipped')
+    const gap={...b,start:4.1}
+    expect(fullyCovered(base,[base,a,gap])).toBe(false)
+  })
+  it('reuses specialized LTX performance with the selected frame and camera; preserves time-coded directions',()=>{
+    const s=scene({videoPrompt:'Slow dolly in',motion:[{start:1,end:3,camera:'Dolly',action:'Tilt upward'}]})
+    const p={...project([s]),approvedRevision:1,captions:[{start:2,end:5,text:'Não inserir esta letra'}]}
+    const prompt=buildPreviewVideoPrompt(p,s,'ltx-2.3-hq-a')
+    expect(prompt).toMatch(/mouth|lip|jaw/i)
+    expect(prompt).toContain('Tilt upward')
+    expect(prompt).toContain('approved first frame')
+    expect(prompt).not.toContain('Não inserir esta letra')
+    expect(planPreviewVideos(p).scenes[0]).toMatchObject({framePath:'/i.png',engine:'comfy',status:'waiting'})
+    expect(()=>planPreviewVideos({...p,revision:2})).toThrow()
+  })
+  it('uses the approved first frame for Flow and refuses to imply audio-conditioned lip sync there',()=>{
+    const s=scene({track:'audience',engine:'flow',videoPrompt:'Audience waves, slow pan'})
+    const p={...project([s]),approvedRevision:1}
+    expect(planPreviewVideos(p).scenes[0].prompt).toContain('Audience waves, slow pan')
+    expect(planPreviewVideos({...p,scenes:[{...s,track:'singer'}]}).scenes[0].status).toBe('failed')
+  })
+  it('substitutes videos without moving or stretching clips or adding another audio track',()=>{
+    const s=scene({start:1.25,end:6.75})
+    const video={path:'/render.mp4',url:'atlas-media://render',duration:8,width:1600,height:896,fps:30}
+    const data=projectTimeline(project([s]),new Map([[s.id,video]]))
+    const clip=data.timeline.clips.find(c=>c.id===s.id)!
+    expect(clip).toMatchObject({start:1.25,inPoint:0,outPoint:5.5,sourceDuration:8,muted:true,volume:0})
+    expect(data.assets.get(clip.assetId)).toMatchObject({kind:'video',sourcePath:'/render.mp4'})
+    expect(data.timeline.clips.filter(c=>!c.muted)).toHaveLength(1)
+  })
+})

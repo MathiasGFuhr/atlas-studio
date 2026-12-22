@@ -53,6 +53,7 @@ function read(id:string):PreviewProject {
   if(p.schemaVersion!==1||p.id!==id)throw new Error('Projeto Preview inválido.')
   return p
 }
+export const readPreviewPlan=(id:string)=>read(id)
 function save(p:PreviewProject,bump=false):PreviewProject {
   if(bump){p.revision++;p.approvedRevision=null}
   p.updatedAt=now()
@@ -350,6 +351,7 @@ function ensureFlow(p:PreviewProject){
   if(!batch||batch.projectId!==p.flowProjectId)throw new Error('Lote Flow não pertence ao Preview.')
   return batch
 }
+export function ensurePreviewVideoFlow(id:string,revision:number){const p=read(id);checkRevision(p,revision);return ensureFlow(p)}
 export async function generatePreviewImages(id:string,expected:number,sceneIds:string[],confirmedPaidRun:boolean,uploadConsent:boolean,automatic=false):Promise<PreviewProject>{
   if(active.has(id))throw new Error('Já existe um envio em preparação para este Preview.')
   active.add(id)
