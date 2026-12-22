@@ -88,6 +88,7 @@
   "build": {
     "appId": "com.atlasstudio.app",
     "productName": "Atlas Studio",
+    "afterPack": "scripts/after-pack-bundled-runtimes.cjs",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -156,21 +157,6 @@
       {
         "from": "extensions/atlas-flow-lipsync/dist",
         "to": "flow-extension"
-      },
-      {
-        "from": "build-runtime/flowpilot",
-        "to": "flowpilot",
-        "filter": [
-          "**/*"
-        ]
-      },
-      {
-        "from": "build-runtime/tools/uv",
-        "to": "tools/uv",
-        "filter": [
-          "uv.exe",
-          ".atlas-bundle-manifest.json"
-        ]
       }
     ],
     "win": {
