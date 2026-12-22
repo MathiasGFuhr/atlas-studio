@@ -256,6 +256,18 @@ export function syncPreview(id:string):PreviewProject{
 export async function patchPreview(id:string,expected:number,op:PreviewEdit):Promise<PreviewProject>{
   if(active.has(id))throw new Error('Aguarde a preparação da geração terminar.')
   const p=syncPreview(id);checkRevision(p,expected)
+  if(op.kind==='imageModel'){
+    const nextModel=op.imageModel??null
+    if((p.imageModel??null)===nextModel)return p
+    p.imageModel=nextModel
+    if(p.flowBatchId&&typeof flowVideoQueueService.updateBatch==='function'){
+      const batch=flowVideoRepository.getBatch(p.flowBatchId)
+      if(batch&&batch.projectId===p.flowProjectId){
+        flowVideoQueueService.updateBatch(batch.id,{defaultSettings:{...batch.defaultSettings,imageModel:nextModel}})
+      }
+    }
+    return save(p,false)
+  }
   if(p.automation&&p.automation.status!=='review')throw new Error('Conclua ou encerre a produção automática para editar a montagem.')
   if(op.kind==='layout'){
     const old=stage(p,p.layoutId)
@@ -401,7 +413,11 @@ function ensureFlow(p:PreviewProject){
     save(p)
   }
   if(!p.flowBatchId){
-    p.flowBatchId=flowVideoQueueService.createBatch({projectId:p.flowProjectId,title:'Atlas Preview · Frames',mode:'image_only',approvalPolicy:'manual',batchWaitPolicy:'continue_others',concurrency:3,flowProjectMode:'create_new',flowProjectTitle:'Atlas Preview · '+p.name+' · '+p.id.slice(0,8)}).id
+    const created=flowVideoQueueService.createBatch({projectId:p.flowProjectId,title:'Atlas Preview · Frames',mode:'image_only',approvalPolicy:'manual',batchWaitPolicy:'continue_others',concurrency:3,flowProjectMode:'create_new',flowProjectTitle:'Atlas Preview · '+p.name+' · '+p.id.slice(0,8)})
+    p.flowBatchId=created.id
+    if(p.imageModel&&typeof flowVideoQueueService.updateBatch==='function'&&created.defaultSettings){
+      flowVideoQueueService.updateBatch(created.id,{defaultSettings:{...created.defaultSettings,imageModel:p.imageModel}})
+    }
     save(p)
   }
   const batch=flowVideoRepository.getBatch(p.flowBatchId)
@@ -434,7 +450,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+'\n'+spatialPrompt(layout,camera),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+'\n'+spatialPrompt(layout,camera),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}
@@ -459,6 +475,7 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   const second=config.formation==='duo'&&config.secondaryChannelId?readArtistCastForChannel(config.secondaryChannelId):null
   if(config.formation==='duo'&&(!second||second.channelId===source.channelId))throw new Error('Selecione o segundo cantor registrado, diferente do primeiro.')
   if(config.withBand&&!main?.bandMembers.length)throw new Error('Cadastre a formação e instrumentos da banda no perfil do artista antes de gerar.')
+  if(config.imageModel!==undefined)p.imageModel=config.imageModel??null
   p.sourceChannelId=source.channelId
   const old=stage(p,p.layoutId),layout=normalizeStageLayout(structuredClone(old));layout.id=randomUUID()
   const getSource=(role:PreviewReference['role'],file:string|null|undefined,name:string,existingIds:string[]=[])=>{
@@ -585,7 +602,7 @@ async function queueReferenceWave(p:PreviewProject,jobs:PreviewReferenceJob[]){
         prompt+='\n'+spatialPrompt(layout,camera)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(s=>s.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:prompt,videoPrompt:'',refOverrides:{selectionMode:'exact',includeIds:[...new Set(registered)],excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:prompt,videoPrompt:'',refOverrides:{selectionMode:'exact',includeIds:[...new Set(registered)],excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const scene=after?.scenes.find(s=>!before.has(s.id))
       if(!scene)throw new Error('Falha ao reservar referência no Flow.')
       job.flowSceneId=scene.id;job.status='queued';created.push(scene.id);save(p)

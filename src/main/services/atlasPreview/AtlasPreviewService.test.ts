@@ -599,4 +599,43 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=selectAutomaticReferenceVersion(p.id,p.revision,'band',prevRefId)
    expect(p.automation!.references.find(r=>r.key==='band')!.referenceId).toBe(prevRefId)
  })
+ it('allows switching Flow image model to Nano Banana 2.1 while paused/failed and sends it to subsequent reference and frame jobs',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false,imageModel:'Nano Banana 3'},true,true)
+   expect(p.imageModel).toBe('Nano Banana 3')
+   await vi.advanceTimersByTimeAsync(1801)
+   expect(mocks.addScene.mock.calls.at(-1)?.[1]?.settings?.imageModel).toBe('Nano Banana 3')
+
+   // Pausa a produção automática (ex.: após atingir cota do Nano Banana 3) e troca para Nano Banana 2.1
+   p=syncPreview(p.id);p=pauseAutomaticPreview(p.id,p.revision)
+   for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+   await vi.advanceTimersByTimeAsync(3600)
+   p=syncPreview(p.id)
+   const revBeforeModelSwitch=p.revision
+   p=await patchPreview(p.id,p.revision,{kind:'imageModel',imageModel:'Nano Banana 2.1'})
+   expect(p.imageModel).toBe('Nano Banana 2.1')
+   expect(p.revision).toBe(revBeforeModelSwitch)
+
+   // Retoma e verifica que referências restantes e todos os frames passam a usar Nano Banana 2.1
+   const callsBeforeResume=mocks.addScene.mock.calls.length
+   p=resumeAutomaticPreview(p.id,p.revision,true,true)
+   for(let i=0;i<30&&p.automation?.status!=='review';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.status).toBe('review')
+   const newCalls=mocks.addScene.mock.calls.slice(callsBeforeResume)
+   expect(newCalls.length).toBeGreaterThan(0)
+   expect(newCalls.every(([,payload])=>payload.settings?.imageModel==='Nano Banana 2.1')).toBe(true)
+
+   // Trocar o modelo para null volta ao padrão do Flow sem perder aprovação
+   p=await patchPreview(p.id,p.revision,{kind:'approveDisplayed'})
+   p=await patchPreview(p.id,p.revision,{kind:'approve'})
+   const approvedRev=p.approvedRevision
+   p=await patchPreview(p.id,p.revision,{kind:'imageModel',imageModel:null})
+   expect(p.imageModel).toBeNull()
+   expect(p.approvedRevision).toBe(approvedRev)
+ })
 })

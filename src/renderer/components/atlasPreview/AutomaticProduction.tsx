@@ -19,8 +19,10 @@ function jobVersions(job:PreviewReferenceJob,references:PreviewReference[]):Prev
   }
   return out
 }
-export function AutomaticProduction({p,busy,onStart,onPause,onResume,onFinish,onTimeline,onRegenerateReference,onSelectReferenceVersion,onImportReference}:{
+export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel,onStart,onPause,onResume,onFinish,onTimeline,onRegenerateReference,onSelectReferenceVersion,onImportReference}:{
   p:PreviewProject;busy:boolean
+  imageModelOptions:{id:string;label:string}[]
+  onChangeImageModel:(model:string|null)=>void
   onStart:(c:PreviewAutomaticConfig)=>void;onPause:()=>void;onResume:()=>void;onFinish:()=>void;onTimeline:()=>void
   onRegenerateReference:(input:PreviewReferenceRegenerateInput)=>Promise<unknown>|void
   onSelectReferenceVersion:(key:string,referenceId:string)=>Promise<unknown>|void
@@ -96,6 +98,7 @@ export function AutomaticProduction({p,busy,onStart,onPause,onResume,onFinish,on
         <Field label="Tipo de apresentação"><select value={config.presentation} onChange={e=>{const presentation=e.target.value as PreviewAutomaticConfig['presentation'];change({presentation,audience:presentation==='show'})}} disabled={busy}><option value="show">Show ao vivo</option><option value="studio">Estúdio</option><option value="acoustic">Acústico</option><option value="clip">Videoclipe</option></select></Field>
         <Field label="Formação"><select value={config.formation} disabled={busy} onChange={e=>change({formation:e.target.value as PreviewAutomaticConfig['formation'],secondaryChannelId:null})}><option value="solo">Cantor solo</option><option value="duo">Dupla / participação</option></select></Field>
         {config.formation==='duo'&&<Field label="Segundo cantor"><select value={config.secondaryChannelId??''} disabled={busy} onChange={e=>change({secondaryChannelId:e.target.value||null})}><option value="">Selecione o cantor</option>{channels.filter(c=>c.id!==p.sourceChannelId&&c.name!==p.channelName).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>{channelsError&&<small>{channelsError}</small>}</Field>}
+        <Field label="Modelo de imagem (Flow)"><select value={p.imageModel??''} disabled={busy} onChange={e=>onChangeImageModel(e.target.value||null)}><option value="">Padrão do Flow</option>{imageModelOptions.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select></Field>
         {config.withBand&&<Field label="Motor de vídeo da Banda"><select value="comfy" disabled aria-label="Motor de vídeo da Banda (fixo)"><option value="comfy">ComfyUI (fixo)</option></select></Field>}
         <Field label="Motor de vídeo da Plateia / B-roll"><select value={config.engine} disabled={busy} onChange={e=>change({engine:e.target.value as PreviewAutomaticConfig['engine']})}><option value="flow">Atlas Flow</option><option value="comfy">ComfyUI</option></select></Field>
       </div>
