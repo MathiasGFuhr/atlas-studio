@@ -87,6 +87,7 @@ export function createOwnerStationGate(
   const isPackaged = options.isPackaged ?? detectElectronPackaged()
   const isVitestUnpackaged =
     !isPackaged &&
+    !process.versions.electron && // never bypass the station check in a real Electron process
     !options.forceStrict &&
     !options.resolveMachineId &&
     process.env.VITEST === 'true'

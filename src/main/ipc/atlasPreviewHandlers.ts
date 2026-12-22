@@ -1,0 +1,27 @@
+import { dialog, ipcMain } from 'electron'
+import { z } from 'zod'
+import { IPC } from '../../shared/types'
+import { PreviewEditSchema, PreviewModeSchema } from '../../shared/atlasPreview/contracts'
+import { ownerStationGate } from '../services/security/ownerStationGate'
+import { catalogPreview, createPreview, syncPreview, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages } from '../services/atlasPreview/AtlasPreviewService'
+
+const id=z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/)
+const rev=z.number().int().positive()
+const role=z.enum(['singer','band','stage','object','camera'])
+export function registerAtlasPreviewHandlers(){
+  ipcMain.handle(IPC.atlasPreview.catalog,async()=>{await ownerStationGate.assertAllowed();return catalogPreview()})
+  ipcMain.handle(IPC.atlasPreview.create,async(_e,input)=>{await ownerStationGate.assertAllowed();return createPreview(z.object({projectId:id,trackId:id,mode:PreviewModeSchema,importLive:z.boolean()}).strict().parse(input))})
+  ipcMain.handle(IPC.atlasPreview.get,async(_e,p)=>{await ownerStationGate.assertAllowed();return syncPreview(id.parse(p))})
+  ipcMain.handle(IPC.atlasPreview.patch,async(_e,p,r,op)=>{await ownerStationGate.assertAllowed();return patchPreview(id.parse(p),rev.parse(r),PreviewEditSchema.parse(op))})
+  ipcMain.handle(IPC.atlasPreview.importReference,async(_e,p,r,k)=>{
+    await ownerStationGate.assertAllowed()
+    const pid=id.parse(p),revision=rev.parse(r),kind=role.parse(k)
+    const selection=await dialog.showOpenDialog({properties:['openFile'],filters:[{name:'Imagens de referência',extensions:['png','jpg','jpeg','webp']}]})
+    if(selection.canceled||!selection.filePaths[0])return null
+    return importPreviewReference(pid,revision,selection.filePaths[0],kind)
+  })
+  ipcMain.handle(IPC.atlasPreview.seedCuts,async(_e,p,r,analyze)=>{await ownerStationGate.assertAllowed();return seedMusicCuts(id.parse(p),rev.parse(r),z.boolean().parse(analyze))})
+  ipcMain.handle(IPC.atlasPreview.waveform,async(_e,p)=>{await ownerStationGate.assertAllowed();return previewWaveform(id.parse(p))})
+  ipcMain.handle(IPC.atlasPreview.guide,async(_e,p,l,c)=>{await ownerStationGate.assertAllowed();return previewGuide(id.parse(p),id.parse(l),id.parse(c))})
+  ipcMain.handle(IPC.atlasPreview.generate,async(_e,p,r,scenes,paid,consent)=>{await ownerStationGate.assertAllowed();return generatePreviewImages(id.parse(p),rev.parse(r),z.array(id).min(1).max(500).parse(scenes),z.boolean().parse(paid),z.boolean().parse(consent))})
+}

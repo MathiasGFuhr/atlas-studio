@@ -1069,6 +1069,17 @@ export const IPC = {
     sendToFlow: "seedance:sendToFlow", syncFlow: "seedance:syncFlow",
     updateScene: "seedance:updateScene", approveReference: "seedance:approveReference", importVideo: "seedance:importVideo", openFolder: "seedance:openFolder",
   },
+  atlasPreview: {
+    catalog: 'atlasPreview:catalog',
+    create: 'atlasPreview:create',
+    get: 'atlasPreview:get',
+    patch: 'atlasPreview:patch',
+    importReference: 'atlasPreview:importReference',
+    seedCuts: 'atlasPreview:seedCuts',
+    guide: 'atlasPreview:guide',
+    waveform: 'atlasPreview:waveform',
+    generate: 'atlasPreview:generate',
+  },
   liveDirector: {
     getWorkspace: 'liveDirector:getWorkspace',
     savePlan: 'liveDirector:savePlan',
