@@ -1,4 +1,5 @@
-import { PREVIEW_TRACKS, displayImage, type PreviewProject, type PreviewProductionManifest, type PreviewScene, type SceneDraft, selectedImage } from './contracts'
+import { PREVIEW_TRACKS, displayImage, resolvePreviewVideoEngine, type PreviewProject, type PreviewProductionManifest, type PreviewScene, type SceneDraft, selectedImage } from './contracts'
+import type { PreviewVideoFile } from './videoProduction'
 import { EDITOR_DEFAULT_CLIP_ANIMATION, type EditorAsset, type EditorClip, type EditorTimeline } from '../editor/types'
 
 export function ensureSceneTiming(draft:SceneDraft,duration:number) {
@@ -24,14 +25,15 @@ function asset(project:PreviewProject,id:string,kind:'audio'|'image',name:string
 function clip(id:string,assetId:string,trackId:string,start:number,duration:number,sourceDuration:number|null,locked:boolean):EditorClip {
   return {id,assetId,trackId,start,inPoint:0,outPoint:duration,sourceDuration,volume:trackId==='master'?1:0,muted:trackId!=='master',fit:'cover',scale:1,opacity:1,fadeIn:0,fadeOut:0,effects:[],animation:{...EDITOR_DEFAULT_CLIP_ANIMATION},role:'media',effectId:null,text:null,locked}
 }
-export function projectTimeline(project:PreviewProject):{timeline:EditorTimeline;assets:Map<string,EditorAsset>} {
+export function projectTimeline(project:PreviewProject,videos:ReadonlyMap<string,PreviewVideoFile>=new Map()):{timeline:EditorTimeline;assets:Map<string,EditorAsset>} {
   const master=asset(project,'master','audio',project.name,project.masterPath,project.masterUrl)
   const assets=new Map([[master.id,master]])
   const clips:EditorClip[]=[clip('master','master','master',0,project.duration,project.duration,true)]
   for(const s of project.scenes){
     const image=displayImage(s);if(!image)continue
-    const a=asset(project,image.id,'image',s.title,image.path,image.url)
-    assets.set(a.id,a);clips.push(clip(s.id,a.id,s.track,s.start,s.end-s.start,null,s.locked))
+    const video=videos.get(s.id)
+    const a:EditorAsset=video?{...asset(project,'video-'+s.id,'image',s.title,video.path,video.url),kind:'video',duration:video.duration,width:video.width,height:video.height,fps:video.fps,hasAudio:false,coverUrl:image.url}:asset(project,image.id,'image',s.title,image.path,image.url)
+    assets.set(a.id,a);clips.push(clip(s.id,a.id,s.track,s.start,s.end-s.start,video?.duration??null,s.locked))
   }
   return {assets,timeline:{aspect:'16:9',fps:30,tracks:[...PREVIEW_TRACKS.map(t=>({id:t.id,name:t.name,kind:'video' as const,muted:true,locked:false,hidden:false})),{id:'master',kind:'audio',name:'Música original',muted:false,locked:true,hidden:false}],clips,watermarks:[]}}
 }
@@ -43,6 +45,6 @@ export function productionManifest(project:PreviewProject):PreviewProductionMani
     scenes:[...project.scenes].sort((a,b)=>a.start-b.start||a.id.localeCompare(b.id)).map(s=>{
       const layout=project.layouts.find(l=>l.id===s.layoutId)
       if(!layout||!layout.cameras.some(c=>c.id===s.cameraId))throw new Error('Mapa ou câmera ausente.')
-      return {sceneId:s.id,inputRevision:s.inputRevision,start:s.start,end:s.end,track:s.track,engine:s.engine,framePath:selectedImage(s)!.path,layout,cameraId:s.cameraId,videoPrompt:s.videoPrompt,motion:s.motion}
+      return {sceneId:s.id,inputRevision:s.inputRevision,start:s.start,end:s.end,track:s.track,engine:resolvePreviewVideoEngine(s.track,s.engine),framePath:selectedImage(s)!.path,layout,cameraId:s.cameraId,videoPrompt:s.videoPrompt,motion:s.motion}
     })}
 }

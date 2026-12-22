@@ -144,7 +144,7 @@ export class ComfyQueueService {
     this.timer = null
   }
 
-  startBatch(input: { projectId: string | null; outputDir: string; scenes: ComfyScenePlan[]; reuseExistingOutputs?: boolean }): ComfyBatchView {
+  startBatch(input: { projectId: string | null; outputDir: string; scenes: ComfyScenePlan[]; reuseExistingOutputs?: boolean; queueSizeLimit?: number }): ComfyBatchView {
     if (input.scenes.length === 0) throw new Error('Nenhuma cena pronta para enviar.')
     const active = this.store.activeBatches()
     if (active.some((batch) => batch.projectId === input.projectId)) {
@@ -167,7 +167,7 @@ export class ComfyQueueService {
         if (!workflow || !config.workflowMapping || config.workflowPreset === 'custom') throw new Error('Selecione um workflow LTX oficial para GPU automática.')
         setup = { workflow, mapping: config.workflowMapping, baseUrl: '', queueSize: config.queueSize, trimToAudio: config.trimToAudio, cropTo1080p: Boolean(config.cropTo1080p), managedRunpod: { preset: config.workflowPreset } }
       } else setup = this.requireSetup()
-      setup = { ...setup, reuseExistingOutputs }
+      setup = { ...setup, reuseExistingOutputs, ...(input.queueSizeLimit ? { queueSize: Math.min(setup.queueSize, Math.max(1, Math.floor(input.queueSizeLimit))) } : {}) }
     }
 
     const now = new Date().toISOString()

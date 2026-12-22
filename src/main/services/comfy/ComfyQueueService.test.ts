@@ -306,6 +306,17 @@ describe('ComfyQueueService', () => {
     expect(statuses(batch.id).slice(0, 7)).toEqual(['done', 'queued', 'queued', 'queued', 'queued', 'queued', 'pending'])
   })
 
+  it('limita apenas a fila isolada do Preview sem alterar a configuração compartilhada', async () => {
+    const { batch } = service.startBatch({ projectId: null, outputDir, scenes: scenes(7), queueSizeLimit: 3, reuseExistingOutputs: false })
+    await cycle()
+    expect(comfy.submitted).toHaveLength(3)
+    expect(store.getConfig().queueSize).toBe(5)
+    expect(store.getBatchSetup(batch.id)?.queueSize).toBe(3)
+    comfy.finishRunning()
+    await cycle()
+    expect(comfy.submitted).toHaveLength(4)
+  })
+
   it('termina o lote com todos os vídeos baixados na pasta', async () => {
     const { batch } = service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(7) })
     await cycle()

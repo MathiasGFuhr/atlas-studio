@@ -14,6 +14,7 @@ import type {
 import { PreviewAiActionSchema } from '../../../shared/atlasPreview/chat'
 import {
   toSceneDraft,
+  resolvePreviewVideoEngine,
   trackLabel,
   type PreviewProject,
   type PreviewReference,
@@ -247,6 +248,7 @@ function buildPreviewDirectorPrompt(params: {
 
   return [
     'Você é o Diretor de Montagem IA integrado dentro do Atlas Preview (timeline de pré-visualização de videoclipes do Atlas Studio).',
+    'O motor de vídeo de toda cena na faixa Banda (band) é obrigatoriamente comfy. As imagens de referência continuam sendo geradas pelo Flow.',
     'Você PODE editar diretamente a timeline devolvendo ações estruturadas em JSON. Responda sempre em português do Brasil claro e direto.',
     '',
     `Projeto: "${project.name}" | Canal/Artista: ${project.channelName ?? '—'} | Duração total: ${project.duration.toFixed(2)}s (${formatClock(project.duration)})`,
@@ -639,7 +641,7 @@ export function executePreviewAiActions(params: {
           end: fitted.end,
           imagePrompt,
           videoPrompt: videoPrompt.slice(0, 8000),
-          engine: action.engine ?? (action.track === 'singer' ? 'comfy' : 'flow'),
+          engine: resolvePreviewVideoEngine(action.track, action.engine ?? (action.track === 'singer' ? 'comfy' : 'flow')),
           layoutId: layout.id,
           cameraId,
           referenceIds,
@@ -717,7 +719,7 @@ export function executePreviewAiActions(params: {
           end: fitted.end,
           imagePrompt: nextImagePrompt,
           videoPrompt: (action.videoPrompt ?? target.videoPrompt).slice(0, 8000),
-          engine: action.engine ?? target.engine,
+          engine: resolvePreviewVideoEngine(nextTrack, action.engine ?? target.engine),
           cameraId: nextCameraId,
           referenceIds: nextRefIds,
           motion: action.motion ?? target.motion,
@@ -789,6 +791,7 @@ export function executePreviewAiActions(params: {
         const nextDraft: SceneDraft = {
           ...toSceneDraft(target),
           track: nextTrack,
+          engine: resolvePreviewVideoEngine(nextTrack, target.engine),
           start: fitted.start,
           end: fitted.end,
           ...(trackChanged
@@ -959,7 +962,7 @@ export function executePreviewAiActions(params: {
             end: fitted.end,
             imagePrompt,
             videoPrompt: 'Smooth cinematic cutaway motion bridging the transition. Pure non-vocal cutaway; no singing, no vocal lip movement.',
-            engine: 'flow',
+            engine: resolvePreviewVideoEngine(track, 'flow'),
             layoutId: layout.id,
             cameraId,
             referenceIds,
@@ -1020,7 +1023,7 @@ export function executePreviewAiActions(params: {
                 : 'Photorealistic atmospheric stage lighting and set detail shot during instrumental passage.',
           )
           s.videoPrompt = 'Smooth cinematic motion during instrumental passage. Pure non-vocal cutaway; no singing, no vocal lip movement.'
-          s.engine = 'flow'
+          s.engine = resolvePreviewVideoEngine(targetTrack, 'flow')
           s.inputRevision += 1
           regenIds.add(s.id)
           converted += 1

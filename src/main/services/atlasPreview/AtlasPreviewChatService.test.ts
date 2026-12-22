@@ -263,6 +263,7 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
     // Intro 0..8s deixou de ser singer e virou band com trava não-vocal
     const intro = res.project.scenes.find((s) => s.start === 0 && s.end === 8)!
     expect(intro.track).toBe('band')
+    expect(intro.engine).toBe('comfy')
     expect(intro.imagePrompt).toContain('STRICT NON-VOCAL SHOT')
 
     // Plateia que estava em 13..15.5s agora cruza a emenda de 18s entre Verso 1 e Verso 2!

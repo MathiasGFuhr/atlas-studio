@@ -21,6 +21,7 @@ vi.mock('../services/atlasPreview/AtlasPreviewService', () => ({
 vi.mock('../services/atlasPreview/AtlasPreviewChatService', () => ({
   getPreviewChat: spies.service, sendPreviewChat: spies.service, clearPreviewChat: spies.service,
 }))
+vi.mock('../services/atlasPreview/AtlasPreviewVideoProductionService', () => ({getPreviewVideos:spies.service,preparePreviewVideos:spies.service,controlPreviewVideos:spies.service}))
 import { registerAtlasPreviewHandlers } from './atlasPreviewHandlers'
 
 describe('Atlas Preview – todos os IPCs restritos à estação autorizada', () => {
@@ -33,7 +34,7 @@ describe('Atlas Preview – todos os IPCs restritos à estação autorizada', ()
   it('nega todos os canais antes de acessar arquivos, abrir janelas ou chamar o Flow', async () => {
     spies.assertAllowed.mockRejectedValue(new Error('Estação não autorizada'))
     const channels = Object.values(IPC.atlasPreview)
-    expect(channels).toHaveLength(16)
+    expect(channels).toHaveLength(19)
     expect([...spies.handlers.keys()].sort()).toEqual([...channels].sort())
     for (const channel of channels) {
       await expect(spies.handlers.get(channel)!(null)).rejects.toThrow('Estação não autorizada')

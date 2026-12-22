@@ -11,6 +11,9 @@ export const PREVIEW_TRACKS: { id: PreviewTrack; name: string }[] = [
 ]
 export const PreviewModeSchema = z.enum(['manual', 'assisted', 'automatic'])
 export const PreviewEngineSchema = z.enum(['comfy', 'flow'])
+export type PreviewEngine = z.infer<typeof PreviewEngineSchema>
+/** Banda always animates on ComfyUI; the chosen frame still comes from Flow. */
+export const resolvePreviewVideoEngine = (track:PreviewTrack,engine:PreviewEngine):PreviewEngine => track==='band'?'comfy':engine
 const id = z.string().min(1).max(128)
 const vec = z.object({ x: z.number().finite().min(-100).max(100), y: z.number().finite().min(-100).max(100), z: z.number().finite().min(0).max(30) }).strict()
 export const StageEntitySchema = z.object({
@@ -119,7 +122,7 @@ export const PreviewEditSchema = z.discriminatedUnion('kind', [
 ])
 export type PreviewEdit = z.infer<typeof PreviewEditSchema>
 export function toSceneDraft(scene:PreviewScene):SceneDraft {
-  return structuredClone({track:scene.track,title:scene.title,start:scene.start,end:scene.end,imagePrompt:scene.imagePrompt,videoPrompt:scene.videoPrompt,engine:scene.engine,layoutId:scene.layoutId,cameraId:scene.cameraId,referenceIds:scene.referenceIds,motion:scene.motion,locked:scene.locked})
+  return structuredClone({track:scene.track,title:scene.title,start:scene.start,end:scene.end,imagePrompt:scene.imagePrompt,videoPrompt:scene.videoPrompt,engine:resolvePreviewVideoEngine(scene.track,scene.engine),layoutId:scene.layoutId,cameraId:scene.cameraId,referenceIds:scene.referenceIds,motion:scene.motion,locked:scene.locked})
 }
 export const trackLabel = (track: PreviewTrack) => PREVIEW_TRACKS.find(t => t.id === track)?.name ?? track
 export function selectedImage(scene: PreviewScene): PreviewImage | undefined {

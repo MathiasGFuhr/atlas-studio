@@ -20,7 +20,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { catalogPreview, createPreview, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview } from './AtlasPreviewService'
+import { getPreviewProjectDir, catalogPreview, createPreview, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview } from './AtlasPreviewService'
 
 let remoteScenes:any[]
 beforeEach(()=>{
@@ -125,6 +125,26 @@ describe('isolated Preview integration with mocked Flow',()=>{
   expect(fs.readFileSync(mocks.audio,'utf8')).toBe('test audio')
   expect(mocks.startBatch).toHaveBeenCalledTimes(2)
  })
+ it('forces ComfyUI on manual band scenes and legacy approved band frames',async()=>{
+  let p=await newScene()
+  const initial=p.scenes[0]
+  p=await patchPreview(p.id,p.revision,{kind:'addScene',scene:{...toSceneDraft(initial),track:'band',engine:'flow',title:'Banda'}})
+  const id=p.scenes.find(s=>s.track==='band')!.id
+  expect(p.scenes.find(s=>s.id===id)?.engine).toBe('comfy')
+  p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:id,scene:{...toSceneDraft(p.scenes.find(s=>s.id===id)!),engine:'flow'}})
+  expect(p.scenes.find(s=>s.id===id)?.engine).toBe('comfy')
+  p=await patchPreview(p.id,p.revision,{kind:'deleteScene',sceneId:initial.id})
+  p=await generatePreviewImages(p.id,p.revision,[id],true,true)
+  finish(0);p=syncPreview(p.id)
+  p=await patchPreview(p.id,p.revision,{kind:'selectImage',sceneId:id,imageId:p.scenes[0].images[0].id})
+  p=await patchPreview(p.id,p.revision,{kind:'approve'})
+  const original=p.scenes[0],approved=p.approvedRevision
+  const plan=path.join(getPreviewProjectDir(p.id),'plan.json')
+  fs.writeFileSync(plan,JSON.stringify({...p,scenes:[{...original,engine:'flow'}]}))
+  p=syncPreview(p.id)
+  expect(p.approvedRevision).toBe(approved)
+  expect(p.scenes[0]).toMatchObject({...original,engine:'comfy'})
+ })
  it('persists timeline-only moves and trims without regenerating or invalidating a chosen image',async()=>{
   let p=await newScene()
   const id=p.scenes[0].id
@@ -211,6 +231,8 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    await vi.advanceTimersByTimeAsync(1)
    p=syncPreview(p.id)
    expect(new Set(p.scenes.map(s=>s.track))).toEqual(new Set(['broll','singer','audience','band']))
+   expect(p.scenes.filter(s=>s.track==='band').every(s=>s.engine==='comfy')).toBe(true)
+   expect(p.scenes.filter(s=>s.track==='audience'||s.track==='broll').every(s=>s.engine==='flow')).toBe(true)
    expect(p.scenes.every(s=>s.generation===null)).toBe(true)
    expect(p.automation?.references.map(r=>r.key)).toEqual(['singer','singer2','duo','band','microphone','stage','audience','front','rear','left','right'])
    for(let i=0;i<24&&p.automation?.status!=='review';i++){

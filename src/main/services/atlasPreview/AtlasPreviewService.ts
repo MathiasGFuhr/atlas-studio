@@ -14,7 +14,7 @@ import type { EditorWaveform } from '../../../shared/editor/types'
 import { probeAudioDuration } from '../audio/audioProbe'
 import type { LiveDirectorProjectPlan } from '../../../shared/liveDirector/contracts'
 import { getFlowMusicSnapshot,analyzeFlowMusic } from '../flow/FlowMusicPlanService'
-import { StageLayoutSchema,automationRunning,displayImage,toSceneDraft,type PreviewAutomaticConfig,type PreviewCaption,type PreviewReferenceJob,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
+import { StageLayoutSchema,automationRunning,displayImage,toSceneDraft,resolvePreviewVideoEngine,type PreviewAutomaticConfig,type PreviewCaption,type PreviewReferenceJob,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage,spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
@@ -51,9 +51,13 @@ function copyTo(id:string,source:string,kind:'images'|'references'|'audio'):stri
 function read(id:string):PreviewProject {
   const p=JSON.parse(fs.readFileSync(planFile(id),'utf8')) as PreviewProject
   if(p.schemaVersion!==1||p.id!==id)throw new Error('Projeto Preview inválido.')
+  // Legacy plans keep their approved images and timing; only the future video engine is normalized.
+  for(const scene of p.scenes)scene.engine=resolvePreviewVideoEngine(scene.track,scene.engine)
   return p
 }
+export const readPreviewPlan=(id:string)=>read(id)
 function save(p:PreviewProject,bump=false):PreviewProject {
+  for(const scene of p.scenes)scene.engine=resolvePreviewVideoEngine(scene.track,scene.engine)
   if(bump){p.revision++;p.approvedRevision=null}
   p.updatedAt=now()
   const target=planFile(p.id);fs.mkdirSync(path.dirname(target),{recursive:true})
@@ -84,7 +88,7 @@ function validateScene(p:PreviewProject,d:SceneDraft,excludeId?:string) {
   if(d.referenceIds.some(id=>!p.references.some(r=>r.id===id)))throw new Error('Referência inválida.')
   if(p.scenes.some(s=>s.id!==excludeId&&s.track===d.track&&s.start<d.end-.0001&&s.end>d.start+.0001))throw new Error('Há outra cena nessa faixa e intervalo. Ajuste o tempo ou a faixa.')
 }
-function makeScene(d:SceneDraft):PreviewScene{return {...d,id:randomUUID(),inputRevision:1,images:[],chosenImageId:null,generation:null}}
+function makeScene(d:SceneDraft):PreviewScene{return {...d,engine:resolvePreviewVideoEngine(d.track,d.engine),id:randomUUID(),inputRevision:1,images:[],chosenImageId:null,generation:null}}
 function readDiskFlowMusicCaptions(sourceProjectId:string,trackId:string,duration:number):PreviewCaption[]{
   try{
     const key=hash(JSON.stringify([sourceProjectId,trackId]))
@@ -271,11 +275,12 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
   }else if(op.kind==='updateScene'){
     const s=p.scenes.find(s=>s.id===op.sceneId);if(!s)throw new Error('Cena não encontrada.')
     const draft=toSceneDraft(s)
-    if(s.locked&&!same({...draft,locked:false},op.scene))throw new Error('Destrave a cena antes de editar.')
-    validateScene(p,op.scene,s.id)
+    const next={...op.scene,engine:resolvePreviewVideoEngine(op.scene.track,op.scene.engine)}
+    if(s.locked&&!same({...draft,locked:false},next))throw new Error('Destrave a cena antes de editar.')
+    validateScene(p,next,s.id)
     const visual=(d:SceneDraft)=>({track:d.track,imagePrompt:d.imagePrompt,layoutId:d.layoutId,cameraId:d.cameraId,referenceIds:d.referenceIds})
-    const changed=!same(visual(draft),visual(op.scene))
-    Object.assign(s,op.scene);if(changed)s.inputRevision++
+    const changed=!same(visual(draft),visual(next))
+    Object.assign(s,next);if(changed)s.inputRevision++
   }else if(op.kind==='deleteScene'){
     const s=p.scenes.find(s=>s.id===op.sceneId)
     if(!s||s.locked||s.generation?.status==='running'||s.generation?.status==='queued'||s.generation?.status==='uncertain')throw new Error('Destrave a cena e aguarde a geração terminar.')
@@ -386,6 +391,7 @@ function ensureFlow(p:PreviewProject){
   if(!batch||batch.projectId!==p.flowProjectId)throw new Error('Lote Flow não pertence ao Preview.')
   return batch
 }
+export function ensurePreviewVideoFlow(id:string,revision:number){const p=read(id);checkRevision(p,revision);return ensureFlow(p)}
 export async function generatePreviewImages(id:string,expected:number,sceneIds:string[],confirmedPaidRun:boolean,uploadConsent:boolean,automatic=false):Promise<PreviewProject>{
   if(active.has(id))throw new Error('Já existe um envio em preparação para este Preview.')
   active.add(id)
