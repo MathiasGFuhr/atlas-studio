@@ -14,6 +14,7 @@ import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { flowVideoRepository } from '../../repositories/flowVideoRepository'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { isInsideEditorRoot } from '../editor/editorMedia'
+import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 import { getUserDataPath } from '../../paths'
 import { ownerStationGate } from '../security/ownerStationGate'
 import { getAtlasMediaCacheGeneration } from './atlasMediaCacheSignal'
@@ -208,6 +209,7 @@ function isAllowedMediaPath(resolved: string): boolean {
 
   let allowed = false
   if (
+    isVoiceNotePath(resolved) ||
     isInsideRoot(resolved, shortsRoot()) ||
     isInsideRoot(resolved, musicRoot()) ||
     (isAudioFile(resolved) && isInsideRoot(resolved, musicIntelligenceStemsRoot())) ||

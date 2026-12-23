@@ -57,6 +57,8 @@ import {
   collectFullPreviewSystemContext,
   type FullPreviewSystemContext,
 } from './previewChatContext'
+import { sanitizeVoiceAudioMeta } from '../../../shared/voice/voiceInput'
+import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 
 export interface PreviewChatRuntimeDeps {
   claudeService?: Pick<ClaudeService, 'getStatus' | 'runAuthorizedPrompt'> | null
@@ -1549,6 +1551,13 @@ const ASYNC_OR_EXTERNAL_KINDS = new Set<PreviewAiAction['kind']>([
   'control_video_production',
 ])
 
+/** Na tela, estas ações pedem um clique de confirmação. Uma mensagem de voz não substitui esse clique. */
+const CLICK_ONLY_KINDS = new Set<PreviewAiAction['kind']>(['approve_displayed_frames', 'approve_montage'])
+
+function needsClickInsteadOfVoice(action: PreviewAiAction): boolean {
+  return CLICK_ONLY_KINDS.has(action.kind) || (action.kind === 'control_video_production' && action.action === 'cancel')
+}
+
 function isAsyncOrExternalAction(action: PreviewAiAction): boolean {
   if (ASYNC_OR_EXTERNAL_KINDS.has(action.kind)) return true
   if (action.kind === 'update_project_settings' && action.imageModel !== undefined && !action.name && !action.mode) {
@@ -1576,11 +1585,13 @@ export async function sendPreviewChat(
   }
 
   const history = readMessages(input.previewId)
+  const voiceAudio = sanitizeVoiceAudioMeta(input.voiceAudio, isVoiceNotePath)
   const userMessage: PreviewAiChatMessage = {
     id: randomUUID(),
     role: 'user',
     text: input.text.trim(),
     createdAt: new Date().toISOString(),
+    ...(voiceAudio ? { voiceAudio } : {}),
   }
 
   const context = await collectFullPreviewSystemContext({
@@ -1609,6 +1620,7 @@ export async function sendPreviewChat(
   let seekSec: number | null = null
   let videoProductionUpdated = false
   let comfyConfigUpdated = false
+  let blockedByVoice = false
 
   // Executa ações em ordem exata, agrupando mutações síncronas consecutivas do plan.json numa única transação atômica.
   let idx = 0
@@ -1643,6 +1655,16 @@ export async function sendPreviewChat(
 
     const action = parsed.actions[idx]!
     idx += 1
+    if (voiceAudio && needsClickInsteadOfVoice(action)) {
+      blockedByVoice = true
+      appliedActions.push({
+        kind: action.kind,
+        status: 'skipped',
+        summary: 'Aguardando o seu clique na tela.',
+        error: 'Aprovações e cancelamentos não são feitos por voz.',
+      })
+      continue
+    }
     try {
       if (action.kind === 'update_project_settings' && action.imageModel !== undefined) {
         updatedProject = await patchPreview(input.previewId, updatedProject.revision, {
@@ -1821,7 +1843,9 @@ export async function sendPreviewChat(
   const assistantMessage: PreviewAiChatMessage = {
     id: randomUUID(),
     role: 'assistant',
-    text: parsed.reply,
+    text: blockedByVoice
+      ? 'Por segurança, eu não aprovo nem cancelo por voz. Faça isso com um clique no botão da tela.'
+      : parsed.reply,
     createdAt: new Date().toISOString(),
     provider: chosenProvider,
     ...(appliedActions.length > 0 ? { actions: appliedActions } : {}),

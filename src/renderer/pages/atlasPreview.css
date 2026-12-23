@@ -248,7 +248,8 @@
 .ap-chat-gen{display:flex;flex-wrap:wrap;gap:6px;padding-top:2px}
 .ap-chat-composer{display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--ap-line)}
 .ap-chat-composer textarea{font-size:12px;line-height:1.4;min-height:54px;max-height:130px;resize:vertical}
-.ap-chat-composer .ap-button{align-self:flex-end}
+.ap-chat-composer-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px}
+.ap-chat-composer .ap-button{align-self:auto}
 
 /* Production controls use the same quiet work surface as the image montage. */
 .ap-video-production h2{display:flex;align-items:center;gap:8px}

@@ -8,6 +8,7 @@ import { editorRepository } from '../../repositories/editorRepository'
 import type { EditorProject } from '../../../shared/editor/types'
 import { makeWatermark, upsertWatermark } from '../../../shared/editor/timelineOps'
 import { importEditorMedia } from './editorMedia'
+import { previewMusicProjectIdForEditor } from '../atlasPreview/previewEditorLink'
 import { createProjectFolder, folderExists } from '../storage/projectFolders'
 import { EDITOR_EXPORT_FOLDER_NAME, ensureEditorExportDirectory } from '../storage/editorExportStorage'
 export { reserveDeliveryPath } from '../storage/editorExportStorage'
@@ -79,13 +80,23 @@ export async function ensureEditorWatermark(project:EditorProject):Promise<Edito
   try{return await operation}finally{inFlight.delete(project.id)}
 }
 
-/** Pasta explícita da música sempre vence. Projeto avulso recebe uma pasta própria e persistente. */
+/** Montagem do Atlas Preview sem vínculo próprio: a música de onde ela saiu, se for do mesmo cantor. */
+export function previewSourceMusic(project:EditorProject){
+  if(project.musicProjectId)return null
+  const id=previewMusicProjectIdForEditor(project.id)
+  const music=id?projectRepository.get(id):null
+  return music&&(!project.channelId||!music.channelId||music.channelId===project.channelId)?music:null
+}
+
+/** Pasta explícita da música sempre vence; montagem do Atlas Preview usa a da música de origem. Projeto avulso recebe uma pasta própria e persistente. */
 export function resolveEditorDeliveryFolder(project:EditorProject):string{
-  const music=project.musicProjectId?projectRepository.get(project.musicProjectId):null
+  const music=project.musicProjectId?projectRepository.get(project.musicProjectId):previewSourceMusic(project)
   if(project.musicProjectId&&!music)throw new Error('Projeto musical vinculado não encontrado.')
   if(music?.projectFolderPath){
     const target=path.resolve(music.projectFolderPath)
     fs.mkdirSync(target,{recursive:true})
+    // A publicação localiza a música por esta chave quando a montagem não tem vínculo próprio.
+    if(!project.musicProjectId)save(EXPORT_PREFIX+project.id,target)
     return target
   }
   if(!music){
@@ -116,7 +127,7 @@ export function resolveEditorDeliveryFolder(project:EditorProject):string{
   const parentFolder=artist?channelRepository.get(artist)?.folderPath??null:null
   const folder=createProjectFolder({name:music?.name??project.name,projectType:'music',parentFolder})
   if(music)projectRepository.update(music.id,{projectFolderPath:folder})
-  else save(EXPORT_PREFIX+project.id,folder)
+  if(!project.musicProjectId)save(EXPORT_PREFIX+project.id,folder)
   return path.resolve(folder)
 }
 /** Entrega final/cenas na mesma subpasta de cada montagem; Shorts continuam na raiz do projeto. */

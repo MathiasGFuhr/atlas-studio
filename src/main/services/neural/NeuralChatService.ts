@@ -37,6 +37,8 @@ import { retrieveChatNeuralContext } from './NeuralRetrievalService'
 import {
   buildEditorProposalInventory, buildEditorProposalPrompt, NEURAL_EDITOR_PROPOSAL_SCHEMA, parseEditorProposalReply,
 } from './NeuralEditorProposal'
+import { sanitizeVoiceAudioMeta } from '../../../shared/voice/voiceInput'
+import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 
 export interface NeuralChatRuntimeDeps {
   claudeService?: Pick<ClaudeService, 'getStatus' | 'runAuthorizedPrompt'> | null
@@ -872,6 +874,7 @@ export async function sendNeuralChat(
   const now = new Date().toISOString()
   const scopeLabel = scopeLabelOf(target)
   const history = readStoredMessages(owner)
+  const voiceAudio = sanitizeVoiceAudioMeta(input.voiceAudio, isVoiceNotePath)
   const userMsg: NeuralChatMessage = {
     id: randomUUID(),
     role: 'user',
@@ -882,6 +885,7 @@ export async function sendNeuralChat(
     scope: target.scope,
     targetId: target.id,
     scopeLabel,
+    ...(voiceAudio ? { voiceAudio } : {}),
     ...(visionImages.length > 0
       ? {
           attachedImageCount: visionImages.length,

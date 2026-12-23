@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { CustomPrompt, CustomPromptTab, SharedPrompt } from '@shared/quickPrompts'
-import { findThumbnailLibraryPrompt } from './thumbPromptLookup'
+import type { CustomPrompt, CustomPromptTab, SharedPrompt } from './quickPrompts'
+import { findThumbnailLibraryPrompt } from './libraryPromptLookup'
 
 function makePrompt(overrides: Partial<CustomPrompt> & Pick<CustomPrompt, 'id' | 'name' | 'text'>): CustomPrompt {
   return {

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { getVoiceNotesDir } from '../audio/VoiceTranscriptionService'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -391,5 +392,34 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
     expect(mocks.saveComfy).toHaveBeenCalledWith({ workflowPreset: 'ltx-2.3-hq-b', lipsyncRunpodAutomatic: true })
     expect(res.comfyConfigUpdated).toBe(true)
     expect(res.appliedCount).toBe(6)
+  })
+
+  it('mensagem de voz não aprova frames nem montagem; as outras edições seguem', async () => {
+    const p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+    const res = await sendPreviewChat(
+      {
+        previewId: p.id,
+        revision: p.revision,
+        text: 'sim, aprova tudo',
+        provider: 'codex',
+        voiceAudio: { path: path.join(getVoiceNotesDir(), 'voice-1.wav'), durationSec: 2 },
+      },
+      makeDeps(() =>
+        JSON.stringify({
+          reply: 'Aprovei a montagem.',
+          actions: [
+            { kind: 'update_project_settings', name: 'Show de voz' },
+            { kind: 'approve_displayed_frames' },
+            { kind: 'approve_montage' },
+            { kind: 'control_video_production', action: 'cancel' },
+          ],
+        }),
+      ),
+    )
+    const answer = res.snapshot.messages.at(-1)!
+    expect(answer.actions!.map((a) => a.status)).toEqual(['applied', 'skipped', 'skipped', 'skipped'])
+    expect(answer.text).toContain('não aprovo nem cancelo por voz')
+    expect(res.project.name).toBe('Show de voz')
+    expect(res.snapshot.messages.at(-2)!.voiceAudio?.durationSec).toBe(2)
   })
 })

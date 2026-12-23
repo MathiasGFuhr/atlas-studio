@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import {
   FileText,
   Image as ImageIcon,
@@ -27,6 +27,16 @@ import { Button } from '../components/Button'
 import { ConfirmDialog } from '../components/Modal'
 import { ChatActionCards } from '../components/chat/ChatActionCards'
 import { ChatAgentBar } from '../components/chat/ChatAgentBar'
+import { VoiceAudioPlayer } from '../components/voice/VoiceAudioPlayer'
+import {
+  VoiceErrorNotice,
+  VoiceRecordButton,
+  VoiceRecordingBar,
+} from '../components/voice/VoiceComposerControls'
+import { VoiceConversationButton, VoiceConversationPanel } from '../components/voice/VoiceConversation'
+import { useVoiceConversation } from '../hooks/useVoiceConversation'
+import { useVoiceRecorder } from '../hooks/useVoiceRecorder'
+import { composeVoiceAndText, type VoiceAudioMeta } from '@shared/voice/voiceInput'
 import { useAgentModels } from '../hooks/useAgentModels'
 import { notifyProjectsChanged } from '../lib/projectEvents'
 import { notifyChannelsChanged } from '../lib/channelEvents'
@@ -67,6 +77,7 @@ export function ChatPage({
 }) {
   const api = getAtlasApi()
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   const { push, pushError } = useToast()
 
   const [conversations, setConversations] = useState<ChatConversation[]>([])
@@ -88,6 +99,10 @@ export function ChatPage({
   const sizeMenuRef = useRef<HTMLDivElement>(null)
   const [renameValue, setRenameValue] = useState('')
   const [attachments, setAttachments] = useState<ChatAttachment[]>([])
+  const [voiceDraft, setVoiceDraft] = useState<VoiceAudioMeta | null>(null)
+  const voice = useVoiceRecorder()
+  /** Muda quando o usuário abre outra conversa; o primeiro envio de uma conversa nova não conta. */
+  const [conversationEpoch, setConversationEpoch] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const { bundle, loading } = useAgentModels()
@@ -107,7 +122,8 @@ export function ChatPage({
   const sendingFromRef = useRef<string | null | undefined>(undefined)
 
   const loadConversation = useCallback(
-    async (id: string) => {
+    async (id: string, options?: { fromSend?: boolean }) => {
+      if (viewingRef.current !== id && !options?.fromSend) setConversationEpoch((n) => n + 1)
       viewingRef.current = id
       const detail = await api.chat.getConversation(id)
       if (!detail || viewingRef.current !== id) return
@@ -263,16 +279,37 @@ export function ChatPage({
 
   const [removing, setRemoving] = useState<{ id: string; title: string } | null>(null)
 
-  async function send() {
-    const text = draft.trim()
-    if ((!text && attachments.length === 0) || sending) return
+  async function send(override?: { text?: string; voiceAudio?: VoiceAudioMeta | null; spoken?: boolean }) {
+    // Na conversa por voz o rascunho digitado fica intacto e a falha aparece no painel de voz.
+    const spoken = override?.spoken === true
+    const text = (override?.text ?? draft).trim()
+    const effectiveVoice = override?.voiceAudio !== undefined ? override.voiceAudio : voiceDraft
+    const voiceAttachment: ChatAttachment[] = effectiveVoice
+      ? [
+          {
+            name: 'Áudio de voz',
+            path: effectiveVoice.path,
+            kind: 'audio',
+            size: 0,
+            durationSec: effectiveVoice.durationSec,
+            isVoiceNote: true,
+          },
+        ]
+      : []
+    const pendingAttachments = [...attachments, ...voiceAttachment]
+    if (spoken && sending) throw new Error('Aguarde a resposta anterior terminar e tente de novo.')
+    if ((!text && pendingAttachments.length === 0) || sending) return
     if (selectedStatus && !selectedStatus.ready) {
+      if (spoken) throw new Error(`${selectedStatus.label} está indisponível.`)
       push(`${selectedStatus.label} está indisponível.`, 'error')
       return
     }
     setSending(true)
-    setDraft('')
-    const pendingAttachments = attachments
+    if (!spoken) {
+      setDraft('')
+      setVoiceDraft(null)
+    }
+    const previousAttachments = attachments
     const origin = activeId
     sendingFromRef.current = origin
     setAttachments([])
@@ -297,22 +334,85 @@ export function ChatPage({
       // Se o usuário abriu outra conversa durante o envio, não o arrasta de volta.
       if (viewingRef.current === origin) {
         setActiveId(result.conversation.id)
-        await loadConversation(result.conversation.id)
+        await loadConversation(result.conversation.id, { fromSend: true })
       }
+      return result.assistantMessage
     } catch (error) {
-      pushError(error, 'Não foi possível enviar a mensagem.')
+      if (!spoken) pushError(error, 'Não foi possível enviar a mensagem.')
       if (viewingRef.current === origin) {
-        setAttachments(pendingAttachments)
-        setDraft((current) => current || text)
+        setAttachments(previousAttachments)
+        if (effectiveVoice && !spoken) setVoiceDraft(effectiveVoice)
+        if (!spoken) setDraft((current) => current || text)
       }
       // A mensagem pode ter sido gravada antes da falha: a lista mostra a conversa que já existe.
       await loadList().catch(() => undefined)
+      if (spoken) throw error
     } finally {
       sendingFromRef.current = undefined
       setSending(false)
       setProgress(null)
-      textareaRef.current?.focus()
+      if (!spoken) textareaRef.current?.focus()
     }
+  }
+
+  const conversation = useVoiceConversation({
+    scopeKey: `${pathname}#${conversationEpoch}`,
+    approvalPending: Boolean(lastAssistant?.pendingConfirmation),
+    send: async (text, audio) => {
+      const reply = await send({ text, voiceAudio: audio, spoken: true })
+      return { text: reply?.content ?? '', needsClick: Boolean(reply?.pendingConfirmation) }
+    },
+  })
+
+  // O chat flutuante continua aberto ao trocar de tela, mas o microfone não: a gravação vira rascunho.
+  const releaseRecorderRef = useRef<() => void>(() => undefined)
+  releaseRecorderRef.current = () => {
+    if (voice.isRecording) void handleVoiceStopToEdit()
+    else if (voice.status === 'requesting') voice.cancelRecording()
+  }
+  useEffect(() => () => releaseRecorderRef.current(), [pathname])
+
+  async function handleVoiceStopToEdit() {
+    const res = await voice.stopAndTranscribe()
+    if (!res) return
+    setDraft((prev) => composeVoiceAndText(prev, res.text))
+    if (res.audioPath) {
+      setVoiceDraft((prev) => {
+        if (prev && prev.path !== res.audioPath) {
+          void api.voice.deleteClip(prev.path).catch(() => undefined)
+        }
+        return {
+          path: res.audioPath!,
+          durationSec: res.durationSec,
+          ...(res.mimeType ? { mimeType: res.mimeType } : {}),
+        }
+      })
+    }
+    textareaRef.current?.focus()
+  }
+
+  async function handleVoiceSendDirect() {
+    const res = await voice.stopAndTranscribe()
+    if (!res) return
+    const combined = composeVoiceAndText(draft, res.text)
+    if (voiceDraft && voiceDraft.path !== res.audioPath) {
+      void api.voice.deleteClip(voiceDraft.path).catch(() => undefined)
+    }
+    const voiceMeta: VoiceAudioMeta | null = res.audioPath
+      ? {
+          path: res.audioPath,
+          durationSec: res.durationSec,
+          ...(res.mimeType ? { mimeType: res.mimeType } : {}),
+        }
+      : null
+    await send({ text: combined, voiceAudio: voiceMeta })
+  }
+
+  function clearVoiceDraft() {
+    if (!voiceDraft) return
+    const pathToDelete = voiceDraft.path
+    setVoiceDraft(null)
+    void api.voice.deleteClip(pathToDelete).catch(() => undefined)
   }
 
   async function confirmPending(accepted: boolean) {
@@ -362,6 +462,7 @@ export function ChatPage({
     if (activeId === id) {
       if (list[0]) await loadConversation(list[0].id)
       else {
+        setConversationEpoch((n) => n + 1)
         viewingRef.current = null
         setActiveId(null)
         setMessages([])
@@ -598,22 +699,37 @@ export function ChatPage({
                             : 'border border-border-soft bg-card text-text',
                         )}
                       >
+                        {message.attachments?.some((file) => file.isVoiceNote) ? (
+                          <div className="mb-2 flex flex-col gap-1.5 text-left">
+                            {message.attachments
+                              .filter((file) => file.isVoiceNote)
+                              .map((file) => (
+                                <VoiceAudioPlayer
+                                  key={file.path}
+                                  audio={{ path: file.path, durationSec: file.durationSec ?? 0 }}
+                                  variant="bubble"
+                                />
+                              ))}
+                          </div>
+                        ) : null}
                         {message.content}
                       </div>
-                      {message.attachments?.length ? (
+                      {message.attachments?.some((file) => !file.isVoiceNote) ? (
                         <div className={cn('mt-1.5 flex flex-wrap gap-1', message.role === 'user' ? 'justify-end' : 'justify-start')}>
-                          {message.attachments.map((file) => {
-                            const Icon = attachmentIcon(file.kind)
-                            return (
-                              <span
-                                key={file.path}
-                                className="inline-flex max-w-full items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-xs text-muted"
-                              >
-                                <Icon className="h-3 w-3 shrink-0" />
-                                <span className="truncate">{file.name}</span>
-                              </span>
-                            )
-                          })}
+                          {message.attachments
+                            .filter((file) => !file.isVoiceNote)
+                            .map((file) => {
+                              const Icon = attachmentIcon(file.kind)
+                              return (
+                                <span
+                                  key={file.path}
+                                  className="inline-flex max-w-full items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-xs text-muted"
+                                >
+                                  <Icon className="h-3 w-3 shrink-0" />
+                                  <span className="truncate">{file.name}</span>
+                                </span>
+                              )
+                            })}
                         </div>
                       ) : null}
                       {message.role === 'assistant' ? (
@@ -651,6 +767,22 @@ export function ChatPage({
         ) : null}
 
         <footer className={cn('border-t border-border-soft', compact ? 'px-3 py-3' : 'px-6 py-4')}>
+          {voice.error ? (
+            <div className="mb-2">
+              <VoiceErrorNotice message={voice.error} onDismiss={voice.clearError} />
+            </div>
+          ) : null}
+          {voiceDraft ? (
+            <div className="mb-2">
+              <VoiceAudioPlayer
+                audio={voiceDraft}
+                variant="draft"
+                label="Áudio gravado"
+                disabled={sending}
+                onRemove={clearVoiceDraft}
+              />
+            </div>
+          ) : null}
           {attachments.length > 0 ? (
             <div className="mb-2 flex flex-wrap gap-1.5">
               {attachments.map((file) => {
@@ -675,13 +807,32 @@ export function ChatPage({
               })}
             </div>
           ) : null}
+          {voice.isActive ? (
+            <div className="mb-2">
+              <VoiceRecordingBar
+                status={voice.status}
+                elapsedSec={voice.elapsedSec}
+                levels={voice.levels}
+                compact={compact}
+                canSendDirect={!selectedStatus || selectedStatus.ready}
+                onCancel={voice.cancelRecording}
+                onStopToEdit={() => void handleVoiceStopToEdit()}
+                onSendDirect={() => void handleVoiceSendDirect()}
+              />
+            </div>
+          ) : null}
+          {conversation.isActive ? (
+            <div className="mb-2">
+              <VoiceConversationPanel conversation={conversation} />
+            </div>
+          ) : null}
           <div className="flex items-end gap-2">
             <button
               type="button"
               className="mb-1 rounded-xl p-2 text-muted hover:bg-hover hover:text-text"
               title="Anexar arquivo"
               onClick={() => void attachFiles()}
-              disabled={sending}
+              disabled={sending || voice.isActive}
             >
               <Paperclip className="h-4 w-4" />
             </button>
@@ -696,14 +847,27 @@ export function ChatPage({
                 }
               }}
               rows={compact ? 2 : 3}
-              placeholder="Peça qualquer coisa ao Atlas..."
+              placeholder="Escreva ou grave um áudio para o Atlas..."
               className="min-h-[64px] flex-1 resize-none rounded-2xl border border-border bg-input px-4 py-3 text-sm text-text outline-none placeholder:text-muted-2 focus:border-accent/55"
               disabled={sending}
             />
+            {!voice.isActive && !conversation.isActive ? (
+              <div className="mb-1 flex gap-1.5">
+                <VoiceRecordButton
+                  size={compact ? 'icon' : 'lg'}
+                  disabled={sending}
+                  onClick={() => void voice.startRecording()}
+                />
+                <VoiceConversationButton
+                  conversation={conversation}
+                  disabled={sending || Boolean(selectedStatus && !selectedStatus.ready)}
+                />
+              </div>
+            ) : null}
             <Button
               className="mb-1 h-11 px-4"
               icon={<SendHorizontal className="h-4 w-4" />}
-              disabled={sending || (!draft.trim() && attachments.length === 0)}
+              disabled={sending || voice.isActive || (!draft.trim() && attachments.length === 0 && !voiceDraft)}
               onClick={() => void send()}
             >
               Enviar
@@ -711,7 +875,7 @@ export function ChatPage({
           </div>
           {lastAssistant?.pendingConfirmation ? null : (
             <p className="mx-auto mt-2 max-w-3xl text-xs text-muted-2">
-              Enter envia · Shift + Enter nova linha · Agente ativo: {agentLabel(agent)}
+              Enter envia · Shift + Enter nova linha · Microfone grava áudio · Ondas abrem a conversa por voz · Agente ativo: {agentLabel(agent)}
             </p>
           )}
         </footer>

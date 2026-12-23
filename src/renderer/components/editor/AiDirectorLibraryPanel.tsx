@@ -55,6 +55,12 @@ import type { AntigravityStatus, ClaudeProviderStatus, CodexStatus } from '@shar
 import { getAtlasApi } from '../../lib/api'
 import { cn } from '../../lib/utils'
 import { CinematicExpansionPanel } from './CinematicExpansionPanel'
+import { VoiceConversationButton, VoiceConversationPanel } from '../voice/VoiceConversation'
+import { VoiceAudioPlayer } from '../voice/VoiceAudioPlayer'
+import { VoiceErrorNotice, VoiceRecordButton, VoiceRecordingBar } from '../voice/VoiceComposerControls'
+import { useVoiceConversation } from '../../hooks/useVoiceConversation'
+import { useVoiceRecorder } from '../../hooks/useVoiceRecorder'
+import { composeVoiceAndText, type VoiceAudioMeta } from '@shared/voice/voiceInput'
 import {
   applyChatTurnEvent,
   createPendingChatTurn,
@@ -127,6 +133,11 @@ function ChatMessageBubble({
           ? 'Você'
           : `Atlas AI Director${message.provider ? ` · ${message.provider}` : pending ? ` · ${providerLabel}` : ''}`}
       </p>
+      {isUser && message.voiceAudio ? (
+        <div className="mb-2">
+          <VoiceAudioPlayer audio={message.voiceAudio} variant="bubble" />
+        </div>
+      ) : null}
       {waiting ? (
         <p className="flex items-center gap-2 text-muted" role="status">
           <span className="inline-flex gap-0.5" aria-hidden>
@@ -541,6 +552,8 @@ export function AiDirectorLibraryPanel({
       return ''
     }
   })
+  const [voiceDraft, setVoiceDraft] = useState<VoiceAudioMeta | null>(null)
+  const voice = useVoiceRecorder()
   const [promptExpanded, setPromptExpanded] = useState(false)
   const [panelCollapsed, setPanelCollapsed] = useState(false)
   // Consolidação 8A: seletor compacto de provedor e detalhes recolhidos.
@@ -1155,6 +1168,8 @@ export function AiDirectorLibraryPanel({
   const advancedSettingsRef = useRef<HTMLDetailsElement>(null)
   const expansionStatusRef = useRef<HTMLDivElement>(null)
   const inFlightRef = useRef(false)
+  /** Conversa por voz: quem espera a resposta de cada turno. */
+  const spokenTurnsRef = useRef(new Map<string, { resolve: (reply: string) => void; reject: (error: Error) => void }>())
   const pendingTurnsRef = useRef<PendingChatTurn[]>([])
   pendingTurnsRef.current = pendingTurns
   const activeTurn = useMemo(
@@ -1209,6 +1224,12 @@ export function AiDirectorLibraryPanel({
       if (event.projectId !== projectId) return
       updatePendingTurn(event.clientMessageId, (turn) => applyChatTurnEvent(turn, event))
       if (!isTerminalChatTurnPhase(event.phase)) return
+      const spokenTurn = spokenTurnsRef.current.get(event.clientMessageId)
+      if (spokenTurn) {
+        spokenTurnsRef.current.delete(event.clientMessageId)
+        if (event.phase === 'error') spokenTurn.reject(new Error(event.error || 'A IA não concluiu a resposta.'))
+        else spokenTurn.resolve(event.phase === 'cancelled' ? 'Interrompido a seu pedido.' : event.text ?? '')
+      }
       if (event.metrics) {
         setLastLatency((prev) =>
           prev && prev.clientMessageId === event.clientMessageId ? { ...prev, server: event.metrics ?? null } : prev,
@@ -1261,26 +1282,29 @@ export function AiDirectorLibraryPanel({
   }, [conversation?.messages, pendingTurns])
 
   const handleSendChatMessage = useCallback(
-    (options?: { text?: string; action?: EditorChatAction; retryClientMessageId?: string }) => {
+    (options?: { text?: string; action?: EditorChatAction; retryClientMessageId?: string; voiceAudio?: VoiceAudioMeta | null; spoken?: boolean }): string | null => {
       const action = options?.action
       const text = action
         ? getEditorChatActionLabel(action, autonomyMode === 'assisted')
         : (options?.text ?? instruction).trim()
-      if (!projectId || !text) return
+      const effectiveVoice =
+        action ? null : options?.voiceAudio !== undefined ? options.voiceAudio : voiceDraft
+      if (!projectId || !text) return null
       // Guarda síncrona contra duplo clique/Enter repetido antes do re-render.
-      if (inFlightRef.current || pendingTurnsRef.current.some((turn) => !isTerminalChatTurnPhase(turn.phase))) return
+      if (inFlightRef.current || pendingTurnsRef.current.some((turn) => !isTerminalChatTurnPhase(turn.phase))) return null
       if (action?.kind !== 'generate_broll' && !resolvedSelection.ready) {
         onToast(resolvedSelection.reason, 'error')
-        return
+        return null
       }
       inFlightRef.current = true
       const t0 = performance.now()
       const clientMessageId = options?.retryClientMessageId ?? newClientMessageId()
       setPendingTurns((prev) => [
         ...prev.filter((turn) => turn.clientMessageId !== clientMessageId && !(turn.phase === 'error' && !turn.turnId)),
-        { ...createPendingChatTurn(clientMessageId, text), action },
+        { ...createPendingChatTurn(clientMessageId, text, Date.now(), effectiveVoice), action },
       ])
       if (!action && options?.text === undefined) handleInstructionChange('')
+      if (!action && !options?.spoken) setVoiceDraft(null)
       // Instrumentação: tempo até o primeiro quadro pintado com a bolha otimista.
       window.requestAnimationFrame(() => {
         window.requestAnimationFrame(() => {
@@ -1297,8 +1321,16 @@ export function AiDirectorLibraryPanel({
 
       const failBeforeAck = (message: string) => {
         updatePendingTurn(clientMessageId, (turn) => ({ ...turn, phase: 'error', error: message }))
+        if (options?.spoken) {
+          spokenTurnsRef.current.get(clientMessageId)?.reject(new Error(message))
+          spokenTurnsRef.current.delete(clientMessageId)
+          return
+        }
         // Nunca perde o texto: devolve ao compositor se o usuário ainda não digitou outra coisa.
-        if (!action) setInstruction((current) => (current.trim() ? current : text))
+        if (!action) {
+          setInstruction((current) => (current.trim() ? current : text))
+          if (effectiveVoice) setVoiceDraft(effectiveVoice)
+        }
       }
 
       const wantsCorrection = /\b(corrija|corrij|conserte|refa[çc]a|refa[cs]a|ajuste|ajustar|mude|mudar|remova|retire|aplique)\b/i.test(text)
@@ -1320,7 +1352,7 @@ export function AiDirectorLibraryPanel({
       if (typeof api.editor?.startChatTurn !== 'function') {
         failBeforeAck('Envio indisponível neste ambiente.')
         inFlightRef.current = false
-        return
+        return null
       }
       const clientSentAtEpochMs = Date.now()
       void api.editor
@@ -1335,6 +1367,7 @@ export function AiDirectorLibraryPanel({
           applyCorrections: wantsCorrection,
           permissions,
           clientSentAtEpochMs,
+          ...(effectiveVoice ? { voiceAudio: effectiveVoice } : {}),
         })
         .then((res) => {
           const ackMs = Math.round(performance.now() - t0)
@@ -1362,6 +1395,7 @@ export function AiDirectorLibraryPanel({
         .finally(() => {
           inFlightRef.current = false
         })
+      return clientMessageId
     },
     [
       api,
@@ -1377,8 +1411,78 @@ export function AiDirectorLibraryPanel({
       selectedModel,
       selectedProvider,
       updatePendingTurn,
+      voiceDraft,
     ],
   )
+
+  const conversationByVoice = useVoiceConversation({
+    // Recolher o painel esconde os controles, então também encerra a conversa.
+    scopeKey: `${projectId}:${panelCollapsed}`,
+    approvalPending: atlasFlowPlan?.editorProjectId === projectId && atlasFlowPlan.sceneCount > 0,
+    send: async (text, audio) => {
+      const id = handleSendChatMessage({ text, voiceAudio: audio, spoken: true })
+      if (!id) {
+        throw new Error(
+          resolvedSelection.ready ? 'Aguarde a execução atual terminar e tente de novo.' : resolvedSelection.reason,
+        )
+      }
+      const reply = await new Promise<string>((resolve, reject) => {
+        spokenTurnsRef.current.set(id, { resolve, reject })
+      })
+      const plan = await api.editor.getAtlasFlowPlan?.(projectId).catch(() => null)
+      return { text: reply, needsClick: Boolean(plan && plan.sceneCount > 0 && plan.id !== atlasFlowPlan?.id) }
+    },
+  })
+
+  const handleVoiceStopToEdit = useCallback(async () => {
+    const res = await voice.stopAndTranscribe()
+    if (!res) return
+    handleInstructionChange(composeVoiceAndText(instruction, res.text))
+    if (res.audioPath) {
+      setVoiceDraft((prev) => {
+        if (prev && prev.path !== res.audioPath) {
+          void api.voice.deleteClip(prev.path).catch(() => undefined)
+        }
+        return {
+          path: res.audioPath!,
+          durationSec: res.durationSec,
+          ...(res.mimeType ? { mimeType: res.mimeType } : {}),
+        }
+      })
+    }
+    const el = document.getElementById('atlas-director-prompt-textarea')
+    if (el instanceof HTMLTextAreaElement) el.focus()
+  }, [api, handleInstructionChange, instruction, voice])
+
+  // Recolher o painel esconde os controles da gravação: o áudio vira rascunho e o microfone é liberado.
+  useEffect(() => {
+    if (panelCollapsed && voice.isRecording) void handleVoiceStopToEdit()
+  }, [handleVoiceStopToEdit, panelCollapsed, voice.isRecording])
+
+  const handleVoiceSendDirect = useCallback(async () => {
+    const res = await voice.stopAndTranscribe()
+    if (!res) return
+    const combined = composeVoiceAndText(instruction, res.text)
+    if (voiceDraft && voiceDraft.path !== res.audioPath) {
+      void api.voice.deleteClip(voiceDraft.path).catch(() => undefined)
+    }
+    const voiceMeta: VoiceAudioMeta | null = res.audioPath
+      ? {
+          path: res.audioPath,
+          durationSec: res.durationSec,
+          ...(res.mimeType ? { mimeType: res.mimeType } : {}),
+        }
+      : null
+    handleInstructionChange('')
+    handleSendChatMessage({ text: combined, voiceAudio: voiceMeta })
+  }, [api, handleInstructionChange, handleSendChatMessage, instruction, voice, voiceDraft])
+
+  const clearVoiceDraft = useCallback(() => {
+    if (!voiceDraft) return
+    const p = voiceDraft.path
+    setVoiceDraft(null)
+    void api.voice.deleteClip(p).catch(() => undefined)
+  }, [api, voiceDraft])
 
   const handleCancelActiveTurn = useCallback(() => {
     if (!activeTurn || !projectId) return
@@ -1407,6 +1511,7 @@ export function AiDirectorLibraryPanel({
       handleSendChatMessage({
         text: turn.userText,
         action: turn.action,
+        ...(turn.voiceAudio ? { voiceAudio: turn.voiceAudio } : {}),
         ...(turn.turnId ? {} : { retryClientMessageId: turn.clientMessageId }),
       })
     },
@@ -1431,12 +1536,12 @@ export function AiDirectorLibraryPanel({
   useEffect(() => {
     const w = window as unknown as { __atlasDirectorSubmit?: () => void }
     w.__atlasDirectorSubmit = () => {
-      if (!busy) handleSendChatMessage()
+      if (!busy && !voice.isActive) handleSendChatMessage()
     }
     return () => {
       delete w.__atlasDirectorSubmit
     }
-  }, [busy, handleSendChatMessage])
+  }, [busy, handleSendChatMessage, voice.isActive])
 
   // Integração Criativa com Flow: automático quando autorizado nas permissões; manual (planOnly) quando desligado.
   const activeToolkit = openSession?.toolkitSnapshot ?? toolkitSnapshot
@@ -2230,13 +2335,48 @@ export function AiDirectorLibraryPanel({
             data-testid="editor-chat-composer"
             className="@container shrink-0 border-t border-border-soft bg-sidebar px-3 py-2.5"
           >
+            {voice.error ? (
+              <div className="mb-2">
+                <VoiceErrorNotice message={voice.error} onDismiss={voice.clearError} />
+              </div>
+            ) : null}
+            {voiceDraft ? (
+              <div className="mb-2">
+                <VoiceAudioPlayer
+                  audio={voiceDraft}
+                  variant="draft"
+                  label="Áudio gravado"
+                  disabled={busy || sendingChat}
+                  onRemove={clearVoiceDraft}
+                />
+              </div>
+            ) : null}
+            {voice.isActive ? (
+              <div className="mb-2">
+                <VoiceRecordingBar
+                  status={voice.status}
+                  elapsedSec={voice.elapsedSec}
+                  levels={voice.levels}
+                  compact
+                  canSendDirect={!busy && resolvedSelection.ready && !activeTurn && !supervisedRunning}
+                  onCancel={voice.cancelRecording}
+                  onStopToEdit={() => void handleVoiceStopToEdit()}
+                  onSendDirect={() => void handleVoiceSendDirect()}
+                />
+              </div>
+            ) : null}
+            {conversationByVoice.isActive ? (
+              <div className="mb-2">
+                <VoiceConversationPanel conversation={conversationByVoice} />
+              </div>
+            ) : null}
             <textarea
               id="atlas-director-prompt-textarea"
               value={instruction}
               onChange={(e) => handleInstructionChange(e.target.value)}
               onKeyDown={handlePromptKeyDown}
               data-testid="editor-ai-instruction-input"
-              placeholder="Converse naturalmente… Enter envia · Shift+Enter quebra linha."
+              placeholder="Escreva ou grave um áudio… Enter envia · Shift+Enter quebra linha."
               rows={promptExpanded ? 6 : 2}
               className="max-h-56 min-h-[52px] w-full resize-none rounded-xl border border-border bg-input px-3 py-2 text-sm leading-relaxed text-text outline-none transition-colors placeholder:text-muted-2 focus:border-accent"
             />
@@ -2284,7 +2424,20 @@ export function AiDirectorLibraryPanel({
                   </button>
                 ) : null}
               </div>
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1.5">
+                {!activeTurn && !supervisedRunning && !voice.isActive && !conversationByVoice.isActive ? (
+                  <>
+                    <VoiceRecordButton
+                      size="icon"
+                      disabled={busy || !resolvedSelection.ready}
+                      onClick={() => void voice.startRecording()}
+                    />
+                    <VoiceConversationButton
+                      conversation={conversationByVoice}
+                      disabled={busy || !resolvedSelection.ready}
+                    />
+                  </>
+                ) : null}
                 {activeTurn || supervisedRunning ? (
                   <button
                     type="button"
@@ -2303,7 +2456,7 @@ export function AiDirectorLibraryPanel({
                   <button
                     type="button"
                     data-testid="editor-run-open-creative-director"
-                    disabled={busy || !resolvedSelection.ready || !instruction.trim()}
+                    disabled={busy || voice.isActive || !resolvedSelection.ready || !instruction.trim()}
                     onClick={() => handleSendChatMessage()}
                     className="flex h-9 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-45"
                     title="Enviar mensagem"

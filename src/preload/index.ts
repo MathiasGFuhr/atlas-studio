@@ -242,6 +242,11 @@ const api = {
       ipcRenderer.invoke(IPC.projects.productionMutate, id, action) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
     productionImportArt: (id: string, kind: import('../shared/productionCenter').ProductionArtworkKind, paths: string[]) =>
       ipcRenderer.invoke(IPC.projects.productionImportArt, id, kind, paths) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
+    releaseGet: (id: string) => ipcRenderer.invoke(IPC.projects.releaseGet, id) as Promise<import('../shared/releasePackage').ReleaseView>,
+    releaseTexts: (id: string) => ipcRenderer.invoke(IPC.projects.releaseTexts, id) as Promise<import('../shared/releasePackage').ReleaseView>,
+    releaseReferences: (id: string, paths: string[]) => ipcRenderer.invoke(IPC.projects.releaseReferences, id, paths) as Promise<import('../shared/releasePackage').ReleaseView>,
+    releaseArt: (id: string, request: import('../shared/releasePackage').ReleaseArtRequest) => ipcRenderer.invoke(IPC.projects.releaseArt, id, request) as Promise<import('../shared/releasePackage').ReleaseView>,
+    releaseUseArt: (id: string, artId: string) => ipcRenderer.invoke(IPC.projects.releaseUseArt, id, artId) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
     productionCreateFlow: (id: string) => ipcRenderer.invoke(IPC.projects.productionCreateFlow, id) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
     list: (filters?: {
       projectType?: ProjectType
@@ -285,6 +290,9 @@ const api = {
       patch: Partial<Omit<Channel, 'id' | 'createdAt' | 'avatarDataUrl' | 'videoCount' | 'nicheName'>>,
     ) => ipcRenderer.invoke(IPC.channels.update, id, patch) as Promise<Channel | null>,
     remove: (id: string) => ipcRenderer.invoke(IPC.channels.remove, id) as Promise<boolean>,
+    linksGet: (channelId: string) => ipcRenderer.invoke(IPC.channels.linksGet, channelId) as Promise<import('../shared/releasePackage').ChannelLink[]>,
+    linksSave: (channelId: string, links: import('../shared/releasePackage').ChannelLink[]) =>
+      ipcRenderer.invoke(IPC.channels.linksSave, channelId, links) as Promise<import('../shared/releasePackage').ChannelLink[]>,
     setAvatar: (channelId: string, sourcePath: string) =>
       ipcRenderer.invoke(IPC.channels.setAvatar, channelId, sourcePath) as Promise<Channel | null>,
   },
@@ -2310,6 +2318,18 @@ const api = {
         ipcRenderer.removeListener(IPC.localEnv.progress, listener)
       }
     },
+  },
+  voice: {
+    status: () =>
+      ipcRenderer.invoke(IPC.voice.status) as Promise<
+        import('../shared/voice/voiceInput').VoiceInputStatus
+      >,
+    transcribe: (request: import('../shared/voice/voiceInput').VoiceTranscribeRequest) =>
+      ipcRenderer.invoke(IPC.voice.transcribe, request) as Promise<
+        import('../shared/voice/voiceInput').VoiceTranscribeResult
+      >,
+    deleteClip: (filePath: string) =>
+      ipcRenderer.invoke(IPC.voice.deleteClip, filePath) as Promise<boolean>,
   },
 }
 

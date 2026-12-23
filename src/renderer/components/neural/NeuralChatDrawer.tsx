@@ -18,6 +18,12 @@ import { neuralActionSpec, parseNeuralProductionAction, type NeuralProductionPla
 import { NeuralActionFields } from './NeuralActionFields'
 import { hasVerifiedActionReceipt } from './neuralActionView'
 import { describeNeuralEditorAction, parseNeuralEditorAction } from '../../../shared/neural/editorActions'
+import { composeVoiceAndText, type VoiceAudioMeta } from '../../../shared/voice/voiceInput'
+import { useVoiceConversation } from '../../hooks/useVoiceConversation'
+import { useVoiceRecorder } from '../../hooks/useVoiceRecorder'
+import { VoiceConversationButton, VoiceConversationPanel } from '../voice/VoiceConversation'
+import { VoiceAudioPlayer } from '../voice/VoiceAudioPlayer'
+import { VoiceErrorNotice, VoiceRecordButton, VoiceRecordingBar } from '../voice/VoiceComposerControls'
 
 function scopeKey(scope: NeuralMemoryScope, id: string | null): string {
   return `${scope}:${id ?? ''}`
@@ -117,6 +123,10 @@ export function NeuralChatDrawer({
   const [dismissedProposals, setDismissedProposals] = useState<Record<string, true>>({})
   const [attachedImages, setAttachedImages] = useState<AttachedExampleImage[]>([])
   const [savingAllMsgId, setSavingAllMsgId] = useState<string | null>(null)
+  const [voiceDraft, setVoiceDraft] = useState<VoiceAudioMeta | null>(null)
+  const voice = useVoiceRecorder()
+  const voiceActiveRef = useRef(false)
+  voiceActiveRef.current = voice.isActive
 
   const closeBtnRef = useRef<HTMLButtonElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -166,7 +176,7 @@ export function NeuralChatDrawer({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape' && !voiceActiveRef.current) onClose()
     }
     document.addEventListener('keydown', onKeyDown)
     inputRef.current?.focus()
@@ -283,12 +293,24 @@ export function NeuralChatDrawer({
     }
   }
 
-  async function submit(action: 'chat' | 'save_memory', overrideText?: string) {
+  async function submit(
+    action: 'chat' | 'save_memory',
+    overrideText?: string,
+    overrideVoiceAudio?: VoiceAudioMeta | null,
+    /** Conversa por voz: o rascunho digitado fica intacto e a falha aparece no painel de voz. */
+    spoken = false,
+  ) {
     const text = (overrideText ?? input).trim()
+    const effectiveVoice = overrideVoiceAudio !== undefined ? overrideVoiceAudio : voiceDraft
     const hasImages = action === 'chat' && attachedImages.length > 0
+    if (spoken && (sending || loading || actionBusyRef.current)) {
+      throw new Error('Aguarde a operação atual terminar e tente de novo.')
+    }
     if ((!text && !hasImages) || sending || loading || actionBusyRef.current) return
     if (action === 'chat' && (mode === 'ai' || hasImages) && !selectedProvider?.ready) {
-      setError(`${selectedProvider?.label ?? 'A IA'} não está conectada. Troque de provedor ou mude para Sem IA.`)
+      const message = `${selectedProvider?.label ?? 'A IA'} não está conectada. Troque de provedor ou mude para Sem IA.`
+      if (spoken) throw new Error(message)
+      setError(message)
       return
     }
     setSending(true)
@@ -319,6 +341,7 @@ export function NeuralChatDrawer({
         ...(category !== 'auto' ? { category } : {}),
         ...(action === 'save_memory' ? { confirmImmediately: true } : {}),
         ...(hasImages ? { imagePaths: attachedImages.map((img) => img.path) } : {}),
+        ...(effectiveVoice ? { voiceAudio: effectiveVoice } : {}),
         ...(readProjectContext ? { readProjectContext: true } : {}),
         ...(suggestEditorActions ? { suggestEditorActions: true } : {}),
         ...(effectiveMode === 'ai' && !hasImages && !readProjectContext && !suggestEditorActions && !productionTurn && webResearch ? { webResearch: true } : {}),
@@ -327,15 +350,78 @@ export function NeuralChatDrawer({
       if (!alive.current || ((suggestEditorActions || productionTurn) && liveContextKey.current !== currentContextKey)) return
       setSnapshot(result.chat)
       if (overrideText === undefined) setInput('')
+      if (!spoken) setVoiceDraft(null)
       if (hasImages) setAttachedImages([])
       if (result.memoryChanged) onMemoryChanged()
+      return result.chat.messages.filter((item) => item.role === 'assistant').at(-1)
     } catch (err) {
+      if (spoken) throw err
       if (alive.current) {
+        // O áudio enviado direto já saiu do campo: devolve o texto para não perder a fala.
+        if (overrideText !== undefined) {
+          setInput((current) => current || text)
+          setVoiceDraft((current) => current ?? effectiveVoice)
+        }
         setError(err instanceof Error ? err.message : 'Não foi possível concluir a mensagem.')
       }
     } finally {
       if (alive.current) setSending(false)
     }
+  }
+
+  const conversation = useVoiceConversation({
+    scopeKey: accountId,
+    send: async (text, audio) => {
+      const reply = await submit('chat', text, audio, true)
+      return {
+        text: reply?.text ?? '',
+        needsClick: Boolean(reply?.editorActionSuggestions?.length || reply?.productionActionSuggestions?.length),
+      }
+    },
+  })
+
+  async function handleVoiceStopToEdit() {
+    const res = await voice.stopAndTranscribe()
+    if (!res || !alive.current) return
+    setInput((prev) => composeVoiceAndText(prev, res.text))
+    if (res.audioPath) {
+      setVoiceDraft((prev) => {
+        if (prev && prev.path !== res.audioPath) {
+          void api.voice.deleteClip(prev.path).catch(() => undefined)
+        }
+        return {
+          path: res.audioPath!,
+          durationSec: res.durationSec,
+          ...(res.mimeType ? { mimeType: res.mimeType } : {}),
+        }
+      })
+    }
+    inputRef.current?.focus()
+  }
+
+  async function handleVoiceSendDirect() {
+    const res = await voice.stopAndTranscribe()
+    if (!res || !alive.current) return
+    const combined = composeVoiceAndText(input, res.text)
+    if (voiceDraft && voiceDraft.path !== res.audioPath) {
+      void api.voice.deleteClip(voiceDraft.path).catch(() => undefined)
+    }
+    const voiceMeta: VoiceAudioMeta | null = res.audioPath
+      ? {
+          path: res.audioPath,
+          durationSec: res.durationSec,
+          ...(res.mimeType ? { mimeType: res.mimeType } : {}),
+        }
+      : null
+    setInput('')
+    await submit('chat', combined, voiceMeta)
+  }
+
+  function clearVoiceDraft() {
+    if (!voiceDraft) return
+    const p = voiceDraft.path
+    setVoiceDraft(null)
+    void api.voice.deleteClip(p).catch(() => undefined)
   }
 
   async function saveProposal(message: NeuralChatMessage, proposal: NeuralChatMemoryProposal, confirmImmediately: boolean) {
@@ -738,6 +824,7 @@ export function NeuralChatDrawer({
               </div>
             ) : null}
 
+            {message.voiceAudio ? <VoiceAudioPlayer audio={message.voiceAudio} variant="bubble" /> : null}
             <p className="neural-msg-body">{message.text}</p>
 
             {message.role === 'assistant' && (message.usedMemories !== undefined || message.tokenUsage?.totalTokens) && (
@@ -1057,6 +1144,32 @@ export function NeuralChatDrawer({
             </div>
           </div>
         )}
+        <VoiceErrorNotice message={voice.error} onDismiss={voice.clearError} />
+        {voiceDraft ? (
+          <VoiceAudioPlayer
+            audio={voiceDraft}
+            variant="draft"
+            label="Áudio gravado"
+            disabled={sending}
+            onRemove={clearVoiceDraft}
+          />
+        ) : null}
+        <VoiceRecordingBar
+          status={voice.status}
+          elapsedSec={voice.elapsedSec}
+          levels={voice.levels}
+          compact
+          canSendDirect={
+            !sending &&
+            !actionBusy &&
+            !loading &&
+            (mode === 'local' || Boolean(selectedProvider?.ready))
+          }
+          onCancel={voice.cancelRecording}
+          onStopToEdit={() => void handleVoiceStopToEdit()}
+          onSendDirect={() => void handleVoiceSendDirect()}
+        />
+        <VoiceConversationPanel conversation={conversation} />
         <textarea
           ref={inputRef}
           rows={2}
@@ -1067,15 +1180,15 @@ export function NeuralChatDrawer({
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
-              void submit('chat')
+              if (!voice.isActive) void submit('chat')
             }
           }}
           placeholder={
             attachedImages.length > 0
               ? 'Opcional: diga o foco (ex.: plateia, baterista, guitarrista, show de luzes) ou clique em Estudar fotos…'
               : mode === 'ai'
-                ? 'Converse com a IA, anexe fotos de exemplo ou mande direto para a memória…'
-                : 'Consulte o que o cérebro sabe ou escreva uma ideia para guardar (0 tokens)…'
+                ? 'Escreva, grave um áudio, anexe fotos de exemplo ou mande direto para a memória…'
+                : 'Consulte o que o cérebro sabe, escreva ou grave um áudio para guardar (0 tokens)…'
           }
         />
         <div className="neural-chat-composer-bar">
@@ -1083,7 +1196,7 @@ export function NeuralChatDrawer({
             <button
               type="button"
               className="neural-btn-attach"
-              disabled={sending || loading || attachedImages.length >= MAX_ATTACHED_IMAGES}
+              disabled={sending || loading || voice.isActive || attachedImages.length >= MAX_ATTACHED_IMAGES}
               title="Anexar até 10 prints/fotos de exemplo para a IA estudar com visão e extrair ideias"
               onClick={() => void pickExampleImages()}
             >
@@ -1093,7 +1206,7 @@ export function NeuralChatDrawer({
             <button
               type="button"
               className="neural-btn-memory"
-              disabled={sending || loading || actionBusy || actionConsentKey === currentContextKey || !input.trim() || attachedImages.length > 0}
+              disabled={sending || loading || voice.isActive || actionBusy || actionConsentKey === currentContextKey || !input.trim() || attachedImages.length > 0}
               title="Salva direto na memória deste escopo sem gastar tokens de IA"
               onClick={() => void submit('save_memory')}
             >
@@ -1104,7 +1217,7 @@ export function NeuralChatDrawer({
               <button
                 type="button"
                 className="neural-btn-memory"
-                disabled={sending || loading || !input.trim()}
+                disabled={sending || loading || voice.isActive || !input.trim()}
                 title="Abre o Editor deste projeto com este texto no chat da IA"
                 onClick={() => void openInEditorAi()}
               >
@@ -1113,26 +1226,42 @@ export function NeuralChatDrawer({
               </button>
             )}
           </div>
-          <button
-            type="submit"
-            className="neural-btn-send"
-            disabled={
-              sending ||
-              actionBusy ||
-              loading ||
-              (!input.trim() && attachedImages.length === 0) ||
-              ((mode === 'ai' || attachedImages.length > 0) && !selectedProvider?.ready)
-            }
-          >
-            <Send size={14} aria-hidden="true" />
-            <span>
-              {attachedImages.length > 0
-                ? 'Estudar fotos'
-                : mode === 'ai'
-                  ? 'Conversar'
-                  : 'Enviar local'}
-            </span>
-          </button>
+          <div className="neural-chat-composer-left">
+            {!voice.isActive && !conversation.isActive ? (
+              <>
+                <VoiceRecordButton
+                  size="icon"
+                  disabled={sending || loading || actionBusy}
+                  onClick={() => void voice.startRecording()}
+                />
+                <VoiceConversationButton
+                  conversation={conversation}
+                  disabled={sending || loading || actionBusy || (mode === 'ai' && !selectedProvider?.ready)}
+                />
+              </>
+            ) : null}
+            <button
+              type="submit"
+              className="neural-btn-send"
+              disabled={
+                sending ||
+                actionBusy ||
+                loading ||
+                voice.isActive ||
+                (!input.trim() && attachedImages.length === 0) ||
+                ((mode === 'ai' || attachedImages.length > 0) && !selectedProvider?.ready)
+              }
+            >
+              <Send size={14} aria-hidden="true" />
+              <span>
+                {attachedImages.length > 0
+                  ? 'Estudar fotos'
+                  : mode === 'ai'
+                    ? 'Conversar'
+                    : 'Enviar local'}
+              </span>
+            </button>
+          </div>
         </div>
       </form>
     </aside>

@@ -20,6 +20,7 @@ import { stopElectronInProcessCentralBroker } from './services/aiStudio/mcp/atla
 import { checkpointEditorDirectorSessionsOnShutdown } from './ipc/editorHandlers'
 import { killActiveFfmpegProcesses } from './services/audio/ffmpeg'
 import { killActiveTranscribeProcesses } from './services/shorts/transcribeLocal'
+import { killActiveVoiceTranscriptionWorkers } from './services/audio/VoiceTranscriptionService'
 import { silentProcessManager } from './services/process/SilentProcessManager'
 import { teamChatService } from './services/teamChat/teamChatService'
 import { automaticBackupService } from './db/automaticBackup'
@@ -230,6 +231,51 @@ function createWindow() {
     console.error('[atlas] renderer process gone', details)
   })
 
+  // Permite microfone (áudio) apenas para a própria origem do Atlas Studio (file:// ou dev server local).
+  const isTrustedRendererOrigin = (origin: string | undefined): boolean => {
+    if (!origin || origin === 'null') return true
+    const devServerUrl = process.env.VITE_DEV_SERVER_URL
+    const allowedDevOrigin = devServerUrl ? (() => { try { return new URL(devServerUrl).origin } catch { return null } })() : null
+    try {
+      const parsed = new URL(origin)
+      if (parsed.protocol === 'file:') return true
+      if (allowedDevOrigin && parsed.origin === allowedDevOrigin) return true
+      if (!app.isPackaged && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')) return true
+    } catch {
+      return false
+    }
+    return false
+  }
+  const ALLOWED_APP_PERMISSIONS = new Set([
+    'media',
+    'clipboard-read',
+    'clipboard-sanitized-write',
+    'fullscreen',
+    'notifications',
+  ])
+  mainWindow.webContents.session.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) => {
+    if (!ALLOWED_APP_PERMISSIONS.has(permission)) return false
+    if (!isTrustedRendererOrigin(requestingOrigin)) return false
+    if (permission === 'media') {
+      const mediaType = (details as { mediaType?: string } | undefined)?.mediaType
+      return !mediaType || mediaType === 'audio'
+    }
+    return true
+  })
+  mainWindow.webContents.session.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const origin = details?.requestingUrl || wc.getURL()
+    if (!ALLOWED_APP_PERMISSIONS.has(permission) || !isTrustedRendererOrigin(origin)) {
+      callback(false)
+      return
+    }
+    if (permission === 'media') {
+      const mediaTypes = (details as { mediaTypes?: string[] } | undefined)?.mediaTypes
+      callback(!mediaTypes || mediaTypes.length === 0 || mediaTypes.every((t) => t === 'audio'))
+      return
+    }
+    callback(true)
+  })
+
   // Escala do layout em telas grandes com escala baixa do Windows (Visual Renaissance R1; ver shared/layoutScale.ts).
   // Só muda o zoom quando a largura cruza uma faixa, para não brigar com cada evento de resize.
   let layoutZoomTimer: ReturnType<typeof setTimeout> | null = null
@@ -384,6 +430,7 @@ app.on('before-quit', () => {
   flowVideoQueueService.stop()
   killActiveFfmpegProcesses()
   killActiveTranscribeProcesses()
+  killActiveVoiceTranscriptionWorkers()
   void getCodexService()?.disconnect()
   void getRuntimeManager()?.shutdown()
   silentProcessManager.shutdownAll()

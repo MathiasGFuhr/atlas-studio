@@ -1,6 +1,7 @@
 import type { NeuralProductionAction } from './productionActions'
 import type { NeuralEditorAction } from './editorActions'
 import type { NeuralCinematographyKnowledge } from './cinematography'
+import type { VoiceAudioMeta } from '../voice/voiceInput'
 export * from './cinematography'
 
 /** N01: leitura local da memória pessoal. Não autoriza contexto, aprendizado ou continuidade. */
@@ -426,6 +427,8 @@ export interface NeuralChatMessage {
   attachedImageCount?: number
   /** Nomes de arquivo das imagens de exemplo anexadas nesta mensagem. */
   attachedImageNames?: string[]
+  /** Áudio de voz gravado pelo usuário para esta mensagem (somente pasta voice-notes). */
+  voiceAudio?: VoiceAudioMeta
 }
 
 export interface NeuralChatSnapshot {
@@ -461,6 +464,8 @@ export interface NeuralChatSendInput {
   readProductionStatus?: boolean
   /** Pesquisa nativa do provedor neste envio. Nunca combina com dados do projeto nem com propostas de ação. */
   webResearch?: boolean
+  /** Metadados opcionais do áudio de voz gravado pelo usuário. */
+  voiceAudio?: VoiceAudioMeta | null
 }
 
 export interface NeuralChatSendResult {

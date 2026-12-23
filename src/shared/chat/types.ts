@@ -68,6 +68,8 @@ export interface ChatAttachment {
   kind: ChatAttachmentKind
   size: number
   textExcerpt?: string
+  durationSec?: number
+  isVoiceNote?: boolean
 }
 
 export interface ChatMessage {

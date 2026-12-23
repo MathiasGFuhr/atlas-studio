@@ -230,7 +230,7 @@ export async function previewWaveform(id:string):Promise<EditorWaveform>{
   waveformJobs.set(id,job)
   try{return await job}finally{waveformJobs.delete(id)}
 }
-function resolveRemoteImageStatus(
+export function resolveRemoteImageStatus(
   remote: ReturnType<typeof flowVideoRepository.getScene>,
   hasSavedImage: boolean,
   activeDispatch: boolean,

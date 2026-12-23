@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const state = vi.hoisted(() => ({values:new Map<string,string>(),project:vi.fn(),projects:vi.fn(),channel:vi.fn(),update:vi.fn(),createFolder:vi.fn()}))
+const state = vi.hoisted(() => ({values:new Map<string,string>(),project:vi.fn(),projects:vi.fn(),channel:vi.fn(),update:vi.fn(),createFolder:vi.fn(),userData:''}))
+vi.mock('../../paths',()=>({getUserDataPath:()=>state.userData}))
 vi.mock('../../db/database',()=>({
   getDb:()=>({prepare:()=>({get:(k:string)=>state.values.has(k)?{value:state.values.get(k)}:undefined,run:(k:string,v:string)=>state.values.set(k,v)}),persist:()=>{}}),
   requestDatabasePersistSoon:()=>true,
@@ -18,6 +19,7 @@ import type { EditorProject } from '../../../shared/editor/types'
 let root:string
 beforeEach(()=>{
   root=fs.mkdtempSync(path.join(os.tmpdir(),'atlas-delivery-'))
+  state.userData=path.join(root,'user-data')
   state.values.clear()
   state.project.mockReset()
   state.projects.mockReset().mockReturnValue([])
@@ -76,6 +78,25 @@ describe('Entrega do Editor',()=>{
     expect(target).toBe(path.join(root,'Nova música','Exportação'))
     expect(state.update).toHaveBeenCalledWith('m',{projectFolderPath:path.join(root,'Nova música')})
     expect(fs.statSync(target).isDirectory()).toBe(true)
+  })
+  it.each(['state.json','history/revision-1-x.json'])('montagem do Atlas Preview exporta na pasta da música de origem (%s)',file=>{
+    const song=path.join(root,'Minha Música'),old=path.join(root,'Atlas Preview · Minha Música')
+    fs.mkdirSync(old)
+    const preview=path.join(state.userData,'atlas-preview','p1')
+    fs.mkdirSync(path.dirname(path.join(preview,'video-production',file)),{recursive:true})
+    fs.writeFileSync(path.join(preview,'plan.json'),JSON.stringify({sourceProjectId:'m'}))
+    fs.writeFileSync(path.join(preview,'video-production',file),JSON.stringify({editorProjectId:'e'}))
+    // Já exportou antes na pasta separada: a música de origem vence.
+    state.values.set('editor_delivery_folder:v1:e',old)
+    state.project.mockReturnValue({id:'m',name:'Minha Música',channelId:'a',projectFolderPath:song})
+    const project={id:'e',name:'Renomeado',channelId:'a',musicProjectId:null} as EditorProject
+    expect(resolveEditorExportFolder(project)).toBe(path.join(song,'Exportação'))
+    expect(state.createFolder).not.toHaveBeenCalled()
+    expect(state.values.get('editor_delivery_folder:v1:e')).toBe(song)
+    // Outra montagem avulsa e música de outro cantor não herdam a pasta.
+    expect(resolveEditorDeliveryFolder({...project,id:'outro',name:'Avulso'})).toBe(path.join(root,'Avulso'))
+    state.values.clear()
+    expect(resolveEditorDeliveryFolder({...project,channelId:'b'})).not.toBe(song)
   })
   it('não aninha Exportação para montagem legada cujo último vídeo já está na subpasta',()=>{
     const folder=path.join(root,'Projeto','Exportação')

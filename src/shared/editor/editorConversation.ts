@@ -1,4 +1,5 @@
 import type { EditorAiUsage } from './editorAiUsage'
+import type { VoiceAudioMeta } from '../voice/voiceInput'
 /**
  * Conversational Engine do chat do editor (AI Director 2.0 §5.1).
  *
@@ -52,6 +53,8 @@ export interface EditorConversationMessage {
     durationMs?: number
     summary?: string
   }>
+  /** Áudio de voz gravado pelo usuário para esta mensagem. */
+  voiceAudio?: VoiceAudioMeta
 }
 
 export interface EditorConversation {
@@ -84,6 +87,7 @@ export function newConversationMessage(input: {
     durationMs?: number
     summary?: string
   }>
+  voiceAudio?: VoiceAudioMeta
 }): EditorConversationMessage {
   return {
     ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
@@ -91,6 +95,7 @@ export function newConversationMessage(input: {
     ...(input.cancelled ? { cancelled: true } : {}),
     ...(input.toolIntent !== undefined ? { toolIntent: input.toolIntent } : {}),
     ...(input.toolsInvoked && input.toolsInvoked.length > 0 ? { toolsInvoked: input.toolsInvoked } : {}),
+    ...(input.voiceAudio ? { voiceAudio: input.voiceAudio } : {}),
     id: `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     role: input.role,
     text: String(input.text ?? ''),

@@ -833,6 +833,11 @@ export const IPC = {
     productionMutate: 'projects:productionMutate',
     productionImportArt: 'projects:productionImportArt',
     productionCreateFlow: 'projects:productionCreateFlow',
+    releaseGet: 'projects:releaseGet',
+    releaseTexts: 'projects:releaseTexts',
+    releaseReferences: 'projects:releaseReferences',
+    releaseArt: 'projects:releaseArt',
+    releaseUseArt: 'projects:releaseUseArt',
   },
   channels: {
     list: 'channels:list',
@@ -841,6 +846,8 @@ export const IPC = {
     update: 'channels:update',
     remove: 'channels:remove',
     setAvatar: 'channels:setAvatar',
+    linksGet: 'channels:linksGet',
+    linksSave: 'channels:linksSave',
   },
   tasks: {
     list: 'tasks:list',
@@ -1477,5 +1484,10 @@ export const IPC = {
     installAudio: 'localEnv:installAudio',
     cancelInstall: 'localEnv:cancelInstall',
     progress: 'localEnv:progress',
+  },
+  voice: {
+    transcribe: 'voice:transcribe',
+    status: 'voice:status',
+    deleteClip: 'voice:deleteClip',
   },
 } as const

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ChatAttachment, ChatAttachmentKind } from '../../../shared/chat/types'
+import { formatVoiceDuration } from '../../../shared/voice/voiceInput'
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'])
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.wma', '.aiff'])
@@ -46,6 +47,9 @@ export function prepareChatAttachments(paths: string[]): ChatAttachment[] {
 export function formatAttachmentsForPrompt(attachments: ChatAttachment[]): string {
   if (attachments.length === 0) return ''
   const blocks = attachments.map((item) => {
+    if (item.isVoiceNote) {
+      return `- áudio de voz enviado pelo usuário (${formatVoiceDuration(item.durationSec)}; transcrição já incluída no texto da mensagem)`
+    }
     const lines = [
       `- ${item.kind}: ${item.name}`,
       `  caminho: ${item.path}`,
@@ -60,5 +64,5 @@ export function formatAttachmentsForPrompt(attachments: ChatAttachment[]): strin
 }
 
 export function attachmentParentDirs(attachments: ChatAttachment[]): string[] {
-  return [...new Set(attachments.map((item) => path.dirname(item.path)))]
+  return [...new Set(attachments.filter((item) => !item.isVoiceNote).map((item) => path.dirname(item.path)))]
 }

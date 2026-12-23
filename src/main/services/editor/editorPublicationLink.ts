@@ -4,6 +4,7 @@ import { editorRepository } from '../../repositories/editorRepository'
 import { productionCenterRepository } from '../../repositories/productionCenterRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { folderExists } from '../storage/projectFolders'
+import { previewSourceMusic } from './editorDeliveryStorage'
 import type { EditorProject } from '../../../shared/editor/types'
 import type { Project } from '../../../shared/types'
 
@@ -62,7 +63,8 @@ export function ensurePublicationProjectForEditor(
   const channel = channelRepository.get(channelId)
   if (!channel) throw new Error('Cantor não encontrado.')
 
-  const savedFolder = readSavedEditorDeliveryFolder(editor.id)
+  const previewFolder = previewSourceMusic(editor)?.projectFolderPath
+  const savedFolder = previewFolder && folderExists(previewFolder) ? previewFolder : readSavedEditorDeliveryFolder(editor.id)
   let musicProject: Project | null = null
   let createdMusicProject = false
 

@@ -13,6 +13,7 @@
 
 import type { EditorConversationMessage } from './editorConversation'
 import type { EditorTimeline } from './types'
+import type { VoiceAudioMeta } from '../voice/voiceInput'
 
 /** Fase visível do turno. `sending` existe só no renderer (antes do ack do IPC). */
 export type ChatTurnPhase = 'sending' | 'processing' | 'streaming' | 'completed' | 'cancelled' | 'error'
@@ -72,6 +73,8 @@ export interface ChatTurnStartRequest {
   permissions?: Record<string, unknown> | null
   /** `Date.now()` no renderer imediatamente antes do `invoke` (instrumentação). */
   clientSentAtEpochMs?: number | null
+  /** Áudio de voz gravado pelo usuário para este turno. */
+  voiceAudio?: VoiceAudioMeta | null
 }
 
 export interface ChatTurnStartResult {
@@ -253,6 +256,7 @@ export interface PendingChatTurn {
   clientMessageId: string
   turnId: string | null
   userText: string
+  voiceAudio?: VoiceAudioMeta | null
   action?: EditorChatAction
   phase: ChatTurnPhase
   stage: ChatTurnStage | null
@@ -264,11 +268,17 @@ export interface PendingChatTurn {
   createdAtEpochMs: number
 }
 
-export function createPendingChatTurn(clientMessageId: string, userText: string, now: number = Date.now()): PendingChatTurn {
+export function createPendingChatTurn(
+  clientMessageId: string,
+  userText: string,
+  now: number = Date.now(),
+  voiceAudio?: VoiceAudioMeta | null,
+): PendingChatTurn {
   return {
     clientMessageId,
     turnId: null,
     userText,
+    ...(voiceAudio ? { voiceAudio } : {}),
     phase: 'sending',
     stage: null,
     stageMessage: null,
@@ -305,6 +315,7 @@ export interface ChatDisplayMessage {
   key: string
   role: 'user' | 'assistant'
   text: string
+  voiceAudio?: VoiceAudioMeta
   provider?: string | null
   mode?: string | null
   executionSummary?: string | null
@@ -338,6 +349,7 @@ export function mergeConversationWithPendingTurns(
       key: m.id,
       role: m.role as 'user' | 'assistant',
       text: m.text,
+      ...(m.voiceAudio ? { voiceAudio: m.voiceAudio } : {}),
       provider: m.provider ?? null,
       mode: m.mode ?? null,
       executionSummary: m.executionSummary ?? null,
@@ -352,6 +364,7 @@ export function mergeConversationWithPendingTurns(
         key: `optimistic-user-${turn.clientMessageId}`,
         role: 'user',
         text: turn.userText,
+        ...(turn.voiceAudio ? { voiceAudio: turn.voiceAudio } : {}),
         // Falha antes do ack: nada foi gravado — o erro fica na própria bolha do usuário.
         error: turn.phase === 'error' && !turn.turnId ? turn.error : null,
         pending: { phase: turn.phase, stageMessage: null, clientMessageId: turn.clientMessageId },

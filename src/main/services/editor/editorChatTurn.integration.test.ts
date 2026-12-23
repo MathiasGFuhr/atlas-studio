@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { getVoiceNotesDir } from '../audio/VoiceTranscriptionService'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as nativeFlow from './EditorAtlasFlowService'
 import type { EditorAtlasFlowPlanSummary } from '../../../shared/editor/editorChatTurn'
@@ -261,5 +262,30 @@ describe('Etapa 8B — startChatTurn (Optimistic UI no backend)', () => {
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(resume).not.toHaveBeenCalled()
     expect(claudeService.runAuthorizedPrompt).not.toHaveBeenCalled()
+  })
+
+  it('um "sim" falado não inicia o plano do Flow; o mesmo texto digitado continua valendo', async () => {
+    const { service, events, claudeService } = makeService(async () => ({ text: 'Resposta.' }))
+    const plan: EditorAtlasFlowPlanSummary = { id: 'flow-plan-p1', editorProjectId: 'p1', flowProjectId: 'flow', sceneCount: 1, createdAt: new Date().toISOString(), scenes: [] }
+    vi.spyOn(nativeFlow, 'getPendingEditorAtlasFlowPlan').mockImplementation(() => plan)
+    const confirm = vi.spyOn(nativeFlow, 'confirmPendingEditorAtlasFlowPlan').mockImplementation(async () => ({ status: 'ok', requestId: 'r' }))
+    confirm.mockClear()
+    const saidPlan = () =>
+      service.recordAssistantMessage({ projectId: 'p1', text: 'Plano salvo no Atlas Flow, sem iniciar geração: 1 cena.', provider: 'claude', toolIntent: 'flow_visual' })
+    const voiceAudio = { path: `${getVoiceNotesDir()}/voice-1.wav`, durationSec: 1 }
+
+    for (const [index, userText] of ['Pode gerar', 'Sim.'].entries()) {
+      saidPlan()
+      const turn = service.startChatTurn({ projectId: 'p1', clientMessageId: `voz-${index}`, userText, provider: 'claude', voiceAudio })
+      await waitFor(() => events.some((event) => event.turnId === turn.turnId && event.phase === 'completed'))
+      expect(service.getConversation('p1').messages.at(-1)!.text).toContain('não aprovo por voz')
+    }
+    expect(confirm).not.toHaveBeenCalled()
+    expect(claudeService.runAuthorizedPrompt).not.toHaveBeenCalled()
+
+    saidPlan()
+    const typed = service.startChatTurn({ projectId: 'p1', clientMessageId: 'digitado', userText: 'Pode gerar', provider: 'claude' })
+    await waitFor(() => events.some((event) => event.turnId === typed.turnId && event.phase === 'completed'))
+    expect(confirm).toHaveBeenCalledTimes(1)
   })
 })

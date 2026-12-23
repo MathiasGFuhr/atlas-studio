@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
+import { VoiceAudioMetaSchema } from '../../shared/voice/voiceInput'
 import { parseNeuralProductionAction, type NeuralProductionAction } from '../../shared/neural/productionActions'
 import { parseNeuralEditorAction, type NeuralEditorAction } from '../../shared/neural/editorActions'
 import {
@@ -66,6 +67,7 @@ const ChatSendSchema = z.object({
   suggestProductionActions: z.boolean().optional(),
   readProductionStatus: z.boolean().optional(),
   webResearch: z.boolean().optional(),
+  voiceAudio: VoiceAudioMetaSchema.nullable().optional(),
 }).strict()
 const ChatSaveMemorySchema = z.object({
   ...scoped,

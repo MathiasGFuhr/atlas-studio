@@ -34,6 +34,7 @@ import {
   formatAttachmentsForPrompt,
   prepareChatAttachments,
 } from './attachments'
+import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 
 const MAX_HISTORY = 12
 
@@ -246,7 +247,9 @@ export class ChatService {
 
   async sendMessage(request: ChatSendMessageRequest): Promise<ChatSendMessageResult> {
     const text = request.text?.trim()
-    const attachments = request.attachments ?? []
+    const attachments = (request.attachments ?? []).filter(
+      (item) => !item.isVoiceNote || isVoiceNotePath(item.path),
+    )
     if (!text && attachments.length === 0) throw new Error('Escreva uma mensagem ou anexe um arquivo.')
     const agent = request.agent
     this.assertAgentReady(agent)

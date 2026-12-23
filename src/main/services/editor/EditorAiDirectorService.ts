@@ -74,6 +74,9 @@ import {
   type EditorConversation,
   type EditorConversationMode,
 } from '../../../shared/editor/editorConversation'
+import { sanitizeVoiceAudioMeta, type VoiceAudioMeta } from '../../../shared/voice/voiceInput'
+import { isSpokenApproval } from '../../../shared/voice/voiceConversation'
+import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 import type { EditorClip, EditorProject } from '../../../shared/editor/types'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { editorRepository } from '../../repositories/editorRepository'
@@ -511,6 +514,7 @@ export class EditorAiDirectorService {
     clientMessageId?: string | null
     turnId?: string | null
     toolIntent?: ChatToolIntent | null
+    voiceAudio?: VoiceAudioMeta
   }): EditorConversation {
     const mode = input.mode ?? suggestConversationMode(input.text)
     return this.conversationStore.appendMessage(
@@ -522,6 +526,7 @@ export class EditorAiDirectorService {
         clientMessageId: input.clientMessageId ?? null,
         turnId: input.turnId ?? null,
         toolIntent: input.toolIntent,
+        ...(input.voiceAudio ? { voiceAudio: input.voiceAudio } : {}),
       }),
     )
   }
@@ -948,12 +953,14 @@ export class EditorAiDirectorService {
       )
     }
 
+    const voiceAudio = sanitizeVoiceAudioMeta(request.voiceAudio, isVoiceNotePath)
     const updated = this.recordUserMessage({
       projectId,
       text: userText,
       mode,
       clientMessageId,
       toolIntent: auxiliaryIntent,
+      ...(voiceAudio ? { voiceAudio } : {}),
     })
     const userMessage = updated.messages.find((m) => m.clientMessageId === clientMessageId) ?? null
 
@@ -1037,6 +1044,16 @@ export class EditorAiDirectorService {
     if (notice && (provider === 'manual' || route === 'conversation_light')) {
       this.recordAssistantMessage({ projectId, turnId: ctx.turnId, text: notice, provider, mode: conversationMode })
       return { status: 'completed', text: notice }
+    }
+
+    // Fala não aprova geração: com um plano aguardando, só o clique em "Gerar B-rolls" inicia.
+    if (
+      this.isSpokenTurnWithPendingPlan(projectId, request) &&
+      (confirmsFlowGeneration(userText) || isSpokenApproval(userText))
+    ) {
+      const text = 'O plano está salvo e nada foi gerado. Por segurança, eu não aprovo por voz: clique em "Gerar B-rolls" para confirmar.'
+      this.recordAssistantMessage({ projectId, turnId: ctx.turnId, text, provider, mode: conversationMode })
+      return { status: 'completed', text }
     }
 
     // "Pode gerar": inicia o plano que a conversa acabou de salvar, sem depender do modelo.
@@ -1188,6 +1205,14 @@ export class EditorAiDirectorService {
         providerUsed: 'manual',
       },
     }
+  }
+
+  private isSpokenTurnWithPendingPlan(projectId: string, request: ChatTurnStartRequest): boolean {
+    return Boolean(
+      !request.action &&
+        sanitizeVoiceAudioMeta(request.voiceAudio, isVoiceNotePath) &&
+        getPendingEditorAtlasFlowPlan(projectId),
+    )
   }
 
   /** Confirm exactly the native plan recently reviewed, without another model call. */
@@ -1489,7 +1514,12 @@ export class EditorAiDirectorService {
           maxToolCalls,
           maxConsecutiveIdenticalCalls: 4,
           // Retomar uma sessão de expansão dispara gerações no Flow: fora do escopo da edição em etapas.
-          ...(input.staged ? { extraDeniedTools: ['expansion_control_session'], stageToolScope: { kind: input.staged.stage.kind, visualFlow: input.scopes.includes('visual_flow') } } : {}),
+          // Mensagem falada com plano pendente: o modelo também não pode iniciar a geração por ela.
+          extraDeniedTools: [
+            ...(input.staged ? ['expansion_control_session'] : []),
+            ...(this.isSpokenTurnWithPendingPlan(project.id, request) ? ['atlas_flow_create'] : []),
+          ],
+          ...(input.staged ? { stageToolScope: { kind: input.staged.stage.kind, visualFlow: input.scopes.includes('visual_flow') } } : {}),
           editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => undefined },
           ...(input.staged?.neuralAuditTurnId ? {neuralAuditTurnId:input.staged.neuralAuditTurnId}:{}),
         })

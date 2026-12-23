@@ -1,4 +1,4 @@
-import type { CustomPrompt, CustomPromptTab, SharedPrompt } from '@shared/quickPrompts'
+import type { CustomPrompt, CustomPromptTab, SharedPrompt } from './quickPrompts'
 
 export interface ResolvedThumbPrompt {
   id: string
@@ -122,4 +122,17 @@ export function findThumbnailLibraryPrompt(
   })
 
   return ranked[0]!.resolved
+}
+
+/** Prompt master de títulos da biblioteca, reconhecido pelo cabeçalho (o nome salvo pode ser só "Titulos"). */
+export function findTitleLibraryPrompt(
+  localPrompts: readonly CustomPrompt[],
+  sharedPrompts: readonly SharedPrompt[] = [],
+): { id: string; name: string; text: string } | null {
+  for (const list of [localPrompts, sharedPrompts]) {
+    const byHeader = list.find((p) => normalizeSearchText(p.text.slice(0, 400)).includes('engenharia de titulos'))
+    const found = byHeader ?? list.find((p) => /^titulos?$/.test(normalizeSearchText(p.name)) && p.text.trim())
+    if (found) return { id: found.id, name: found.name, text: found.text }
+  }
+  return null
 }

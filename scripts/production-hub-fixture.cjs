@@ -55,6 +55,7 @@ window.atlas = {
       }
       return structuredClone(snapshot)
     },
+    releaseGet:async(id)=>structuredClone(window.testRelease??{projectId:id,songName:project.name,artistName:'Daniel de Jesus',hasLyrics:true,stage:null,research:null,texts:null,links:[],references:[],art:[]}),
     openFolder:async(id)=>{window.testOpens.push(id)},
     productionMutate:async(id,action)=>{
       if(id!==project.id)throw Error('wrong project')

@@ -19,9 +19,10 @@ import { notifyProjectsChanged } from '../../lib/projectEvents'
 import { cn } from '../../lib/utils'
 import { ProductionOverview } from './ProductionOverview'
 import { PublicationDatePicker } from './PublicationDatePicker'
+import { ReleasePackage, type ReleaseFill } from './ReleasePackage'
 import { buildProductionOverview } from './productionOverviewModel'
 import { saveProjectPublication } from './saveProjectPublication'
-import { findThumbnailLibraryPrompt } from './thumbPromptLookup'
+import { findThumbnailLibraryPrompt } from '@shared/libraryPromptLookup'
 
 const field = 'w-full min-w-0 rounded-lg border border-border-soft bg-bg px-3 py-2.5 text-sm text-text placeholder:text-muted-2 focus:border-accent focus:outline-none'
 const sectionTitle = 'font-display text-lg font-semibold tracking-tight text-ivory'
@@ -41,6 +42,7 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   const mounted = useRef(true)
   const [flowId,setFlowId] = useState('')
   const [linkName,setLinkName] = useState(''), [linkUrl,setLinkUrl] = useState('')
+  const [fill,setFill] = useState<ReleaseFill|null>(null)
   const [thumbPromptBusy,setThumbPromptBusy] = useState(false)
   const [thumbPromptCopied,setThumbPromptCopied] = useState(false)
   const thumbPromptTimerRef = useRef<number | null>(null)
@@ -227,11 +229,14 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
       </Card>
       <Card className="space-y-3"><h2 className={sectionTitle}>IA do Atlas</h2><p className="text-sm text-muted">Conversas salvas com o contexto desta produção.</p><Button disabled={busy} icon={<Plus className="h-4 w-4"/>} onClick={()=>void run(()=>api.chat.createConversation({title:project.name+' · Produção',projectId:project.id,useProjectContext:true})).then(c=>{if(c&&mounted.current)openAtlasChat({projectId:project.id,conversationId:c.id})})}>Nova conversa</Button>{snapshot.conversations.map(c=><button type="button" key={c.id} className="flex w-full items-center gap-3 rounded-xl border border-border-soft bg-bg p-3 text-left hover:bg-hover" onClick={()=>openAtlasChat({projectId:project.id,conversationId:c.id})}><MessageSquare className="h-5 w-5 shrink-0 text-accent"/><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold text-text">{c.title}</span><span className="text-xs text-muted">{formatDate(c.updatedAt)}</span></span><ArrowRight className="h-4 w-4 text-muted"/></button>)}</Card>
     </div> : <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.65fr)]">
-      <PublicationDraft key={project.id} initial={snapshot.data.publication} project={project} busy={busy} onOpenFolder={()=>void run(()=>api.projects.openFolder(project.id))} onManageFolder={()=>go('files')} onSave={d=>mutate({kind:'save_publication',publication:d},'Rascunho salvo.')} onCopy={copy} onApply={async (d,date)=>{
+      <div className="min-w-0 space-y-5">
+      <ReleasePackage key={'release-'+project.id} projectId={project.id} onSnapshot={s=>{++seq.current;setSnapshot(s)}} onUse={next=>{setFill({...next});push('Campos preenchidos. Confira e salve a publicação.','success')}}/>
+      <PublicationDraft key={project.id} fill={fill} initial={snapshot.data.publication} project={project} busy={busy} onOpenFolder={()=>void run(()=>api.projects.openFolder(project.id))} onManageFolder={()=>go('files')} onSave={d=>mutate({kind:'save_publication',publication:d},'Rascunho salvo.')} onCopy={copy} onApply={async (d,date)=>{
         const saved=await run(()=>saveProjectPublication(api,project.id,d,date,()=>{notifyVideosChanged();notifyProjectsChanged()}),'Publicação salva no calendário do Atlas.')
         if(saved&&mounted.current)setSnapshot(saved)
         return Boolean(saved)
       }}/>
+      </div>
       <aside className="min-w-0 space-y-4">
         {renderArtworks(snapshot,true)}
         <div className="flex flex-wrap gap-2">
@@ -266,7 +271,7 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   </div>
 }
 
-function PublicationDraft({initial,project,busy,onOpenFolder,onManageFolder,onSave,onCopy,onApply}:{initial:ProductionPublicationDraft;project:Project;busy:boolean;onOpenFolder:()=>void;onManageFolder:()=>void;onSave:(d:ProductionPublicationDraft)=>Promise<boolean>;onCopy:(value:string)=>Promise<void>;onApply:(d:ProductionPublicationDraft,date:string)=>Promise<boolean>}) {
+function PublicationDraft({fill,initial,project,busy,onOpenFolder,onManageFolder,onSave,onCopy,onApply}:{fill:ReleaseFill|null;initial:ProductionPublicationDraft;project:Project;busy:boolean;onOpenFolder:()=>void;onManageFolder:()=>void;onSave:(d:ProductionPublicationDraft)=>Promise<boolean>;onCopy:(value:string)=>Promise<void>;onApply:(d:ProductionPublicationDraft,date:string)=>Promise<boolean>}) {
   const syncedTitle=initial.title||project.scheduledVideoTitle||''
   const syncedDescription=initial.description||project.scheduledVideoDescription||''
   const [draft,setDraft]=useState(()=>({...initial,title:syncedTitle,description:syncedDescription}))
@@ -290,6 +295,12 @@ function PublicationDraft({initial,project,busy,onOpenFolder,onManageFolder,onSa
   const dateDirty=date!==storedDate
   const canSchedule=Boolean(project.channelId||project.scheduledVideoId)
   const current=useRef(draft);current.current=draft
+  const lastFill=useRef(fill)
+  useEffect(()=>{
+    if(!fill||fill===lastFill.current)return
+    lastFill.current=fill
+    setDraft(d=>({...d,...fill}));setDirty(true)
+  },[fill])
   function change(key:keyof ProductionPublicationDraft,value:string){setDraft(d=>({...d,[key]:value}));setDirty(true)}
   return <Card className="space-y-4"><div className="flex items-center justify-between gap-2"><h2 className={sectionTitle}>Dados da publicação</h2><span className={cn('text-xs',dirty||dateDirty?'text-warning':'text-muted')}>{dirty||dateDirty?'Alterações não salvas':project.scheduledVideoId?'No calendário':'Rascunho local'}</span></div>
     <div className="grid gap-3 border-b border-border-soft pb-4 sm:grid-cols-2">

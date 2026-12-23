@@ -8,6 +8,12 @@ import type {
   PreviewAiProviderStatus,
 } from '../../../shared/atlasPreview/chat'
 import { trackLabel, type PreviewProject, type PreviewScene } from '../../../shared/atlasPreview/contracts'
+import { composeVoiceAndText, type VoiceAudioMeta } from '../../../shared/voice/voiceInput'
+import { useVoiceConversation } from '../../hooks/useVoiceConversation'
+import { useVoiceRecorder } from '../../hooks/useVoiceRecorder'
+import { VoiceConversationButton, VoiceConversationPanel } from '../voice/VoiceConversation'
+import { VoiceAudioPlayer } from '../voice/VoiceAudioPlayer'
+import { VoiceErrorNotice, VoiceRecordButton, VoiceRecordingBar } from '../voice/VoiceComposerControls'
 import { Button } from './controls'
 
 const clock = (t: number) =>
@@ -45,10 +51,13 @@ export function PreviewAiChatPanel({
   const [providers, setProviders] = useState<PreviewAiProviderStatus[]>([])
   const [provider, setProvider] = useState<PreviewAiProvider | ''>('')
   const [input, setInput] = useState('')
+  const [voiceDraft, setVoiceDraft] = useState<VoiceAudioMeta | null>(null)
   const [sending, setSending] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const voice = useVoiceRecorder()
   const threadRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
   const time = useSyncExternalStore(store.subscribe, store.getTime, store.getTime)
 
   useEffect(() => {
@@ -84,18 +93,25 @@ export function PreviewAiChatPanel({
 
   const readyProviders = providers.filter((item) => item.ready)
   const effectiveProvider = provider || readyProviders[0]?.id || ''
-  const canSend = !disabled && !sending && !loading && Boolean(effectiveProvider) && input.trim().length > 0
+  const canSend = !disabled && !sending && !loading && !voice.isActive && Boolean(effectiveProvider) && input.trim().length > 0
 
-  async function submitText(rawText: string) {
+  /** `spoken`: conversa por voz. O rascunho digitado fica intacto e a falha aparece no painel de voz. */
+  async function submitText(rawText: string, overrideVoiceAudio?: VoiceAudioMeta | null, spoken = false) {
     const text = rawText.trim()
+    if (spoken && (disabled || sending)) throw new Error('Aguarde a operação atual terminar e tente de novo.')
     if (!text || disabled || sending) return
     if (!effectiveProvider) {
+      if (spoken) throw new Error('Conecte Codex, Claude ou Antigravity em Configurações para usar o Chat IA.')
       setError('Conecte Codex, Claude ou Antigravity em Configurações para usar o Chat IA.')
       return
     }
+    const effectiveVoice = overrideVoiceAudio !== undefined ? overrideVoiceAudio : voiceDraft
     setSending(true)
     setError('')
-    setInput('')
+    if (!spoken) {
+      setInput('')
+      setVoiceDraft(null)
+    }
     try {
       const res = await getAtlasApi().atlasPreview.chatSend({
         previewId: project.id,
@@ -104,6 +120,7 @@ export function PreviewAiChatPanel({
         provider: effectiveProvider as PreviewAiProvider,
         playheadSec: store.getTime(),
         selectedSceneId: selectedScene?.id ?? null,
+        ...(effectiveVoice ? { voiceAudio: effectiveVoice } : {}),
       })
       setMessages(res.snapshot.messages)
       setProviders(res.snapshot.providers)
@@ -114,12 +131,75 @@ export function PreviewAiChatPanel({
           comfyConfigUpdated: res.comfyConfigUpdated,
         })
       }
+      return res.snapshot.messages.filter((item) => item.role === 'assistant').at(-1)
     } catch (err) {
+      if (spoken) throw err
       setInput(text)
+      if (effectiveVoice) setVoiceDraft(effectiveVoice)
       setError(errorText(err))
     } finally {
       setSending(false)
     }
+  }
+
+  // A transcrição demora alguns segundos: o envio usa a revisão e o texto do momento em que ela termina.
+  const submitTextRef = useRef(submitText)
+  submitTextRef.current = submitText
+  const inputTextRef = useRef(input)
+  inputTextRef.current = input
+
+  const conversation = useVoiceConversation({
+    scopeKey: project.id,
+    send: async (text, audio) => {
+      const reply = await submitText(text, audio, true)
+      return {
+        text: reply?.text ?? '',
+        needsClick: Boolean(reply?.recommendedGenerateSceneIds?.length || reply?.recommendedRegenerateRefKeys?.length),
+      }
+    },
+  })
+
+  async function handleVoiceStopToEdit() {
+    const res = await voice.stopAndTranscribe()
+    if (!res) return
+    setInput((prev) => composeVoiceAndText(prev, res.text))
+    if (res.audioPath) {
+      setVoiceDraft((prev) => {
+        if (prev && prev.path !== res.audioPath) {
+          void getAtlasApi().voice.deleteClip(prev.path).catch(() => undefined)
+        }
+        return {
+          path: res.audioPath!,
+          durationSec: res.durationSec,
+          ...(res.mimeType ? { mimeType: res.mimeType } : {}),
+        }
+      })
+    }
+    textareaRef.current?.focus()
+  }
+
+  async function handleVoiceSendDirect() {
+    const res = await voice.stopAndTranscribe()
+    if (!res) return
+    const combined = composeVoiceAndText(inputTextRef.current, res.text)
+    if (voiceDraft && voiceDraft.path !== res.audioPath) {
+      void getAtlasApi().voice.deleteClip(voiceDraft.path).catch(() => undefined)
+    }
+    const voiceMeta: VoiceAudioMeta | null = res.audioPath
+      ? {
+          path: res.audioPath,
+          durationSec: res.durationSec,
+          ...(res.mimeType ? { mimeType: res.mimeType } : {}),
+        }
+      : null
+    await submitTextRef.current(combined, voiceMeta)
+  }
+
+  function clearVoiceDraft() {
+    if (!voiceDraft) return
+    const p = voiceDraft.path
+    setVoiceDraft(null)
+    void getAtlasApi().voice.deleteClip(p).catch(() => undefined)
   }
 
   async function handleClear() {
@@ -273,6 +353,7 @@ export function PreviewAiChatPanel({
                 <div className="ap-chat-msg-head">
                   <span>{msg.role === 'user' ? 'Você' : `Diretor IA${msg.provider ? ` · ${msg.provider}` : ''}`}</span>
                 </div>
+                {msg.voiceAudio ? <VoiceAudioPlayer audio={msg.voiceAudio} variant="bubble" /> : null}
                 <p className="ap-chat-msg-text">{msg.text}</p>
                 {msg.actions && msg.actions.length > 0 && (
                   <div className="ap-chat-actions">
@@ -333,14 +414,36 @@ export function PreviewAiChatPanel({
           void submitText(input)
         }}
       >
+        <VoiceErrorNotice message={voice.error} onDismiss={voice.clearError} />
+        {voiceDraft ? (
+          <VoiceAudioPlayer
+            audio={voiceDraft}
+            variant="draft"
+            label="Áudio gravado"
+            disabled={sending}
+            onRemove={clearVoiceDraft}
+          />
+        ) : null}
+        <VoiceRecordingBar
+          status={voice.status}
+          elapsedSec={voice.elapsedSec}
+          levels={voice.levels}
+          compact
+          canSendDirect={!disabled && Boolean(effectiveProvider)}
+          onCancel={voice.cancelRecording}
+          onStopToEdit={() => void handleVoiceStopToEdit()}
+          onSendDirect={() => void handleVoiceSendDirect()}
+        />
+        <VoiceConversationPanel conversation={conversation} />
         <textarea
+          ref={textareaRef}
           rows={2}
           value={input}
           disabled={disabled || sending || !effectiveProvider}
           placeholder={
             disabled
               ? 'Aguarde a operação atual terminar…'
-              : 'Peça qualquer mudança: violino na música, câmera no StageSheet, legenda, vídeo, Flow/Comfy…'
+              : 'Escreva ou grave um áudio: violino na música, câmera no StageSheet, legenda, vídeo…'
           }
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -350,9 +453,24 @@ export function PreviewAiChatPanel({
             }
           }}
         />
-        <Button type="submit" disabled={!canSend} aria-label="Enviar comando para o Diretor IA">
-          {sending ? <Loader2 size={14} className="ap-spin" /> : <Send size={14} />} Enviar
-        </Button>
+        <div className="ap-chat-composer-actions">
+          {!voice.isActive && !conversation.isActive ? (
+            <>
+              <VoiceRecordButton
+                size="icon"
+                disabled={disabled || sending || loading || !effectiveProvider}
+                onClick={() => void voice.startRecording()}
+              />
+              <VoiceConversationButton
+                conversation={conversation}
+                disabled={disabled || sending || loading || !effectiveProvider}
+              />
+            </>
+          ) : null}
+          <Button type="submit" disabled={!canSend} aria-label="Enviar comando para o Diretor IA">
+            {sending ? <Loader2 size={14} className="ap-spin" /> : <Send size={14} />} Enviar
+          </Button>
+        </div>
       </form>
     </div>
   )

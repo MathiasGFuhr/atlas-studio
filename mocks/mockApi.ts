@@ -1,3 +1,4 @@
+import { normalizeChannelLinks, type ChannelLink, type ReleaseArtRequest, type ReleaseView } from '../src/shared/releasePackage'
 import { emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionCenterData, type ProductionArtworkKind } from '../src/shared/productionCenter'
 import type {
   AdjustScriptRequest,
@@ -101,6 +102,7 @@ import {
 const projects: Project[] = []
 const niches: Niche[] = []
 const channels: Channel[] = []
+const mockChannelLinks = new Map<string, ChannelLink[]>()
 const videos: ChannelVideo[] = []
 const prompts: ChannelPrompt[] = []
 const quickPrompts: CustomPrompt[] = []
@@ -334,6 +336,14 @@ export const mockApi = {
     productionGet:async(id:string,_syncNamedArtworks=false)=>mockProductionSnapshot(id),
     productionMutate:async(id:string,action:ProductionCenterAction)=>mockProductionMutate(id,action),
     productionImportArt:async(_id:string,_kind:ProductionArtworkKind,_paths:string[]):Promise<ProductionCenterSnapshot>=>{throw new Error('Importação de arquivos disponível no aplicativo desktop.')},
+    releaseGet:async(id:string):Promise<ReleaseView>=>{
+      const project=projects.find(p=>p.id===id)
+      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),stage:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
+    },
+    releaseTexts:async(_id:string):Promise<ReleaseView>=>{throw new Error('Geração de textos disponível no aplicativo desktop.')},
+    releaseReferences:async(_id:string,_paths:string[]):Promise<ReleaseView>=>{throw new Error('Referências disponíveis no aplicativo desktop.')},
+    releaseArt:async(_id:string,_request:ReleaseArtRequest):Promise<ReleaseView>=>{throw new Error('Geração de imagens disponível no aplicativo desktop.')},
+    releaseUseArt:async(_id:string,_artId:string):Promise<ProductionCenterSnapshot>=>{throw new Error('Arte disponível no aplicativo desktop.')},
     productionCreateFlow:async(_id:string):Promise<ProductionCenterSnapshot>=>{throw new Error('Criação do Flow disponível no aplicativo desktop.')},
 
     list: async (filters?: {
@@ -453,6 +463,12 @@ export const mockApi = {
     },
   },
   channels: {
+    linksGet: async (channelId: string) => mockChannelLinks.get(channelId) ?? [],
+    linksSave: async (channelId: string, links: ChannelLink[]) => {
+      const saved = normalizeChannelLinks(links)
+      mockChannelLinks.set(channelId, saved)
+      return saved
+    },
     list: async (filters?: { query?: string; channelType?: ProjectType }) => {
       const q = filters?.query?.trim().toLowerCase()
       return channels
@@ -3406,5 +3422,19 @@ export const mockApi = {
     },
     cancelInstall: async () => false,
     onProgress: () => () => undefined,
+  },
+  voice: {
+    status: async () => ({
+      ready: false,
+      pythonAvailable: false,
+      fasterWhisperAvailable: false,
+      cachedModels: [],
+      recommendedModel: 'small',
+      detail: 'Transcrição local de áudio disponível no aplicativo desktop.',
+    }),
+    transcribe: async () => {
+      throw new Error('Transcrição de voz disponível no aplicativo desktop.')
+    },
+    deleteClip: async () => false,
   },
 }

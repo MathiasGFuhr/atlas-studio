@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { VoiceAudioMetaSchema, type VoiceAudioMeta } from '../voice/voiceInput'
 import {
   MotionSegmentSchema,
   PreviewEngineSchema,
@@ -292,6 +293,7 @@ export interface PreviewAiChatMessage {
   text: string
   createdAt: string
   provider?: PreviewAiProvider
+  voiceAudio?: VoiceAudioMeta
   actions?: PreviewAiAppliedAction[]
   recommendedGenerateSceneIds?: string[]
   recommendedRegenerateRefKeys?: string[]
@@ -310,6 +312,7 @@ export const PreviewAiSendInputSchema = z.object({
   provider: PreviewAiProviderSchema.nullable().optional(),
   playheadSec: z.number().finite().min(0).nullable().optional(),
   selectedSceneId: z.string().trim().min(1).max(128).nullable().optional(),
+  voiceAudio: VoiceAudioMetaSchema.nullable().optional(),
 }).strict()
 
 export type PreviewAiSendInput = z.infer<typeof PreviewAiSendInputSchema>

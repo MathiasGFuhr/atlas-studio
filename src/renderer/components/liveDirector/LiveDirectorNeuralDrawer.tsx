@@ -15,7 +15,11 @@ import {
 } from 'lucide-react'
 import type { LiveDirectorNeuralPanelSnapshot } from '@shared/liveDirector/contracts'
 import type { NeuralChatMemoryProposal } from '@shared/neural/contracts'
+import { composeVoiceAndText } from '@shared/voice/voiceInput'
 import { getAtlasApi } from '../../lib/api'
+import { useVoiceRecorder } from '../../hooks/useVoiceRecorder'
+import { VoiceErrorNotice, VoiceRecordButton, VoiceRecordingBar } from '../voice/VoiceComposerControls'
+import { LiveDirectorNeuralChat } from './LiveDirectorNeuralChat'
 import {
   getVisualStudyState,
   runVisualStudyInBackground,
@@ -139,6 +143,9 @@ export function LiveDirectorNeuralDrawer({
   const [studyState, setStudyState] = useState(() => getVisualStudyState(projectId))
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
+  const voice = useVoiceRecorder({ persistAudio: false })
+  const voiceActiveRef = useRef(false)
+  voiceActiveRef.current = voice.isActive
 
   useEffect(() => {
     setStudyState(getVisualStudyState(projectId))
@@ -236,11 +243,17 @@ export function LiveDirectorNeuralDrawer({
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busyKey) onClose()
+      if (e.key === 'Escape' && !busyKey && !voiceActiveRef.current) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, busyKey, onClose])
+
+  // O painel continua montado quando fecha: a gravação precisa soltar o microfone aqui.
+  const { cancelRecording } = voice
+  useEffect(() => {
+    if (!open) cancelRecording()
+  }, [open, cancelRecording])
 
   if (!open) return null
 
@@ -488,6 +501,15 @@ export function LiveDirectorNeuralDrawer({
             </div>
           ) : (
             <>
+              {panel?.accountId ? (
+                <LiveDirectorNeuralChat
+                  accountId={panel.accountId}
+                  projectId={projectId}
+                  disabled={Boolean(effectiveBusyKey)}
+                  onMemoryChanged={() => void refresh()}
+                />
+              ) : null}
+
               {/* 1. Atalhos 1-clique anti-erro */}
               <section className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -857,19 +879,41 @@ export function LiveDirectorNeuralDrawer({
                     </select>
                   </label>
                 </div>
+                <VoiceErrorNotice message={voice.error} onDismiss={voice.clearError} />
+                <VoiceRecordingBar
+                  status={voice.status}
+                  elapsedSec={voice.elapsedSec}
+                  levels={voice.levels}
+                  compact
+                  canSendDirect={false}
+                  onCancel={voice.cancelRecording}
+                  onStopToEdit={() => {
+                    void voice.stopAndTranscribe().then((res) => {
+                      if (res) setRuleText((prev) => composeVoiceAndText(prev, res.text))
+                    })
+                  }}
+                />
                 <textarea
                   rows={3}
                   className={fieldCls}
                   value={ruleText}
                   disabled={Boolean(busyKey)}
                   onChange={(e) => setRuleText(e.target.value)}
-                  placeholder="Ex.: Nos closes do refrão, manter a luz âmbar lateral e nunca mostrar a borda do palco atrás da cintura…"
+                  placeholder="Escreva ou grave um áudio — ex.: Nos closes do refrão, manter a luz âmbar lateral…"
                 />
-                <div className="flex justify-end">
+                <div className="flex items-center justify-end gap-2">
+                  {!voice.isActive ? (
+                    <VoiceRecordButton
+                      size="labeled"
+                      label="Gravar áudio"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => void voice.startRecording()}
+                    />
+                  ) : null}
                   <button
                     type="submit"
                     className={btnPrimaryCls}
-                    disabled={Boolean(busyKey) || ruleText.trim().length < 3}
+                    disabled={Boolean(busyKey) || voice.isActive || ruleText.trim().length < 3}
                   >
                     {busyKey === 'custom' ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

@@ -21,6 +21,7 @@ import type {
 } from '../../shared/types'
 import { projectRepository } from '../repositories/projectRepository'
 import { productionCenterRepository, assertProductionFlowCanCreate } from '../repositories/productionCenterRepository'
+import { channelLinksRepository } from '../repositories/channelLinksRepository'
 import type { ProductionCenterAction, ProductionArtworkKind } from '../../shared/productionCenter'
 import { getFlowProjectPromptDocument } from '../services/storage/flowPromptDocument'
 import { silentProcessManager } from '../services/process/SilentProcessManager'
@@ -240,6 +241,11 @@ import { registerLiveDirectorHandlers } from './liveDirectorHandlers'
 import { isLiveDirectorManagedProject } from '../services/liveDirector/LiveDirectorService'
 import { registerCreativeRuntimeHandlers } from './creativeRuntimeHandlers'
 import { registerLocalEnvironmentHandlers } from './localEnvironmentHandlers'
+import {
+  deleteVoiceClip,
+  getVoiceInputStatus,
+  transcribeVoiceInput,
+} from '../services/audio/VoiceTranscriptionService'
 import path from 'node:path'
 import fs from 'node:fs'
 
@@ -328,6 +334,13 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.projects.productionGet, (_e, id: string, syncNamedArtworks?: boolean) => syncNamedArtworks === true ? productionCenterRepository.syncNamedArtworks(id) : productionCenterRepository.snapshot(id))
   ipcMain.handle(IPC.projects.productionMutate, (_e, id: string, action: ProductionCenterAction) => productionCenterRepository.mutate(id, action))
   ipcMain.handle(IPC.projects.productionImportArt, (_e, id: string, kind: ProductionArtworkKind, paths: string[]) => productionCenterRepository.importArtworks(id, kind, paths))
+  const release = () => import('../services/production/releasePackageService')
+  const releaseDeps = { codexService, runtimeManager, claudeService, antigravityService }
+  ipcMain.handle(IPC.projects.releaseGet, async (_e, id: string) => (await release()).getRelease(id))
+  ipcMain.handle(IPC.projects.releaseTexts, async (_e, id: string) => (await release()).generateReleaseTexts(id, releaseDeps))
+  ipcMain.handle(IPC.projects.releaseReferences, async (_e, id: string, paths: string[]) => (await release()).setReleaseReferences(id, paths))
+  ipcMain.handle(IPC.projects.releaseArt, async (_e, id: string, request: import('../../shared/releasePackage').ReleaseArtRequest) => (await release()).generateReleaseArt(id, request, releaseDeps))
+  ipcMain.handle(IPC.projects.releaseUseArt, async (_e, id: string, artId: string) => (await release()).applyReleaseArt(id, artId))
   ipcMain.handle(IPC.projects.productionCreateFlow, async (_e, id: string) => {
     // Reuse the same local Flow project/batch creation as the gallery. No remote generation.
     const { flowVideoQueueService } = await import('../services/flow/video/FlowVideoQueueService')
@@ -462,6 +475,8 @@ export function registerIpcHandlers(deps: {
   )
   ipcMain.handle(IPC.tasks.remove, (_e, id: string) => taskRepository.remove(id))
   ipcMain.handle(IPC.tasks.pendingCount, () => taskRepository.pendingCount())
+  ipcMain.handle(IPC.channels.linksGet, (_e, channelId: string) => channelLinksRepository.get(channelId))
+  ipcMain.handle(IPC.channels.linksSave, (_e, channelId: string, links: unknown) => channelLinksRepository.save(channelId, links))
   ipcMain.handle(IPC.channels.setAvatar, (_e, channelId: string, sourcePath: string) => {
     const savedPath = importChannelImage(sourcePath, channelId, 'avatar')
     return channelRepository.update(channelId, { avatarPath: savedPath })
@@ -2182,6 +2197,15 @@ export function registerIpcHandlers(deps: {
   })
   registerCreativeRuntimeHandlers()
   registerLocalEnvironmentHandlers(getMainWindow)
+
+  ipcMain.handle(IPC.voice.status, async () => getVoiceInputStatus())
+  ipcMain.handle(
+    IPC.voice.transcribe,
+    async (_e, request: import('../../shared/voice/voiceInput').VoiceTranscribeRequest) =>
+      transcribeVoiceInput(request),
+  )
+  ipcMain.handle(IPC.voice.deleteClip, async (_e, filePath: string) => deleteVoiceClip(filePath))
+
   registerNeuralHandlers({
     claudeService,
     codexService,
