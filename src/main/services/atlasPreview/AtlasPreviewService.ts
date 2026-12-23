@@ -373,7 +373,7 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
 export function applyPreviewBatchMutation<T>(
   id:string,
   expected:number,
-  mutator:(p:PreviewProject,helpers:{validateScene:(d:SceneDraft,excludeId?:string)=>void;makeScene:(d:SceneDraft)=>PreviewScene;stage:(layoutId:string)=>StageLayout})=>{changed:boolean;result:T},
+  mutator:(p:PreviewProject,helpers:{validateScene:(d:SceneDraft,excludeId?:string)=>void;validateLayout:(l:StageLayout)=>void;makeScene:(d:SceneDraft)=>PreviewScene;stage:(layoutId:string)=>StageLayout})=>{changed:boolean;result:T},
 ):{project:PreviewProject;result:T}{
   if(active.has(id))throw new Error('Aguarde a preparação da geração terminar.')
   const current=syncPreview(id);checkRevision(current,expected)
@@ -381,6 +381,7 @@ export function applyPreviewBatchMutation<T>(
   const working=structuredClone(current)
   const out=mutator(working,{
     validateScene:(d,excludeId)=>validateScene(working,d,excludeId),
+    validateLayout:(l)=>validateLayout(working,l),
     makeScene,
     stage:(layoutId)=>stage(working,layoutId),
   })

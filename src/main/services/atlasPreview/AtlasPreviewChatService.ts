@@ -13,22 +13,50 @@ import type {
 } from '../../../shared/atlasPreview/chat'
 import { PreviewAiActionSchema } from '../../../shared/atlasPreview/chat'
 import {
-  toSceneDraft,
+  StageLayoutSchema,
+  normalizeStageLayout,
+  normalizeStageName,
   resolvePreviewVideoEngine,
+  stageDetailCameraName,
+  toSceneDraft,
   trackLabel,
+  type PreviewCaption,
   type PreviewProject,
   type PreviewReference,
   type PreviewScene,
   type PreviewTrack,
   type SceneDraft,
+  type StageCamera,
+  type StageEntity,
   type StageLayout,
 } from '../../../shared/atlasPreview/contracts'
-import { captionsInRange } from '../../../shared/atlasPreview/captions'
+import { captionsInRange, filterHallucinatedPreviewCaptions } from '../../../shared/atlasPreview/captions'
+import { projectRepository } from '../../repositories/projectRepository'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
 import type { CodexRuntimeManager } from '../codex/CodexRuntimeManager'
 import type { CodexService } from '../codex/CodexService'
-import { applyPreviewBatchMutation, getPreviewProjectDir, syncPreview } from './AtlasPreviewService'
+import { saveComfyConfig } from '../comfy'
+import { analyzeFlowMusic } from '../flow/FlowMusicPlanService'
+import {
+  applyPreviewBatchMutation,
+  getPreviewProjectDir,
+  patchPreview,
+  seedMusicCuts,
+  selectAutomaticReferenceVersion,
+  syncPreview,
+} from './AtlasPreviewService'
+import {
+  controlPreviewVideos,
+  getPreviewVideos,
+  preparePreviewVideos,
+} from './AtlasPreviewVideoProductionService'
+import { analyzePreviewAudioForAi } from './previewAudioIntelligence'
+import {
+  buildFullPreviewDirectorPrompt,
+  collectFullPreviewSystemContext,
+  type FullPreviewSystemContext,
+} from './previewChatContext'
 
 export interface PreviewChatRuntimeDeps {
   claudeService?: Pick<ClaudeService, 'getStatus' | 'runAuthorizedPrompt'> | null
@@ -38,9 +66,8 @@ export interface PreviewChatRuntimeDeps {
 }
 
 const MAX_MESSAGES = 40
-const MAX_PROMPT_HISTORY = 10
-const MAX_ACTIONS_PER_TURN = 24
-const AI_TIMEOUT_MS = 90_000
+const MAX_ACTIONS_PER_TURN = 80
+const AI_TIMEOUT_MS = 180_000
 const ROUND2 = (v: number) => Math.round(v * 100) / 100
 
 function formatClock(sec: number): string {
@@ -57,6 +84,10 @@ function norm(value: string): string {
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v))
 }
 
 function chatFile(previewId: string): string {
@@ -157,6 +188,39 @@ export function clearPreviewChat(
   }
 }
 
+const PREVIEW_AI_ACTION_KINDS = [
+  'add_scene',
+  'update_scene',
+  'bulk_update_scenes',
+  'move_scene',
+  'delete_scene',
+  'split_scene',
+  'bridge_lipsync_seams',
+  'clear_non_vocal_singer',
+  'mark_regenerate',
+  'select_scene_image',
+  'approve_displayed_frames',
+  'repair_short_gaps',
+  'approve_montage',
+  'add_stage_entity',
+  'update_stage_entity',
+  'delete_stage_entity',
+  'add_camera',
+  'update_camera',
+  'delete_camera',
+  'update_stage_dimensions',
+  'update_captions',
+  'update_song_lyrics',
+  'analyze_music',
+  'update_reference_prompt',
+  'select_reference_version',
+  'update_automation_config',
+  'update_project_settings',
+  'set_comfy_settings',
+  'prepare_video_production',
+  'control_video_production',
+] as const
+
 const PREVIEW_AI_RESPONSE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -173,130 +237,13 @@ const PREVIEW_AI_RESPONSE_SCHEMA = {
         properties: {
           kind: {
             type: 'string',
-            enum: [
-              'add_scene',
-              'update_scene',
-              'move_scene',
-              'delete_scene',
-              'split_scene',
-              'bridge_lipsync_seams',
-              'clear_non_vocal_singer',
-              'mark_regenerate',
-            ],
+            enum: [...PREVIEW_AI_ACTION_KINDS],
           },
         },
       },
     },
   },
 } as const
-
-function buildPreviewDirectorPrompt(params: {
-  project: PreviewProject
-  history: PreviewAiChatMessage[]
-  userText: string
-  playheadSec: number | null
-  selectedSceneId: string | null
-}): string {
-  const { project, history, userText, playheadSec, selectedSceneId } = params
-  const layout = project.layouts.find((l) => l.id === project.layoutId) ?? project.layouts[0]
-  const sortedScenes = [...project.scenes].sort((a, b) => a.start - b.start || a.track.localeCompare(b.track))
-  const selectedScene = selectedSceneId ? project.scenes.find((s) => s.id === selectedSceneId) ?? null : null
-
-  const scenesSummary = sortedScenes.length
-    ? sortedScenes
-        .slice(0, 120)
-        .map((s, idx) => {
-          const cam = layout?.cameras.find((c) => c.id === s.cameraId)?.name ?? 'câmera padrão'
-          const flags = [
-            s.locked ? 'TRAVADA' : null,
-            s.images.length ? `${s.images.length} img` : 'sem img',
-            s.generation?.status && ['queued', 'running', 'uncertain'].includes(s.generation.status)
-              ? `gerando:${s.generation.status}`
-              : null,
-          ]
-            .filter(Boolean)
-            .join(', ')
-          const promptPreview = s.imagePrompt.replace(/\s+/g, ' ').slice(0, 120)
-          return `${idx + 1}. id="${s.id}" | faixa=${s.track} (${trackLabel(s.track)}) | ${s.start.toFixed(2)}s–${s.end.toFixed(2)}s (${formatClock(s.start)}–${formatClock(s.end)}) | "${s.title}" | cam="${cam}" | [${flags}]${promptPreview ? ` | prompt="${promptPreview}"` : ''}`
-        })
-        .join('\n')
-    : '(timeline ainda vazia)'
-
-  const captionsSummary = (project.captions ?? []).length
-    ? (project.captions ?? [])
-        .slice(0, 90)
-        .map((c) => `- ${c.start.toFixed(2)}s–${c.end.toFixed(2)}s (${formatClock(c.start)}): ${c.text}`)
-        .join('\n')
-    : '(sem legenda sincronizada)'
-
-  const camerasSummary = layout
-    ? layout.cameras.map((c) => `- id="${c.id}" | "${c.name}" (fov ${c.fov})`).join('\n')
-    : '(sem câmeras)'
-
-  const refsSummary = project.references.length
-    ? project.references.map((r) => `- id="${r.id}" | role=${r.role} | "${r.name}"`).join('\n')
-    : '(sem referências cadastradas)'
-
-  const recentChat = history
-    .slice(-MAX_PROMPT_HISTORY)
-    .map((m) => `${m.role === 'user' ? 'Diretor' : 'IA'}: ${m.text.slice(0, 400)}`)
-    .join('\n')
-
-  const autoBrief = project.automation?.config
-    ? `Apresentação: ${project.automation.config.presentation} | Formação: ${project.automation.config.formation} | Com banda: ${project.automation.config.withBand ? 'sim' : 'não'} | Com plateia: ${project.automation.config.audience ? 'sim' : 'não'} | Brief: ${project.automation.config.brief || '(padrão)'}`
-    : `Modo: ${project.mode}`
-
-  return [
-    'Você é o Diretor de Montagem IA integrado dentro do Atlas Preview (timeline de pré-visualização de videoclipes do Atlas Studio).',
-    'O motor de vídeo de toda cena na faixa Banda (band) é obrigatoriamente comfy. As imagens de referência continuam sendo geradas pelo Flow.',
-    'Você PODE editar diretamente a timeline devolvendo ações estruturadas em JSON. Responda sempre em português do Brasil claro e direto.',
-    '',
-    `Projeto: "${project.name}" | Canal/Artista: ${project.channelName ?? '—'} | Duração total: ${project.duration.toFixed(2)}s (${formatClock(project.duration)})`,
-    autoBrief,
-    playheadSec != null
-      ? `Posição atual da agulha (playhead): ${playheadSec.toFixed(2)}s (${formatClock(playheadSec)}) — quando o usuário disser "aqui", "na agulha" ou "nesse ponto", use este tempo!`
-      : 'Posição atual da agulha: não informada.',
-    selectedScene
-      ? `Cena selecionada agora: id="${selectedScene.id}" | faixa=${selectedScene.track} | ${selectedScene.start.toFixed(2)}s–${selectedScene.end.toFixed(2)}s | "${selectedScene.title}" — quando o usuário disser "essa cena", "aqui", "refaz ela", "move ela", refira-se a este sceneId!`
-      : 'Nenhuma cena selecionada no momento.',
-    '',
-    'REGRAS OBRIGATÓRIAS DE DIREÇÃO E TIMELINE:',
-    '1. Faixas válidas: "broll" (B-roll, topo), "audience" (Plateia), "band" (Banda), "singer" (LipSync, base). Faixas acima cobrem faixas abaixo durante a reprodução.',
-    '2. REGRA VOCAL ESTRITA: NUNCA coloque faixa "singer" (LipSync) em intervalos sem voz cantada na Legenda. Onde não há canto, use "band", "audience" ou "broll".',
-    '3. Prompts de imagem (`imagePrompt`) e vídeo (`videoPrompt`) devem ser escritos em INGLÊS cinematográfico fotorealista consistente com o universo visual do projeto. Em cenas NÃO vocais (`broll`, `audience`, `band`), inclua SEMPRE "STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone" e NUNCA anexe referências `singer`/`object` (microfone) nem `Palco completo · frontal`. Em cenas vocais (`singer`), use enquadramento fechado de LipSync (70mm–85mm chest-up / face close-up, rosto e boca grandes e legíveis).',
-    '4. Cenas de cobertura (`audience`, `band`, `broll`) sobre canto funcionam melhor cruzando a emenda (troca) entre duas cenas consecutivas de `singer` (ex.: ~1,4s antes até ~1,4s depois da troca) em vez de ficar no meio de um único clipe de LipSync — a menos que o usuário peça explicitamente um tempo exato.',
-    '5. Nunca sobreponha duas cenas na MESMA faixa e nunca altere cenas marcadas como TRAVADA ou gerando. Respeite [0, duração]. Use `autoFitOverlap: true` quando adicionar ou mover cenas para ajustar limpo caso encoste numa cena vizinha.',
-    '6. Você NÃO gasta créditos nem dispara o Flow sozinho: ao criar uma cena nova ou refazer o prompt (`imagePrompt`) de uma cena, marque `"requestGenerate": true` na ação (ou use `mark_regenerate`) para exibir o botão de confirmação 1-clique "Gerar imagem no Flow" ao usuário.',
-    '7. Se o usuário só fizer uma pergunta ou pedir sugestões sem editar nada, devolva `"actions": []`.',
-    '',
-    'AÇÕES DISPONÍVEIS NO ARRAY "actions":',
-    '- {"kind":"add_scene","track":"audience|band|broll|singer","title":"título curto em PT","start":15.46,"end":18.8,"imagePrompt":"prompt em inglês","videoPrompt":"movimento em inglês","cameraName":"opcional","referenceRoles":["audience","stage"],"autoFitOverlap":true,"requestGenerate":true}',
-    '- {"kind":"update_scene","sceneId":"id-da-cena","title":"opcional","track":"opcional","start":10,"end":14,"imagePrompt":"opcional","videoPrompt":"opcional","cameraName":"opcional","referenceRoles":["band","stage"],"locked":false,"autoFitOverlap":true,"requestGenerate":true}',
-    '- {"kind":"move_scene","sceneId":"id-da-cena","start":20,"end":24,"shiftSec":2,"track":"opcional","autoFitOverlap":true} (use start/end OU shiftSec; preserva imagem aprovada se mantiver mesma faixa)',
-    '- {"kind":"delete_scene","sceneId":"id-da-cena"}',
-    '- {"kind":"split_scene","sceneId":"id-da-cena","atSec":25.0,"secondTitle":"opcional","secondImagePrompt":"opcional","requestGenerateSecond":false}',
-    '- {"kind":"bridge_lipsync_seams","preferredTracks":["audience","band","broll"],"bridgeDurationSec":2.8,"repositionExistingMidClipOverlays":true}',
-    '- {"kind":"clear_non_vocal_singer","replacementTrack":"band|broll|audience"}',
-    '- {"kind":"mark_regenerate","sceneIds":["id1"]}',
-    '',
-    '=== CÂMERAS DO STAGESHEET ===',
-    camerasSummary,
-    '',
-    '=== REFERÊNCIAS VISUAIS DO PROJETO ===',
-    refsSummary,
-    '',
-    '=== LEGENDA SINCRONIZADA DA MÚSICA ===',
-    captionsSummary,
-    '',
-    '=== CENAS ATUAIS NA TIMELINE ===',
-    scenesSummary,
-    '',
-    ...(recentChat ? ['=== CONVERSA RECENTE ===', recentChat, ''] : []),
-    `PEDIDO ATUAL DO DIRETOR:\n${userText}`,
-    '',
-    'FORMATO DE SAÍDA: responda SOMENTE com JSON válido no formato {"reply":"explicação curta e clara em português do que foi feito na timeline","actions":[...]}.',
-  ].join('\n')
-}
 
 export function parsePreviewAiReply(raw: string | Record<string, unknown>): {
   reply: string
@@ -361,6 +308,7 @@ export function parsePreviewAiReply(raw: string | Record<string, unknown>): {
 async function runPreviewAiProvider(
   provider: PreviewAiProvider,
   prompt: string,
+  context: FullPreviewSystemContext,
   deps: PreviewChatRuntimeDeps,
 ): Promise<string | Record<string, unknown>> {
   const status = listPreviewAiProviders(deps).find((item) => item.id === provider)
@@ -368,16 +316,20 @@ async function runPreviewAiProvider(
     throw new Error(`${status?.label ?? provider} não está conectado. Conecte em Configurações antes de usar o Chat IA.`)
   }
   if (provider === 'codex') {
-    return deps.codexService!.runChatPrompt(prompt, undefined, undefined, {
+    return deps.codexService!.runChatPrompt(prompt, undefined, context.readableDirs, {
+      cwd: context.previewDir,
       sandboxMode: 'read-only',
       ignoreUserConfig: true,
+      ...(context.imagePaths.length > 0 ? { imagePaths: context.imagePaths } : {}),
     })
   }
   if (provider === 'claude') {
     const result = await deps.claudeService!.runAuthorizedPrompt({
       prompt,
+      cwd: context.previewDir,
+      addDirs: context.readableDirs,
       explicitUserAuthorization: true,
-      disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'],
+      disallowedTools: ['Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'],
       timeoutMs: AI_TIMEOUT_MS,
     })
     return result.structuredOutput ?? result.text
@@ -386,6 +338,8 @@ async function runPreviewAiProvider(
     schemaFile: 'atlas-preview-chat-schema.json',
     schema: PREVIEW_AI_RESPONSE_SCHEMA,
     prompt,
+    allowedProjectRoot: context.previewDir,
+    allowedImageDirs: context.readableDirs,
     invalidMessage: 'O Antigravity não devolveu uma resposta válida para o Chat do Atlas Preview.',
     timeoutMs: AI_TIMEOUT_MS,
     enforceTimeout: true,
@@ -435,7 +389,10 @@ function findReferenceByRoleOrName(
   if (want === 'stage') {
     const byAuto = project.automation?.references.find((r) => r.key === 'stage')?.referenceId
     if (byAuto) return project.references.find((r) => r.id === byAuto)
-    return project.references.find((r) => r.role === 'stage' && !/plateia|audience/i.test(r.name)) ?? project.references.find((r) => r.role === 'stage')
+    return (
+      project.references.find((r) => r.role === 'stage' && !/plateia|audience/i.test(r.name)) ??
+      project.references.find((r) => r.role === 'stage')
+    )
   }
   const byAuto = project.automation?.references.find((r) => r.key === want)?.referenceId
   if (byAuto) return project.references.find((r) => r.id === byAuto)
@@ -519,7 +476,6 @@ function fitNonOverlappingInterval(
   if (!autoFit) return null
 
   const wantDur = clampedEnd - clampedStart
-  // 1) Tenta aparar dentro da lacuna livre que contém o início pedido
   let start = clampedStart
   let end = clampedEnd
   for (const s of sameTrack) {
@@ -535,7 +491,6 @@ function fitNonOverlappingInterval(
     return { start, end }
   }
 
-  // 2) Tenta deslocar para a lacuna livre mais próxima na mesma faixa
   const gaps: Array<{ start: number; end: number }> = []
   let cursor = 0
   for (const s of sameTrack) {
@@ -581,12 +536,72 @@ function resolveTargetScene(
   return project.scenes.find((s) => norm(s.title) === q || norm(s.title).includes(q))
 }
 
+function findStageEntity(layout: StageLayout, entityId?: string, entityName?: string): StageEntity | undefined {
+  if (entityId) {
+    const byId = layout.entities.find((e) => e.id === entityId)
+    if (byId) return byId
+  }
+  if (entityName) {
+    const q = norm(entityName)
+    return (
+      layout.entities.find((e) => norm(e.name) === q) ??
+      layout.entities.find((e) => norm(e.name).includes(q) || q.includes(norm(e.name)))
+    )
+  }
+  return undefined
+}
+
+function findStageCamera(layout: StageLayout, cameraId?: string, cameraName?: string): StageCamera | undefined {
+  if (cameraId) {
+    const byId = layout.cameras.find((c) => c.id === cameraId)
+    if (byId) return byId
+  }
+  if (cameraName) {
+    const q = norm(cameraName)
+    return (
+      layout.cameras.find((c) => norm(c.name) === q) ??
+      layout.cameras.find((c) => norm(c.name).includes(q) || q.includes(norm(c.name)))
+    )
+  }
+  return undefined
+}
+
+function commitStageLayoutMutation(
+  project: PreviewProject,
+  mutator: (draft: StageLayout) => void,
+  validateLayout: (l: StageLayout) => void,
+  applyToUnlocked = false,
+): StageLayout {
+  const current = project.layouts.find((l) => l.id === project.layoutId) ?? project.layouts[0]!
+  const next = structuredClone(current)
+  next.id = randomUUID()
+  mutator(next)
+  const validated = StageLayoutSchema.parse(normalizeStageLayout(next))
+  validateLayout(validated)
+  project.layouts.push(validated)
+  project.layoutId = validated.id
+  for (const s of project.scenes) {
+    if (s.locked) continue
+    if (!validated.cameras.some((c) => c.id === s.cameraId)) {
+      s.cameraId = validated.cameras[0]!.id
+    }
+    if (applyToUnlocked) {
+      s.layoutId = validated.id
+      s.inputRevision += 1
+    } else if (s.layoutId === current.id) {
+      s.layoutId = validated.id
+    }
+  }
+  return validated
+}
+
 export function executePreviewAiActions(params: {
   project: PreviewProject
   actions: PreviewAiAction[]
   selectedSceneId: string | null
   helpers: {
     validateScene: (d: SceneDraft, excludeId?: string) => void
+    validateLayout?: (l: StageLayout) => void
     makeScene: (d: SceneDraft) => PreviewScene
     stage: (layoutId: string) => StageLayout
   }
@@ -594,18 +609,21 @@ export function executePreviewAiActions(params: {
   changed: boolean
   applied: PreviewAiAppliedAction[]
   recommendedGenerateSceneIds: string[]
+  recommendedRegenerateRefKeys: string[]
   focusSceneId: string | null
   seekSec: number | null
 } {
   const { project, actions, selectedSceneId, helpers } = params
-  const layout = helpers.stage(project.layoutId)
+  const validateLayout = helpers.validateLayout ?? (() => undefined)
   const applied: PreviewAiAppliedAction[] = []
   const regenIds = new Set<string>()
+  const regenRefKeys = new Set<string>()
   let changed = false
   let focusSceneId: string | null = null
   let seekSec: number | null = null
 
   for (const action of actions) {
+    const layout = helpers.stage(project.layoutId)
     try {
       if (action.kind === 'add_scene') {
         const fitted = fitNonOverlappingInterval(
@@ -677,8 +695,8 @@ export function executePreviewAiActions(params: {
           applied.push({ kind: action.kind, status: 'skipped', sceneId: target.id, summary: `"${target.title}" está gerando no Flow; aguarde terminar.`, error: 'Cena em geração.' })
           continue
         }
-        const onlyUnlocking = target.locked && action.locked === false && action.title == null && action.imagePrompt == null && action.start == null && action.end == null && action.track == null
-        if (target.locked && !onlyUnlocking) {
+        const unlocking = target.locked && action.locked === false
+        if (target.locked && !unlocking) {
           applied.push({ kind: action.kind, status: 'skipped', sceneId: target.id, summary: `"${target.title}" está travada; destrave antes de editar.`, error: 'Cena travada.' })
           continue
         }
@@ -752,6 +770,97 @@ export function executePreviewAiActions(params: {
           start: target.start,
           end: target.end,
           summary: `Atualizada "${target.title}" (${trackLabel(target.track)} · ${formatClock(target.start)}–${formatClock(target.end)})`,
+        })
+      } else if (action.kind === 'bulk_update_scenes') {
+        const wantedIds = action.sceneIds?.length
+          ? new Set(
+              action.sceneIds
+                .map((raw) => resolveTargetScene(project, raw, selectedSceneId)?.id)
+                .filter((id): id is string => Boolean(id)),
+            )
+          : null
+        const candidates = project.scenes.filter((s) => {
+          if (wantedIds && !wantedIds.has(s.id)) return false
+          if (action.filterTrack && s.track !== action.filterTrack) return false
+          if (typeof action.fromSec === 'number' && s.end <= action.fromSec + 0.001) return false
+          if (typeof action.toSec === 'number' && s.start >= action.toSec - 0.001) return false
+          return true
+        })
+        let updatedCount = 0
+        for (const target of candidates) {
+          if (isSceneBusy(target)) continue
+          if (target.locked && action.locked !== false) continue
+          const nextTrack = action.track ?? target.track
+          const fitted =
+            nextTrack !== target.track
+              ? fitNonOverlappingInterval(project.scenes, nextTrack, target.start, target.end, project.duration, target.id, true)
+              : { start: target.start, end: target.end }
+          if (!fitted) continue
+          const nextLayout = helpers.stage(target.layoutId)
+          const nextCameraId =
+            action.cameraId || action.cameraName
+              ? resolveCameraId(nextLayout, nextTrack, action.cameraId, action.cameraName, target.cameraId)
+              : target.cameraId
+          const nextRefIds =
+            action.referenceIds || action.referenceRoles || nextTrack !== target.track
+              ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds)
+              : target.referenceIds
+          const rawImgPrompt =
+            action.imagePrompt != null
+              ? action.imagePrompt
+              : action.appendImagePrompt
+                ? `${target.imagePrompt.trim()} ${action.appendImagePrompt.trim()}`.trim()
+                : target.imagePrompt
+          const nextImagePrompt = enforceVocalPromptSafety(nextTrack, rawImgPrompt)
+          const nextVideoPrompt = (
+            action.videoPrompt != null
+              ? action.videoPrompt
+              : action.appendVideoPrompt
+                ? `${target.videoPrompt.trim()} ${action.appendVideoPrompt.trim()}`.trim()
+                : target.videoPrompt
+          ).slice(0, 8000)
+          const nextTitle = action.titlePrefix
+            ? `${action.titlePrefix}${target.title}`.slice(0, 160)
+            : target.title
+          const nextDraft: SceneDraft = {
+            ...toSceneDraft(target),
+            track: nextTrack,
+            title: nextTitle,
+            start: fitted.start,
+            end: fitted.end,
+            imagePrompt: nextImagePrompt,
+            videoPrompt: nextVideoPrompt,
+            engine: resolvePreviewVideoEngine(nextTrack, action.engine ?? target.engine),
+            cameraId: nextCameraId,
+            referenceIds: nextRefIds,
+            locked: action.locked ?? target.locked,
+          }
+          helpers.validateScene(nextDraft, target.id)
+          const visualChanged =
+            nextDraft.track !== target.track ||
+            nextDraft.imagePrompt !== target.imagePrompt ||
+            nextDraft.cameraId !== target.cameraId ||
+            JSON.stringify(nextDraft.referenceIds) !== JSON.stringify(target.referenceIds)
+          Object.assign(target, nextDraft)
+          if (visualChanged) {
+            target.inputRevision += 1
+            target.exactReferences = nextRefIds.length > 0
+            if (action.requestGenerate !== false && nextDraft.imagePrompt) regenIds.add(target.id)
+          } else if (action.requestGenerate === true && nextDraft.imagePrompt) {
+            regenIds.add(target.id)
+          }
+          updatedCount += 1
+          changed = true
+          focusSceneId = target.id
+          seekSec = target.start
+        }
+        applied.push({
+          kind: action.kind,
+          status: updatedCount > 0 ? 'applied' : 'skipped',
+          summary:
+            updatedCount > 0
+              ? `${updatedCount} cena(s) atualizada(s) em lote`
+              : 'Nenhuma cena elegível encontrada para atualização em lote.',
         })
       } else if (action.kind === 'move_scene') {
         const target = resolveTargetScene(project, action.sceneId, selectedSceneId)
@@ -902,7 +1011,6 @@ export function executePreviewAiActions(params: {
         const movedOrAdded: string[] = []
 
         if (action.repositionExistingMidClipOverlays !== false) {
-          // Move coberturas existentes (Plateia/Banda/B-roll) que estão presas no meio de um único LipSync para a emenda mais próxima!
           const overlays = project.scenes
             .filter((s) => s.track !== 'singer' && !s.locked && !isSceneBusy(s))
             .filter((ov) =>
@@ -929,7 +1037,6 @@ export function executePreviewAiActions(params: {
           }
         }
 
-        // Preenche emendas LipSync→LipSync que ainda ficaram sem nenhuma cobertura cruzando a troca
         const preferred = action.preferredTracks?.length ? action.preferredTracks : (['audience', 'band', 'broll'] as const)
         let createdIdx = 0
         for (const item of seams) {
@@ -1056,6 +1163,358 @@ export function executePreviewAiActions(params: {
               ? `Pronta(s) para gerar imagem no Flow: ${matched.join(', ')}`
               : 'Nenhuma cena elegível para regeneração encontrada.',
         })
+      } else if (action.kind === 'add_stage_entity') {
+        const validRefIds = new Set(project.references.map((r) => r.id))
+        const refIds = (
+          action.referenceIds?.filter((id) => validRefIds.has(id)) ??
+          (action.referenceRoles
+            ?.map((r) => findReferenceByRoleOrName(project, r)?.id)
+            .filter((id): id is string => Boolean(id)) ??
+            (action.entityKind === 'musician'
+              ? [findReferenceByRoleOrName(project, 'band')?.id].filter((id): id is string => Boolean(id))
+              : []))
+        ).slice(0, 20)
+        const entityName = normalizeStageName(action.name, 'Integrante')
+        const pos = {
+          x: clamp(action.x ?? 2.2, -100, 100),
+          y: clamp(action.y ?? 1.4, -100, 100),
+          z: clamp(action.z ?? 0, 0, 30),
+        }
+        const height = clamp(action.height ?? (action.entityKind === 'prop' || action.entityKind === 'instrument' ? 1.1 : 1.72), 0.1, 10)
+        let addedCameraName: string | null = null
+        commitStageLayoutMutation(
+          project,
+          (draft) => {
+            const entity: StageEntity = {
+              id: randomUUID(),
+              name: entityName,
+              kind: action.entityKind,
+              position: pos,
+              rotation: clamp(action.rotation ?? 0, -360, 360),
+              height,
+              locked: false,
+              referenceIds: [...new Set(refIds)],
+            }
+            draft.entities.push(entity)
+            if (action.createDetailCamera && draft.cameras.length < 32) {
+              const camName = normalizeStageName(
+                action.detailCameraName ?? stageDetailCameraName(entityName),
+                'Close',
+              )
+              const targetZ = clamp(pos.z + height * 0.72, 0.2, 29)
+              const camPos = {
+                x: clamp(pos.x * 0.85, -100, 100),
+                y: clamp(pos.y - 2.3, -100, 100),
+                z: clamp(targetZ + 0.12, 0.2, 29),
+              }
+              draft.cameras.push({
+                id: randomUUID(),
+                name: camName,
+                position: camPos,
+                target: { x: pos.x, y: pos.y, z: targetZ },
+                fov: 38,
+                locked: false,
+                photoRefId: null,
+              })
+              addedCameraName = camName
+            }
+          },
+          validateLayout,
+          action.applyToUnlocked ?? false,
+        )
+        changed = true
+        applied.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: addedCameraName
+            ? `Adicionado "${entityName}" no StageSheet + câmera "${addedCameraName}"`
+            : `Adicionado "${entityName}" no StageSheet`,
+        })
+      } else if (action.kind === 'update_stage_entity') {
+        const existing = findStageEntity(layout, action.entityId, action.entityName)
+        if (!existing) {
+          applied.push({
+            kind: action.kind,
+            status: 'skipped',
+            summary: `Integrante/item "${action.entityName ?? action.entityId ?? '?'}" não encontrado no StageSheet.`,
+            error: 'Item inexistente.',
+          })
+          continue
+        }
+        if (existing.locked && action.locked !== false) {
+          applied.push({
+            kind: action.kind,
+            status: 'skipped',
+            summary: `"${existing.name}" está travado no StageSheet.`,
+            error: 'Item travado.',
+          })
+          continue
+        }
+        const validRefIds = new Set(project.references.map((r) => r.id))
+        let updatedName = existing.name
+        commitStageLayoutMutation(
+          project,
+          (draft) => {
+            const target = draft.entities.find((e) => e.id === existing.id)!
+            if (action.name) target.name = normalizeStageName(action.name, target.name)
+            if (action.entityKind) target.kind = action.entityKind
+            if (typeof action.x === 'number') target.position.x = clamp(action.x, -100, 100)
+            if (typeof action.y === 'number') target.position.y = clamp(action.y, -100, 100)
+            if (typeof action.z === 'number') target.position.z = clamp(action.z, 0, 30)
+            if (typeof action.rotation === 'number') target.rotation = clamp(action.rotation, -360, 360)
+            if (typeof action.height === 'number') target.height = clamp(action.height, 0.1, 10)
+            if (typeof action.locked === 'boolean') target.locked = action.locked
+            if (action.referenceIds) target.referenceIds = action.referenceIds.filter((id) => validRefIds.has(id))
+            updatedName = target.name
+          },
+          validateLayout,
+          action.applyToUnlocked ?? false,
+        )
+        changed = true
+        applied.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Atualizado "${updatedName}" no StageSheet`,
+        })
+      } else if (action.kind === 'delete_stage_entity') {
+        const existing = findStageEntity(layout, action.entityId, action.entityName)
+        if (!existing) {
+          applied.push({ kind: action.kind, status: 'skipped', summary: `Item não encontrado no StageSheet.`, error: 'Item inexistente.' })
+          continue
+        }
+        if (existing.locked) {
+          applied.push({ kind: action.kind, status: 'skipped', summary: `"${existing.name}" está travado no StageSheet.`, error: 'Item travado.' })
+          continue
+        }
+        commitStageLayoutMutation(
+          project,
+          (draft) => {
+            draft.entities = draft.entities.filter((e) => e.id !== existing.id)
+          },
+          validateLayout,
+          action.applyToUnlocked ?? false,
+        )
+        changed = true
+        applied.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Removido "${existing.name}" do StageSheet`,
+        })
+      } else if (action.kind === 'add_camera') {
+        if (layout.cameras.length >= 32) {
+          applied.push({ kind: action.kind, status: 'skipped', summary: 'Limite máximo de 32 câmeras atingido no StageSheet.', error: 'Limite atingido.' })
+          continue
+        }
+        const camName = normalizeStageName(action.name, 'Câmera')
+        const validPhoto = action.photoRefId && project.references.some((r) => r.id === action.photoRefId) ? action.photoRefId : null
+        commitStageLayoutMutation(
+          project,
+          (draft) => {
+            draft.cameras.push({
+              id: randomUUID(),
+              name: camName,
+              position: { x: action.position.x, y: action.position.y, z: action.position.z ?? 1.55 },
+              target: { x: action.target.x, y: action.target.y, z: action.target.z ?? 1.35 },
+              fov: clamp(action.fov ?? 45, 15, 110),
+              locked: false,
+              photoRefId: validPhoto,
+            })
+          },
+          validateLayout,
+          action.applyToUnlocked ?? false,
+        )
+        changed = true
+        applied.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Adicionada câmera "${camName}" no StageSheet`,
+        })
+      } else if (action.kind === 'update_camera') {
+        const existing = findStageCamera(layout, action.cameraId, action.cameraName)
+        if (!existing) {
+          applied.push({ kind: action.kind, status: 'skipped', summary: `Câmera "${action.cameraName ?? action.cameraId ?? '?'}" não encontrada.`, error: 'Câmera inexistente.' })
+          continue
+        }
+        if (existing.locked && action.locked !== false) {
+          applied.push({ kind: action.kind, status: 'skipped', summary: `Câmera "${existing.name}" está travada.`, error: 'Câmera travada.' })
+          continue
+        }
+        let nextName = existing.name
+        commitStageLayoutMutation(
+          project,
+          (draft) => {
+            const target = draft.cameras.find((c) => c.id === existing.id)!
+            if (action.name) target.name = normalizeStageName(action.name, target.name)
+            if (action.position) target.position = { x: action.position.x, y: action.position.y, z: action.position.z ?? target.position.z }
+            if (action.target) target.target = { x: action.target.x, y: action.target.y, z: action.target.z ?? target.target.z }
+            if (typeof action.fov === 'number') target.fov = clamp(action.fov, 15, 110)
+            if (action.photoRefId !== undefined) {
+              target.photoRefId = action.photoRefId && project.references.some((r) => r.id === action.photoRefId) ? action.photoRefId : null
+            }
+            if (typeof action.locked === 'boolean') target.locked = action.locked
+            nextName = target.name
+          },
+          validateLayout,
+          action.applyToUnlocked ?? false,
+        )
+        changed = true
+        applied.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Atualizada câmera "${nextName}" no StageSheet`,
+        })
+      } else if (action.kind === 'delete_camera') {
+        if (layout.cameras.length <= 1) {
+          applied.push({ kind: action.kind, status: 'skipped', summary: 'O StageSheet precisa manter pelo menos uma câmera.', error: 'Última câmera.' })
+          continue
+        }
+        const existing = findStageCamera(layout, action.cameraId, action.cameraName)
+        if (!existing || existing.locked) {
+          applied.push({ kind: action.kind, status: 'skipped', summary: `Câmera não encontrada ou travada.`, error: 'Bloqueada.' })
+          continue
+        }
+        commitStageLayoutMutation(
+          project,
+          (draft) => {
+            draft.cameras = draft.cameras.filter((c) => c.id !== existing.id)
+          },
+          validateLayout,
+          false,
+        )
+        changed = true
+        applied.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Removida câmera "${existing.name}" do StageSheet`,
+        })
+      } else if (action.kind === 'update_stage_dimensions') {
+        commitStageLayoutMutation(
+          project,
+          (draft) => {
+            if (action.name) draft.name = normalizeStageName(action.name, draft.name)
+            if (typeof action.width === 'number') draft.width = clamp(action.width, 3, 40)
+            if (typeof action.depth === 'number') draft.depth = clamp(action.depth, 3, 40)
+            if (action.backdropRefId !== undefined) {
+              draft.backdropRefId = action.backdropRefId && project.references.some((r) => r.id === action.backdropRefId) ? action.backdropRefId : null
+            }
+          },
+          validateLayout,
+          action.applyToUnlocked ?? false,
+        )
+        changed = true
+        applied.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `StageSheet atualizado (${action.width ?? layout.width}m × ${action.depth ?? layout.depth}m)`,
+        })
+      } else if (action.kind === 'update_captions') {
+        const currentCaps: PreviewCaption[] = [...(project.captions ?? [])]
+        let nextCaps: PreviewCaption[] = currentCaps
+        if (action.mode === 'replace') {
+          nextCaps = (action.captions ?? [])
+            .filter((c) => c.end > c.start && c.start < project.duration)
+            .map((c) => ({ start: ROUND2(c.start), end: ROUND2(Math.min(project.duration, c.end)), text: c.text.trim() }))
+            .sort((a, b) => a.start - b.start)
+        } else if (action.mode === 'upsert') {
+          const incoming = (action.captions ?? [])
+            .filter((c) => c.end > c.start && c.start < project.duration)
+            .map((c) => ({ start: ROUND2(c.start), end: ROUND2(Math.min(project.duration, c.end)), text: c.text.trim() }))
+          const kept = currentCaps.filter(
+            (existing) => !incoming.some((inc) => existing.start < inc.end - 0.05 && existing.end > inc.start + 0.05),
+          )
+          nextCaps = [...kept, ...incoming].sort((a, b) => a.start - b.start)
+        } else if (action.mode === 'delete_range') {
+          const from = action.fromSec ?? 0
+          const to = action.toSec ?? project.duration
+          nextCaps = currentCaps.filter((c) => c.end <= from + 0.05 || c.start >= to - 0.05)
+        } else if (action.mode === 'shift' && typeof action.shiftSec === 'number') {
+          const d = action.shiftSec
+          nextCaps = currentCaps
+            .map((c) => ({
+              start: ROUND2(clamp(c.start + d, 0, Math.max(0, project.duration - 0.1))),
+              end: ROUND2(clamp(c.end + d, 0.1, project.duration)),
+              text: c.text,
+            }))
+            .filter((c) => c.end > c.start + 0.05)
+        }
+        project.captions = nextCaps
+        changed = true
+        applied.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Legenda sincronizada atualizada (${nextCaps.length} trecho(s))`,
+        })
+      } else if (action.kind === 'update_reference_prompt') {
+        const job = project.automation?.references.find((j) => j.key === action.key)
+        if (!job) {
+          applied.push({
+            kind: action.kind,
+            status: 'skipped',
+            summary: `Referência "${action.key}" não encontrada na produção automática.`,
+            error: 'Referência inexistente.',
+          })
+          continue
+        }
+        if (action.prompt?.trim()) {
+          job.prompt = action.prompt.trim().slice(0, 8000)
+        } else if (action.adjustment?.trim()) {
+          const marker = '\nDirector revision note:'
+          const base = job.prompt.includes(marker)
+            ? job.prompt.slice(0, job.prompt.indexOf(marker)).trimEnd()
+            : job.prompt.trimEnd()
+          job.prompt = `${base}${marker} ${action.adjustment.trim()}`.slice(0, 8000)
+        } else {
+          applied.push({ kind: action.kind, status: 'skipped', summary: `Nenhum texto informado para "${job.title}".`, error: 'Prompt vazio.' })
+          continue
+        }
+        changed = true
+        if (action.requestRegenerate !== false) regenRefKeys.add(job.key)
+        applied.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Prompt da referência "${job.title}" atualizado${action.requestRegenerate !== false ? ' (pronta para regenerar)' : ''}`,
+        })
+      } else if (action.kind === 'update_automation_config') {
+        if (!project.automation) {
+          applied.push({ kind: action.kind, status: 'skipped', summary: 'Este Preview não possui bloco de produção automática configurado.', error: 'Sem automação.' })
+          continue
+        }
+        if (action.brief !== undefined) project.automation.config.brief = action.brief
+        if (action.presentation !== undefined) project.automation.config.presentation = action.presentation
+        if (action.formation !== undefined) project.automation.config.formation = action.formation
+        if (action.withBand !== undefined) project.automation.config.withBand = action.withBand
+        if (action.audience !== undefined) project.automation.config.audience = action.audience
+        if (action.engine !== undefined) project.automation.config.engine = action.engine
+        changed = true
+        applied.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: 'Configuração de direção automática atualizada',
+        })
+      } else if (action.kind === 'update_project_settings') {
+        const parts: string[] = []
+        if (action.name?.trim()) {
+          project.name = action.name.trim().slice(0, 180)
+          parts.push(`nome="${project.name}"`)
+        }
+        if (action.mode) {
+          project.mode = action.mode
+          parts.push(`modo=${action.mode}`)
+        }
+        if (action.imageModel !== undefined) {
+          project.imageModel = action.imageModel
+          parts.push(`modelo Flow=${action.imageModel ?? 'padrão'}`)
+        }
+        if (parts.length > 0) {
+          changed = true
+          applied.push({
+            kind: action.kind,
+            status: 'applied',
+            summary: `Configurações do projeto atualizadas (${parts.join(', ')})`,
+          })
+        } else {
+          applied.push({ kind: action.kind, status: 'skipped', summary: 'Nenhuma configuração alterada.' })
+        }
       }
     } catch (err) {
       applied.push({
@@ -1071,9 +1530,31 @@ export function executePreviewAiActions(params: {
     changed,
     applied,
     recommendedGenerateSceneIds: [...regenIds],
+    recommendedRegenerateRefKeys: [...regenRefKeys],
     focusSceneId,
     seekSec,
   }
+}
+
+const ASYNC_OR_EXTERNAL_KINDS = new Set<PreviewAiAction['kind']>([
+  'analyze_music',
+  'update_song_lyrics',
+  'select_scene_image',
+  'approve_displayed_frames',
+  'repair_short_gaps',
+  'approve_montage',
+  'select_reference_version',
+  'set_comfy_settings',
+  'prepare_video_production',
+  'control_video_production',
+])
+
+function isAsyncOrExternalAction(action: PreviewAiAction): boolean {
+  if (ASYNC_OR_EXTERNAL_KINDS.has(action.kind)) return true
+  if (action.kind === 'update_project_settings' && action.imageModel !== undefined && !action.name && !action.mode) {
+    return true
+  }
+  return false
 }
 
 export async function sendPreviewChat(
@@ -1102,43 +1583,240 @@ export async function sendPreviewChat(
     createdAt: new Date().toISOString(),
   }
 
-  const prompt = buildPreviewDirectorPrompt({
+  const context = await collectFullPreviewSystemContext({
     project: currentProject,
+    previewDir: getPreviewProjectDir(input.previewId),
+    selectedSceneId: input.selectedSceneId ?? null,
+  })
+
+  const prompt = buildFullPreviewDirectorPrompt({
+    project: currentProject,
+    context,
     history,
     userText: userMessage.text,
     playheadSec: input.playheadSec ?? null,
     selectedSceneId: input.selectedSceneId ?? null,
   })
 
-  const raw = await runPreviewAiProvider(chosenProvider, prompt, deps)
+  const raw = await runPreviewAiProvider(chosenProvider, prompt, context, deps)
   const parsed = parsePreviewAiReply(raw)
 
   let updatedProject = syncPreview(input.previewId)
-  let appliedActions: PreviewAiAppliedAction[] = []
-  let recommendedGenerateSceneIds: string[] = []
+  const appliedActions: PreviewAiAppliedAction[] = []
+  const regenSceneIds = new Set<string>()
+  const regenRefKeys = new Set<string>()
   let focusSceneId: string | null = null
   let seekSec: number | null = null
+  let videoProductionUpdated = false
+  let comfyConfigUpdated = false
 
-  if (parsed.actions.length > 0) {
-    const mutated = applyPreviewBatchMutation(
-      input.previewId,
-      updatedProject.revision,
-      (working, helpers) => {
-        const res = executePreviewAiActions({
-          project: working,
-          actions: parsed.actions,
-          selectedSceneId: input.selectedSceneId ?? null,
-          helpers,
+  // Executa ações em ordem exata, agrupando mutações síncronas consecutivas do plan.json numa única transação atômica.
+  let idx = 0
+  while (idx < parsed.actions.length) {
+    if (!isAsyncOrExternalAction(parsed.actions[idx]!)) {
+      const batch: PreviewAiAction[] = []
+      while (idx < parsed.actions.length && !isAsyncOrExternalAction(parsed.actions[idx]!)) {
+        batch.push(parsed.actions[idx]!)
+        idx += 1
+      }
+      const mutated = applyPreviewBatchMutation(
+        input.previewId,
+        updatedProject.revision,
+        (working, helpers) => {
+          const res = executePreviewAiActions({
+            project: working,
+            actions: batch,
+            selectedSceneId: input.selectedSceneId ?? null,
+            helpers,
+          })
+          return { changed: res.changed, result: res }
+        },
+      )
+      updatedProject = mutated.project
+      appliedActions.push(...mutated.result.applied)
+      for (const id of mutated.result.recommendedGenerateSceneIds) regenSceneIds.add(id)
+      for (const key of mutated.result.recommendedRegenerateRefKeys) regenRefKeys.add(key)
+      if (mutated.result.focusSceneId) focusSceneId = mutated.result.focusSceneId
+      if (mutated.result.seekSec != null) seekSec = mutated.result.seekSec
+      continue
+    }
+
+    const action = parsed.actions[idx]!
+    idx += 1
+    try {
+      if (action.kind === 'update_project_settings' && action.imageModel !== undefined) {
+        updatedProject = await patchPreview(input.previewId, updatedProject.revision, {
+          kind: 'imageModel',
+          imageModel: action.imageModel,
         })
-        return { changed: res.changed, result: res }
-      },
-    )
-    updatedProject = mutated.project
-    appliedActions = mutated.result.applied
-    recommendedGenerateSceneIds = mutated.result.recommendedGenerateSceneIds
-    focusSceneId = mutated.result.focusSceneId
-    seekSec = mutated.result.seekSec
+        appliedActions.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Modelo de imagem Flow atualizado para ${action.imageModel ?? 'Padrão do Flow'}`,
+        })
+      } else if (action.kind === 'select_scene_image') {
+        const target = resolveTargetScene(updatedProject, action.sceneId, input.selectedSceneId ?? null)
+        if (!target) {
+          appliedActions.push({ kind: action.kind, status: 'skipped', summary: `Cena "${action.sceneId}" não encontrada.`, error: 'Cena inexistente.' })
+          continue
+        }
+        const candidates = target.images.filter((img) => img.inputRevision === target.inputRevision)
+        let chosen = action.imageId ? candidates.find((i) => i.id === action.imageId) : undefined
+        if (!chosen && typeof action.version === 'number') {
+          chosen = candidates[action.version - 1]
+        } else if (!chosen && action.version === 'previous') {
+          chosen = candidates.length >= 2 ? candidates[candidates.length - 2] : candidates[0]
+        } else if (!chosen) {
+          chosen = candidates.at(-1)
+        }
+        if (!chosen) {
+          appliedActions.push({ kind: action.kind, status: 'skipped', sceneId: target.id, summary: `Sem frame candidato disponível em "${target.title}".`, error: 'Sem candidatos.' })
+          continue
+        }
+        updatedProject = await patchPreview(input.previewId, updatedProject.revision, {
+          kind: 'selectImage',
+          sceneId: target.id,
+          imageId: chosen.id,
+        })
+        focusSceneId = target.id
+        seekSec = target.start
+        appliedActions.push({
+          kind: action.kind,
+          status: 'applied',
+          sceneId: target.id,
+          summary: `Frame aprovado selecionado em "${target.title}"`,
+        })
+      } else if (action.kind === 'approve_displayed_frames') {
+        updatedProject = await patchPreview(input.previewId, updatedProject.revision, { kind: 'approveDisplayed' })
+        appliedActions.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: 'Todos os frames exibidos na revisão atual foram aprovados',
+        })
+      } else if (action.kind === 'repair_short_gaps') {
+        updatedProject = await patchPreview(input.previewId, updatedProject.revision, { kind: 'repairShortGaps' })
+        appliedActions.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: 'Lacunas curtas (até 0,25 s) reparadas na timeline',
+        })
+      } else if (action.kind === 'approve_montage') {
+        updatedProject = await patchPreview(input.previewId, updatedProject.revision, { kind: 'approve' })
+        appliedActions.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Montagem aprovada na revisão ${updatedProject.revision}`,
+        })
+      } else if (action.kind === 'update_song_lyrics') {
+        const updatedSource = projectRepository.update(updatedProject.sourceProjectId, { songLyrics: action.lyrics })
+        if (!updatedSource) {
+          appliedActions.push({ kind: action.kind, status: 'skipped', summary: 'Projeto musical vinculado não encontrado.', error: 'Projeto ausente.' })
+        } else {
+          appliedActions.push({
+            kind: action.kind,
+            status: 'applied',
+            summary: `Letra oficial da música atualizada (${action.lyrics.trim().length} caracteres)`,
+          })
+        }
+      } else if (action.kind === 'analyze_music') {
+        const plan = await analyzeFlowMusic({
+          projectId: updatedProject.sourceProjectId,
+          trackId: updatedProject.trackId,
+          language: action.language ?? 'auto',
+          maxCutSec: 8,
+        })
+        const cleaned = filterHallucinatedPreviewCaptions(plan.captions ?? [], updatedProject.duration)
+        if (cleaned.length > 0) {
+          const mutated = applyPreviewBatchMutation(input.previewId, updatedProject.revision, (working) => {
+            working.captions = cleaned
+            return { changed: true, result: null }
+          })
+          updatedProject = mutated.project
+        }
+        await analyzePreviewAudioForAi({
+          previewDir: getPreviewProjectDir(input.previewId),
+          masterPath: updatedProject.masterPath,
+          durationSec: updatedProject.duration,
+          captions: updatedProject.captions ?? [],
+        }).catch(() => undefined)
+        if (action.seedEmptyTimeline && updatedProject.scenes.length === 0) {
+          updatedProject = await seedMusicCuts(input.previewId, updatedProject.revision, false)
+        }
+        appliedActions.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Música analisada (${plan.bpm ? `${Math.round(plan.bpm)} BPM · ` : ''}${cleaned.length} trechos de legenda · ${plan.cuts.length} cortes)`,
+        })
+      } else if (action.kind === 'select_reference_version') {
+        const job = updatedProject.automation?.references.find((j) => j.key === action.key)
+        const historyIds = job?.historyReferenceIds ?? []
+        const targetRefId =
+          action.referenceId ??
+          (typeof action.versionNumber === 'number' ? historyIds[action.versionNumber - 1] : undefined)
+        if (!job || !targetRefId) {
+          appliedActions.push({ kind: action.kind, status: 'skipped', summary: `Versão de referência "${action.key}" indisponível.`, error: 'Versão inexistente.' })
+          continue
+        }
+        updatedProject = selectAutomaticReferenceVersion(input.previewId, updatedProject.revision, action.key, targetRefId)
+        appliedActions.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Referência "${job.title}" restaurada para a versão escolhida`,
+        })
+      } else if (action.kind === 'set_comfy_settings') {
+        const saved = saveComfyConfig({
+          ...(action.workflowPreset !== undefined ? { workflowPreset: action.workflowPreset } : {}),
+          ...(action.lipsyncRunpodAutomatic !== undefined ? { lipsyncRunpodAutomatic: action.lipsyncRunpodAutomatic } : {}),
+          ...(action.baseUrl !== undefined ? { baseUrl: action.baseUrl } : {}),
+          ...(action.runpodAutoStopManualPod !== undefined ? { runpodAutoStopManualPod: action.runpodAutoStopManualPod } : {}),
+          ...(action.trimToAudio !== undefined ? { trimToAudio: action.trimToAudio } : {}),
+          ...(action.cropTo1080p !== undefined ? { cropTo1080p: action.cropTo1080p } : {}),
+        })
+        comfyConfigUpdated = true
+        const modeDesc = saved.lipsyncRunpodAutomatic ? 'GPU automática' : 'URL manual'
+        appliedActions.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `ComfyUI/RunPod atualizado (${saved.workflowPreset} · ${modeDesc})`,
+        })
+      } else if (action.kind === 'prepare_video_production') {
+        const prepared = await preparePreviewVideos(input.previewId, updatedProject.revision)
+        videoProductionUpdated = true
+        const total = prepared.scenes.filter((s) => s.status !== 'skipped').length
+        appliedActions.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Plano de produção de vídeos preparado (revisão ${prepared.revision} · ${total} cena(s))`,
+        })
+      } else if (action.kind === 'control_video_production') {
+        const existingVid = await getPreviewVideos(input.previewId)
+        const targetRev = existingVid?.revision ?? updatedProject.revision
+        const res = await controlPreviewVideos(input.previewId, targetRev, action.action, false)
+        videoProductionUpdated = true
+        const label =
+          action.action === 'pause'
+            ? 'Produção de vídeos pausada'
+            : action.action === 'cancel'
+              ? 'Lote de vídeos encerrado'
+              : `Montagem de vídeos entregue ao Editor${res.editorProjectId ? ` (${res.editorProjectId})` : ''}`
+        appliedActions.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: label,
+        })
+      }
+    } catch (err) {
+      appliedActions.push({
+        kind: action.kind,
+        status: 'skipped',
+        summary: `Ação "${action.kind}" não aplicada.`,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
   }
+
+  const recommendedGenerateSceneIds = [...regenSceneIds]
+  const recommendedRegenerateRefKeys = [...regenRefKeys]
 
   const assistantMessage: PreviewAiChatMessage = {
     id: randomUUID(),
@@ -1148,6 +1826,7 @@ export async function sendPreviewChat(
     provider: chosenProvider,
     ...(appliedActions.length > 0 ? { actions: appliedActions } : {}),
     ...(recommendedGenerateSceneIds.length > 0 ? { recommendedGenerateSceneIds } : {}),
+    ...(recommendedRegenerateRefKeys.length > 0 ? { recommendedRegenerateRefKeys } : {}),
   }
 
   const nextMessages = [...history, userMessage, assistantMessage].slice(-MAX_MESSAGES)
@@ -1163,5 +1842,7 @@ export async function sendPreviewChat(
     appliedCount: appliedActions.filter((a) => a.status === 'applied').length,
     focusSceneId,
     seekSec,
+    ...(videoProductionUpdated ? { videoProductionUpdated: true } : {}),
+    ...(comfyConfigUpdated ? { comfyConfigUpdated: true } : {}),
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Clapperboard, FileJson, KeyRound, PlugZap, Power, RefreshCw, Zap } from 'lucide-react'
 import type { ComfyBuiltInPreset, ComfyConfig, ComfyConnectionInfo } from '@shared/comfy'
 import {
@@ -14,13 +14,29 @@ import { useComfyQueue } from '../../hooks/useComfyQueue'
 import { cn } from '../../lib/utils'
 
 interface ComfyRunpodBarProps {
-  onGenerate: () => void
-  generateDisabled: boolean
-  isGenerating: boolean
+  onGenerate?: () => void
+  generateDisabled?: boolean
+  isGenerating?: boolean
+  /** Embutido dentro de outro painel (ex.: Produção de vídeos do Atlas Preview): sem borda de card aninhado. */
+  embedded?: boolean
+  /** Bloqueia troca de modelo, modo de GPU e URL enquanto um lote ComfyUI deste painel está ativo. */
+  locked?: boolean
+  /** Notifica o painel pai quando a configuração ComfyUI é salva. */
+  onConfigChange?: (next: ComfyConfig) => void
+  /** Ação opcional no lado direito quando `onGenerate` não é usado. */
+  trailingAction?: ReactNode
 }
 
 /** Configuração de execução e entrada para a geração do projeto LipSync. */
-export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: ComfyRunpodBarProps) {
+export function ComfyRunpodBar({
+  onGenerate,
+  generateDisabled = false,
+  isGenerating = false,
+  embedded = false,
+  locked = false,
+  onConfigChange,
+  trailingAction,
+}: ComfyRunpodBarProps) {
   const api = getAtlasApi()
   const { push, pushError } = useToast()
   const queue = useComfyQueue()
@@ -50,6 +66,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
       setConfig(next)
       setBaseUrl(next.baseUrl)
       queue.setConfig(next)
+      onConfigChange?.(next)
       return next
     } catch (error) {
       pushError(error, 'Não foi possível salvar a URL do ComfyUI.')
@@ -66,6 +83,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
       setConfig(next)
       setBaseUrl(next.baseUrl)
       queue.setConfig(next)
+      onConfigChange?.(next)
       setConnection(result.connection)
       if (result.changed) push(result.message, result.ok ? 'success' : 'error')
       else if (!fromAuto && result.ok) push('ComfyUI conectado.', 'success')
@@ -79,12 +97,12 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
   }
 
   useEffect(() => {
-    if (autoTried.current || dirty || queue.config?.lipsyncRunpodAutomatic || !queue.config?.hasRunpodApiKey) return
+    if (locked || autoTried.current || dirty || queue.config?.lipsyncRunpodAutomatic || !queue.config?.hasRunpodApiKey) return
     autoTried.current = true
     void discoverUrl(true)
     // Só na primeira carga da aba, quando a chave já está salva.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue.config?.hasRunpodApiKey, queue.config?.lipsyncRunpodAutomatic, dirty])
+  }, [locked, queue.config?.hasRunpodApiKey, queue.config?.lipsyncRunpodAutomatic, dirty])
 
   async function testConnection() {
     setBusy(true)
@@ -116,6 +134,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
       setConfig(next)
       setBaseUrl(next.baseUrl)
       queue.setConfig(next)
+      onConfigChange?.(next)
       const result = await api.comfy.testConnection(next.baseUrl)
       setConnection(result)
       if (result.ok) {
@@ -136,6 +155,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
       setComfyAuthToken('')
       setConfig(next)
       queue.setConfig(next)
+      onConfigChange?.(next)
       push('Voltou para a senha padrão do ComfyUI.', 'success')
     } catch (error) {
       pushError(error, 'Não foi possível remover a senha/token do ComfyUI.')
@@ -152,6 +172,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
       setConfig(next)
       setBaseUrl(next.baseUrl)
       queue.setConfig(next)
+      onConfigChange?.(next)
       push(`Workflow ${next.workflowName} importado.`, 'success')
     } catch (error) {
       pushError(error, 'Não foi possível importar o workflow.')
@@ -168,6 +189,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
       setConfig(next)
       if (!dirty) setBaseUrl(next.baseUrl)
       queue.setConfig(next)
+      onConfigChange?.(next)
       push(`Workflow ${COMFY_WORKFLOW_PRESET_LABELS[preset]} selecionado.`, 'success')
     } catch (error) {
       pushError(error, 'Não foi possível trocar o modelo do workflow.')
@@ -184,6 +206,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
       const saved = await api.comfy.saveConfig({ lipsyncRunpodAutomatic: automatic })
       setConfig(saved)
       queue.setConfig(saved)
+      onConfigChange?.(saved)
       setShowAuthInput(false)
     } catch (error) {
       pushError(error, 'Não foi possível alterar o modo de GPU.')
@@ -197,6 +220,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
       const saved = await api.comfy.saveConfig({ runpodAutoStopManualPod: nextValue })
       setConfig(saved)
       queue.setConfig(saved)
+      onConfigChange?.(saved)
       push(
         nextValue
           ? config.hasRunpodApiKey
@@ -238,7 +262,14 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
       : `Modelo ativo: ${activeWorkflowLabel} · Cole a chave da API do RunPod nas Configurações (uma vez) para puxar a URL e desligar o Pod sozinho.`
 
   return (
-    <div className="mb-3 min-w-0 shrink-0 rounded-xl border border-border-soft bg-card px-4 py-3">
+    <div
+      className={cn(
+        'min-w-0 shrink-0',
+        embedded
+          ? 'ap-comfy-bar border-t border-border-soft pt-3'
+          : 'mb-3 rounded-xl border border-border-soft bg-card px-4 py-3',
+      )}
+    >
       <div className="flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
         <div className="flex min-w-0 flex-wrap items-end gap-x-4 gap-y-3">
           <div className="min-w-0">
@@ -255,7 +286,8 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
                     key={preset}
                     type="button"
                     aria-pressed={active}
-                    disabled={busy}
+                    disabled={busy || locked}
+                    title={locked ? 'Encerre o lote ComfyUI atual para trocar o modelo.' : undefined}
                     onClick={() => void selectPreset(preset)}
                     className={cn(
                       'h-7 rounded-md px-2.5 text-xs font-semibold transition-colors disabled:opacity-50',
@@ -279,10 +311,10 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
           <div className="min-w-0">
             <p className="mb-1.5 text-xs font-medium text-muted">Execução</p>
             <div role="group" aria-label="Modo de GPU" className="inline-flex min-h-9 flex-wrap items-center gap-0.5 rounded-lg border border-border-soft bg-topbar p-1">
-              <button type="button" aria-pressed={automatic} disabled={busy} onClick={() => void selectRunpodMode(true)} className={cn('flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold', automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>
+              <button type="button" aria-pressed={automatic} disabled={busy || locked} title={locked ? 'Encerre o lote ComfyUI atual para trocar o modo de GPU.' : undefined} onClick={() => void selectRunpodMode(true)} className={cn('flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold disabled:opacity-50', automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>
                 <Zap className="h-3.5 w-3.5" /> GPU automática
               </button>
-              <button type="button" aria-pressed={!automatic} disabled={busy} onClick={() => void selectRunpodMode(false)} className={cn('h-7 rounded-md px-2.5 text-xs font-semibold', !automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>URL manual</button>
+              <button type="button" aria-pressed={!automatic} disabled={busy || locked} title={locked ? 'Encerre o lote ComfyUI atual para trocar o modo de GPU.' : undefined} onClick={() => void selectRunpodMode(false)} className={cn('h-7 rounded-md px-2.5 text-xs font-semibold disabled:opacity-50', !automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>URL manual</button>
             </div>
           </div>
           {!config.workflowMapping ? (
@@ -290,25 +322,29 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
               variant="secondary"
               className="h-9 px-3 py-0 text-xs"
               icon={<FileJson className="h-3.5 w-3.5" />}
-              disabled={busy}
+              disabled={busy || locked}
               onClick={() => void importWorkflow()}
             >
               Workflow
             </Button>
           ) : null}
         </div>
-        <Button
-          variant="primary"
-          className="ml-auto h-10 min-w-[10.5rem] px-5 py-0"
-          icon={<Clapperboard className="h-4 w-4" />}
-          disabled={generateDisabled || (!isGenerating && busy)}
-          title={isGenerating
-            ? 'Abre a fila de geração do projeto.'
-            : 'Revise e confirme a geração de todas as cenas prontas. Os vídeos serão gravados na pasta lipsync do projeto.'}
-          onClick={onGenerate}
-        >
-          {isGenerating ? 'Acompanhar geração' : 'Gerar LipSync'}
-        </Button>
+        {onGenerate ? (
+          <Button
+            variant="primary"
+            className="ml-auto h-10 min-w-[10.5rem] px-5 py-0"
+            icon={<Clapperboard className="h-4 w-4" />}
+            disabled={generateDisabled || (!isGenerating && busy)}
+            title={isGenerating
+              ? 'Abre a fila de geração do projeto.'
+              : 'Revise e confirme a geração de todas as cenas prontas. Os vídeos serão gravados na pasta lipsync do projeto.'}
+            onClick={onGenerate}
+          >
+            {isGenerating ? 'Acompanhar geração' : 'Gerar LipSync'}
+          </Button>
+        ) : trailingAction ? (
+          <div className="ml-auto flex shrink-0 items-center gap-2">{trailingAction}</div>
+        ) : null}
       </div>
       {!automatic ? (
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border-soft pt-3">
@@ -316,6 +352,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
             <span className="shrink-0 text-xs font-medium text-muted">RunPod</span>
             <input
               value={baseUrl}
+              disabled={busy || locked}
               onChange={(event) => {
                 setBaseUrl(event.target.value)
                 setConnection(null)
@@ -331,7 +368,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
               }}
               placeholder="https://<id-do-pod>-8188.proxy.runpod.net"
               spellCheck={false}
-              className="h-9 min-w-0 flex-1 rounded-lg border border-border-soft bg-input px-3 font-mono text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-border-soft bg-input px-3 font-mono text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none disabled:opacity-50"
             />
           </label>
           {config.hasRunpodApiKey ? (
@@ -339,7 +376,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
               variant="secondary"
               className="h-9 px-3 py-0 text-xs"
               icon={<RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} />}
-              disabled={busy}
+              disabled={busy || locked}
               onClick={() => void discoverUrl()}
             >
               Atualizar

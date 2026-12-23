@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   MotionSegmentSchema,
   PreviewEngineSchema,
+  PreviewModeSchema,
   PreviewTrackSchema,
   STAGE_NAME_MAX_LENGTH,
   type PreviewProject,
@@ -18,6 +19,19 @@ export interface PreviewAiProviderStatus {
   message: string
 }
 
+const ReferenceRoleFilterSchema = z.enum(['singer', 'band', 'stage', 'object', 'camera', 'audience'])
+const StageEntityKindSchema = z.enum(['singer', 'musician', 'instrument', 'prop', 'audience'])
+const Vec3LooseSchema = z.object({
+  x: z.number().finite().min(-100).max(100),
+  y: z.number().finite().min(-100).max(100),
+  z: z.number().finite().min(0).max(30).optional(),
+})
+const CaptionItemSchema = z.object({
+  start: z.number().finite().min(0),
+  end: z.number().finite().positive(),
+  text: z.string().trim().min(1).max(600),
+})
+
 export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('add_scene'),
@@ -31,7 +45,7 @@ export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
     cameraId: z.string().trim().min(1).max(128).optional(),
     cameraName: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
     referenceIds: z.array(z.string().trim().min(1).max(128)).max(12).optional(),
-    referenceRoles: z.array(z.enum(['singer', 'band', 'stage', 'object', 'camera', 'audience'])).max(6).optional(),
+    referenceRoles: z.array(ReferenceRoleFilterSchema).max(6).optional(),
     motion: z.array(MotionSegmentSchema).max(20).optional(),
     autoFitOverlap: z.boolean().optional(),
     requestGenerate: z.boolean().optional(),
@@ -49,10 +63,30 @@ export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
     cameraId: z.string().trim().min(1).max(128).optional(),
     cameraName: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
     referenceIds: z.array(z.string().trim().min(1).max(128)).max(12).optional(),
-    referenceRoles: z.array(z.enum(['singer', 'band', 'stage', 'object', 'camera', 'audience'])).max(6).optional(),
+    referenceRoles: z.array(ReferenceRoleFilterSchema).max(6).optional(),
     motion: z.array(MotionSegmentSchema).max(20).optional(),
     locked: z.boolean().optional(),
     autoFitOverlap: z.boolean().optional(),
+    requestGenerate: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal('bulk_update_scenes'),
+    sceneIds: z.array(z.string().trim().min(1).max(128)).max(200).optional(),
+    filterTrack: PreviewTrackSchema.optional(),
+    fromSec: z.number().finite().min(0).optional(),
+    toSec: z.number().finite().positive().optional(),
+    track: PreviewTrackSchema.optional(),
+    engine: PreviewEngineSchema.optional(),
+    titlePrefix: z.string().max(80).optional(),
+    imagePrompt: z.string().max(8000).optional(),
+    appendImagePrompt: z.string().max(4000).optional(),
+    videoPrompt: z.string().max(8000).optional(),
+    appendVideoPrompt: z.string().max(4000).optional(),
+    cameraId: z.string().trim().min(1).max(128).optional(),
+    cameraName: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
+    referenceIds: z.array(z.string().trim().min(1).max(128)).max(12).optional(),
+    referenceRoles: z.array(ReferenceRoleFilterSchema).max(6).optional(),
+    locked: z.boolean().optional(),
     requestGenerate: z.boolean().optional(),
   }),
   z.object({
@@ -89,7 +123,153 @@ export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
   }),
   z.object({
     kind: z.literal('mark_regenerate'),
-    sceneIds: z.array(z.string().trim().min(1).max(128)).min(1).max(30),
+    sceneIds: z.array(z.string().trim().min(1).max(128)).min(1).max(100),
+  }),
+  z.object({
+    kind: z.literal('select_scene_image'),
+    sceneId: z.string().trim().min(1).max(128),
+    imageId: z.string().trim().min(1).max(128).optional(),
+    version: z.union([z.literal('latest'), z.literal('previous'), z.number().int().positive()]).optional(),
+  }),
+  z.object({
+    kind: z.literal('approve_displayed_frames'),
+  }),
+  z.object({
+    kind: z.literal('repair_short_gaps'),
+  }),
+  z.object({
+    kind: z.literal('approve_montage'),
+  }),
+  z.object({
+    kind: z.literal('add_stage_entity'),
+    name: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH),
+    entityKind: StageEntityKindSchema,
+    x: z.number().finite().min(-100).max(100).optional(),
+    y: z.number().finite().min(-100).max(100).optional(),
+    z: z.number().finite().min(0).max(30).optional(),
+    rotation: z.number().finite().min(-360).max(360).optional(),
+    height: z.number().finite().min(0.1).max(10).optional(),
+    referenceIds: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
+    referenceRoles: z.array(ReferenceRoleFilterSchema).max(6).optional(),
+    createDetailCamera: z.boolean().optional(),
+    detailCameraName: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
+    applyToUnlocked: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal('update_stage_entity'),
+    entityId: z.string().trim().min(1).max(128).optional(),
+    entityName: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
+    name: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
+    entityKind: StageEntityKindSchema.optional(),
+    x: z.number().finite().min(-100).max(100).optional(),
+    y: z.number().finite().min(-100).max(100).optional(),
+    z: z.number().finite().min(0).max(30).optional(),
+    rotation: z.number().finite().min(-360).max(360).optional(),
+    height: z.number().finite().min(0.1).max(10).optional(),
+    locked: z.boolean().optional(),
+    referenceIds: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
+    applyToUnlocked: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal('delete_stage_entity'),
+    entityId: z.string().trim().min(1).max(128).optional(),
+    entityName: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
+    applyToUnlocked: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal('add_camera'),
+    name: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH),
+    position: Vec3LooseSchema,
+    target: Vec3LooseSchema,
+    fov: z.number().finite().min(15).max(110).optional(),
+    photoRefId: z.string().trim().min(1).max(128).nullable().optional(),
+    applyToUnlocked: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal('update_camera'),
+    cameraId: z.string().trim().min(1).max(128).optional(),
+    cameraName: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
+    name: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
+    position: Vec3LooseSchema.optional(),
+    target: Vec3LooseSchema.optional(),
+    fov: z.number().finite().min(15).max(110).optional(),
+    photoRefId: z.string().trim().min(1).max(128).nullable().optional(),
+    locked: z.boolean().optional(),
+    applyToUnlocked: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal('delete_camera'),
+    cameraId: z.string().trim().min(1).max(128).optional(),
+    cameraName: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
+  }),
+  z.object({
+    kind: z.literal('update_stage_dimensions'),
+    name: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
+    width: z.number().finite().min(3).max(40).optional(),
+    depth: z.number().finite().min(3).max(40).optional(),
+    backdropRefId: z.string().trim().min(1).max(128).nullable().optional(),
+    applyToUnlocked: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal('update_captions'),
+    mode: z.enum(['replace', 'upsert', 'delete_range', 'shift']),
+    captions: z.array(CaptionItemSchema).max(500).optional(),
+    fromSec: z.number().finite().min(0).optional(),
+    toSec: z.number().finite().positive().optional(),
+    shiftSec: z.number().finite().min(-30).max(30).optional(),
+  }),
+  z.object({
+    kind: z.literal('update_song_lyrics'),
+    lyrics: z.string().max(30000),
+  }),
+  z.object({
+    kind: z.literal('analyze_music'),
+    language: z.enum(['pt', 'en', 'es', 'de', 'fr', 'auto']).optional(),
+    seedEmptyTimeline: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal('update_reference_prompt'),
+    key: z.string().trim().min(1).max(64),
+    prompt: z.string().trim().min(1).max(8000).optional(),
+    adjustment: z.string().trim().min(1).max(1500).optional(),
+    requestRegenerate: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal('select_reference_version'),
+    key: z.string().trim().min(1).max(64),
+    referenceId: z.string().trim().min(1).max(128).optional(),
+    versionNumber: z.number().int().positive().optional(),
+  }),
+  z.object({
+    kind: z.literal('update_automation_config'),
+    brief: z.string().trim().max(2500).optional(),
+    presentation: z.enum(['show', 'studio', 'acoustic', 'clip']).optional(),
+    formation: z.enum(['solo', 'duo']).optional(),
+    withBand: z.boolean().optional(),
+    audience: z.boolean().optional(),
+    engine: PreviewEngineSchema.optional(),
+  }),
+  z.object({
+    kind: z.literal('update_project_settings'),
+    name: z.string().trim().min(1).max(180).optional(),
+    mode: PreviewModeSchema.optional(),
+    imageModel: z.string().trim().min(1).max(120).nullable().optional(),
+  }),
+  z.object({
+    kind: z.literal('set_comfy_settings'),
+    workflowPreset: z.enum(['ltx-2.3-hq-a', 'ltx-2.3-hq-b', 'ltx-2.3-hq-c', 'ltx-2.3', 'custom']).optional(),
+    lipsyncRunpodAutomatic: z.boolean().optional(),
+    baseUrl: z.string().trim().max(400).optional(),
+    runpodAutoStopManualPod: z.boolean().optional(),
+    trimToAudio: z.boolean().optional(),
+    cropTo1080p: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal('prepare_video_production'),
+  }),
+  z.object({
+    kind: z.literal('control_video_production'),
+    action: z.enum(['pause', 'cancel', 'deliver']),
   }),
 ])
 
@@ -114,6 +294,7 @@ export interface PreviewAiChatMessage {
   provider?: PreviewAiProvider
   actions?: PreviewAiAppliedAction[]
   recommendedGenerateSceneIds?: string[]
+  recommendedRegenerateRefKeys?: string[]
 }
 
 export interface PreviewAiChatSnapshot {
@@ -139,4 +320,6 @@ export interface PreviewAiSendResult {
   appliedCount: number
   focusSceneId: string | null
   seekSec: number | null
+  videoProductionUpdated?: boolean
+  comfyConfigUpdated?: boolean
 }

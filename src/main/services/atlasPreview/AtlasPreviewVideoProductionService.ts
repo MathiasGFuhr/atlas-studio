@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
-import { planPreviewVideos, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
+import { planPreviewVideos, type PreviewComfyProgress, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
+import { countComfyJobs, type ComfyBatchView } from '../../../shared/comfy'
 import { projectTimeline } from '../../../shared/atlasPreview/timeline'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
 import { createExactReferenceSelection, toRefSnapshot, DEFAULT_VIDEO_GENERATION_SETTINGS, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS } from '../../../shared/flowVideo'
@@ -25,6 +26,10 @@ const statePath=(id:string)=>path.join(root(id),'state.json')
 const sessions=new Set<string>()
 const locks=new Map<string,Promise<unknown>>()
 let timer:ReturnType<typeof setInterval>|undefined
+function stopSession(id:string){
+  sessions.delete(id)
+  if(!sessions.size&&timer){clearInterval(timer);timer=undefined}
+}
 const message=(e:unknown)=>e instanceof Error?e.message:String(e)
 const exists=(f:string)=>{try{return fs.statSync(f).isFile()&&fs.statSync(f).size>0}catch{return false}}
 function read(id:string):PreviewVideoProduction|null{
@@ -117,9 +122,22 @@ async function saveVideo(state:PreviewVideoProduction,s:PreviewVideoScene,source
   s.video={path:target,url:toAtlasMediaUrl(target),duration:probe.duration,width:probe.width,height:probe.height,fps:probe.fps}
   s.status='ready';delete s.error
 }
+function buildComfyProgress(view:ComfyBatchView):PreviewComfyProgress{
+  return {
+    batchId:view.batch.id,
+    batchStatus:view.batch.status,
+    managedRunpod:Boolean(view.managedRunpod),
+    message:view.batch.lastError??null,
+    counts:view.counts??countComfyJobs(view.jobs),
+    ...(view.batch.createdAt?{createdAt:view.batch.createdAt}:{}),
+    ...(view.batch.updatedAt?{updatedAt:view.batch.updatedAt}:{}),
+    ...(view.batch.outputDir?{outputDir:view.batch.outputDir}:{}),
+    ...(view.timing?{timing:view.timing}:{}),
+  }
+}
 async function refresh(state:PreviewVideoProduction){
   const batch=state.batch
-  if(!batch)return
+  if(!batch){delete state.comfyProgress;return}
   if(!batch.id&&batch.location){
     if(batch.engine==='comfy')batch.id=comfyQueueService.listViews().find(v=>v.batch.outputDir===batch.location)?.batch.id
     else if(batch.flowProjectId)batch.id=flowVideoRepository.listBatches(batch.flowProjectId).find(b=>b.title===batch.location)?.id
@@ -133,19 +151,27 @@ async function refresh(state:PreviewVideoProduction){
   let settled=true
   if(batch.engine==='comfy'){
     const view=comfyQueueService.view(batch.id)
-    if(!view){state.status='uncertain';state.error='Lote ComfyUI não encontrado. Não será reenviado.';write(state);return}
+    if(!view){delete state.comfyProgress;state.status='uncertain';state.error='Lote ComfyUI não encontrado. Não será reenviado.';write(state);return}
+    state.comfyProgress=buildComfyProgress(view)
     for(const s of targets){
-      if(s.status==='ready'||s.status==='failed')continue
+      if(s.status==='ready'||s.status==='failed'){delete s.comfyJobStatus;continue}
       const job=view.jobs.find(j=>j.refId===s.sceneId)
-      if(!job){s.status='uncertain';settled=false;continue}
+      if(!job){delete s.comfyJobStatus;s.status='uncertain';settled=false;continue}
       if(job.status==='done'){
+        delete s.comfyJobStatus
         try{await saveVideo(state,s,job.outputPath??'')}catch(e){s.status='failed';s.error=message(e)}
-      }else if(job.status==='error'||job.status==='canceled'){s.status='failed';s.error=job.error??'Geração encerrada.'}
-      else{s.status=job.status==='pending'?'queued':'running';settled=false}
+      }else if(job.status==='error'||job.status==='canceled'){
+        delete s.comfyJobStatus
+        s.status='failed';s.error=job.error??'Geração encerrada.'
+      }else{
+        s.comfyJobStatus=job.status
+        s.status=job.status==='pending'?'queued':'running';settled=false
+      }
     }
-    if(view.batch.status==='paused'&&state.status==='running'){state.status='paused';if(view.batch.lastError)state.error=view.batch.lastError;sessions.delete(state.previewId)}
+    if(view.batch.status==='paused'&&state.status==='running'){state.status='paused';if(view.batch.lastError)state.error=view.batch.lastError;stopSession(state.previewId)}
     if(view.batch.status==='running')settled=false
   }else{
+    delete state.comfyProgress
     const remote=flowVideoRepository.getBatch(batch.id)
     if(!remote){state.status='uncertain';state.error='Lote Flow não encontrado. Não será reenviado.';write(state);return}
     for(const s of targets){
@@ -161,23 +187,28 @@ async function refresh(state:PreviewVideoProduction){
       }else if(r.status==='failed'||r.status==='cancelled'){s.status='failed';s.error=r.errorMessage??'Geração encerrada.'}
       else{s.status=['generating_video','generating_image'].includes(r.status)?'running':'queued';settled=false}
     }
-    if(remote.status==='paused'&&state.status==='running'){state.status='paused';sessions.delete(state.previewId)}
+    if(remote.status==='paused'&&state.status==='running'){state.status='paused';stopSession(state.previewId)}
     if(remote.status==='running')settled=false
   }
-  if(settled)delete state.batch
+  if(settled){delete state.batch;delete state.comfyProgress}
   if(state.status==='uncertain'){
-    sessions.delete(state.previewId)
+    stopSession(state.previewId)
     if(!state.batch&&!state.scenes.some(s=>s.status==='uncertain')){state.status='paused';delete state.error}
   }
   write(state)
 }
 async function startComfy(p:PreviewProject,state:PreviewVideoProduction,targets:PreviewVideoScene[]){
   const dir=path.join(root(p.id),'revision-'+state.revision,'comfy-'+randomUUID(),'lipsync')
-  fs.mkdirSync(dir,{recursive:true})
   const cfg=sqliteComfyStore.getConfig(),plans=[]
   if(!sqliteComfyStore.getWorkflow()||!cfg.workflowMapping)throw new Error('Selecione e configure o workflow do ComfyUI antes de gerar.')
-  if(!cfg.lipsyncRunpodAutomatic&&!cfg.baseUrl)throw new Error('Configure a URL do ComfyUI ou a GPU automática RunPod.')
+  if(cfg.lipsyncRunpodAutomatic){
+    if(!cfg.hasRunpodApiKey)throw new Error('Salve a chave RunPod nas Configurações para usar GPU automática.')
+    if(cfg.workflowPreset==='custom')throw new Error('GPU automática é compatível com os presets LTX-2.3 oficiais. Use URL manual para workflow personalizado.')
+  }else if(!cfg.baseUrl){
+    throw new Error('Configure a URL do ComfyUI ou a GPU automática RunPod.')
+  }
   if(comfyQueueService.listViews().some(v=>v.batch.projectId===null&&['running','paused'].includes(v.batch.status)))throw new Error('Outro lote isolado do ComfyUI está ativo. Termine-o antes de iniciar este Preview.')
+  fs.mkdirSync(dir,{recursive:true})
   for(const s of targets){
     const audio=path.join(dir,`audio-${s.number}.wav`)
     await runFfmpeg(['-y','-ss',s.start.toFixed(6),'-i',p.masterPath,'-t',(s.end-s.start).toFixed(6),'-vn','-c:a','pcm_s16le',audio])
@@ -187,10 +218,20 @@ async function startComfy(p:PreviewProject,state:PreviewVideoProduction,targets:
   if(!sessions.has(p.id))throw new Error('Produção pausada antes do envio.')
   state.batch={engine:'comfy',token:randomUUID(),sceneIds:targets.map(s=>s.sceneId),location:dir}
   write(state)
-  // Null source ID keeps existing Live Director and editor ingestion untouched.
-  const view=comfyQueueService.startBatch({projectId:null,outputDir:dir,scenes:plans,reuseExistingOutputs:false,queueSizeLimit:3})
+  let view:ComfyBatchView
+  try{
+    // Null source ID keeps existing Live Director and editor ingestion untouched.
+    view=comfyQueueService.startBatch({projectId:null,outputDir:dir,scenes:plans,reuseExistingOutputs:false,queueSizeLimit:3})
+  }catch(e){
+    const created=comfyQueueService.listViews().find(v=>v.batch.outputDir===dir)
+    if(!created)delete state.batch
+    else state.batch.id=created.batch.id
+    write(state)
+    throw e
+  }
   state.batch.id=view.batch.id
-  for(const s of targets)s.status='queued'
+  state.comfyProgress=buildComfyProgress(view)
+  for(const s of targets){s.status='queued';s.comfyJobStatus='pending'}
   write(state)
 }
 async function startFlow(p:PreviewProject,state:PreviewVideoProduction,targets:PreviewVideoScene[]){
@@ -280,15 +321,15 @@ function pauseProvider(state:PreviewVideoProduction){
   else flowVideoQueueService.pauseBatch(state.batch.id)
 }
 async function advance(id:string){
-  const state=read(id);if(!state){sessions.delete(id);return null}
+  const state=read(id);if(!state){stopSession(id);return null}
   await refresh(state)
   if(!sessions.has(id))return state
-  if(state.status!=='running'){sessions.delete(id);return state}
+  if(state.status!=='running'){stopSession(id);return state}
   try{
     await ownerStationGate.assertAllowed()
     const p=currentApproved(id,state.revision)
     if(state.batch)return state
-    if(state.scenes.some(s=>s.status==='uncertain')){state.status='uncertain';sessions.delete(id);return write(state)}
+    if(state.scenes.some(s=>s.status==='uncertain')){state.status='uncertain';stopSession(id);return write(state)}
     const waiting=state.scenes.filter(s=>s.status==='waiting')
     // One engine at a time, so the two queues never double the configured concurrency.
     if(waiting.length){
@@ -302,19 +343,19 @@ async function advance(id:string){
       else await startFlow(p,state,targets)
       return state
     }
-    if(state.scenes.some(s=>s.status==='failed')){state.status='failed';sessions.delete(id);return write(state)}
-    await deliver(p,state);state.status='complete';sessions.delete(id);return write(state)
+    if(state.scenes.some(s=>s.status==='failed')){state.status='failed';stopSession(id);return write(state)}
+    await deliver(p,state);state.status='complete';stopSession(id);return write(state)
   }catch(e){
     state.error=message(e)
     if(state.batch&&!state.batch.id)state.status='uncertain'
     else{pauseProvider(state);state.status='paused'}
-    sessions.delete(id);return write(state)
+    stopSession(id);return write(state)
   }
 }
 function schedule(id:string){
   sessions.add(id)
   if(!timer){timer=setInterval(()=>{
-    for(const id of sessions)if(!locks.has(id))void exclusive(id,()=>advance(id)).catch(()=>sessions.delete(id))
+    for(const id of sessions)if(!locks.has(id))void exclusive(id,()=>advance(id)).catch(()=>stopSession(id))
     if(!sessions.size&&timer){clearInterval(timer);timer=undefined}
   },2000);timer.unref()}
 }
@@ -330,14 +371,14 @@ export async function getPreviewVideos(id:string){
 export async function controlPreviewVideos(id:string,revision:number,action:'start'|'pause'|'cancel'|'retry'|'deliver',confirmed:boolean,sceneId?:string){
   if(action==='pause'||action==='cancel'){
     const current=read(id)
-    if(current?.revision===revision){sessions.delete(id);await locks.get(id)?.catch(()=>undefined)}
+    if(current?.revision===revision){stopSession(id);await locks.get(id)?.catch(()=>undefined)}
   }
   return exclusive(id,async()=>{
     const state=read(id)
     if(!state||state.revision!==revision)throw new Error('Prepare a revisão antes de produzir vídeos.')
-    if(action==='pause'){sessions.delete(id);if(state.status==='complete')return state;pauseProvider(state);state.status='paused';return write(state)}
+    if(action==='pause'){stopSession(id);if(state.status==='complete')return state;pauseProvider(state);state.status='paused';return write(state)}
     if(action==='cancel'){
-      sessions.delete(id)
+      stopSession(id)
       if(state.batch&&!state.batch.id)throw new Error('Envio incerto: confira a fila do provedor antes de qualquer novo envio.')
       if(state.batch?.id){
         if(state.batch.engine==='comfy')await comfyQueueService.cancel(state.batch.id)

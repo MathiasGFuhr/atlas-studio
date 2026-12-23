@@ -21,9 +21,12 @@ interface PreviewAiChatPanelProps {
   store: PlaybackStore
   selectedScene: PreviewScene | undefined
   disabled: boolean
+  generateDisabled?: boolean
   onProjectUpdate: (next: PreviewProject, focusSceneId: string | null, seekSec: number | null) => void
   onFocusScene: (sceneId: string | undefined, startSec: number | undefined) => void
   onGenerateScenes: (sceneIds: string[]) => void
+  onRegenerateReference?: (key: string) => void
+  onExternalSync?: (flags: { videoProductionUpdated?: boolean; comfyConfigUpdated?: boolean }) => void
 }
 
 export function PreviewAiChatPanel({
@@ -31,9 +34,12 @@ export function PreviewAiChatPanel({
   store,
   selectedScene,
   disabled,
+  generateDisabled,
   onProjectUpdate,
   onFocusScene,
   onGenerateScenes,
+  onRegenerateReference,
+  onExternalSync,
 }: PreviewAiChatPanelProps) {
   const [messages, setMessages] = useState<PreviewAiChatMessage[]>([])
   const [providers, setProviders] = useState<PreviewAiProviderStatus[]>([])
@@ -102,6 +108,12 @@ export function PreviewAiChatPanel({
       setMessages(res.snapshot.messages)
       setProviders(res.snapshot.providers)
       onProjectUpdate(res.project, res.focusSceneId, res.seekSec)
+      if (res.videoProductionUpdated || res.comfyConfigUpdated) {
+        onExternalSync?.({
+          videoProductionUpdated: res.videoProductionUpdated,
+          comfyConfigUpdated: res.comfyConfigUpdated,
+        })
+      }
     } catch (err) {
       setInput(text)
       setError(errorText(err))
@@ -124,6 +136,10 @@ export function PreviewAiChatPanel({
 
   const quickPrompts = [
     {
+      label: 'Analisar instrumentos na música',
+      text: 'Analise o áudio completo e os trechos instrumentais da música, me diga onde entram solos/cordas/instrumentos em destaque e ajuste a faixa Banda e o StageSheet se faltar algum instrumento.',
+    },
+    {
       label: `Criar plateia em ${clock(time).slice(0, 5)}`,
       text: `Crie uma cena de plateia reagindo aqui na agulha (${clock(time)}) com cerca de 3 segundos, sem cantor cantando.`,
     },
@@ -141,9 +157,17 @@ export function PreviewAiChatPanel({
     },
     {
       label: 'Revisar LipSync sem canto',
-      text: 'Verifique a legenda da música e converta qualquer cena de LipSync sem canto para Banda ou B-roll.',
+      text: 'Verifique a legenda e o áudio da música e converta qualquer cena de LipSync sem canto para Banda ou B-roll.',
     },
   ]
+
+  function eligibleRefKeys(keys: string[] | undefined): Array<{ key: string; title: string }> {
+    if (!keys?.length || !project.automation?.references?.length) return []
+    return keys
+      .map((key) => project.automation!.references.find((j) => j.key === key))
+      .filter((job): job is NonNullable<typeof job> => Boolean(job && !['queued', 'running', 'uncertain'].includes(job.status)))
+      .map((job) => ({ key: job.key, title: job.title }))
+  }
 
   function eligibleGenerateIds(ids: string[] | undefined): string[] {
     if (!ids?.length) return []
@@ -221,8 +245,8 @@ export function PreviewAiChatPanel({
         ) : messages.length === 0 ? (
           <div className="ap-chat-welcome">
             <p>
-              Peça em linguagem natural para criar cenas na agulha, refazer prompts, mover, dividir, apagar ou cobrir
-              trocas de LipSync.
+              Acesso total ao projeto: áudio e análise espectral, legenda, letra, StageSheet/câmeras, cenas,
+              referências, vídeo e configurações Comfy/Flow. Peça qualquer ajuste em linguagem natural.
             </p>
             <div className="ap-chat-suggestions">
               {quickPrompts.map((item) => (
@@ -242,6 +266,8 @@ export function PreviewAiChatPanel({
         ) : (
           messages.map((msg) => {
             const genIds = eligibleGenerateIds(msg.recommendedGenerateSceneIds)
+            const refKeys = eligibleRefKeys(msg.recommendedRegenerateRefKeys)
+            const actionDisabled = (generateDisabled ?? disabled) || sending
             return (
               <div key={msg.id} className={'ap-chat-msg ap-chat-msg-' + msg.role}>
                 <div className="ap-chat-msg-head">
@@ -267,11 +293,24 @@ export function PreviewAiChatPanel({
                     ))}
                   </div>
                 )}
-                {genIds.length > 0 && (
+                {(genIds.length > 0 || (refKeys.length > 0 && onRegenerateReference)) && (
                   <div className="ap-chat-gen">
-                    <Button disabled={disabled || sending} onClick={() => onGenerateScenes(genIds)}>
-                      <RefreshCw size={13} /> Gerar imagem no Flow ({genIds.length})
-                    </Button>
+                    {genIds.length > 0 && (
+                      <Button disabled={actionDisabled} onClick={() => onGenerateScenes(genIds)}>
+                        <RefreshCw size={13} /> Gerar imagem no Flow ({genIds.length})
+                      </Button>
+                    )}
+                    {onRegenerateReference &&
+                      refKeys.map((refItem) => (
+                        <Button
+                          key={refItem.key}
+                          secondary
+                          disabled={actionDisabled}
+                          onClick={() => onRegenerateReference(refItem.key)}
+                        >
+                          <RefreshCw size={13} /> Regenerar ref · {refItem.title}
+                        </Button>
+                      ))}
                   </div>
                 )}
               </div>
@@ -281,7 +320,7 @@ export function PreviewAiChatPanel({
         {sending && (
           <div className="ap-chat-msg ap-chat-msg-assistant">
             <p className="ap-chat-empty">
-              <Loader2 size={14} className="ap-spin" /> Editando a timeline…
+              <Loader2 size={14} className="ap-spin" /> Analisando áudio e projeto…
             </p>
           </div>
         )}
@@ -300,8 +339,8 @@ export function PreviewAiChatPanel({
           disabled={disabled || sending || !effectiveProvider}
           placeholder={
             disabled
-              ? 'Pause ou conclua a produção automática para editar pelo chat…'
-              : 'Ex.: cria um close da plateia aqui, refaz essa cena ou joga pra 0:32…'
+              ? 'Aguarde a operação atual terminar…'
+              : 'Peça qualquer mudança: violino na música, câmera no StageSheet, legenda, vídeo, Flow/Comfy…'
           }
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {

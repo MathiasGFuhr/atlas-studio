@@ -127,7 +127,7 @@ describe('Atlas Preview: montagem sem geração de vídeo',()=>{
  })
 })
 
-import { buildPreviewVideoPrompt, fullyCovered, planPreviewVideos } from './videoProduction'
+import { buildPreviewVideoPrompt, fullyCovered, planPreviewVideos, previewVideoLabel } from './videoProduction'
 describe('Produção de vídeo do Atlas Preview',()=>{
   it('does not generate fully covered scenes (including the union of overlays); keeps partial scenes',()=>{
     const base=scene({id:'base',start:0,end:10}),a=scene({id:'a',track:'band',start:0,end:4}),b=scene({id:'b',track:'audience',start:4,end:10,engine:'flow'})
@@ -173,5 +173,16 @@ describe('Produção de vídeo do Atlas Preview',()=>{
     expect(clip).toMatchObject({start:1.25,inPoint:0,outPoint:5.5,sourceDuration:8,muted:true,volume:0})
     expect(data.assets.get(clip.assetId)).toMatchObject({kind:'video',sourcePath:'/render.mp4'})
     expect(data.timeline.clips.filter(c=>!c.muted)).toHaveLength(1)
+  })
+  it('displays granular LipSync/ComfyUI job stages while keeping standard labels for Flow and terminal scenes',()=>{
+    const p={...project([scene()]),approvedRevision:1}
+    const base=planPreviewVideos(p,'ltx-2.3-hq-a').scenes[0]
+    expect(previewVideoLabel(base)).toBe('Aguardando vídeo')
+    expect(previewVideoLabel({...base,status:'queued',comfyJobStatus:'pending'})).toBe('Aguardando no Atlas')
+    expect(previewVideoLabel({...base,status:'running',comfyJobStatus:'uploading'})).toBe('Enviando arquivos')
+    expect(previewVideoLabel({...base,status:'running',comfyJobStatus:'queued'})).toBe('Na fila do ComfyUI')
+    expect(previewVideoLabel({...base,status:'running',comfyJobStatus:'downloading'})).toBe('Baixando vídeo')
+    expect(previewVideoLabel({...base,status:'ready',comfyJobStatus:'done'})).toBe('Vídeo pronto')
+    expect(previewVideoLabel({...base,engine:'flow',status:'running'})).toBe('Gerando vídeo…')
   })
 })

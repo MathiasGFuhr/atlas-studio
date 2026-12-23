@@ -1,13 +1,31 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Clapperboard, Play, Pause, RefreshCw, Check, Loader2, Square, ExternalLink } from 'lucide-react'
-import type { PreviewProject } from '../../../shared/atlasPreview/contracts'
+import { AlertTriangle, Check, Clapperboard, ExternalLink, Film, Loader2, Pause, Play, RefreshCw, Square } from 'lucide-react'
+import {
+  COMFY_WORKFLOW_PRESET_LABELS,
+  formatComfyDuration,
+  isComfyBuiltInPreset,
+  type ComfyConfig,
+} from '../../../shared/comfy'
+import { resolvePreviewVideoEngine, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
+import { useComfyQueue } from '../../hooks/useComfyQueue'
+import { ComfyRunpodBar } from '../lipsync/ComfyRunpodBar'
 import { Button } from './controls'
 
 type Action='start'|'pause'|'cancel'|'retry'|'deliver'
+
+function comfyPresetLabel(preset:string|undefined,customName?:string):string{
+  if(!preset)return 'ComfyUI'
+  if(preset==='custom')return customName?.trim()||'Personalizado'
+  return isComfyBuiltInPreset(preset)?COMFY_WORKFLOW_PRESET_LABELS[preset]:preset
+}
+
 export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,onPick}:{p:PreviewProject;state:PreviewVideoProduction|null;selected:string|null;busy:boolean;onPrepare:()=>void;onControl:(action:Action,sceneId?:string)=>void;onPick:(id:string)=>void}){
+  const comfyQueue=useComfyQueue()
+  const refreshComfyQueue=comfyQueue.refresh
   const [expanded,setExpanded]=useState(false)
+  const [now,setNow]=useState(()=>Date.now())
   const current=state?.revision===p.revision?state:null
   const approved=p.approvedRevision===p.revision
   const ready=current?.scenes.filter(s=>s.status==='ready').length??0
@@ -16,12 +34,76 @@ export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,
   const failed=current?.scenes.filter(s=>s.status==='failed').length??0
   const running=state?.status==='running'
   const selectedVideo=current?.scenes.find(s=>s.sceneId===selected)
-  const authorize=(action:Action,sceneId?:string)=>{
-    if(window.confirm(action==='retry'?'Regenerar os vídeos selecionados? A geração no Flow ou RunPod pode consumir créditos ou cobrar GPU. Os vídeos anteriores serão preservados. Confirme o direito de uso dos frames e da música.':'Iniciar ou retomar a produção dos vídeos? O Atlas usará as configurações existentes do Comfy/RunPod e Flow, com até três gerações por vez. Pode haver consumo de créditos e cobrança de GPU. Confirme também o direito de enviar imagens e áudio.'))onControl(action,sceneId)
+  const comfyConfig=comfyQueue.config
+  const hasComfyScenes=
+    p.scenes.length===0||
+    p.scenes.some(s=>resolvePreviewVideoEngine(s.track,s.engine)==='comfy')||
+    Boolean(current?.scenes.some(s=>s.engine==='comfy'&&s.status!=='skipped'))
+  const hasWaitingComfy=Boolean(current?.scenes.some(s=>s.engine==='comfy'&&['waiting','failed'].includes(s.status)))
+  const comfyBatchActive=state?.batch?.engine==='comfy'
+  const comfyBatchId=comfyBatchActive?state?.batch?.id:undefined
+  const comfyProgress=current?.batch?.engine==='comfy'?current.comfyProgress:undefined
+  const comfyAutomatic=comfyProgress?comfyProgress.managedRunpod:Boolean(comfyConfig?.lipsyncRunpodAutomatic)
+  const comfyModeLabel=comfyAutomatic?'GPU automática':'URL manual'
+  const comfyMissingSetup=Boolean(
+    hasComfyScenes&&comfyConfig&&(
+      !comfyConfig.workflowMapping||
+      (comfyConfig.lipsyncRunpodAutomatic
+        ?!comfyConfig.hasRunpodApiKey||comfyConfig.workflowPreset==='custom'
+        :!comfyConfig.baseUrl.trim())
+    ),
+  )
+  const presetChangedAfterReady=Boolean(
+    current&&!running&&!current.batch&&approved&&ready>0&&
+    comfyConfig?.workflowPreset&&current.comfyPreset&&comfyConfig.workflowPreset!==current.comfyPreset&&
+    current.scenes.some(s=>s.engine==='comfy'&&s.status!=='skipped'),
+  )
+
+  useEffect(()=>{
+    if(!comfyBatchId)return
+    void refreshComfyQueue().catch(()=>{})
+  },[comfyBatchId,refreshComfyQueue])
+
+  useEffect(()=>{
+    if(!running||!comfyProgress?.createdAt)return
+    setNow(Date.now())
+    const timer=setInterval(()=>setNow(Date.now()),1_000)
+    return()=>clearInterval(timer)
+  },[running,comfyProgress?.createdAt])
+
+  const handleComfyConfigChange=(next:ComfyConfig)=>{
+    if(current&&!running&&!current.batch&&approved&&current.status!=='uncertain'&&ready===0&&next.workflowPreset!==current.comfyPreset){
+      onPrepare()
+    }
   }
+
+  const authorize=(action:Action,sceneId?:string)=>{
+    const modeNote=hasComfyScenes&&comfyConfig
+      ?comfyConfig.lipsyncRunpodAutomatic
+        ?` ComfyUI em GPU automática RunPod (até US$ ${comfyConfig.runpodMaxUsdPerHour.toFixed(2)}/h · disco local · desliga ao terminar).`
+        :` ComfyUI em URL manual${comfyConfig.baseUrl?` (${comfyConfig.baseUrl})`:''}${comfyConfig.runpodAutoStopManualPod!==false?' · desliga o Pod ao terminar':''}.`
+      :''
+    if(window.confirm(action==='retry'
+      ?`Regenerar os vídeos selecionados?${modeNote} A geração no Flow ou RunPod pode consumir créditos ou cobrar GPU. Os vídeos anteriores serão preservados. Confirme o direito de uso dos frames e da música.`
+      :`Iniciar ou retomar a produção dos vídeos?${modeNote} Até três gerações por vez. Pode haver consumo de créditos e cobrança de GPU. Confirme também o direito de enviar imagens e áudio.`))onControl(action,sceneId)
+  }
+
+  const comfyElapsedMs=comfyProgress?.createdAt?Math.max(0,now-Date.parse(comfyProgress.createdAt)):null
+  const comfyInFlight=comfyProgress?comfyProgress.counts.uploading+comfyProgress.counts.queued+comfyProgress.counts.downloading:0
+  const comfyTimingText=comfyProgress
+    ?[
+      comfyElapsedMs!=null&&Number.isFinite(comfyElapsedMs)?`${formatComfyDuration(comfyElapsedMs)} decorridos`:null,
+      comfyProgress.timing?.remainingMs!=null?`falta ~${formatComfyDuration(comfyProgress.timing.remainingMs)}`:comfyProgress.counts.done===0?'estimativa após a 1ª cena':null,
+      `${comfyProgress.counts.done} prontas`,
+      comfyInFlight>0?`${comfyInFlight} no ComfyUI`:null,
+      comfyProgress.counts.pending>0?`${comfyProgress.counts.pending} aguardando`:null,
+      comfyProgress.counts.error>0?`${comfyProgress.counts.error} com erro`:null,
+    ].filter(Boolean).join(' · ')
+    :null
+
   return <section className="ap-panel ap-video-production" aria-label="Produção de vídeos">
     <div className="ap-panel-head">
-      <div><h2><Clapperboard size={17}/> Produção de vídeos</h2><p className="ap-caption">{current?('Revisão '+current.revision+' · '+ready+'/'+total+' vídeos prontos'+(skipped?' · '+skipped+' cenas totalmente cobertas':'')):'Aprove a montagem de imagens, confira os prompts e gere os vídeos nos motores selecionados.'}</p></div>
+      <div><h2><Clapperboard size={17}/> Produção de vídeos</h2><p className="ap-caption">{current?('Revisão '+current.revision+' · '+ready+'/'+total+' vídeos prontos'+(skipped?' · '+skipped+' cenas totalmente cobertas':'')):'Aprove a montagem de imagens, escolha GPU automática ou URL manual do ComfyUI e gere os vídeos.'}</p></div>
       <div className="ap-stage-toolbar">
         {!current&&<Button disabled={busy||!approved||!!state?.batch||!!running} onClick={onPrepare}>Preparar vídeos</Button>}
         {current&&!running&&!current.batch&&approved&&current.status!=='uncertain'&&<Button secondary disabled={busy} onClick={onPrepare}>Atualizar plano</Button>}
@@ -33,18 +115,34 @@ export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,
         {state?.delivered&&state.editorProjectId&&<Link className="ap-button ap-secondary ap-editor-link" to={'/editor/'+state.editorProjectId}><ExternalLink size={14}/> Abrir no Editor</Link>}
       </div>
     </div>
+    {hasComfyScenes&&<ComfyRunpodBar
+      embedded
+      locked={comfyBatchActive}
+      onConfigChange={handleComfyConfigChange}
+      trailingAction={comfyBatchId?<Button secondary onClick={()=>comfyQueue.expand(comfyBatchId)}><Film size={14}/> Acompanhar fila</Button>:undefined}
+    />}
+    {comfyMissingSetup&&!comfyBatchActive&&(!current||hasWaitingComfy)&&<div role="status" className="ap-video-comfy-warn">
+      <AlertTriangle size={14}/>
+      <span>{comfyConfig?.lipsyncRunpodAutomatic?'Configure a chave RunPod nas Configurações e selecione um preset LTX oficial para usar GPU automática.':'Informe ou puxe a URL do ComfyUI acima (ou troque para GPU automática) antes de gerar vídeos.'}</span>
+      {comfyConfig?.lipsyncRunpodAutomatic&&!comfyConfig.hasRunpodApiKey&&<Link className="ap-video-settings-link" to="/configuracoes#comfy">Abrir Configurações</Link>}
+    </div>}
+    {presetChangedAfterReady&&<p role="status" className="ap-caption">O modelo LTX foi alterado para {comfyPresetLabel(comfyConfig?.workflowPreset,comfyConfig?.workflowName)}. Clique em <strong>Atualizar plano</strong> para aplicar antes de retomar.</p>}
     {state&&state.revision!==p.revision&&<p className="ap-caption">A montagem mudou. Aprove a nova revisão para preparar os vídeos; a produção anterior foi preservada.</p>}
     {current&&<><progress className="ap-video-progress" max={Math.max(1,total)} value={ready} aria-label="Vídeos prontos"/>
       <div className="ap-stage-toolbar ap-video-summary">
-        {current.scenes.some(s=>s.engine==='comfy'&&s.status!=='skipped')&&current.comfyPreset&&<span className="ap-tag">Comfy · {current.comfyPreset}</span>}
+        {current.scenes.some(s=>s.engine==='comfy'&&s.status!=='skipped')&&current.comfyPreset&&<span className="ap-tag">ComfyUI · {comfyPresetLabel(current.comfyPreset,comfyConfig?.workflowName)} · {comfyModeLabel}</span>}
         {current.scenes.some(s=>s.engine==='flow'&&s.status!=='skipped')&&<span className="ap-tag">Flow · {current.flowModel??'modelo ativo'}</span>}
-        {running&&<span className="ap-caption"><Loader2 size={14} className="ap-spin"/> Gerando · até 3 por vez</span>}
+        {running&&<span className="ap-caption ap-video-timing"><Loader2 size={14} className="ap-spin"/> {comfyTimingText??'Gerando · até 3 por vez'}</span>}
         {current.status==='paused'&&<span className="ap-caption">Pausada · tarefas já enviadas podem terminar</span>}
         {current.status==='uncertain'&&<span className="ap-error">Tarefa sem confirmação. Verifique o provedor antes de repetir.</span>}
         {current.delivered&&<span className="ap-video-ready"><Check size={14}/> Montagem sincronizada no Editor</span>}
         <Button secondary onClick={()=>setExpanded(v=>!v)} aria-expanded={expanded}>{expanded?'Ocultar plano':'Conferir prompts e cenas'}</Button>
       </div>
-      {current.error&&<p role="alert" className="ap-error">{current.error}</p>}
+      {comfyProgress?.message&&<div role="status" className={comfyProgress.managedRunpod&&comfyProgress.batchStatus==='running'?'ap-video-comfy-status':'ap-video-comfy-warn'}>
+        {comfyProgress.managedRunpod&&comfyProgress.batchStatus==='running'?<Loader2 size={14} className="ap-spin"/>:<AlertTriangle size={14}/>}
+        <span>{comfyProgress.message}</span>
+      </div>}
+      {current.error&&current.error!==comfyProgress?.message&&<p role="alert" className="ap-error">{current.error}</p>}
       {selectedVideo&&<div className="ap-video-selected">
         <div className="ap-panel-head"><strong>{selectedVideo.title}</strong><div className="ap-stage-toolbar"><span className="ap-tag">{selectedVideo.engine==='comfy'?'ComfyUI':'Flow'} · {previewVideoLabel(selectedVideo)}</span>
           {!running&&!current.batch&&['ready','failed'].includes(selectedVideo.status)&&<Button secondary disabled={busy||!approved} onClick={()=>authorize('retry',selectedVideo.sceneId)}><RefreshCw size={13}/> Regenerar apenas esta cena</Button>}</div></div>

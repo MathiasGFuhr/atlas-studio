@@ -1,12 +1,25 @@
 import { buildSpecializedLtxPerformancePrompt, inferInstrumentLtxMode, normalizeLtxVersion } from '../aiStudio/ltxPerformancePromptEngine'
+import type { ComfyBatchStatus, ComfyBatchView, ComfyJobStatus, ComfyTiming } from '../comfy'
 import { PREVIEW_TRACKS, selectedImage, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
 import { productionManifest } from './timeline'
 
 export type PreviewVideoStatus = 'waiting'|'queued'|'running'|'ready'|'failed'|'uncertain'|'skipped'
 export type PreviewVideoFile = { path:string; url:string; duration:number; width:number; height:number; fps:number }
+export interface PreviewComfyProgress {
+  batchId:string
+  batchStatus:ComfyBatchStatus
+  managedRunpod:boolean
+  message:string|null
+  counts:ComfyBatchView['counts']
+  createdAt?:string
+  updatedAt?:string
+  outputDir?:string
+  timing?:ComfyTiming
+}
 export interface PreviewVideoScene {
   sceneId:string; number:number; title:string; track:PreviewTrack; engine:'comfy'|'flow'; start:number; end:number
   framePath:string; prompt:string; fingerprint:string; status:PreviewVideoStatus
+  comfyJobStatus?:ComfyJobStatus
   video?:PreviewVideoFile; previousVideos?:PreviewVideoFile[]; error?:string
 }
 export interface PreviewVideoProduction {
@@ -14,6 +27,7 @@ export interface PreviewVideoProduction {
   scenes:PreviewVideoScene[]; editorProjectId?:string; delivered?:boolean; error?:string
   /** Durable reservation; never repeat an ambiguous submission. */
   batch?:{engine:'comfy'|'flow'; token:string; id?:string; sceneIds:string[]; flowSceneIds?:Record<string,string>; location?:string; flowProjectId?:string}
+  comfyProgress?:PreviewComfyProgress
   deliveryNumber:number
   comfyPreset?:string; flowModel?:string; comfySettingsKey?:string; flowSettingsKey?:string
 }
@@ -61,4 +75,16 @@ export function planPreviewVideos(p:PreviewProject,preset?:string):PreviewVideoP
   })
   return {previewId:p.id,revision:p.revision,status:'prepared',scenes,deliveryNumber:1}
 }
-export const previewVideoLabel=(s:PreviewVideoScene)=>({waiting:'Aguardando vídeo',queued:'Vídeo na fila',running:'Gerando vídeo…',ready:'Vídeo pronto',failed:'Falha no vídeo',uncertain:'Verificar geração',skipped:'Coberta por outra cena'}[s.status])
+const COMFY_JOB_STAGE_LABEL:Partial<Record<ComfyJobStatus,string>>={
+  pending:'Aguardando no Atlas',
+  uploading:'Enviando arquivos',
+  queued:'Na fila do ComfyUI',
+  downloading:'Baixando vídeo',
+}
+export const previewVideoLabel=(s:PreviewVideoScene)=>{
+  if(s.engine==='comfy'&&(s.status==='queued'||s.status==='running')&&s.comfyJobStatus){
+    const stage=COMFY_JOB_STAGE_LABEL[s.comfyJobStatus]
+    if(stage)return stage
+  }
+  return {waiting:'Aguardando vídeo',queued:'Vídeo na fila',running:'Gerando vídeo…',ready:'Vídeo pronto',failed:'Falha no vídeo',uncertain:'Verificar geração',skipped:'Coberta por outra cena'}[s.status]
+}

@@ -60,6 +60,7 @@ type ComfyQueueValue = {
   resume: (batchId: string) => Promise<void>
   cancel: (batchId: string) => Promise<void>
   retryFailed: (batchId: string) => Promise<void>
+  refresh: () => Promise<ComfyBatchView[]>
   setConfig: (config: ComfyConfig) => void
   finished: ComfyFinishedNotice | null
   acknowledgeFinished: () => void
@@ -656,9 +657,10 @@ export function ComfyQueueProvider({ children }: { children: ReactNode }) {
         setVisible(true)
         setMinimized(false)
         if (batchId) setSelectedId(batchId)
+        void refresh().catch(() => {})
       },
       dismiss: () => {
-        if (activeProjectIds.length > 0) {
+        if (hasActiveBatch) {
           setMinimized(true)
           return
         }
@@ -670,6 +672,7 @@ export function ComfyQueueProvider({ children }: { children: ReactNode }) {
       resume: (batchId) => run(() => api.comfy.resume(batchId)),
       cancel: (batchId) => run(() => api.comfy.cancel(batchId)),
       retryFailed: (batchId) => run(() => api.comfy.retryFailed(batchId)),
+      refresh,
       setConfig,
       finished: finishedQueue[0] ?? null,
       acknowledgeFinished,
@@ -696,6 +699,7 @@ export function ComfyQueueProvider({ children }: { children: ReactNode }) {
     [
       views,
       activeProjectIds,
+      hasActiveBatch,
       config,
       pending,
       selectedId,
@@ -706,6 +710,7 @@ export function ComfyQueueProvider({ children }: { children: ReactNode }) {
       startPending,
       api,
       run,
+      refresh,
       setConfig,
       finishedQueue,
       acknowledgeFinished,

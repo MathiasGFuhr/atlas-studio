@@ -1,0 +1,533 @@
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type { PreviewAiChatMessage } from '../../../shared/atlasPreview/chat'
+import {
+  displayImage,
+  selectedImage,
+  trackLabel,
+  type PreviewProject,
+} from '../../../shared/atlasPreview/contracts'
+import { inspectPreviewMontage } from '../../../shared/atlasPreview/timeline'
+import { previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
+import { COMFY_WORKFLOW_PRESET_LABELS, isComfyBuiltInPreset, type ComfyConfig } from '../../../shared/comfy'
+import type { FlowMusicPlan } from '../../../shared/flowMusic'
+import { getUserDataPath } from '../../paths'
+import { editorRepository } from '../../repositories/editorRepository'
+import { musicRepository } from '../../repositories/musicRepository'
+import { projectRepository } from '../../repositories/projectRepository'
+import { resolveFfmpegPath } from '../audio/ffmpeg'
+import { sqliteComfyStore } from '../comfy/comfyStore'
+import { getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
+import { readArtistCastForChannel } from '../liveDirector/LiveDirectorService'
+import { resolveManagedAudioPython } from '../runtime/pythonDiscovery'
+import {
+  analyzePreviewAudioForAi,
+  formatAudioIntelligenceForPrompt,
+  type PreviewAudioIntelligence,
+} from './previewAudioIntelligence'
+import { getPreviewVideos } from './AtlasPreviewVideoProductionService'
+
+const MAX_PROMPT_HISTORY = 12
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, sec)
+  const mins = Math.floor(s / 60)
+  const rem = (s % 60).toFixed(2).padStart(5, '0')
+  return `${String(mins).padStart(2, '0')}:${rem}`
+}
+
+function isDir(dir: string | null | undefined): dir is string {
+  if (!dir?.trim()) return false
+  try {
+    return fs.existsSync(dir) && fs.statSync(dir).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function isFile(filePath: string | null | undefined): filePath is string {
+  if (!filePath?.trim()) return false
+  try {
+    return fs.existsSync(filePath) && fs.statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
+export interface FullPreviewSystemContext {
+  previewDir: string
+  readableDirs: string[]
+  imagePaths: string[]
+  audioIntelligence: PreviewAudioIntelligence | null
+  audioCachePath: string
+  flowMusicPlan: FlowMusicPlan | null
+  sourceProjectName: string | null
+  sourceProjectFolder: string | null
+  songLyrics: string
+  artistCast: ReturnType<typeof readArtistCastForChannel>
+  videoProduction: PreviewVideoProduction | null
+  comfyConfig: Pick<
+    ComfyConfig,
+    | 'workflowPreset'
+    | 'workflowName'
+    | 'lipsyncRunpodAutomatic'
+    | 'baseUrl'
+    | 'hasRunpodApiKey'
+    | 'runpodMaxUsdPerHour'
+    | 'runpodAutoStopManualPod'
+    | 'trimToAudio'
+    | 'cropTo1080p'
+  > | null
+  liveDirectorSummary: string | null
+  editorProjectsSummary: string[]
+  ffmpegPath: string | null
+  pythonPath: string | null
+}
+
+function safeReadLiveDirectorSummary(sourceProjectId: string): { summary: string | null; dir: string | null } {
+  try {
+    const dir = path.join(getUserDataPath(), 'live-director')
+    const file = path.join(dir, `${sourceProjectId}.json`)
+    if (!fs.existsSync(file)) return { summary: null, dir: null }
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+      format?: string
+      concept?: { title?: string; premise?: string }
+      direction?: { layerA?: unknown[]; layerB?: unknown[] }
+    }
+    const parts = [
+      parsed.format ? `formato=${parsed.format}` : null,
+      parsed.concept?.title ? `conceito="${parsed.concept.title}"` : null,
+      parsed.direction
+        ? `Camada A=${parsed.direction.layerA?.length ?? 0} cenas, Camada B=${parsed.direction.layerB?.length ?? 0} cenas`
+        : null,
+      `arquivo=${file}`,
+    ].filter(Boolean)
+    return { summary: parts.join(' | ') || null, dir }
+  } catch {
+    return { summary: null, dir: null }
+  }
+}
+
+export async function collectFullPreviewSystemContext(params: {
+  project: PreviewProject
+  previewDir: string
+  selectedSceneId: string | null
+}): Promise<FullPreviewSystemContext> {
+  const { project, previewDir, selectedSceneId } = params
+
+  let sourceProject: ReturnType<typeof projectRepository.get> = null
+  try {
+    sourceProject = projectRepository.get(project.sourceProjectId)
+  } catch {
+    sourceProject = null
+  }
+
+  let sourceTrack: ReturnType<typeof musicRepository.get> = null
+  try {
+    sourceTrack = musicRepository.get(project.trackId)
+  } catch {
+    sourceTrack = null
+  }
+
+  let flowMusicPlan: FlowMusicPlan | null = null
+  let flowMusicDir: string | null = null
+  try {
+    flowMusicPlan = getFlowMusicSnapshot(project.sourceProjectId, project.trackId).plan
+    const key = createHash('sha256')
+      .update(JSON.stringify([project.sourceProjectId, project.trackId]))
+      .digest('hex')
+    const candidate = path.join(getUserDataPath(), 'flow-music', key)
+    if (isDir(candidate)) flowMusicDir = candidate
+  } catch {
+    flowMusicPlan = null
+  }
+
+  let artistCast: ReturnType<typeof readArtistCastForChannel> = null
+  try {
+    artistCast = readArtistCastForChannel(project.sourceChannelId ?? sourceProject?.channelId ?? null)
+  } catch {
+    artistCast = null
+  }
+
+  const audioResult = await analyzePreviewAudioForAi({
+    previewDir,
+    masterPath: project.masterPath,
+    sourceAudioPath: sourceTrack?.originalPath ?? null,
+    durationSec: project.duration,
+    captions: project.captions ?? [],
+  }).catch(() => ({
+    intelligence: null,
+    cachePath: path.join(previewDir, 'audio-intelligence.json'),
+    stemsDir: null,
+  }))
+
+  let videoProduction: PreviewVideoProduction | null = null
+  try {
+    videoProduction = await getPreviewVideos(project.id)
+  } catch {
+    videoProduction = null
+  }
+
+  let comfyConfig: FullPreviewSystemContext['comfyConfig'] = null
+  try {
+    const raw = sqliteComfyStore.getConfig()
+    comfyConfig = {
+      workflowPreset: raw.workflowPreset,
+      workflowName: raw.workflowName,
+      lipsyncRunpodAutomatic: raw.lipsyncRunpodAutomatic,
+      baseUrl: raw.baseUrl,
+      hasRunpodApiKey: raw.hasRunpodApiKey,
+      runpodMaxUsdPerHour: raw.runpodMaxUsdPerHour,
+      runpodAutoStopManualPod: raw.runpodAutoStopManualPod,
+      trimToAudio: raw.trimToAudio,
+      cropTo1080p: raw.cropTo1080p,
+    }
+  } catch {
+    comfyConfig = null
+  }
+
+  const liveDirector = safeReadLiveDirectorSummary(project.sourceProjectId)
+
+  const editorProjectsSummary: string[] = []
+  try {
+    const list = editorRepository.listProjects()
+    for (const ed of list) {
+      if (ed.musicProjectId === project.sourceProjectId || ed.id === videoProduction?.editorProjectId) {
+        editorProjectsSummary.push(
+          `id="${ed.id}" | "${ed.name}" | ${ed.timeline.aspect} | ${ed.timeline.clips.length} clipes`,
+        )
+      }
+    }
+  } catch {
+    /* banco do Editor indisponível em teste unitário */
+  }
+
+  let ffmpegPath: string | null = null
+  try {
+    const candidate = resolveFfmpegPath()
+    if (candidate) ffmpegPath = candidate
+  } catch {
+    ffmpegPath = null
+  }
+
+  let pythonPath: string | null = null
+  try {
+    const py = await resolveManagedAudioPython()
+    pythonPath = py?.path ?? null
+  } catch {
+    pythonPath = null
+  }
+
+  // Coleta todos os diretórios relevantes para leitura direta pelos provedores (Codex/Claude/Antigravity)
+  const rawDirs: Array<string | null | undefined> = [
+    previewDir,
+    isFile(project.masterPath) ? path.dirname(project.masterPath) : null,
+    isFile(sourceTrack?.originalPath) ? path.dirname(sourceTrack!.originalPath) : null,
+    sourceProject?.projectFolderPath,
+    audioResult.stemsDir,
+    flowMusicDir,
+    liveDirector.dir,
+    isFile(artistCast?.characterSheetPath) ? path.dirname(artistCast!.characterSheetPath!) : null,
+    isFile(artistCast?.bandSheetPath) ? path.dirname(artistCast!.bandSheetPath!) : null,
+    isFile(artistCast?.primaryPhotoPath) ? path.dirname(artistCast!.primaryPhotoPath!) : null,
+  ]
+  const seenDirs = new Set<string>()
+  const readableDirs: string[] = []
+  for (const d of rawDirs) {
+    if (!isDir(d)) continue
+    const resolved = path.resolve(d)
+    const key = resolved.toLowerCase()
+    if (seenDirs.has(key)) continue
+    seenDirs.add(key)
+    readableDirs.push(resolved)
+  }
+
+  // Anexa visualmente o frame atual da cena selecionada (se existir em disco)
+  const imagePaths: string[] = []
+  if (selectedSceneId) {
+    const sel = project.scenes.find((s) => s.id === selectedSceneId)
+    const img = sel ? displayImage(sel) : undefined
+    if (img && isFile(img.path)) {
+      imagePaths.push(img.path)
+    }
+  }
+
+  return {
+    previewDir,
+    readableDirs,
+    imagePaths,
+    audioIntelligence: audioResult.intelligence,
+    audioCachePath: audioResult.cachePath,
+    flowMusicPlan,
+    sourceProjectName: sourceProject?.name ?? null,
+    sourceProjectFolder: sourceProject?.projectFolderPath ?? null,
+    songLyrics: sourceProject?.songLyrics ?? '',
+    artistCast,
+    videoProduction,
+    comfyConfig,
+    liveDirectorSummary: liveDirector.summary,
+    editorProjectsSummary,
+    ffmpegPath,
+    pythonPath,
+  }
+}
+
+export function buildFullPreviewDirectorPrompt(params: {
+  project: PreviewProject
+  context: FullPreviewSystemContext
+  history: PreviewAiChatMessage[]
+  userText: string
+  playheadSec: number | null
+  selectedSceneId: string | null
+}): string {
+  const { project, context, history, userText, playheadSec, selectedSceneId } = params
+  const layout = project.layouts.find((l) => l.id === project.layoutId) ?? project.layouts[0]
+  const sortedScenes = [...project.scenes].sort((a, b) => a.start - b.start || a.track.localeCompare(b.track))
+  const selectedScene = selectedSceneId ? project.scenes.find((s) => s.id === selectedSceneId) ?? null : null
+  const montage = inspectPreviewMontage(project)
+
+  const scenesSummary = sortedScenes.length
+    ? sortedScenes
+        .map((s, idx) => {
+          const cam = layout?.cameras.find((c) => c.id === s.cameraId)?.name ?? 'câmera padrão'
+          const approvedImg = selectedImage(s)
+          const flags = [
+            `motor=${s.engine}`,
+            s.locked ? 'TRAVADA' : null,
+            approvedImg ? 'aprovada' : s.images.length ? `${s.images.length} img(em revisão)` : 'sem img',
+            s.generation?.status && ['queued', 'running', 'uncertain', 'failed'].includes(s.generation.status)
+              ? `flow:${s.generation.status}`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(', ')
+          const maxChars = s.id === selectedSceneId ? 600 : 220
+          const imgP = s.imagePrompt.replace(/\s+/g, ' ').slice(0, maxChars)
+          const vidP = s.videoPrompt.replace(/\s+/g, ' ').slice(0, s.id === selectedSceneId ? 300 : 100)
+          const refs = s.referenceIds.length ? ` | refs=[${s.referenceIds.join(',')}]` : ''
+          return `${idx + 1}. id="${s.id}" | faixa=${s.track} (${trackLabel(s.track)}) | ${s.start.toFixed(2)}s–${s.end.toFixed(2)}s (${formatClock(s.start)}–${formatClock(s.end)}) | "${s.title}" | cam="${cam}" | [${flags}]${refs}${imgP ? ` | imgPrompt="${imgP}"` : ''}${vidP ? ` | vidPrompt="${vidP}"` : ''}`
+        })
+        .join('\n')
+    : '(timeline ainda vazia)'
+
+  const captionsSummary = (project.captions ?? []).length
+    ? (project.captions ?? [])
+        .map((c) => `- ${c.start.toFixed(2)}s–${c.end.toFixed(2)}s (${formatClock(c.start)}): ${c.text}`)
+        .join('\n')
+    : '(sem legenda sincronizada)'
+
+  const stageEntitiesSummary = layout
+    ? layout.entities
+        .map(
+          (e) =>
+            `- id="${e.id}" | kind=${e.kind} | "${e.name}" | pos=(x:${e.position.x}, y:${e.position.y}, z:${e.position.z}) | rot=${e.rotation}° | alt=${e.height}m${e.locked ? ' | TRAVADO' : ''}${e.referenceIds.length ? ` | refs=[${e.referenceIds.join(',')}]` : ''}`,
+        )
+        .join('\n')
+    : '(sem entidades no palco)'
+
+  const camerasSummary = layout
+    ? layout.cameras
+        .map(
+          (c) =>
+            `- id="${c.id}" | "${c.name}" | pos=(${c.position.x},${c.position.y},${c.position.z}) → alvo=(${c.target.x},${c.target.y},${c.target.z}) | fov=${c.fov}${c.locked ? ' | TRAVADA' : ''}${c.photoRefId ? ` | photoRef=${c.photoRefId}` : ''}`,
+        )
+        .join('\n')
+    : '(sem câmeras)'
+
+  const refsSummary = project.references.length
+    ? project.references
+        .map((r) => `- id="${r.id}" | role=${r.role} | "${r.name}" | arquivo=${r.path}`)
+        .join('\n')
+    : '(sem referências cadastradas)'
+
+  const autoRefsSummary = project.automation?.references?.length
+    ? project.automation.references
+        .map(
+          (j) =>
+            `- key="${j.key}" | role=${j.role} | "${j.title}" | status=${j.status} | versões=${j.historyReferenceIds?.length ?? (j.referenceId ? 1 : 0)} | prompt="${j.prompt.replace(/\s+/g, ' ').slice(0, 260)}"`,
+        )
+        .join('\n')
+    : '(sem referências de produção automática)'
+
+  const artistSummary = context.artistCast
+    ? [
+        `Artista: ${context.artistCast.stageName} | Formação: ${context.artistCast.formationType}`,
+        context.artistCast.immutableTraits ? `Traços fixos: ${context.artistCast.immutableTraits}` : null,
+        context.artistCast.distinctiveMarks ? `Marcas: ${context.artistCast.distinctiveMarks}` : null,
+        context.artistCast.bandMembers.length
+          ? `Músicos cadastrados na ficha oficial: ${context.artistCast.bandMembers.map((m) => `${m.name} (${m.instrument})`).join('; ')}`
+          : 'Músicos cadastrados na ficha oficial: (nenhum)',
+        context.artistCast.characterSheetPath ? `CharacterSheet: ${context.artistCast.characterSheetPath}` : null,
+        context.artistCast.bandSheetPath ? `BandSheet: ${context.artistCast.bandSheetPath}` : null,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '(ficha oficial do artista não encontrada)'
+
+  const montageDiag = [
+    `Aprovação da revisão atual (rev ${project.revision}): ${project.approvedRevision === project.revision ? 'APROVADA' : montage.ready ? 'PRONTA PARA APROVAR' : 'PENDENTE'}`,
+    `Frames aprovados: ${montage.approvedCount}/${project.scenes.length}`,
+    montage.gaps.length
+      ? `Lacunas na timeline (${montage.gaps.length}): ${montage.gaps.slice(0, 10).map((g) => `${g.start.toFixed(2)}–${g.end.toFixed(2)}s`).join(', ')}`
+      : 'Lacunas: 0 (cobertura integral)',
+    montage.unapproved.length ? `Frames exibidos sem aprovação: ${montage.unapproved.length}` : null,
+    montage.missing.length ? `Cenas sem imagem da revisão atual: ${montage.missing.length}` : null,
+    montage.processing.length ? `Em geração/incertas no Flow: ${montage.processing.length}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n')
+
+  const comfySummary = context.comfyConfig
+    ? `ComfyUI/RunPod: modelo=${isComfyBuiltInPreset(context.comfyConfig.workflowPreset) ? COMFY_WORKFLOW_PRESET_LABELS[context.comfyConfig.workflowPreset] : context.comfyConfig.workflowPreset} (${context.comfyConfig.workflowPreset}) | modo=${context.comfyConfig.lipsyncRunpodAutomatic ? `GPU automática (até US$ ${context.comfyConfig.runpodMaxUsdPerHour.toFixed(2)}/h, chave=${context.comfyConfig.hasRunpodApiKey ? 'ok' : 'ausente'})` : `URL manual (${context.comfyConfig.baseUrl || 'não configurada'}, desligarPod=${context.comfyConfig.runpodAutoStopManualPod !== false ? 'sim' : 'não'})`} | cortarNoAudio=${context.comfyConfig.trimToAudio ? 'sim' : 'não'}`
+    : '(configuração ComfyUI indisponível)'
+
+  const videoProdSummary = context.videoProduction
+    ? [
+        `Produção de vídeos: revisão=${context.videoProduction.revision} | status=${context.videoProduction.status} | entreguesAoEditor=${context.videoProduction.delivered ? 'sim' : 'não'}${context.videoProduction.editorProjectId ? ` (editorId=${context.videoProduction.editorProjectId})` : ''}`,
+        `Cenas vídeo: prontas=${context.videoProduction.scenes.filter((s) => s.status === 'ready').length}/${context.videoProduction.scenes.filter((s) => s.status !== 'skipped').length} | falhas=${context.videoProduction.scenes.filter((s) => s.status === 'failed').length}`,
+        context.videoProduction.comfyProgress
+          ? `Lote Comfy ativo: modo=${context.videoProduction.comfyProgress.managedRunpod ? 'GPU automática' : 'URL manual'} | status=${context.videoProduction.comfyProgress.batchStatus}${context.videoProduction.comfyProgress.message ? ` | msg="${context.videoProduction.comfyProgress.message}"` : ''}`
+          : null,
+        context.videoProduction.scenes
+          .filter((s) => s.status === 'failed' || s.status === 'running')
+          .slice(0, 10)
+          .map((s) => `  - ${s.title} (${s.engine}): ${previewVideoLabel(s)}${s.error ? ` — ${s.error}` : ''}`)
+          .join('\n') || null,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '(nenhuma produção de vídeo preparada ainda)'
+
+  const flowPlanSummary = context.flowMusicPlan
+    ? `Mapa musical salvo: BPM=${context.flowMusicPlan.bpm ?? '—'} | idioma=${context.flowMusicPlan.language} | cortes=${context.flowMusicPlan.cuts.length} | modelo=${context.flowMusicPlan.modelUsed}${context.flowMusicPlan.qcWarning ? ` | avisoQC=${context.flowMusicPlan.qcWarning}` : ''}`
+    : '(sem mapa musical FlowMusicPlan salvo — você pode executar a ação analyze_music para gerar!)'
+
+  const systemPaths = [
+    `Pasta do Atlas Preview: ${context.previewDir}`,
+    `Áudio master original em disco: ${project.masterPath}`,
+    `Análise acústica JSON em disco: ${context.audioCachePath}`,
+    `Plano completo JSON em disco: ${path.join(context.previewDir, 'plan.json')}`,
+    context.sourceProjectFolder ? `Pasta do projeto musical: ${context.sourceProjectFolder}` : null,
+    context.ffmpegPath ? `FFmpeg disponível: ${context.ffmpegPath}` : null,
+    context.pythonPath ? `Python (Whisper/Demucs) disponível: ${context.pythonPath}` : null,
+    context.liveDirectorSummary ? `Live Director vinculado: ${context.liveDirectorSummary}` : null,
+    context.editorProjectsSummary.length ? `Projetos no Editor: ${context.editorProjectsSummary.join(' ; ')}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n')
+
+  const recentChat = history
+    .slice(-MAX_PROMPT_HISTORY)
+    .map((m) => `${m.role === 'user' ? 'Diretor' : 'IA'}: ${m.text.slice(0, 500)}`)
+    .join('\n')
+
+  const autoBrief = project.automation?.config
+    ? `Apresentação: ${project.automation.config.presentation} | Formação: ${project.automation.config.formation} | Com banda: ${project.automation.config.withBand ? 'sim' : 'não'} | Com plateia: ${project.automation.config.audience ? 'sim' : 'não'} | Brief: ${project.automation.config.brief || '(padrão)'}`
+    : `Modo: ${project.mode}`
+
+  const lyricsBlock = context.songLyrics.trim()
+    ? context.songLyrics.trim().slice(0, 4000)
+    : '(sem letra oficial colada no projeto musical)'
+
+  return [
+    'Você é o Diretor Executivo IA com ACESSO TOTAL ao sistema Atlas Studio dentro do Atlas Preview.',
+    'Você tem acesso completo à música (áudio master, análise espectral/acústica segundo a segundo, stems Demucs quando existentes), legenda sincronizada, letra oficial, StageSheet (cenário, músicos, instrumentos, câmeras e posições 3D), ficha oficial do artista, referências visuais, timeline inteira, diagnóstico de aprovação, Flow, ComfyUI/RunPod e produção de vídeos.',
+    'Você PODE fazer QUALQUER alteração no projeto devolvendo ações estruturadas em JSON. Responda sempre em português do Brasil claro, técnico e direto — NUNCA diga que não tem acesso ao áudio ou peça para o usuário anexar MP4, pois o áudio e o mapa acústico completo JÁ estão disponíveis abaixo e em disco!',
+    'NOTA SOBRE ANÁLISE DE ÁUDIO: Os dados espectrais e os trechos instrumentais/melódicos já foram calculados a partir do áudio real da música (e o arquivo WAV/MP3 + audio-intelligence.json estão acessíveis em disco se você quiser inspecionar com precisão de milissegundos via Python/FFmpeg em modo somente leitura). Use esses dados reais para localizar violino, cordas, solos, bateria, pausas instrumentais e entradas vocais e já aplicar as edições pedidas diretamente!',
+    '',
+    `Projeto: "${project.name}" | Canal/Artista: ${project.channelName ?? '—'} | Revisão: ${project.revision} | Duração total: ${project.duration.toFixed(2)}s (${formatClock(project.duration)}) | Modelo imagem Flow: ${project.imageModel ?? 'Padrão do Flow'}`,
+    autoBrief,
+    comfySummary,
+    playheadSec != null
+      ? `Posição atual da agulha (playhead): ${playheadSec.toFixed(2)}s (${formatClock(playheadSec)}) — quando o usuário disser "aqui", "na agulha" ou "nesse ponto", use este tempo!`
+      : 'Posição atual da agulha: não informada.',
+    selectedScene
+      ? `Cena selecionada agora: id="${selectedScene.id}" | faixa=${selectedScene.track} | ${selectedScene.start.toFixed(2)}s–${selectedScene.end.toFixed(2)}s | "${selectedScene.title}" — quando o usuário disser "essa cena", "aqui", "refaz ela", "move ela", refira-se a este sceneId!`
+      : 'Nenhuma cena selecionada no momento.',
+    '',
+    'REGRAS OBRIGATÓRIAS DE DIREÇÃO, CONTROLE E SEGURANÇA:',
+    '1. Faixas válidas: "broll" (B-roll, topo), "audience" (Plateia), "band" (Banda — motor obrigatoriamente comfy), "singer" (LipSync, base). Faixas acima cobrem faixas abaixo.',
+    '2. REGRA VOCAL ESTRITA: NUNCA coloque faixa "singer" (LipSync) em intervalos sem voz cantada na Legenda. Onde não há canto, use "band", "audience" ou "broll".',
+    '3. Prompts (`imagePrompt` e `videoPrompt`) sempre em INGLÊS cinematográfico fotorealista coerente com a identidade visual do projeto. Em cenas NÃO vocais (`broll`, `audience`, `band`), inclua SEMPRE "STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone" e NUNCA anexe referências `singer`/`object` (microfone) nem `Palco completo · frontal`. Em cenas `singer`, use enquadramento fechado de LipSync (70mm–85mm, rosto e boca grandes e legíveis).',
+    '4. Ao adicionar um novo instrumento/músico (ex.: violino/violinista, piano, saxofone), você pode: (a) adicioná-lo no StageSheet com `add_stage_entity` + `createDetailCamera: true`; (b) atualizar o prompt da referência `band` com `update_reference_prompt` (se relevante); e (c) criar ou atualizar as cenas na faixa `band` exatamente nos timestamps detectados na música!',
+    '5. Nunca sobreponha duas cenas na mesma faixa (`autoFitOverlap: true` resolve encostos). Cenas travadas só mudam se você destravar explicitamente (`locked: false`).',
+    '6. Alterações no projeto (cenas, StageSheet, câmeras, legendas, letra, configurações Flow/Comfy, preparar/pausar/cancelar/enviar vídeo, aprovar montagem, corrigir lacunas) são aplicadas IMEDIATAMENTE. Operações que gastam créditos/GPU (gerar imagens no Flow ou regenerar referências) são sinalizadas com `"requestGenerate": true` / `"requestRegenerate": true` para botão de confirmação 1-clique no chat.',
+    '7. Se o usuário só fizer uma pergunta ou diagnóstico sem pedir edição, devolva `"actions": []`.',
+    '',
+    'AÇÕES COMPLETAS DISPONÍVEIS NO ARRAY "actions" (até 80 ações por turno):',
+    '— TIMELINE E CENAS —',
+    '- {"kind":"add_scene","track":"audience|band|broll|singer","title":"título PT","start":15.46,"end":18.8,"imagePrompt":"EN","videoPrompt":"EN","engine":"comfy|flow","cameraName":"opcional","referenceRoles":["band","stage"],"autoFitOverlap":true,"requestGenerate":true}',
+    '- {"kind":"update_scene","sceneId":"id ou selected ou #N","title":"opc","track":"opc","start":10,"end":14,"imagePrompt":"opc","videoPrompt":"opc","engine":"opc","cameraName":"opc","referenceRoles":["band","stage"],"locked":false,"autoFitOverlap":true,"requestGenerate":true}',
+    '- {"kind":"bulk_update_scenes","sceneIds":["opc"],"filterTrack":"band","fromSec":0,"toSec":120,"track":"opc","engine":"opc","appendImagePrompt":"opc","imagePrompt":"opc","videoPrompt":"opc","appendVideoPrompt":"opc","cameraName":"opc","referenceRoles":["band","stage"],"locked":false,"requestGenerate":true}',
+    '- {"kind":"move_scene","sceneId":"id","start":20,"end":24,"shiftSec":2,"track":"opc","autoFitOverlap":true}',
+    '- {"kind":"delete_scene","sceneId":"id"}',
+    '- {"kind":"split_scene","sceneId":"id","atSec":25.0,"secondTitle":"opc","secondImagePrompt":"opc","secondVideoPrompt":"opc","requestGenerateSecond":false}',
+    '- {"kind":"bridge_lipsync_seams","preferredTracks":["audience","band","broll"],"bridgeDurationSec":2.8,"repositionExistingMidClipOverlays":true}',
+    '- {"kind":"clear_non_vocal_singer","replacementTrack":"band|broll|audience"}',
+    '- {"kind":"mark_regenerate","sceneIds":["id1"]}',
+    '- {"kind":"select_scene_image","sceneId":"id","imageId":"opc","version":"latest|previous|1"}',
+    '- {"kind":"approve_displayed_frames"}',
+    '- {"kind":"repair_short_gaps"}',
+    '- {"kind":"approve_montage"}',
+    '— STAGESHEET (CENÁRIO, ELENCO, INSTRUMENTOS E CÂMERAS) —',
+    '- {"kind":"add_stage_entity","name":"Violinista · Violino","entityKind":"musician|instrument|singer|prop|audience","x":2.4,"y":1.2,"z":0,"rotation":0,"height":1.72,"referenceRoles":["band"],"createDetailCamera":true,"detailCameraName":"Close · Violino","applyToUnlocked":false}',
+    '- {"kind":"update_stage_entity","entityId":"opc","entityName":"nome atual","name":"novo nome","x":1.5,"y":1.0,"z":0,"rotation":0,"height":1.75,"locked":false,"applyToUnlocked":false}',
+    '- {"kind":"delete_stage_entity","entityId":"opc","entityName":"nome"}',
+    '- {"kind":"add_camera","name":"Close · Violino","position":{"x":1.8,"y":-1.2,"z":1.55},"target":{"x":2.4,"y":1.2,"z":1.35},"fov":38}',
+    '- {"kind":"update_camera","cameraId":"opc","cameraName":"nome atual","name":"novo nome","position":{"x":0,"y":-4,"z":1.6},"target":{"x":0,"y":1,"z":1.4},"fov":45,"locked":false}',
+    '- {"kind":"delete_camera","cameraId":"opc","cameraName":"nome"}',
+    '- {"kind":"update_stage_dimensions","name":"opc","width":12,"depth":8,"backdropRefId":"opc"}',
+    '— ÁUDIO, LEGENDAS E LETRA —',
+    '- {"kind":"update_captions","mode":"replace|upsert|delete_range|shift","captions":[{"start":10,"end":14,"text":"verso"}],"fromSec":0,"toSec":5,"shiftSec":0.2}',
+    '- {"kind":"update_song_lyrics","lyrics":"letra completa"}',
+    '- {"kind":"analyze_music","language":"pt|en|es|auto","seedEmptyTimeline":false}',
+    '— REFERÊNCIAS, AUTOMAÇÃO, CONFIGURAÇÕES E VÍDEO —',
+    '- {"kind":"update_reference_prompt","key":"band|stage|audience|singer|...","prompt":"novo prompt EN completo (opc)","adjustment":"ajuste incremental EN (opc)","requestRegenerate":true}',
+    '- {"kind":"select_reference_version","key":"band","referenceId":"opc","versionNumber":1}',
+    '- {"kind":"update_automation_config","brief":"opc","presentation":"show|studio|acoustic|clip","formation":"solo|duo","withBand":true,"audience":true,"engine":"comfy|flow"}',
+    '- {"kind":"update_project_settings","name":"opc","mode":"manual|assisted|automatic","imageModel":"Nano Banana 2.1 ou null"}',
+    '- {"kind":"set_comfy_settings","workflowPreset":"ltx-2.3-hq-a|ltx-2.3-hq-b|ltx-2.3-hq-c|ltx-2.3","lipsyncRunpodAutomatic":true,"baseUrl":"https://...","runpodAutoStopManualPod":true,"trimToAudio":true,"cropTo1080p":false}',
+    '- {"kind":"prepare_video_production"}',
+    '- {"kind":"control_video_production","action":"pause|cancel|deliver"}',
+    '',
+    '=== SISTEMA ATLAS E ARQUIVOS ACESSÍVEIS EM DISCO ===',
+    systemPaths,
+    flowPlanSummary,
+    '',
+    '=== ANÁLISE ACÚSTICA E ESPECTRAL REAL DA MÚSICA ===',
+    formatAudioIntelligenceForPrompt(context.audioIntelligence, context.audioCachePath),
+    '',
+    '=== IDENTIDADE DO ARTISTA E BANDA ===',
+    artistSummary,
+    '',
+    `=== STAGESHEET ATUAL (${layout?.name ?? 'Palco'} · ${layout?.width ?? 0}m × ${layout?.depth ?? 0}m) ===`,
+    'Entidades/Músicos/Instrumentos:',
+    stageEntitiesSummary,
+    'Câmeras:',
+    camerasSummary,
+    '',
+    '=== REFERÊNCIAS VISUAIS DO PROJETO ===',
+    refsSummary,
+    'Jobs de referência da produção automática:',
+    autoRefsSummary,
+    '',
+    '=== DIAGNÓSTICO DA MONTAGEM E PRODUÇÃO DE VÍDEOS ===',
+    montageDiag,
+    videoProdSummary,
+    '',
+    '=== LETRA OFICIAL DA MÚSICA ===',
+    lyricsBlock,
+    '',
+    '=== LEGENDA SINCRONIZADA COMPLETA ===',
+    captionsSummary,
+    '',
+    '=== CENAS ATUAIS NA TIMELINE ===',
+    scenesSummary,
+    '',
+    ...(recentChat ? ['=== CONVERSA RECENTE ===', recentChat, ''] : []),
+    `PEDIDO ATUAL DO DIRETOR:\n${userText}`,
+    '',
+    'FORMATO DE SAÍDA: responda SOMENTE com JSON válido no formato {"reply":"explicação clara em português do que foi analisado e alterado no projeto","actions":[...]}.',
+  ].join('\n')
+}

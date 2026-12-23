@@ -8,15 +8,17 @@ const mocks = vi.hoisted(() => ({
   audio: '',
   duration: 36,
   source: vi.fn(),
+  sourceUpdate: vi.fn(),
   track: vi.fn(),
   cast: vi.fn(),
   getBatch: vi.fn(),
   getScene: vi.fn(),
+  saveComfy: vi.fn(),
 }))
 
 vi.mock('../../paths', () => ({ getUserDataPath: () => mocks.root }))
 vi.mock('../../repositories/projectRepository', () => ({
-  projectRepository: { get: mocks.source, list: () => [], create: () => ({ id: 'flow-proj' }) },
+  projectRepository: { get: mocks.source, update: mocks.sourceUpdate, list: () => [], create: () => ({ id: 'flow-proj' }) },
 }))
 vi.mock('../../repositories/musicRepository', () => ({
   musicRepository: { get: mocks.track, list: () => [] },
@@ -28,7 +30,11 @@ vi.mock('../../repositories/flowVideoRepository', () => ({
   flowVideoRepository: { getBatch: mocks.getBatch, getScene: mocks.getScene },
 }))
 vi.mock('../flow/video/FlowVideoQueueService', () => ({
-  flowVideoQueueService: { createBatch: vi.fn(), addScene: vi.fn(), startBatch: vi.fn(), approveSceneImage: vi.fn() },
+  flowVideoQueueService: { createBatch: vi.fn(), addScene: vi.fn(), startBatch: vi.fn(), approveSceneImage: vi.fn(), updateBatch: vi.fn() },
+}))
+vi.mock('../comfy', () => ({
+  saveComfyConfig: mocks.saveComfy,
+  comfyQueueService: { startBatch: vi.fn(), view: vi.fn(), pause: vi.fn(), resume: vi.fn(), cancel: vi.fn(), listViews: () => [] },
 }))
 vi.mock('../liveDirector/LiveDirectorService', () => ({ readArtistCastForChannel: mocks.cast }))
 vi.mock('../media/localImageUrl', () => ({ toAtlasMediaUrl: (f: string) => f }))
@@ -270,5 +276,120 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
     const aud = res.project.scenes.find((s) => s.track === 'audience')!
     expect(aud.start).toBeLessThan(18)
     expect(aud.end).toBeGreaterThan(18)
+  })
+
+  it('expõe áudio/pastas reais ao provedor e executa ações de StageSheet (violino + câmera), legenda, letra e ComfyUI em um turno', async () => {
+    const projectFolder = path.join(mocks.root, 'pasta-musica')
+    fs.mkdirSync(projectFolder, { recursive: true })
+    mocks.source.mockReturnValue({
+      id: 'src-1',
+      workspace: 'music',
+      channelId: 'ch-1',
+      channelName: 'Daniel',
+      name: 'Sem Palavras',
+      projectFolderPath: projectFolder,
+      songLyrics: 'Verso oficial da música',
+    })
+    mocks.sourceUpdate.mockImplementation((_id: string, patch: { songLyrics?: string }) => ({ id: 'src-1', ...patch }))
+    mocks.saveComfy.mockImplementation((patch: Record<string, unknown>) => ({
+      workflowPreset: patch.workflowPreset ?? 'ltx-2.3-hq-a',
+      lipsyncRunpodAutomatic: patch.lipsyncRunpodAutomatic ?? false,
+    }))
+
+    const p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+    let capturedPrompt = ''
+    let capturedReadableDirs: string[] | undefined
+    let capturedCwd: string | null | undefined
+
+    const deps: PreviewChatRuntimeDeps = {
+      runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: 'Conectado' }) as never },
+      codexService: {
+        runChatPrompt: async (prompt, _signal, extraReadableDirs, override) => {
+          capturedPrompt = prompt
+          capturedReadableDirs = extraReadableDirs
+          capturedCwd = override?.cwd
+          return JSON.stringify({
+            reply: 'Adicionei o violinista e a câmera de close do violino no StageSheet, inseri a cena de solo na faixa Banda, atualizei legenda, letra e configurei GPU automática no ComfyUI.',
+            actions: [
+              {
+                kind: 'add_stage_entity',
+                name: 'Violinista · Violino',
+                entityKind: 'musician',
+                x: 2.5,
+                y: 1.2,
+                createDetailCamera: true,
+                detailCameraName: 'Close · Violino',
+              },
+              {
+                kind: 'add_scene',
+                track: 'band',
+                title: 'Solo de Violino',
+                start: 2.0,
+                end: 8.5,
+                cameraName: 'Close · Violino',
+                imagePrompt: 'Cinematic 85mm close-up of a live concert violinist playing an acoustic violin under warm stage spotlight.',
+                requestGenerate: true,
+              },
+              {
+                kind: 'update_captions',
+                mode: 'upsert',
+                captions: [{ start: 30, end: 34, text: 'Final emocionante da canção' }],
+              },
+              {
+                kind: 'update_project_settings',
+                imageModel: 'Nano Banana 3',
+              },
+              {
+                kind: 'update_song_lyrics',
+                lyrics: 'Verso oficial revisado\nFinal emocionante da canção',
+              },
+              {
+                kind: 'set_comfy_settings',
+                workflowPreset: 'ltx-2.3-hq-b',
+                lipsyncRunpodAutomatic: true,
+              },
+            ],
+          })
+        },
+      },
+    }
+
+    const res = await sendPreviewChat(
+      {
+        previewId: p.id,
+        revision: p.revision,
+        text: 'tem cenas que precisa de um violino e não foi colocado, dá uma olhada na música e configura GPU automática',
+        provider: 'codex',
+        playheadSec: 4.0,
+      },
+      deps,
+    )
+
+    // 1) Provedor recebeu acesso real às pastas do Preview e do projeto musical + contexto completo do sistema
+    expect(capturedCwd).toContain(p.id)
+    expect(capturedReadableDirs).toEqual(expect.arrayContaining([expect.stringContaining(p.id), path.resolve(projectFolder)]))
+    expect(capturedPrompt).toContain('Áudio master original em disco:')
+    expect(capturedPrompt).toContain('Verso oficial da música')
+    expect(capturedPrompt).toContain('add_stage_entity')
+    expect(capturedPrompt).toContain('set_comfy_settings')
+
+    // 2) StageSheet recebeu o Violinista + câmera Close · Violino, e a cena da Banda já usou essa câmera no mesmo turno!
+    const activeLayout = res.project.layouts.find((l) => l.id === res.project.layoutId)!
+    expect(activeLayout.entities.some((e) => e.name === 'Violinista · Violino' && e.kind === 'musician')).toBe(true)
+    const violinCam = activeLayout.cameras.find((c) => c.name === 'Close · Violino')
+    expect(violinCam).toBeDefined()
+    const violinScene = res.project.scenes.find((s) => s.title === 'Solo de Violino')!
+    expect(violinScene.track).toBe('band')
+    expect(violinScene.engine).toBe('comfy')
+    expect(violinScene.cameraId).toBe(violinCam!.id)
+    expect(violinScene.imagePrompt).toContain('STRICT NON-VOCAL SHOT')
+
+    // 3) Legenda, modelo Flow, letra oficial e ComfyUI atualizados
+    expect(res.project.captions?.some((c) => c.text === 'Final emocionante da canção')).toBe(true)
+    expect(res.project.imageModel).toBe('Nano Banana 3')
+    expect(mocks.sourceUpdate).toHaveBeenCalledWith('src-1', { songLyrics: 'Verso oficial revisado\nFinal emocionante da canção' })
+    expect(mocks.saveComfy).toHaveBeenCalledWith({ workflowPreset: 'ltx-2.3-hq-b', lipsyncRunpodAutomatic: true })
+    expect(res.comfyConfigUpdated).toBe(true)
+    expect(res.appliedCount).toBe(6)
   })
 })

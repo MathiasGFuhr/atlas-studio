@@ -8,6 +8,7 @@ import { createEmptyTimeline } from '../../../shared/editor/timelineOps'
 
 const mock=vi.hoisted(()=>({
   root:'',p:null as unknown as PreviewProject,
+  comfyConfig:{workflowPreset:'ltx-2.3-hq-a',durationPadding:1,queueSize:7,workflowMapping:{},baseUrl:'http://comfy',lipsyncRunpodAutomatic:false,hasRunpodApiKey:false} as Record<string,unknown>,
   comfyStart:vi.fn(),comfyView:vi.fn(),comfyPause:vi.fn(),comfyResume:vi.fn(),comfyCancel:vi.fn(),comfyList:vi.fn(),
   flowCreate:vi.fn(),flowAdd:vi.fn(),flowStart:vi.fn(),flowPause:vi.fn(),flowResume:vi.fn(),flowCancel:vi.fn(),flowGet:vi.fn(),register:vi.fn(),
   checkOwner:vi.fn(),ffmpeg:vi.fn(),probe:vi.fn(),importMedia:vi.fn(),editorCreate:vi.fn(),editorGet:vi.fn(),editorList:vi.fn(),editorUpdate:vi.fn(),editorRecord:vi.fn(),
@@ -16,7 +17,7 @@ const mock=vi.hoisted(()=>({
 vi.mock('./AtlasPreviewService',()=>({getPreviewProjectDir:()=>mock.root,readPreviewPlan:()=>structuredClone(mock.p),ensurePreviewVideoFlow:mock.ensureFlow}))
 vi.mock('../security/ownerStationGate',()=>({ownerStationGate:{assertAllowed:mock.checkOwner}}))
 vi.mock('../comfy',()=>({comfyQueueService:{startBatch:mock.comfyStart,view:mock.comfyView,pause:mock.comfyPause,resume:mock.comfyResume,cancel:mock.comfyCancel,listViews:mock.comfyList}}))
-vi.mock('../comfy/comfyStore',()=>({sqliteComfyStore:{getConfig:()=>({workflowPreset:'ltx-2.3-hq-a',durationPadding:1,queueSize:7,workflowMapping:{},baseUrl:'http://comfy'}),getWorkflow:()=>({})}}))
+vi.mock('../comfy/comfyStore',()=>({sqliteComfyStore:{getConfig:()=>({...mock.comfyConfig}),getWorkflow:()=>({})}}))
 vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{
   getActiveProviderId:()=> 'flowpilot',getActiveProvider:()=>({isMock:false,capabilitiesForDispatch:mock.capabilities}),
   createBatch:mock.flowCreate,addScene:mock.flowAdd,startBatch:mock.flowStart,pauseBatch:mock.flowPause,resumeBatch:mock.flowResume,cancelPendingOrActive:mock.flowCancel,
@@ -33,6 +34,7 @@ let comfy:any,flow:any,editor:any,sourceVideo:string
 const tick=()=>vi.advanceTimersByTimeAsync(2000)
 beforeEach(()=>{
   vi.useFakeTimers();vi.clearAllMocks()
+  mock.comfyConfig={workflowPreset:'ltx-2.3-hq-a',durationPadding:1,queueSize:7,workflowMapping:{},baseUrl:'http://comfy',lipsyncRunpodAutomatic:false,hasRunpodApiKey:false}
   mock.root=fs.mkdtempSync(path.join(os.tmpdir(),'atlas-preview-video-'))
   const music=path.join(mock.root,'master.wav'),frame=path.join(mock.root,'frame.png')
   sourceVideo=path.join(mock.root,'render.mp4')
@@ -136,5 +138,52 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     await expect(preparePreviewVideos('preview',1)).rejects.toThrow(/até 8s/)
     expect(mock.comfyStart).not.toHaveBeenCalled()
     expect(mock.flowStart).not.toHaveBeenCalled()
+  })
+  it('supports LipSync automatic RunPod mode without manual baseUrl and exposes live ComfyUI progress and job stages',async()=>{
+    mock.comfyConfig={workflowPreset:'ltx-2.3-hq-a',durationPadding:1,queueSize:7,workflowMapping:{},baseUrl:'',lipsyncRunpodAutomatic:true,hasRunpodApiKey:true}
+    mock.comfyStart.mockImplementation(input=>{
+      comfy={
+        batch:{id:'comfy-auto',status:'running',lastError:'Buscando GPU automática para este projeto…',createdAt:'2026-12-22T22:00:00.000Z',outputDir:input.outputDir},
+        managedRunpod:true,
+        jobs:input.scenes.map((s:any)=>({refId:s.refId,status:'pending'})),
+      }
+      return comfy
+    })
+    await preparePreviewVideos('preview',1)
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    const provisioning=await getPreviewVideos('preview')
+    expect(provisioning?.status).toBe('running')
+    expect(provisioning?.comfyProgress).toMatchObject({
+      batchId:'comfy-auto',
+      managedRunpod:true,
+      message:'Buscando GPU automática para este projeto…',
+      counts:{pending:1,done:0},
+    })
+    expect(provisioning?.scenes.find(s=>s.sceneId==='cantor')).toMatchObject({status:'queued',comfyJobStatus:'pending'})
+    comfy.batch.lastError=null
+    comfy.jobs[0]={...comfy.jobs[0],status:'downloading'}
+    await tick()
+    const downloading=await getPreviewVideos('preview')
+    expect(downloading?.comfyProgress?.message).toBeNull()
+    expect(downloading?.scenes.find(s=>s.sceneId==='cantor')).toMatchObject({status:'running',comfyJobStatus:'downloading'})
+    await controlPreviewVideos('preview',1,'pause',false);await tick()
+  })
+  it('fails cleanly without uncertain deadlock when GPU automática lacks RunPod key or startBatch rejects before creating a batch',async()=>{
+    mock.comfyConfig={workflowPreset:'ltx-2.3-hq-a',durationPadding:1,queueSize:7,workflowMapping:{},baseUrl:'',lipsyncRunpodAutomatic:true,hasRunpodApiKey:false}
+    await preparePreviewVideos('preview',1)
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    const pausedNoKey=await getPreviewVideos('preview')
+    expect(pausedNoKey?.status).toBe('paused')
+    expect(pausedNoKey?.batch).toBeUndefined()
+    expect(pausedNoKey?.error).toMatch(/chave RunPod/i)
+    expect(mock.comfyStart).not.toHaveBeenCalled()
+
+    mock.comfyConfig={workflowPreset:'ltx-2.3-hq-a',durationPadding:1,queueSize:7,workflowMapping:{},baseUrl:'',lipsyncRunpodAutomatic:true,hasRunpodApiKey:true}
+    mock.comfyStart.mockImplementationOnce(()=>{throw new Error('Armazenamento seguro de senha indisponível neste PC.')})
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    const pausedAfterReject=await getPreviewVideos('preview')
+    expect(pausedAfterReject?.status).toBe('paused')
+    expect(pausedAfterReject?.batch).toBeUndefined()
+    expect(pausedAfterReject?.error).toMatch(/Armazenamento seguro/i)
   })
 })

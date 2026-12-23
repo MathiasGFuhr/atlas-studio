@@ -838,9 +838,36 @@ export async function saveRunpodS3CredentialsAndBootstrap(input: {
   return { ...status, boot }
 }
 
+const previewBatchNameCache = new Map<string, string>()
+
+function resolveAtlasPreviewBatchName(outputDir: string | null | undefined): string | null {
+  if (!outputDir?.trim()) return null
+  const resolved = path.resolve(outputDir)
+  const cached = previewBatchNameCache.get(resolved)
+  if (cached) return cached
+  const videoProdDir = path.resolve(resolved, '..', '..', '..')
+  if (path.basename(videoProdDir).toLowerCase() !== 'video-production') return null
+  const planFile = path.join(path.dirname(videoProdDir), 'plan.json')
+  let label = 'Atlas Preview'
+  try {
+    if (fs.existsSync(planFile)) {
+      const parsed = JSON.parse(fs.readFileSync(planFile, 'utf8')) as { name?: unknown }
+      if (typeof parsed.name === 'string' && parsed.name.trim()) {
+        label = `Atlas Preview · ${parsed.name.trim()}`
+      }
+    }
+  } catch {
+    /* mantém rótulo genérico Atlas Preview */
+  }
+  previewBatchNameCache.set(resolved, label)
+  return label
+}
+
 function withProjectName(view: ComfyBatchView | null): ComfyBatchView | null {
   if (!view) return null
-  const name = view.batch.projectId ? projectRepository.get(view.batch.projectId)?.name ?? null : null
+  const name = view.batch.projectId
+    ? projectRepository.get(view.batch.projectId)?.name ?? null
+    : resolveAtlasPreviewBatchName(view.batch.outputDir)
   return { ...view, projectName: name }
 }
 
