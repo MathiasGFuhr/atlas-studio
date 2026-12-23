@@ -285,6 +285,29 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    await expect(startAutomaticPreview(p.id,p.revision,config,true,true)).rejects.toThrow(/direção manual/)
    expect(mocks.startBatch).not.toHaveBeenCalled()
  })
+ it('puts both singers on the map as soon as the duo is chosen, and undoes it for solo',async()=>{
+   castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   const map=()=>p.layouts.find(l=>l.id===p.layoutId)!
+   const before=map().entities
+   p=await patchPreview(p.id,p.revision,{kind:'secondSinger',channelId:'second'})
+   const singers=map().entities.filter(e=>e.kind==='singer')
+   expect(singers.map(e=>[e.name,e.position.x])).toEqual([['Artista',-1],['Segundo',1]])
+   expect(map().entities.filter(e=>e.kind==='prop').map(e=>[e.name,e.position.x])).toEqual([['Microfone',-1],['Microfone · Segundo',1]])
+   expect(singers[1].referenceIds).toHaveLength(1)
+   expect(singers[1].referenceIds).not.toEqual(singers[0].referenceIds)
+   const revision=p.revision
+   p=await patchPreview(p.id,p.revision,{kind:'secondSinger',channelId:'second'})
+   expect(p.revision).toBe(revision)
+   p=await patchPreview(p.id,p.revision,{kind:'secondSinger',channelId:null})
+   expect(map().entities).toEqual(before)
+   p=await patchPreview(p.id,p.revision,{kind:'secondSinger',channelId:'second'})
+   p=await startAutomaticPreview(p.id,p.revision,config,true,true)
+   expect(map().entities.filter(e=>e.kind==='singer').map(e=>e.name)).toEqual(['Artista','Segundo'])
+   expect(map().entities.filter(e=>e.kind==='prop')).toHaveLength(2)
+   await expect(patchPreview(p.id,p.revision,{kind:'secondSinger',channelId:null})).rejects.toThrow()
+   p=pauseAutomaticPreview(p.id,p.revision)
+ })
  it('generates a solo studio preview without crowd or band references or scenes',async()=>{
    vi.useFakeTimers();castFixture()
    let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})

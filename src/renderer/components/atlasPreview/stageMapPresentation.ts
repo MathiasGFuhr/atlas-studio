@@ -35,6 +35,16 @@ export function mapExtent(layout: StageLayout) {
   return Math.max(10,layout.width/2+2,layout.depth/2+2,...positions.flatMap(p=>[Math.abs(p.x)+2,Math.abs(p.y)+2]))
 }
 
+/** O microfone fica a centímetros do cantor: no desenho ele desce um pouco para não cobrir quem canta. */
+export function separateProps(anchors: MapAnchor[], draggingId: string | null): MapAnchor[] {
+  const singers = anchors.filter(a=>a.item.kind==='singer')
+  return anchors.map(a=>{
+    if(a.item.kind!=='prop'||a.item.id===draggingId)return a
+    const owner=singers.find(s=>Math.hypot(s.point.x-a.point.x,s.point.y-a.point.y)<32)
+    return owner?{...a,point:{x:owner.point.x,y:owner.point.y+34}}:a
+  })
+}
+
 /** UI labels only. Anchors remain at the real world coordinates. */
 export function mapLabels(anchors: MapAnchor[], width: number, height: number, selected: string): MapLabel[] {
   const markerGap = 19, labelHeight = 28, padding = 8, edgeY = 29, gap = 5

@@ -45,6 +45,40 @@ export function defaultStage(id:()=>string, singers: string[], band: {name:strin
   ]
   return {id:id(),name:'Estúdio / palco',width:12,depth:16,entities,cameras:cams,backdropRefId:null}
 }
+const isMic=(e:StageEntity)=>e.kind==='prop'&&/microfone/i.test(e.name)
+const near=(a:number,b:number)=>Math.abs(a-b)<.05
+/** Move o cantor principal e o microfone dele, só quando ainda estão no lugar original e destravados. */
+function shiftPrimary(entities:StageEntity[],primary:StageEntity,from:number,to:number,otherMic?:string) {
+  if(primary.locked||!near(primary.position.x,from)||!near(primary.position.y,0))return entities
+  const mic=entities.find(e=>isMic(e)&&e.id!==otherMic&&!e.locked&&near(e.position.x,from))
+  return entities.map(e=>e.id===primary.id||e.id===mic?.id?{...e,position:{...e.position,x:to}}:e)
+}
+/** Dupla no mapa: o segundo cantor entra ao lado do principal, com microfone próprio. Nome nulo volta ao cantor solo. */
+export function stageWithSecondSinger(layout:StageLayout,name:string|null,id:()=>string):StageLayout {
+  const [primary,second]=layout.entities.filter(e=>e.kind==='singer')
+  if(!primary)return layout
+  const secondMic=second&&layout.entities.find(e=>isMic(e)&&e.name===normalizeStageName('Microfone · '+second.name,'Microfone'))
+  if(name===null){
+    if(!second)return layout
+    if(second.locked||secondMic?.locked)throw new Error('Destrave o segundo cantor e o microfone dele no mapa antes de mudar para cantor solo.')
+    const entities=layout.entities.filter(e=>e.id!==second.id&&e.id!==secondMic?.id)
+    return {...layout,entities:shiftPrimary(entities,primary,-1,0)}
+  }
+  const singer=normalizeStageName(name,'Cantor'),micName=normalizeStageName('Microfone · '+singer,'Microfone')
+  if(second){
+    if(normalizeStageName(second.name,'Cantor')===singer)return layout
+    if(second.locked||secondMic?.locked)throw new Error('Destrave o segundo cantor e o microfone dele no mapa antes de trocar.')
+    // Outra pessoa: mantém o lugar, nunca a identidade.
+    return {...layout,entities:layout.entities.map(e=>e.id===second.id?{...e,name:singer,referenceIds:[]}:e.id===secondMic?.id?{...e,name:micName}:e)}
+  }
+  const entities=shiftPrimary(layout.entities,primary,0,-1)
+  const main=entities.find(e=>e.id===primary.id)!
+  const x=Math.min(100,main.position.x+2)
+  const added:StageEntity={id:id(),name:singer,kind:'singer',position:{...main.position,x},rotation:main.rotation,height:main.height,locked:false,referenceIds:[]}
+  const mic:StageEntity={id:id(),name:micName,kind:'prop',position:{x,y:Math.max(-100,main.position.y-.4),z:0},rotation:0,height:1.45,locked:false,referenceIds:[]}
+  const at=entities.findIndex(e=>e.id===primary.id)+1
+  return {...layout,entities:[...entities.slice(0,at),added,...entities.slice(at),mic]}
+}
 export const stageColor:Record<StageEntity['kind'],string>={singer:'#62dca0',musician:'#8fc0ff',instrument:'#ffc247',prop:'#bdb2ad',audience:'#b394ff'}
 
 /** One stable color per subject lets the prompt identify each silhouette in the local guide. */

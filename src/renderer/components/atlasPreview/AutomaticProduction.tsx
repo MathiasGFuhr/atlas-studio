@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, History, Image, Loader2, Pause, Play, RefreshCw, Sparkles, Upload } from 'lucide-react'
 import type { Channel } from '../../../shared/types'
 import { automationRunning, dependentReferenceJobs, displayImage, type PreviewAutomaticConfig, type PreviewProject, type PreviewReference, type PreviewReferenceJob, type PreviewReferenceRegenerateInput } from '../../../shared/atlasPreview/contracts'
@@ -21,10 +21,12 @@ function jobVersions(job:PreviewReferenceJob,references:PreviewReference[]):Prev
   }
   return out
 }
-export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel,onStart,onPause,onResume,onFinish,onReconcile,onTimeline,onRegenerateReference,onSelectReferenceVersion,onImportReference,stage,stageDirty}:{
+export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel,onStart,onPause,onResume,onFinish,onReconcile,onTimeline,onRegenerateReference,onSelectReferenceVersion,onImportReference,onSecondSinger,stage,stageDirty}:{
   p:PreviewProject;busy:boolean
   /** Mapa do palco e câmeras, na mesma tela. */
   stage:ReactNode;stageDirty:boolean
+  /** Põe ou tira o segundo cantor do mapa. */
+  onSecondSinger:(channelId:string|null)=>void
   imageModelOptions:{id:string;label:string}[]
   onChangeImageModel:(model:string|null)=>void
   onStart:(c:PreviewAutomaticConfig)=>void;onPause:()=>void;onResume:()=>void;onFinish:()=>void
@@ -57,6 +59,16 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
   const idea=concept.idea
   const singer=layout.entities.find(e=>e.kind==='singer')?.name??p.channelName??'cantor'
   const locked=busy||concept.loading||concept.stage!==null
+  // O mapa acompanha a dupla escolhida, inclusive a que já estava salva ou veio da conversa.
+  const duoChannel=!a&&config.formation==='duo'?config.secondaryChannelId??null:null
+  const syncedDuo=useRef('')
+  useEffect(()=>{
+    if(!duoChannel||locked||stageDirty)return
+    const key=duoChannel+'|'+p.layoutId
+    if(syncedDuo.current===key)return
+    syncedDuo.current=key
+    onSecondSinger(duoChannel)
+  },[duoChannel,locked,stageDirty,p.layoutId,onSecondSinger])
   const duoMissing=config.formation==='duo'&&!config.secondaryChannelId
   const ready=p.scenes.filter(s=>displayImage(s)?.inputRevision===s.inputRevision).length
   const editExists=p.scenes.some(s=>s.locked||s.inputRevision!==1||s.images.length||s.generation||s.imagePrompt||s.videoPrompt||s.referenceIds.length||s.motion.length||!/^Corte \d+$/.test(s.title))
@@ -125,8 +137,8 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
         <div className="ap-panel-head"><h2>Direção artística</h2></div>
       <div className="ap-auto-config">
         <Field label="Tipo de apresentação"><select value={config.presentation} onChange={e=>{const presentation=e.target.value as PreviewAutomaticConfig['presentation'];change({presentation,audience:presentation==='show'})}} disabled={locked}><option value="show">Show ao vivo</option><option value="studio">Estúdio</option><option value="acoustic">Acústico</option><option value="clip">Videoclipe</option></select></Field>
-        <Field label="Formação"><select value={config.formation} disabled={locked} onChange={e=>change({formation:e.target.value as PreviewAutomaticConfig['formation'],secondaryChannelId:null})}><option value="solo">Cantor solo</option><option value="duo">Dupla / participação</option></select></Field>
-        {config.formation==='duo'&&<Field label="Segundo cantor"><select value={config.secondaryChannelId??''} disabled={locked} onChange={e=>change({secondaryChannelId:e.target.value||null})}><option value="">Selecione o cantor</option>{channels.filter(c=>c.id!==p.sourceChannelId&&c.name!==p.channelName).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>{channelsError&&<small>{channelsError}</small>}</Field>}
+        <Field label="Formação"><select value={config.formation} disabled={locked||stageDirty} title={stageDirty?'Salve o mapa antes de mudar a formação':undefined} onChange={e=>{const formation=e.target.value as PreviewAutomaticConfig['formation'];change({formation,secondaryChannelId:null});if(formation==='solo')onSecondSinger(null)}}><option value="solo">Cantor solo</option><option value="duo">Dupla / participação</option></select></Field>
+        {config.formation==='duo'&&<Field label="Segundo cantor"><select value={config.secondaryChannelId??''} disabled={locked||stageDirty} title={stageDirty?'Salve o mapa antes de trocar o cantor':undefined} onChange={e=>change({secondaryChannelId:e.target.value||null})}><option value="">Selecione o cantor</option>{channels.filter(c=>c.id!==p.sourceChannelId&&c.name!==p.channelName).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>{channelsError&&<small>{channelsError}</small>}</Field>}
         <Field label="Modelo de imagem (Flow)"><select value={p.imageModel??''} disabled={locked} onChange={e=>onChangeImageModel(e.target.value||null)}><option value="">Padrão do Flow</option>{imageModelOptions.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select></Field>
       </div>
       <div className="ap-stage-toolbar"><label className="ap-check"><input type="checkbox" checked={config.withBand} disabled={locked} onChange={e=>change({withBand:e.target.checked})}/> Com banda</label><label className="ap-check"><input type="checkbox" checked={config.audience} disabled={locked} onChange={e=>change({audience:e.target.checked})}/> Com plateia</label></div>

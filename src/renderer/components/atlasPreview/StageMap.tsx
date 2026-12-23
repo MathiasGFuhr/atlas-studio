@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { Lock, Video } from 'lucide-react'
 import type { StageLayout, Vec3 } from '../../../shared/atlasPreview/contracts'
-import { labelAttachment, mapExtent, mapLabels, stageMapItems, type StageMapItem } from './stageMapPresentation'
+import { labelAttachment, mapExtent, mapLabels, separateProps, stageMapItems, type StageMapItem } from './stageMapPresentation'
 
 type Props = {
   layout: StageLayout; selected: string; view: string; busy: boolean;
@@ -36,7 +36,7 @@ export function StageMap({layout,selected,view,busy,savedLockedIds,onSelect,onMo
   const xy=(p:Vec3)=>({x:center.x+p.x*scale,y:center.y-p.y*scale})
   const gridStep=scale*Math.max(1,Math.ceil(12/scale))
   const items=stageMapItems(layout)
-  const anchors=items.map(item=>({item,point:xy(item.position)}))
+  const anchors=separateProps(items.map(item=>({item,point:xy(item.position)})),dragging?drag.current?.id??null:null)
   const labels=showNames?mapLabels(anchors,width,height,selected):[]
   const isLocked=(item:StageMapItem)=>item.locked||savedLockedIds.has(item.id)
   const screenPoint=(e:PointerEvent<SVGElement>)=>{

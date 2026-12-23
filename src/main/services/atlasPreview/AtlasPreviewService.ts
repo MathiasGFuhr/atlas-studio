@@ -17,7 +17,7 @@ import { getFlowMusicSnapshot,analyzeFlowMusic } from '../flow/FlowMusicPlanServ
 import { StageLayoutSchema,automationRunning,dependentReferenceJobs,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,type PreviewAutomaticConfig,type PreviewAutomation,type PreviewCaption,type PreviewReferenceJob,type PreviewReferenceRegenerateInput,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
-import { defaultStage,spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
+import { defaultStage,stageWithSecondSinger,spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { ensureSceneTiming,inspectPreviewMontage,planShortGapRepairs,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
 import { automaticScenes,referencePlan,addDetailCameras } from './automaticDirection'
@@ -287,6 +287,24 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     return save(p,false)
   }
   if(p.automation&&p.automation.status!=='review')throw new Error('Conclua ou encerre a produção automática para editar a montagem.')
+  if(op.kind==='secondSinger'){
+    if(p.automation)throw new Error('A formação já foi definida nesta produção.')
+    const old=stage(p,p.layoutId)
+    const cast=op.channelId?readArtistCastForChannel(op.channelId):null
+    if(op.channelId&&(!cast||cast.channelId===p.sourceChannelId))throw new Error('Selecione o segundo cantor registrado, diferente do primeiro.')
+    const changed=stageWithSecondSinger(old,cast?.stageName??null,randomUUID)
+    const next=structuredClone(changed),singer=next.entities.filter(e=>e.kind==='singer')[1]
+    const file=cast?.characterSheetPath??cast?.primaryPhotoPath
+    if(cast&&singer&&!singer.locked&&!singer.referenceIds.length&&file&&fs.existsSync(file)){
+      const name='Identidade · '+cast.stageName
+      singer.referenceIds=[(p.references.find(r=>r.role==='singer'&&r.name===name&&fs.existsSync(r.path))??addReference(p,file,name,'singer')).id]
+    }
+    if(same(next,old))return p
+    next.id=randomUUID();StageLayoutSchema.parse(next);validateLayout(p,next)
+    p.layouts.push(next);p.layoutId=next.id
+    for(const s of p.scenes)if(!s.locked&&!s.images.length&&!s.generation)s.layoutId=next.id
+    return save(p,true)
+  }
   if(op.kind==='layout'){
     const old=stage(p,p.layoutId)
     const draft=StageLayoutSchema.parse({...op.layout,id:old.id})
