@@ -148,7 +148,8 @@ async function main() {
     assert.equal(await evaluate('window.publicationSnapshot.data.artworks.filter(a=>a.id==="auto-cover").length'),1)
     await fill('#production-description','Descrição do lançamento')
     await fill('#production-tags','Gospel, Música')
-    // Abre o calendário customizado, confere os vídeos agendados do cantor e escolhe dia 24 direto no popover.
+    // Abre o calendário customizado, confere os vídeos agendados do cantor e escolhe um dia livre direto no popover.
+    const { pickDate, updatedDate } = await evaluate('window.testCalendarDates')
     await click('button[aria-haspopup="dialog"]')
     await waitFor('document.querySelector("[role=dialog]")?.textContent.includes("Agenda · Daniel de Jesus")&&document.querySelector("[role=dialog]")?.textContent.includes("Graça Que Alcança")')
     if(process.env.ATLAS_HUB_SCREENSHOTS){
@@ -156,22 +157,22 @@ async function main() {
       const shot=await win.webContents.capturePage()
       fs.writeFileSync(path.join(process.env.ATLAS_HUB_SCREENSHOTS,'publication-calendar.png'),shot.toPNG())
     }
-    await click('[role=dialog] button[data-date-key="2026-12-24"]')
-    await waitFor('document.querySelector("input[type=date]")?.value==="2026-12-24"')
+    await click(`[role=dialog] button[data-date-key="${pickDate}"]`)
+    await waitFor(`document.querySelector("input[type=date]")?.value===${JSON.stringify(pickDate)}`)
     await waitFor('Array.from(document.querySelectorAll("button")).some(b=>b.textContent.trim()==="Salvar publicação"&&!b.disabled)')
     await clickText('Salvar publicação')
     await waitFor('window.publicationCalls.length===2&&document.body.textContent.includes("No calendário")')
     assert.deepEqual(await evaluate('window.publicationCalls.map(c=>c[0])'),['create','thumbnail'])
-    assert.equal(await evaluate('window.publicationCalls[0][1].scheduledDate'),'2026-12-24')
+    assert.equal(await evaluate('window.publicationCalls[0][1].scheduledDate'),pickDate)
     assert.equal(await evaluate('window.publicationCalls[0][1].title'),'Título do lançamento')
     assert.equal(await evaluate('window.publicationCalls[1][1]'),'D:/thumb-2.jpg')
     assert.equal(await evaluate('window.publicationSnapshot.data.publication.tags'),'Gospel, Música')
     assert.equal(await evaluate('window.publicationSnapshot.data.primaryCoverId'),'cover-0')
-    await fill('input[type=date]','2026-12-25')
+    await fill('input[type=date]',updatedDate)
     await clickText('Salvar publicação')
     await waitFor('window.publicationCalls.length===4&&document.body.textContent.includes("No calendário")')
     assert.deepEqual(await evaluate('window.publicationCalls.map(c=>c[0])'),['create','thumbnail','update','thumbnail'])
-    assert.equal(await evaluate('window.publicationCalls[2][1].scheduledDate'),'2026-12-25')
+    assert.equal(await evaluate('window.publicationCalls[2][1].scheduledDate'),updatedDate)
     if(process.env.ATLAS_HUB_SCREENSHOTS){
       await evaluate(`(()=>{
         const btn = Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Copiar prompt thumb' || b.textContent.includes('Prompt thumb copiado'));
