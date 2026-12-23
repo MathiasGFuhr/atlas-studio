@@ -5,6 +5,8 @@ import { PreviewEditSchema, PreviewModeSchema, PreviewAutomaticConfigSchema, Pre
 import { PreviewAiSendInputSchema } from '../../shared/atlasPreview/chat'
 import { ownerStationGate } from '../services/security/ownerStationGate'
 import { catalogPreview, createPreview, syncPreview, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview, regenerateAutomaticReference, selectAutomaticReferenceVersion, importAutomaticReference, reconcilePreviewFlow, readPreviewPlan } from '../services/atlasPreview/AtlasPreviewService'
+import { PreviewConceptAskInputSchema, PreviewConceptSaveInputSchema } from '../../shared/atlasPreview/concept'
+import { askPreviewConcept, assertPreviewConceptIdle, getPreviewConcept, savePreviewConcept } from '../services/atlasPreview/previewConceptService'
 import { resolveProjectDialogPath } from '../services/storage/projectDialogPath'
 import { clearPreviewChat, getPreviewChat, sendPreviewChat, type PreviewChatRuntimeDeps } from '../services/atlasPreview/AtlasPreviewChatService'
 
@@ -31,7 +33,7 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps = {}){
   ipcMain.handle(IPC.atlasPreview.waveform,async(_e,p)=>{await ownerStationGate.assertAllowed();return previewWaveform(id.parse(p))})
   ipcMain.handle(IPC.atlasPreview.guide,async(_e,p,l,c)=>{await ownerStationGate.assertAllowed();return previewGuide(id.parse(p),id.parse(l),id.parse(c))})
   ipcMain.handle(IPC.atlasPreview.generate,async(_e,p,r,scenes,paid,consent)=>{await ownerStationGate.assertAllowed();return generatePreviewImages(id.parse(p),rev.parse(r),z.array(id).min(1).max(500).parse(scenes),z.boolean().parse(paid),z.boolean().parse(consent))})
-  ipcMain.handle(IPC.atlasPreview.startAutomatic,async(_e,p,r,c,paid,consent)=>{await ownerStationGate.assertAllowed();return startAutomaticPreview(id.parse(p),rev.parse(r),PreviewAutomaticConfigSchema.parse(c),z.boolean().parse(paid),z.boolean().parse(consent))})
+  ipcMain.handle(IPC.atlasPreview.startAutomatic,async(_e,p,r,c,paid,consent)=>{await ownerStationGate.assertAllowed();assertPreviewConceptIdle(id.parse(p));return startAutomaticPreview(id.parse(p),rev.parse(r),PreviewAutomaticConfigSchema.parse(c),z.boolean().parse(paid),z.boolean().parse(consent))})
   ipcMain.handle(IPC.atlasPreview.pauseAutomatic,async(_e,p,r)=>{await ownerStationGate.assertAllowed();return pauseAutomaticPreview(id.parse(p),rev.parse(r))})
   ipcMain.handle(IPC.atlasPreview.resumeAutomatic,async(_e,p,r,paid,consent)=>{await ownerStationGate.assertAllowed();return resumeAutomaticPreview(id.parse(p),rev.parse(r),z.boolean().parse(paid),z.boolean().parse(consent))})
   ipcMain.handle(IPC.atlasPreview.finishAutomatic,async(_e,p,r)=>{await ownerStationGate.assertAllowed();return finishAutomaticPreview(id.parse(p),rev.parse(r))})
@@ -58,4 +60,7 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps = {}){
   ipcMain.handle(IPC.atlasPreview.chatGet,async(_e,p)=>{await ownerStationGate.assertAllowed();return getPreviewChat(id.parse(p),deps)})
   ipcMain.handle(IPC.atlasPreview.chatSend,async(_e,input)=>{await ownerStationGate.assertAllowed();return sendPreviewChat(PreviewAiSendInputSchema.parse(input),deps)})
   ipcMain.handle(IPC.atlasPreview.chatClear,async(_e,p)=>{await ownerStationGate.assertAllowed();return clearPreviewChat(id.parse(p),deps)})
+  ipcMain.handle(IPC.atlasPreview.conceptGet,async(_e,p)=>{await ownerStationGate.assertAllowed();return getPreviewConcept(id.parse(p))})
+  ipcMain.handle(IPC.atlasPreview.conceptSave,async(_e,input)=>{await ownerStationGate.assertAllowed();savePreviewConcept(PreviewConceptSaveInputSchema.parse(input))})
+  ipcMain.handle(IPC.atlasPreview.conceptAsk,async(_e,input)=>{await ownerStationGate.assertAllowed();return askPreviewConcept(PreviewConceptAskInputSchema.parse(input),deps)})
 }

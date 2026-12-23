@@ -289,3 +289,22 @@
 .ap-readiness-row small{opacity:.82;font-size:12px}
 .ap-gap-time{font-variant-numeric:tabular-nums}
 .ap-ruler .ap-gap-marker{position:absolute;bottom:0;height:5px;min-width:3px;background:var(--color-warning);z-index:2;pointer-events:none}
+
+.ap-auto-bar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 0;background:var(--color-bg);border-bottom:1px solid var(--ap-line)}
+.ap-auto-bar>div:first-child{display:grid;gap:3px;min-width:0;flex:1 1 260px}
+.ap-concept{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,340px);gap:20px;align-items:start}
+.ap-concept-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px;min-width:0}
+.ap-concept-fields>.ap-field:nth-child(-n+2),.ap-concept-moments{grid-column:1/-1}
+.ap-concept-fields textarea{field-sizing:content;min-height:56px;max-height:260px;line-height:1.45}
+.ap-concept-moments{display:grid;gap:8px;border-top:1px solid var(--ap-line);padding-top:14px}
+.ap-concept-moments ol{display:grid;gap:12px;margin:0;padding:0;list-style:none}
+.ap-concept-moments li{display:grid;grid-template-columns:88px minmax(0,1fr) auto;gap:10px;align-items:start}
+.ap-concept-moments li>div{display:grid;gap:6px}
+.ap-concept-moments li>.ap-time{padding-top:9px;color:var(--color-muted)}
+.ap-concept-chat{position:sticky;top:84px;height:min(620px,72vh);border-left:1px solid var(--ap-line);padding-left:20px}
+.ap-concept-approved summary{cursor:pointer;font-weight:650;font-size:13px}
+.ap-concept-approved dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px 20px;margin:0}
+.ap-concept-approved dt{font-size:12px;color:var(--color-muted)}
+.ap-concept-approved dd{margin:2px 0 0;font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+@media(max-width:1100px){.ap-concept{grid-template-columns:1fr}.ap-concept-chat{position:static;height:auto;max-height:560px;border-left:0;padding-left:0;border-top:1px solid var(--ap-line);padding-top:14px}}
+@media(max-width:650px){.ap-concept-moments li{grid-template-columns:minmax(0,1fr) auto}.ap-concept-moments li>.ap-time{grid-column:1/-1;padding-top:0}}

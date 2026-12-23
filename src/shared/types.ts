@@ -1134,6 +1134,9 @@ export const IPC = {
     chatGet: 'atlasPreview:chatGet',
     chatSend: 'atlasPreview:chatSend',
     chatClear: 'atlasPreview:chatClear',
+    conceptGet: 'atlasPreview:conceptGet',
+    conceptSave: 'atlasPreview:conceptSave',
+    conceptAsk: 'atlasPreview:conceptAsk',
   },
   liveDirector: {
     getWorkspace: 'liveDirector:getWorkspace',

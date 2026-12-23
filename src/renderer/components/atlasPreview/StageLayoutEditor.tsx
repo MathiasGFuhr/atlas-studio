@@ -1,19 +1,21 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Lock, Plus, Save, Unlock, Upload } from 'lucide-react'
 import { STAGE_NAME_MAX_LENGTH, type PreviewReference, type StageCamera, type StageEntity, type StageLayout, type Vec3 } from '../../../shared/atlasPreview/contracts'
 import { projectEntities, guideColor } from '../../../shared/atlasPreview/stageGeometry'
 import { Field, Button, ReferencePicker } from './controls'
 import { StageMap } from './StageMap'
 import { stageMapItems } from './stageMapPresentation'
-export function StageLayoutEditor({layout,references,busy,onSave,onImport}:{
+export function StageLayoutEditor({layout,references,busy,onSave,onImport,onDirty}:{
   layout:StageLayout;references:PreviewReference[];busy:boolean
-  onSave:(draft:StageLayout,apply:boolean)=>Promise<void>;onImport:(role:PreviewReference['role'])=>void
+  onSave:(draft:StageLayout,apply:boolean)=>Promise<void>;onImport:(role:PreviewReference['role'])=>void;onDirty?:(dirty:boolean)=>void
 }){
   const [draft,setDraft]=useState(()=>structuredClone(layout))
   const [selected,setSelected]=useState(draft.cameras[0].id)
   const [view,setView]=useState(draft.cameras[0].id)
   const [apply,setApply]=useState(true)
   const [role,setRole]=useState<PreviewReference['role']>('stage')
+  const dirty=JSON.stringify(layout)!==JSON.stringify(draft)
+  useEffect(()=>{onDirty?.(dirty);return()=>onDirty?.(false)},[dirty,onDirty])
   const item=[...draft.entities,...draft.cameras].find(i=>i.id===selected)
   const cam=draft.cameras.find(c=>c.id===view)??draft.cameras[0]
   const cameraSelected=item&&'target' in item?item:null
@@ -37,7 +39,7 @@ export function StageLayoutEditor({layout,references,busy,onSave,onImport}:{
   }
   function coords(label:string,value:Vec3,onChange:(v:Vec3)=>void){return <div><div className="ap-caption">{label}</div><div className="ap-coordinates">{(['x','y','z'] as const).map(axis=><Field key={axis} label={axis.toUpperCase()}><input type="number" step=".1" value={value[axis]} onChange={e=>onChange({...value,[axis]:Number(e.target.value)})}/></Field>)}</div></div>}
   return <div className="ap-stage-layout">
-    <section className="ap-panel ap-stage-map"><div className="ap-panel-head"><div><h2>StageSheet</h2><p>Arraste os músicos e as câmeras. A planta é persistida por revisão.</p></div><Button onClick={()=>void onSave(draft,apply)} disabled={busy||JSON.stringify(layout)===JSON.stringify(draft)}><Save size={15}/> Salvar mapa</Button></div>
+    <section className="ap-panel ap-stage-map"><div className="ap-panel-head"><div><h2>Cenário e câmeras</h2><p>Arraste os músicos e as câmeras no mapa e salve.</p></div><Button onClick={()=>void onSave(draft,apply)} disabled={busy||!dirty}><Save size={15}/> Salvar mapa</Button></div>
       <div className="ap-stage-toolbar">{(['singer','musician','instrument','prop','audience','camera'] as const).map((kind,i)=><Button key={kind} disabled={busy} secondary onClick={()=>add(kind)}><Plus size={13}/>{['Cantor','Músico','Instrumento','Objeto','Plateia','Câmera'][i]}</Button>)}</div>
       <StageMap layout={draft} selected={selected} view={view} busy={busy} savedLockedIds={savedLockedIds} onSelect={select} onMove={moveMapItem}/>
       <label className="ap-check"><input type="checkbox" checked={apply} onChange={e=>setApply(e.target.checked)}/> Aplicar o novo mapa a todas as cenas destravadas (mantém a imagem anterior para revisão)</label>

@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Check, History, Image, Loader2, Pause, Play, RefreshCw, Sparkles, Upload } from 'lucide-react'
 import type { Channel } from '../../../shared/types'
 import { automationRunning, dependentReferenceJobs, displayImage, type PreviewAutomaticConfig, type PreviewProject, type PreviewReference, type PreviewReferenceJob, type PreviewReferenceRegenerateInput } from '../../../shared/atlasPreview/contracts'
 import { getAtlasApi } from '../../lib/api'
+import { ApprovedConcept, ConceptPanel, conceptStageText } from './ConceptPanel'
 import { Button, Field } from './controls'
+import { conceptErrorText, usePreviewConcept } from './usePreviewConcept'
 
 const labels={analyzing:'Analisando a música',references:'Criando as referências',frames:'Gerando frames na timeline',review:'Revisão manual',paused:'Produção pausada',failed:'Geração interrompida'}
 const statuses={waiting:'Aguardando referências',queued:'Na fila',running:'Gerando imagem…',ready:'Pronta',failed:'Falhou',uncertain:'Verificar no Flow'}
@@ -19,8 +21,10 @@ function jobVersions(job:PreviewReferenceJob,references:PreviewReference[]):Prev
   }
   return out
 }
-export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel,onStart,onPause,onResume,onFinish,onReconcile,onTimeline,onRegenerateReference,onSelectReferenceVersion,onImportReference}:{
+export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel,onStart,onPause,onResume,onFinish,onReconcile,onTimeline,onRegenerateReference,onSelectReferenceVersion,onImportReference,stage,stageDirty}:{
   p:PreviewProject;busy:boolean
+  /** Mapa do palco e câmeras, na mesma tela. */
+  stage:ReactNode;stageDirty:boolean
   imageModelOptions:{id:string;label:string}[]
   onChangeImageModel:(model:string|null)=>void
   onStart:(c:PreviewAutomaticConfig)=>void;onPause:()=>void;onResume:()=>void;onFinish:()=>void
@@ -32,7 +36,9 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
 }){
   const a=p.automation
   const layout=p.layouts.find(l=>l.id===p.layoutId)!
-  const [config,setConfig]=useState<PreviewAutomaticConfig>(a?.config??{formation:layout.entities.filter(e=>e.kind==='singer').length>1?'duo':'solo',secondaryChannelId:null,withBand:layout.entities.some(e=>e.kind==='musician'),presentation:'show',audience:true,brief:'',engine:'flow'})
+  const [initialConfig]=useState<PreviewAutomaticConfig>(()=>a?.config??{formation:layout.entities.filter(e=>e.kind==='singer').length>1?'duo':'solo',secondaryChannelId:null,withBand:layout.entities.some(e=>e.kind==='musician'),presentation:'show',audience:true,brief:'',engine:'flow'})
+  const concept=usePreviewConcept(p.id,!a,initialConfig)
+  const {config,changeConfig:change}=concept
   const [channels,setChannels]=useState<Channel[]>([])
   const [channelsError,setChannelsError]=useState('')
   const [modalKey,setModalKey]=useState<string|null>(null)
@@ -48,9 +54,13 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
     window.addEventListener('keydown',onKey)
     return()=>window.removeEventListener('keydown',onKey)
   },[modalKey])
-  const change=(v:Partial<PreviewAutomaticConfig>)=>setConfig(old=>({...old,...v}))
+  const idea=concept.idea
+  const singer=layout.entities.find(e=>e.kind==='singer')?.name??p.channelName??'cantor'
+  const locked=busy||concept.loading||concept.stage!==null
+  const duoMissing=config.formation==='duo'&&!config.secondaryChannelId
   const ready=p.scenes.filter(s=>displayImage(s)?.inputRevision===s.inputRevision).length
   const editExists=p.scenes.some(s=>s.locked||s.inputRevision!==1||s.images.length||s.generation||s.imagePrompt||s.videoPrompt||s.referenceIds.length||s.motion.length||!/^Corte \d+$/.test(s.title))
+  const cannotGenerate=locked||editExists||duoMissing||stageDirty
   const running=automationRunning(a)&&!a?.interrupted
   const scenesBusy=p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??''))
   const uncertainItems=[
@@ -97,24 +107,37 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
   }
 
   return <div className="ap-auto">
-    {!a?<section className="ap-panel">
-      <div className="ap-panel-head"><h2>Produção automática</h2></div>
-      <p className="ap-caption">O Atlas analisa a música, gera um universo visual consistente e monta os frames. Você revisa tudo antes de gerar vídeos.</p>
-      <div className="ap-auto-config">
-        <Field label="Tipo de apresentação"><select value={config.presentation} onChange={e=>{const presentation=e.target.value as PreviewAutomaticConfig['presentation'];change({presentation,audience:presentation==='show'})}} disabled={busy}><option value="show">Show ao vivo</option><option value="studio">Estúdio</option><option value="acoustic">Acústico</option><option value="clip">Videoclipe</option></select></Field>
-        <Field label="Formação"><select value={config.formation} disabled={busy} onChange={e=>change({formation:e.target.value as PreviewAutomaticConfig['formation'],secondaryChannelId:null})}><option value="solo">Cantor solo</option><option value="duo">Dupla / participação</option></select></Field>
-        {config.formation==='duo'&&<Field label="Segundo cantor"><select value={config.secondaryChannelId??''} disabled={busy} onChange={e=>change({secondaryChannelId:e.target.value||null})}><option value="">Selecione o cantor</option>{channels.filter(c=>c.id!==p.sourceChannelId&&c.name!==p.channelName).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>{channelsError&&<small>{channelsError}</small>}</Field>}
-        <Field label="Modelo de imagem (Flow)"><select value={p.imageModel??''} disabled={busy} onChange={e=>onChangeImageModel(e.target.value||null)}><option value="">Padrão do Flow</option>{imageModelOptions.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select></Field>
-        {config.withBand&&<Field label="Motor de vídeo da Banda"><select value="comfy" disabled aria-label="Motor de vídeo da Banda (fixo)"><option value="comfy">ComfyUI (fixo)</option></select></Field>}
-        <Field label="Motor de vídeo da Plateia / B-roll"><select value={config.engine} disabled={busy} onChange={e=>change({engine:e.target.value as PreviewAutomaticConfig['engine']})}><option value="flow">Atlas Flow</option><option value="comfy">ComfyUI</option></select></Field>
+    {!a?<>
+      <div className="ap-auto-bar">
+        <div>
+          <h2>{idea?'Revise a ideia e gere a prévia':'Primeiro, a ideia do clipe'}</h2>
+          <p className="ap-caption" role="status">{concept.stage?conceptStageText[concept.stage]:editExists?'Este Preview já tem direção manual. Crie outro para usar a produção automática sem perder as cenas.':duoMissing?'Escolha o segundo cantor para continuar.':stageDirty?'Salve o mapa de cenário e câmeras antes de gerar.':idea?'As imagens saem no Flow, três por vez. Nenhum vídeo é gerado agora.':'A IA ouve a música e mostra história, roupas, cenário e câmera. Nada é gerado antes da sua aprovação.'}</p>
+        </div>
+        <div className="ap-stage-toolbar">
+          {idea?<Button disabled={cannotGenerate} onClick={()=>onStart({...config,concept:idea})}><Sparkles size={16}/>{busy?'Preparando…':'Aprovar ideia e gerar prévia'}</Button>:<>
+            <Button secondary disabled={cannotGenerate} onClick={()=>onStart(config)}>Gerar sem ver a ideia</Button>
+            <Button disabled={locked||editExists||duoMissing} onClick={()=>void concept.ask().catch(e=>concept.setError(conceptErrorText(e)))}>{concept.stage?<Loader2 size={16} className="ap-spin"/>:<Sparkles size={16}/>} Analisar música e mostrar a ideia</Button>
+          </>}
+        </div>
       </div>
-      <div className="ap-stage-toolbar"><label className="ap-check"><input type="checkbox" checked={config.withBand} disabled={busy} onChange={e=>change({withBand:e.target.checked})}/> Com banda</label><label className="ap-check"><input type="checkbox" checked={config.audience} disabled={busy} onChange={e=>change({audience:e.target.checked})}/> Com plateia</label></div>
-      <Field label="Direção artística / estilo visual"><textarea rows={4} placeholder="Ex.: show country gospel ao ar livre, tarde ensolarada, figurino elegante e palco de madeira; abertura com um detalhe da luz…" maxLength={2500} disabled={busy} value={config.brief} onChange={e=>change({brief:e.target.value})}/></Field>
+      {concept.error&&<div role="alert" className="ap-error">{concept.error} <button onClick={()=>concept.setError('')}>Fechar</button></div>}
+      <section className="ap-panel">
+        <div className="ap-panel-head"><h2>Direção artística</h2></div>
+      <div className="ap-auto-config">
+        <Field label="Tipo de apresentação"><select value={config.presentation} onChange={e=>{const presentation=e.target.value as PreviewAutomaticConfig['presentation'];change({presentation,audience:presentation==='show'})}} disabled={locked}><option value="show">Show ao vivo</option><option value="studio">Estúdio</option><option value="acoustic">Acústico</option><option value="clip">Videoclipe</option></select></Field>
+        <Field label="Formação"><select value={config.formation} disabled={locked} onChange={e=>change({formation:e.target.value as PreviewAutomaticConfig['formation'],secondaryChannelId:null})}><option value="solo">Cantor solo</option><option value="duo">Dupla / participação</option></select></Field>
+        {config.formation==='duo'&&<Field label="Segundo cantor"><select value={config.secondaryChannelId??''} disabled={locked} onChange={e=>change({secondaryChannelId:e.target.value||null})}><option value="">Selecione o cantor</option>{channels.filter(c=>c.id!==p.sourceChannelId&&c.name!==p.channelName).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>{channelsError&&<small>{channelsError}</small>}</Field>}
+        <Field label="Modelo de imagem (Flow)"><select value={p.imageModel??''} disabled={locked} onChange={e=>onChangeImageModel(e.target.value||null)}><option value="">Padrão do Flow</option>{imageModelOptions.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select></Field>
+        {config.withBand&&<Field label="Motor de vídeo da Banda"><select value="comfy" disabled aria-label="Motor de vídeo da Banda (fixo)"><option value="comfy">ComfyUI (fixo)</option></select></Field>}
+        <Field label="Motor de vídeo da Plateia / B-roll"><select value={config.engine} disabled={locked} onChange={e=>change({engine:e.target.value as PreviewAutomaticConfig['engine']})}><option value="flow">Atlas Flow</option><option value="comfy">ComfyUI</option></select></Field>
+      </div>
+      <div className="ap-stage-toolbar"><label className="ap-check"><input type="checkbox" checked={config.withBand} disabled={locked} onChange={e=>change({withBand:e.target.checked})}/> Com banda</label><label className="ap-check"><input type="checkbox" checked={config.audience} disabled={locked} onChange={e=>change({audience:e.target.checked})}/> Com plateia</label></div>
+        <Field label="O que você já tem em mente (opcional)"><textarea rows={3} placeholder="Ex.: show country gospel ao ar livre, fim de tarde, figurino elegante e palco de madeira…" maxLength={2500} disabled={locked} value={config.brief} onChange={e=>change({brief:e.target.value})}/></Field>
       <div className="ap-auto-checklist">{['CharacterSheet de cada cantor',...(config.withBand?['BandSheet da banda']:[]),'Microfone e pedestal','Cenário vazio','Palco frontal, lateral e reverso',...(config.audience?['Plateia vista do palco']:[]),'Frames sincronizados com a música'].map(v=><span key={v}><Check size={14}/>{v}</span>)}</div>
-      {editExists&&<p className="ap-caption">Este Preview já tem direção manual. Crie outro Preview para iniciar a produção automática sem perder as cenas.</p>}
-      <Button disabled={busy||editExists||config.formation==='duo'&&!config.secondaryChannelId} onClick={()=>onStart(config)}><Sparkles size={16}/>{busy?'Preparando…':'Gerar prévia completa'}</Button>
-      <p className="ap-caption">As imagens serão geradas no Flow, três por vez. Para vídeos, Banda sempre usa ComfyUI; a escolha de motor vale para Plateia e B-roll.</p>
-    </section>:<>
+      </section>
+      <ConceptPanel concept={concept} singer={singer} disabled={busy}/>
+      {stage}
+    </>:<>
       <section className="ap-panel">
         <div className="ap-panel-head"><div><h2>{a.interrupted?'Produção interrompida · retome quando quiser':labels[a.status]}</h2><p>{a.references.filter(r=>r.status==='ready').length}/{a.references.length} referências · {ready}/{p.scenes.length} frames</p></div><div className="ap-stage-toolbar">
         {running?<Button secondary disabled={busy} onClick={onPause}><Pause size={15}/> Pausar novos envios</Button>:a.status!=='review'&&<><Button disabled={busy} onClick={onResume}><Play size={15}/> Retomar produção</Button><Button secondary disabled={busy} onClick={onFinish}>Encerrar e editar</Button></>}
@@ -162,6 +185,8 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
           </article>
         })}</div>
       </section>
+      {a.config.concept&&<ApprovedConcept idea={a.config.concept} singer={singer} config={a.config}/>}
+      {stage}
       {activeJob&&<div className="ap-ref-overlay" role="dialog" aria-modal="true" aria-label={activeJob.title} onClick={()=>setModalKey(null)}>
         <div className="ap-ref-dialog" onClick={e=>e.stopPropagation()}>
           <div className="ap-panel-head">

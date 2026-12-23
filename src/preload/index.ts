@@ -741,6 +741,9 @@ const api = {
     chatGet: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.chatGet, id) as Promise<PreviewAiChatSnapshot>,
     chatSend: (input: PreviewAiSendInput) => ipcRenderer.invoke(IPC.atlasPreview.chatSend, input) as Promise<PreviewAiSendResult>,
     chatClear: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.chatClear, id) as Promise<PreviewAiChatSnapshot>,
+    conceptGet: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.conceptGet, id) as Promise<import('../shared/atlasPreview/concept').PreviewConceptSnapshot>,
+    conceptSave: (input: import('../shared/atlasPreview/concept').PreviewConceptSaveInput) => ipcRenderer.invoke(IPC.atlasPreview.conceptSave, input) as Promise<void>,
+    conceptAsk: (input: import('../shared/atlasPreview/concept').PreviewConceptAskInput) => ipcRenderer.invoke(IPC.atlasPreview.conceptAsk, input) as Promise<import('../shared/atlasPreview/concept').PreviewConceptSnapshot>,
   },
   liveDirector: {
     getWorkspace: (projectId: string) =>

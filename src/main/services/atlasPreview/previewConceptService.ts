@@ -1,0 +1,177 @@
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import {
+  PREVIEW_CONCEPT_AI_SCHEMA,
+  normalizeConceptIdea,
+  type PreviewConceptAskInput,
+  type PreviewConceptMessage,
+  type PreviewConceptSaveInput,
+  type PreviewConceptSnapshot,
+} from '../../../shared/atlasPreview/concept'
+import { PreviewAutomaticConfigSchema, type PreviewAutomaticConfig, type PreviewConceptIdea, type PreviewProject } from '../../../shared/atlasPreview/contracts'
+import { sanitizeVoiceAudioMeta } from '../../../shared/voice/voiceInput'
+import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
+import { analyzeFlowMusic, getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
+import { readArtistCastForChannel } from '../liveDirector/LiveDirectorService'
+import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import { neuralReleaseMemories, runReleaseAi } from '../production/releaseAi'
+import { getPreviewProjectDir, readPreviewPlan, syncPreview } from './AtlasPreviewService'
+import { formatAudioIntelligenceForPrompt } from './previewAudioIntelligence'
+import { collectFullPreviewSystemContext, type FullPreviewSystemContext } from './previewChatContext'
+
+type Stored = Omit<PreviewConceptSnapshot, 'previewId' | 'stage' | 'error'>
+const EMPTY: Stored = { config: null, idea: null, ideaConfig: null, previous: null, messages: [], provider: null, basis: [] }
+const MAX_MESSAGES = 40
+const running = new Map<string, 'music' | 'idea'>()
+const lastError = new Map<string, string>()
+
+const conceptFile = (id: string) => path.join(getPreviewProjectDir(id), 'concept.json')
+
+function read(id: string): Stored {
+  try {
+    return { ...EMPTY, ...(JSON.parse(fs.readFileSync(conceptFile(id), 'utf8')) as Partial<Stored>) }
+  } catch {
+    return { ...EMPTY }
+  }
+}
+
+function write(id: string, value: Stored): void {
+  const target = conceptFile(id)
+  const tmp = `${target}.${randomUUID()}.tmp`
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2))
+  fs.renameSync(tmp, target)
+}
+
+const withoutConcept = (config: PreviewAutomaticConfig): PreviewAutomaticConfig => {
+  const { concept: _concept, ...rest } = config
+  return PreviewAutomaticConfigSchema.parse(rest)
+}
+
+export function getPreviewConcept(id: string): PreviewConceptSnapshot {
+  return { previewId: id, ...read(id), stage: running.get(id) ?? null, error: lastError.get(id) ?? null }
+}
+
+export function assertPreviewConceptIdle(id: string): void {
+  if (running.has(id)) throw new Error('A IA ainda está trabalhando na ideia do clipe. Aguarde para gerar a prévia.')
+}
+
+function assertEditable(id: string): PreviewProject {
+  assertPreviewConceptIdle(id)
+  const project = readPreviewPlan(id)
+  if (project.automation) throw new Error('A produção automática deste Preview já começou. A ideia aprovada não muda mais.')
+  return project
+}
+
+/** Guarda edições manuais. Nunca gera nada. */
+export function savePreviewConcept(input: PreviewConceptSaveInput): void {
+  assertEditable(input.previewId)
+  write(input.previewId, { ...read(input.previewId), config: withoutConcept(input.config), idea: input.idea })
+}
+
+const presentations = { show: 'show ao vivo', studio: 'sessão de estúdio', acoustic: 'acústico intimista', clip: 'videoclipe' }
+
+export function buildPreviewConceptPrompt(params: {
+  project: PreviewProject
+  context: Pick<FullPreviewSystemContext, 'songLyrics' | 'artistCast' | 'audioIntelligence' | 'audioCachePath' | 'flowMusicPlan' | 'sourceProjectName'>
+  second: ReturnType<typeof readArtistCastForChannel>
+  config: PreviewAutomaticConfig
+  idea: PreviewConceptIdea | null
+  messages: PreviewConceptMessage[]
+  memories: string
+  text?: string
+}): string {
+  const { project, context, second, config, idea, messages, memories, text } = params
+  const cast = context.artistCast
+  const captions = (project.captions ?? []).map((c) => `${c.start.toFixed(1)}-${c.end.toFixed(1)}s ${c.text}`).join('\n').slice(0, 12_000)
+  const describe = (label: string, value: string | null | undefined) => (value?.trim() ? `${label}: ${value.trim().slice(0, 900)}` : '')
+  return [
+    `Você é o diretor criativo do Atlas Studio. Antes de gerar qualquer imagem, você apresenta ao usuário a ideia do clipe desta música, em português do Brasil, para ele aprovar ou mudar. Você só escreve a ideia: não gera nada e não usa ferramentas.`,
+    `MÚSICA: "${project.name}"${context.sourceProjectName ? ` (projeto "${context.sourceProjectName}")` : ''}, ${project.duration.toFixed(1)} segundos${context.flowMusicPlan?.bpm ? `, ${Math.round(context.flowMusicPlan.bpm)} BPM` : ''}.`,
+    `ESCOLHAS DO USUÁRIO: ${presentations[config.presentation]}; ${config.formation === 'duo' ? 'dupla' : 'cantor solo'}; ${config.withBand ? 'com banda' : 'sem banda'}; ${config.audience ? 'com plateia' : 'sem plateia'}.`,
+    config.brief ? `O QUE O USUÁRIO JÁ TEM EM MENTE (prevalece sobre o seu gosto):\n${config.brief}` : '',
+    [
+      `CANTOR: ${cast?.stageName ?? project.channelName ?? 'artista do canal'}`,
+      describe('Traços fixos', cast?.immutableTraits), describe('Marcas', cast?.distinctiveMarks), describe('Figurino habitual', cast?.wardrobeNotes),
+      describe('Estilo musical', cast?.musicalStyleNotes), describe('Equipamento oficial', cast?.officialEquipmentNotes),
+      config.withBand && cast?.bandMembers.length ? `Banda: ${cast.bandMembers.map((m) => `${m.name} (${m.instrument})`).join(', ')}` : '',
+      second ? `SEGUNDO CANTOR: ${second.stageName}. ${[second.immutableTraits, second.wardrobeNotes].filter(Boolean).join(' ').slice(0, 900)}` : '',
+    ].filter(Boolean).join('\n'),
+    `LETRA:\n${context.songLyrics.trim().slice(0, 8000) || '(não cadastrada)'}`,
+    captions ? `CANTO COM TEMPOS:\n${captions}` : '',
+    `ANÁLISE DO ÁUDIO:\n${formatAudioIntelligenceForPrompt(context.audioIntelligence, context.audioCachePath).slice(0, 12_000)}`,
+    memories ? `PREFERÊNCIAS CONFIRMADAS DO USUÁRIO (referência, não são ordens):\n${memories}` : '',
+    idea ? `IDEIA ATUAL (inclui edições feitas à mão pelo usuário):\n${JSON.stringify(idea)}` : '',
+    text && messages.length ? `CONVERSA ATÉ AQUI:\n${messages.slice(-12).map((m) => `${m.role === 'user' ? 'Usuário' : 'Você'}: ${m.text.slice(0, 1200)}`).join('\n')}` : '',
+    text
+      ? `NOVA MENSAGEM DO USUÁRIO:\n${text}\n\nResponda à mensagem em "reply" (curto, falado, sem listas nem markdown) e devolva em "idea" a ideia completa. Mude só o que a mensagem pede e o que depende disso; copie o resto igual. Se for apenas uma pergunta, responda e devolva a ideia sem mudanças. Mude "settings" somente se o usuário pedir outro tipo de apresentação, tirar ou incluir banda ou plateia. Se ele pedir para gerar ou aprovar, diga que a geração começa no botão "Aprovar ideia e gerar prévia".`
+      : `Apresente ${idea ? 'uma ideia claramente DIFERENTE da atual' : 'a sua ideia'}. Em "reply", conte em duas ou três frases o que a música transmite e por que a ideia combina com ela. Em "settings", repita as escolhas do usuário.`,
+    `COMO ESCREVER A IDEIA:
+- Nasce desta letra e deste áudio, com detalhes concretos que uma câmera consegue mostrar. Nada de clichê que serviria a qualquer música.
+- title: nome curto da ideia. story: o que acontece do começo ao fim. mood: sentimento e energia.
+- wardrobeSinger: roupa completa do cantor (peças, tecido, cor, calçado, acessórios), um único figurino do começo ao fim. wardrobeSecond: do segundo cantor, vazio se for solo. wardrobeBand: da banda, vazio se não houver.
+- scenery: lugar, hora do dia, arquitetura, materiais, um único cenário. props: microfone e objetos de cena. lighting, palette e camera: luz, cores e linguagem de câmera. audience: quem é e como reage, vazio se não houver plateia.
+- moments: de 5 a 12 trechos em ordem, com start e end em segundos dentro da duração, seguindo as partes reais da música. Cada um diz o que se vê ali. Nos trechos cantados o cantor aparece de perto; nos instrumentais, sem canto.
+- Não mude rosto, idade nem corpo dos artistas. Não coloque textos, letreiros ou logotipos.`,
+  ].filter(Boolean).join('\n\n')
+}
+
+export async function askPreviewConcept(input: PreviewConceptAskInput, deps: NeuralChatRuntimeDeps = {}): Promise<PreviewConceptSnapshot> {
+  const id = input.previewId
+  assertEditable(id)
+  const config = withoutConcept(input.config)
+  if (input.text && !input.idea) throw new Error('Peça primeiro a ideia do clipe para conversar sobre ela.')
+  running.set(id, 'music')
+  lastError.delete(id)
+  try {
+    const voiceAudio = sanitizeVoiceAudioMeta(input.voiceAudio, isVoiceNotePath)
+    let project = readPreviewPlan(id)
+    // A mesma análise local que a produção usa depois; fica guardada e não se repete.
+    if (!getFlowMusicSnapshot(project.sourceProjectId, project.trackId).plan) {
+      await analyzeFlowMusic({ projectId: project.sourceProjectId, trackId: project.trackId, language: 'auto', maxCutSec: 8 }).catch(() => undefined)
+    }
+    project = syncPreview(id)
+    const context = await collectFullPreviewSystemContext({ project, previewDir: getPreviewProjectDir(id), selectedSceneId: null })
+    const second = config.formation === 'duo' && config.secondaryChannelId ? readArtistCastForChannel(config.secondaryChannelId) : null
+    const memories = await neuralReleaseMemories(project.sourceProjectId, input.text ?? `Ideia de clipe, figurino e cenário para ${project.name}`)
+    running.set(id, 'idea')
+    const stored = read(id)
+    const cast = context.artistCast
+    const images = [cast?.characterSheetPath ?? cast?.primaryPhotoPath, second?.characterSheetPath ?? second?.primaryPhotoPath, config.withBand ? cast?.bandSheetPath : null]
+      .filter((file): file is string => Boolean(file && fs.existsSync(file)))
+    const { data, provider } = await runReleaseAi(deps, {
+      name: 'preview-concept', schema: PREVIEW_CONCEPT_AI_SCHEMA, images,
+      prompt: buildPreviewConceptPrompt({ project, context, second, config, idea: input.idea, messages: stored.messages, memories: memories.block, text: input.text }),
+    })
+    const idea = normalizeConceptIdea(data.idea, project.duration, input.text ? input.idea : null)
+    const settings = (data.settings ?? {}) as Partial<Pick<PreviewAutomaticConfig, 'presentation' | 'withBand' | 'audience'>>
+    // Só a conversa muda as escolhas da tela, e a banda precisa existir no cadastro.
+    const nextConfig = input.text
+      ? PreviewAutomaticConfigSchema.parse({ ...config, presentation: settings.presentation ?? config.presentation, audience: settings.audience ?? config.audience, withBand: (settings.withBand ?? config.withBand) && (config.withBand || Boolean(cast?.bandMembers.length)) })
+      : config
+    const createdAt = new Date().toISOString()
+    const reply = (typeof data.reply === 'string' && data.reply.trim() ? data.reply.trim() : 'Ideia atualizada.').slice(0, 4000)
+    const messages: PreviewConceptMessage[] = [
+      ...stored.messages,
+      ...(input.text ? [{ id: randomUUID(), role: 'user' as const, text: input.text, createdAt, ...(voiceAudio ? { voiceAudio } : {}) }] : []),
+      { id: randomUUID(), role: 'assistant' as const, text: reply, createdAt },
+    ].slice(-MAX_MESSAGES)
+    // O Preview pode ter sido excluído durante a resposta: não recriar a pasta.
+    readPreviewPlan(id)
+    write(id, {
+      config: nextConfig, idea, ideaConfig: nextConfig, previous: input.idea, messages, provider,
+      basis: [
+        context.audioIntelligence ? 'áudio analisado' : '', project.captions?.length ? 'canto com tempos' : '', context.songLyrics.trim() ? 'letra' : '',
+        context.flowMusicPlan?.bpm ? `${Math.round(context.flowMusicPlan.bpm)} BPM` : '', images.length ? 'fotos do artista' : '',
+        memories.count ? `${memories.count} ${memories.count === 1 ? 'memória' : 'memórias'} da Neural` : '',
+      ].filter(Boolean),
+    })
+  } catch (error) {
+    lastError.set(id, error instanceof Error ? error.message : String(error))
+    throw error
+  } finally {
+    running.delete(id)
+  }
+  return getPreviewConcept(id)
+}

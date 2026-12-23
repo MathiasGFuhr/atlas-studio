@@ -423,7 +423,7 @@ export function buildFullPreviewDirectorPrompt(params: {
     .join('\n')
 
   const autoBrief = project.automation?.config
-    ? `Apresentação: ${project.automation.config.presentation} | Formação: ${project.automation.config.formation} | Com banda: ${project.automation.config.withBand ? 'sim' : 'não'} | Com plateia: ${project.automation.config.audience ? 'sim' : 'não'} | Brief: ${project.automation.config.brief || '(padrão)'}`
+    ? `Apresentação: ${project.automation.config.presentation} | Formação: ${project.automation.config.formation} | Com banda: ${project.automation.config.withBand ? 'sim' : 'não'} | Com plateia: ${project.automation.config.audience ? 'sim' : 'não'} | Brief: ${project.automation.config.brief || '(padrão)'}${project.automation.config.concept ? ` | Ideia aprovada pelo usuário: ${JSON.stringify(project.automation.config.concept)}` : ''}`
     : `Modo: ${project.mode}`
 
   const lyricsBlock = context.songLyrics.trim()

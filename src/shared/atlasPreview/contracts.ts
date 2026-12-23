@@ -89,6 +89,16 @@ export interface PreviewScene extends SceneDraft {
   exactReferences?: boolean;
   id: string; inputRevision: number; images: PreviewImage[]; chosenImageId: string|null; generation: PreviewGeneration|null;
 }
+const ideaText = (max: number) => z.string().trim().max(max)
+/** Ideia do clipe apresentada pela IA e editada pelo usuário antes de gerar qualquer imagem. */
+export const PreviewConceptIdeaSchema = z.object({
+  title: ideaText(120), story: ideaText(1500), mood: ideaText(500),
+  wardrobeSinger: ideaText(700), wardrobeSecond: ideaText(700), wardrobeBand: ideaText(700),
+  scenery: ideaText(900), props: ideaText(500), lighting: ideaText(500), palette: ideaText(300),
+  camera: ideaText(600), audience: ideaText(500),
+  moments: z.array(z.object({ start: z.number().finite().min(0), end: z.number().finite().min(0), title: ideaText(80), idea: ideaText(400) }).strict()).max(16),
+}).strict()
+export type PreviewConceptIdea = z.infer<typeof PreviewConceptIdeaSchema>
 export const PreviewAutomaticConfigSchema = z.object({
   formation: z.enum(['solo','duo']),
   secondaryChannelId: id.nullable(),
@@ -98,6 +108,7 @@ export const PreviewAutomaticConfigSchema = z.object({
   brief: z.string().trim().max(2500),
   engine: PreviewEngineSchema,
   imageModel: z.string().trim().min(1).max(120).nullable().optional(),
+  concept: PreviewConceptIdeaSchema.optional(),
 }).strict()
 export type PreviewAutomaticConfig = z.infer<typeof PreviewAutomaticConfigSchema>
 export type ReferenceJobStatus = 'waiting'|'queued'|'running'|'ready'|'failed'|'uncertain'
