@@ -34,7 +34,10 @@ describe('backup automático do banco', () => {
     expect(fs.readdirSync(status.folder)).toHaveLength(1)
     const out = path.join(dir, 'extraido')
     fs.mkdirSync(out)
-    if (process.platform === 'win32') execFileSync('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zip}' -DestinationPath '${out}'`])
+    if (process.platform === 'win32') {
+      // Extrator do próprio Windows (.NET), sem módulos: o PowerShell 7 pode sombrear o Expand-Archive.
+      execFileSync('powershell', ['-NoProfile', '-Command', `$ErrorActionPreference='Stop'; [void][Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem'); [IO.Compression.ZipFile]::ExtractToDirectory('${zip}','${out}')`])
+    }
     else execFileSync('unzip', [zip, '-d', out])
     expect(fs.readFileSync(path.join(out, 'LEIA-ME.txt'), 'utf8')).toContain('Como voltar')
     const file = path.join(out, 'atlas-studio.db')
