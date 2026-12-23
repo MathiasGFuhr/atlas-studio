@@ -128,7 +128,7 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
           </div>
           <div className="ap-stage-toolbar">
             <Button disabled={busy} onClick={()=>void onReconcile(false)}><RefreshCw size={14}/> Reconciliar no Flow</Button>
-            <Button secondary disabled={busy} onClick={()=>{if(window.confirm('Você já conferiu no Google Flow que não há duplicação e deseja liberar estas cenas sem confirmação para poder retomar a geração?'))void onReconcile(true)}}>Já conferi no Flow — liberar para reenviar</Button>
+            <Button secondary disabled={busy} onClick={()=>void onReconcile(true)}>Já conferi no Flow — liberar para reenviar</Button>
           </div>
         </div>}
         <p className="ap-caption">{a.status==='review'?'Revise a montagem, altere prompts, regenere ou importe do PC qualquer referência ou cena necessária. Nenhum vídeo foi gerado.':a.status==='paused'&&allRefsReady&&ready<p.scenes.length?'Referências prontas para revisão. Regenere no Flow ou importe do PC qualquer imagem que não ficou como você quer; quando aprovar todas, clique em Retomar produção para gerar os frames.':'A geração continua mesmo ao abrir a timeline. Pausar impede novos envios; tarefas já enviadas podem terminar.'}</p>

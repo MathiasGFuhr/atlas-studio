@@ -9,6 +9,8 @@ import {
   type ManualFlowKitScene,
 } from '@shared/aiStudio/manualFlowKit'
 import { getAtlasApi } from '../../../lib/api'
+import { useConfirm } from '../../../hooks/useConfirm'
+import type { ConfirmDetail } from '../../Modal'
 import { LocalImageThumb } from '../AiStudioMediaPreview'
 import { StudioButton, StudioPanel, StudioStatusBadge } from './studioDesign'
 import { buildSceneViewModels, formatLtxPresetShortLabel, isComfyGenerationBusy } from './studioDomain'
@@ -27,6 +29,7 @@ export function StudioManualFlowComfyPanel({
   onNotify: (msg: string, tone?: 'ok' | 'error') => void
 }) {
   const api = getAtlasApi()
+  const { confirm, dialog } = useConfirm()
   const runId = snapshot.run.id
   const [kit, setKit] = useState<ManualFlowKit | null>(null)
   const [busy, setBusy] = useState(false)
@@ -98,30 +101,28 @@ export function StudioManualFlowComfyPanel({
       }
       const minutes = plan.estimate.provisioningMinutes + planReady.length * 4
       const gpu = plan.estimate.gpu?.selected ?? null
-      const costLabel = gpu
-        ? `GPU ${gpu.gpuId} a US$ ${gpu.costPerHr.toFixed(2)}/h → ~US$ ${((minutes / 60) * gpu.costPerHr).toFixed(2)}`
-        : `Cotação de GPU indisponível${plan.estimate.gpu?.error ? `: ${plan.estimate.gpu.error}` : ''}`
       const presetLabel = formatLtxPresetShortLabel(snapshot.run.lipsyncWorkflowPreset)
-      const skipped =
-        blocked.length > 0 ? `${blocked.length} cena(s) bloqueada(s) ficam de fora: ${blocked.map((b) => b.sceneId).join(', ')}.` : ''
-      const confirmed = window.confirm(
-        (ownUrl
-          ? [
-              `Enviar ${planReady.length} performance(s) ao seu ComfyUI ${presetLabel} com o prompt de cada cena:`,
-              ownUrl,
-              skipped,
-              'Nenhum Pod é criado na RunPod. Confirmar?',
-            ]
+      const details: ConfirmDetail[] = [
+        { label: 'Performances', value: String(planReady.length) },
+        { label: 'Modelo', value: presetLabel },
+        ...(ownUrl
+          ? [{ label: 'Servidor', value: ownUrl.replace(/^https?:\/\//, '').replace(/\/+$/, '') }]
           : [
-              `Enviar ${planReady.length} performance(s) ao ComfyUI ${presetLabel} com o prompt de cada cena, numa única sessão de GPU RunPod.`,
-              skipped,
-              `Tempo estimado: ~${minutes} min. ${costLabel}.`,
-              'Este passo tem CUSTO REAL na RunPod. O Pod temporário é encerrado ao final. Confirmar?',
-            ]
-        )
-          .filter(Boolean)
-          .join('\n\n'),
-      )
+              { label: 'GPU', value: gpu ? `${gpu.gpuId}, US$ ${gpu.costPerHr.toFixed(2)} por hora` : 'Cotação indisponível' },
+              { label: 'Tempo estimado', value: `Cerca de ${minutes} min` },
+              ...(gpu ? [{ label: 'Custo estimado', value: `Cerca de US$ ${((minutes / 60) * gpu.costPerHr).toFixed(2)}` }] : []),
+            ]),
+        ...(blocked.length > 0 ? [{ label: 'Ficam de fora', value: blocked.map((b) => b.sceneId).join(', ') }] : []),
+      ]
+      const quoteError = !ownUrl && !gpu && plan.estimate.gpu?.error ? `Cotação: ${plan.estimate.gpu.error}\n\n` : ''
+      const confirmed = await confirm({
+        title: 'Enviar performances ao ComfyUI?',
+        details,
+        message: ownUrl
+          ? 'Usa o seu servidor. Nenhum Pod novo é criado na RunPod.'
+          : `${quoteError}Este envio tem custo real na RunPod. O Pod temporário é encerrado ao final.`,
+        confirmLabel: 'Enviar',
+      })
       if (!confirmed) return
       const res = await api.aiStudio.enqueueAllPerformances({
         runId,
@@ -161,6 +162,7 @@ export function StudioManualFlowComfyPanel({
         </StudioButton>
       }
     >
+      {dialog}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <StudioStatusBadge compact tone={ready.length > 0 ? 'active' : 'neutral'} label={`${ready.length} pronta(s) para enviar`} />
         {waitingImage > 0 ? (

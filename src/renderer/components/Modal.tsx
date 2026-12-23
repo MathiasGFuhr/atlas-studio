@@ -136,10 +136,13 @@ export function Modal({
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content
 }
 
+export type ConfirmDetail = { label: string; value: string }
+
 export function ConfirmDialog({
   open,
   title,
   message,
+  details,
   confirmLabel = 'Confirmar',
   cancelLabel = 'Cancelar',
   tone = 'default',
@@ -150,6 +153,8 @@ export function ConfirmDialog({
   open: boolean
   title: string
   message: string
+  /** Fatos da ação em linhas, antes da mensagem. */
+  details?: ConfirmDetail[]
   confirmLabel?: string
   cancelLabel?: string
   /** warning = ação de parar/desligar; danger = destrutivo. */
@@ -229,6 +234,16 @@ export function ConfirmDialog({
         </>
       }
     >
+      {details?.length ? (
+        <dl className="mb-4 divide-y divide-border-soft text-sm">
+          {details.map((item) => (
+            <div key={item.label} className="flex items-baseline justify-between gap-6 py-2 first:pt-0">
+              <dt className="shrink-0 text-muted">{item.label}</dt>
+              <dd className="min-w-0 break-words text-right font-medium text-text">{item.value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
       <p className="whitespace-pre-line text-sm leading-relaxed text-muted">{message}</p>
     </Modal>
   )

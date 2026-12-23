@@ -3,6 +3,7 @@ import { BookOpen, Plus, Search } from 'lucide-react'
 import type { NeuralLibraryPage, NeuralMemoryCard, NeuralMemoryScope, NeuralMemoryStatus, NeuralReviewMemoryInput, NeuralScopeTarget } from '../../../shared/neural/contracts'
 import { NeuralMemoryTransferPanel } from './NeuralMemoryTransferPanel'
 import { getAtlasApi } from '../../lib/api'
+import { useConfirm } from '../../hooks/useConfirm'
 
 const field = 'min-h-10 w-full rounded-lg border border-border bg-input px-3 py-2 text-body text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent'
 const button = 'min-h-9 rounded-lg border border-border px-3 py-2 text-body-sm font-medium text-text hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50'
@@ -15,6 +16,7 @@ function toTarget(key: string): { scope: NeuralMemoryScope; targetId: string | n
 
 export function NeuralMemoryLibraryPanel({ accountId, onUpdated, externalRevision=0 }: { accountId: string; onUpdated: () => void; externalRevision?:number }) {
   const api = getAtlasApi()
+  const { confirm, dialog } = useConfirm()
   const [target, setTarget] = useState('user:')
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<NeuralMemoryStatus | 'all'>('all')
@@ -62,7 +64,7 @@ export function NeuralMemoryLibraryPanel({ accountId, onUpdated, externalRevisio
 
   async function review(item: NeuralMemoryCard, decision: NeuralReviewMemoryInput['decision'], replacement?: string) {
     if (busy) return
-    if (decision === 'deleted' && !window.confirm('Excluir esta memória? Seu conteúdo será apagado.')) return
+    if (decision === 'deleted' && !(await confirm({ title: 'Excluir esta memória?', details: [{ label: 'Memória', value: item.title }], message: 'O conteúdo será apagado.', confirmLabel: 'Excluir memória', tone: 'danger' }))) return
     setBusy(true); setError('')
     try {
       await api.neural.reviewMemory({ expectedAccountId: accountId, memoryId: item.id, expectedRevision: item.revision, decision, ...(replacement !== undefined ? { text: replacement } : {}) })
@@ -75,6 +77,7 @@ export function NeuralMemoryLibraryPanel({ accountId, onUpdated, externalRevisio
 
   return (
     <section aria-labelledby="memory-library-title" className="mt-5 max-w-4xl rounded-2xl bg-card p-5 sm:p-7">
+      {dialog}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="memory-library-title" className="flex items-center gap-3 text-title font-semibold text-text"><BookOpen className="h-5 w-5" aria-hidden="true" />Biblioteca de memórias</h2>
         <button type="button" disabled={busy || !page} onClick={() => setShowCreate(value => !value)} className={primary}><Plus className="mr-1 inline h-4 w-4" aria-hidden="true" />Nova memória</button>

@@ -9,6 +9,7 @@ import {
 } from '../../shared/seedance/director'
 import type { Channel, Project } from '../../shared/types'
 import { getAtlasApi } from '../lib/api'
+import { useConfirm } from '../hooks/useConfirm'
 import { PageShell } from '../components/PageShell'
 import { toLocalAtlasMediaUrl } from '../components/aiStudio/AiStudioMediaPreview'
 import { LiveDirectorFlowStudio } from '../components/liveDirector/LiveDirectorFlowStudio'
@@ -23,6 +24,7 @@ const labels: Record<string, string> = { pending: 'Pendente', draft: 'Preparada'
 
 export function SeedanceDirectorPage() {
   const api = getAtlasApi()
+  const { confirm, dialog: confirmDialog } = useConfirm()
   const [params, setParams] = useSearchParams()
   const projectId = params.get('show') ?? ''
   const [projects, setProjects] = useState<Project[]>([])
@@ -107,7 +109,7 @@ export function SeedanceDirectorPage() {
     if (!projectId) throw new Error('Escolha um projeto musical.')
     const audioPath = await api.dialog.selectAudio({ projectId })
     if (!audioPath) return
-    if (plan && !window.confirm('Preparar outra versão? A versão anterior permanecerá salva na pasta do Seedance.')) return
+    if (plan && !(await confirm({ title: 'Preparar outra versão?', message: 'A música será analisada de novo. A versão anterior fica salva na pasta do Seedance.', confirmLabel: 'Preparar versão' }))) return
     const next = await api.seedance.analyze({
       projectId, audioPath, brief, language, audience, withBand, duo, format,
       secondaryChannelId: duo && secondaryChannelId ? secondaryChannelId : null,
@@ -210,6 +212,7 @@ export function SeedanceDirectorPage() {
 
   return (
     <PageShell>
+      {confirmDialog}
       <div className="mx-auto max-w-[1600px] space-y-5">
         <header className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
@@ -417,7 +420,7 @@ export function SeedanceDirectorPage() {
                   <select className={field} value={scene.shot} disabled={isBusy} onChange={e => {
                     const shot = e.target.value as SeedanceShot
                     void run('edit', async () => {
-                      if ((promptDraft !== scene.prompt || scene.videoPath) && !window.confirm('Trocar o tipo recria o prompt e as referências. A versão anterior do vídeo será preservada na pasta. Continuar?')) return
+                      if ((promptDraft !== scene.prompt || scene.videoPath) && !(await confirm({ title: 'Trocar o tipo de tomada?', message: 'O prompt e as referências desta cena serão refeitos. A versão anterior do vídeo fica salva na pasta.', confirmLabel: 'Trocar tipo' }))) return
                       update(await api.seedance.updateScene({ projectId, sceneId: scene.id, shot }))
                     })
                   }}>{availableSeedanceShots(plan.artContext).map(key => <option key={key} value={key}>{seedanceShotLabel(key, plan.artContext)}</option>)}</select>
@@ -426,7 +429,7 @@ export function SeedanceDirectorPage() {
                   <select className={field} value={scene.vocalist ?? 'both'} disabled={isBusy} onChange={e => {
                     const vocalist = e.target.value as SeedanceVocalistFocus
                     void run('edit', async () => {
-                      if ((promptDraft !== scene.prompt || scene.videoPath) && !window.confirm('Trocar o foco vocal recria o prompt e as referências. A versão anterior do vídeo será preservada na pasta. Continuar?')) return
+                      if ((promptDraft !== scene.prompt || scene.videoPath) && !(await confirm({ title: 'Trocar o foco vocal?', message: 'O prompt e as referências desta cena serão refeitos. A versão anterior do vídeo fica salva na pasta.', confirmLabel: 'Trocar foco' }))) return
                       update(await api.seedance.updateScene({ projectId, sceneId: scene.id, vocalist }))
                     })
                   }}>{SEEDANCE_VOCALIST_FOCUSES.map(focus => <option key={focus} value={focus}>{seedanceVocalistLabel(focus, plan.artContext)}</option>)}</select>
@@ -446,7 +449,7 @@ export function SeedanceDirectorPage() {
               <label className="mt-5 block space-y-1.5 text-sm font-semibold text-text">Prompt Seedance
                 <textarea className={field} rows={9} maxLength={12000} value={promptDraft} onChange={e => setPromptDraft(e.target.value)} />
               </label>
-              {promptDraft !== scene.prompt && <button className={`${primary} mt-2`} disabled={isBusy || promptDraft.trim().length < 20} onClick={() => void run('edit', async () => { if (scene.videoPath && !window.confirm('O vídeo antigo será preservado na pasta, mas esta tomada voltará a ficar pendente. Continuar?')) return; update(await api.seedance.updateScene({ projectId, sceneId: scene.id, prompt: promptDraft })); setNotice('Prompt atualizado.') })}>Salvar prompt</button>}
+              {promptDraft !== scene.prompt && <button className={`${primary} mt-2`} disabled={isBusy || promptDraft.trim().length < 20} onClick={() => void run('edit', async () => { if (scene.videoPath && !(await confirm({ title: 'Salvar o novo prompt?', message: 'Esta tomada volta a ficar pendente. O vídeo antigo fica salvo na pasta.', confirmLabel: 'Salvar prompt' }))) return; update(await api.seedance.updateScene({ projectId, sceneId: scene.id, prompt: promptDraft })); setNotice('Prompt atualizado.') })}>Salvar prompt</button>}
               {scene.shot === 'vocal' && <p className="mt-3 text-sm text-warning">Revise a boca com a música original. Seedance usa áudio como referência e não garante LipSync perfeito.</p>}
               <div className="mt-5 border-t border-border-soft pt-4">
                 {scene.videoPath && <video key={scene.videoPath} className="mb-3 max-h-72 w-full rounded-lg bg-input" controls preload="metadata" src={toLocalAtlasMediaUrl(scene.videoPath)} />}

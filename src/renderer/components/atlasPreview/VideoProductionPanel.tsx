@@ -11,6 +11,8 @@ import { resolvePreviewVideoEngine, type PreviewProject } from '../../../shared/
 import { previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
 import { ComfyRunpodBar } from '../lipsync/ComfyRunpodBar'
+import { useConfirm } from '../../hooks/useConfirm'
+import type { ConfirmDetail } from '../Modal'
 import { Button } from './controls'
 
 type Action='start'|'pause'|'cancel'|'retry'|'deliver'
@@ -23,6 +25,7 @@ function comfyPresetLabel(preset:string|undefined,customName?:string):string{
 
 export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,onPick}:{p:PreviewProject;state:PreviewVideoProduction|null;selected:string|null;busy:boolean;onPrepare:()=>void;onControl:(action:Action,sceneId?:string)=>void;onPick:(id:string)=>void}){
   const comfyQueue=useComfyQueue()
+  const {ask,dialog}=useConfirm()
   const refreshComfyQueue=comfyQueue.refresh
   const [expanded,setExpanded]=useState(false)
   const [now,setNow]=useState(()=>Date.now())
@@ -79,15 +82,27 @@ export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,
     }
   }
 
-  const authorize=(action:Action,sceneId?:string)=>{
-    const modeNote=hasComfyScenes&&comfyConfig
-      ?comfyConfig.lipsyncRunpodAutomatic
-        ?` ComfyUI em GPU automática RunPod (até US$ ${comfyConfig.runpodMaxUsdPerHour.toFixed(2)}/h · disco local · desliga ao terminar).`
-        :` ComfyUI em URL manual${comfyConfig.baseUrl?` (${comfyConfig.baseUrl})`:''}${comfyConfig.runpodAutoStopManualPod!==false?' · desliga o Pod ao terminar':''}.`
-      :''
-    if(window.confirm(action==='retry'
-      ?`Regenerar os vídeos selecionados?${modeNote} A geração no Flow ou RunPod pode consumir créditos ou cobrar GPU. Os vídeos anteriores serão preservados. Confirme o direito de uso dos frames e da música.`
-      :`Iniciar ou retomar a produção dos vídeos?${modeNote} Até três gerações por vez. Pode haver consumo de créditos e cobrança de GPU. Confirme também o direito de enviar imagens e áudio.`))onControl(action,sceneId)
+  const authorize=(action:'start'|'retry',sceneId?:string)=>{
+    const retry=action==='retry'
+    const targets=current?.scenes.filter(s=>sceneId?s.sceneId===sceneId:s.status===(retry?'failed':'waiting'))??[]
+    const count=(engine:'comfy'|'flow')=>targets.filter(s=>s.engine===engine).length
+    const comfy=count('comfy'),flow=count('flow')
+    const usesComfy=targets.length?comfy>0:hasComfyScenes
+    const details:ConfirmDetail[]=[]
+    if(targets.length)details.push({label:retry?'Vídeos a regenerar':'Vídeos a gerar',value:[comfy?`${comfy} no ComfyUI`:null,flow?`${flow} no Flow`:null].filter(Boolean).join(' · ')})
+    if(usesComfy&&comfyConfig){
+      details.push({label:'Execução do ComfyUI',value:comfyConfig.lipsyncRunpodAutomatic?'GPU automática (RunPod)':'URL manual'})
+      if(comfyConfig.lipsyncRunpodAutomatic)details.push({label:'Preço máximo da GPU',value:`US$ ${comfyConfig.runpodMaxUsdPerHour.toFixed(2)} por hora`})
+      else if(comfyConfig.baseUrl)details.push({label:'Servidor',value:comfyConfig.baseUrl.replace(/^https?:\/\//,'').replace(/\/+$/,'')})
+      details.push({label:'Ao terminar',value:comfyConfig.lipsyncRunpodAutomatic||comfyConfig.runpodAutoStopManualPod!==false?'Desliga e apaga o Pod':'Mantém o Pod ligado'})
+    }
+    ask({
+      title:retry?(sceneId?'Regenerar esta cena?':'Repetir os vídeos com falha?'):current?.status==='paused'?'Retomar a produção dos vídeos?':'Gerar os vídeos?',
+      details,
+      message:`Pode consumir créditos do Flow ou cobrar GPU. ${retry?'Os vídeos anteriores serão preservados.':'São feitas até três gerações por vez.'}\n\nAo continuar, você confirma que tem direito de usar as imagens e a música.`,
+      confirmLabel:retry?'Regenerar':current?.status==='paused'?'Retomar':'Gerar vídeos',
+      onConfirm:()=>onControl(action,sceneId),
+    })
   }
 
   const comfyElapsedMs=comfyProgress?.createdAt?Math.max(0,now-Date.parse(comfyProgress.createdAt)):null
@@ -104,6 +119,7 @@ export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,
     :null
 
   return <section className="ap-panel ap-video-production" aria-label="Produção de vídeos">
+    {dialog}
     <div className="ap-panel-head">
       <div><h2><Clapperboard size={17}/> Produção de vídeos</h2><p className="ap-caption">{current?('Revisão '+current.revision+' · '+ready+'/'+total+' vídeos prontos'+(skipped?' · '+skipped+' cenas totalmente cobertas':'')):'Aprove a montagem de imagens, escolha GPU automática ou URL manual do ComfyUI e gere os vídeos.'}</p></div>
       <div className="ap-stage-toolbar">
@@ -111,7 +127,7 @@ export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,
         {current&&!running&&!current.batch&&approved&&current.status!=='uncertain'&&<Button secondary disabled={busy} onClick={onPrepare}>Atualizar plano</Button>}
         {current&&!running&&['prepared','paused'].includes(current.status)&&<Button disabled={busy||!approved||current.scenes.some(s=>s.status==='uncertain')} onClick={()=>authorize('start')}><Play size={15}/>{current.status==='paused'?'Retomar':'Gerar vídeos'}</Button>}
         {running&&<Button secondary disabled={busy} onClick={()=>onControl('pause')}><Pause size={15}/> Pausar</Button>}
-        {state?.batch&&<Button secondary disabled={busy} onClick={()=>{if(window.confirm('Interromper o lote de vídeos? Tarefas já em execução podem terminar ou consumir créditos.'))onControl('cancel')}}><Square size={14}/> Encerrar lote</Button>}
+        {state?.batch&&<Button secondary disabled={busy} onClick={()=>ask({title:'Encerrar o lote de vídeos?',message:'Nenhum vídeo novo será enviado. Os que já estão em execução podem terminar e consumir créditos.',confirmLabel:'Encerrar lote',cancelLabel:'Continuar gerando',tone:'warning',onConfirm:()=>onControl('cancel')})}><Square size={14}/> Encerrar lote</Button>}
         {current&&!current.batch&&!running&&failed>0&&<Button secondary disabled={busy||!approved} onClick={()=>authorize('retry')}><RefreshCw size={14}/> Repetir falhas ({failed})</Button>}
         {current&&!current.delivered&&toSend>0&&!running&&<Button secondary disabled={busy||!approved} onClick={()=>onControl('deliver')}>{ready===total&&!inEditor?'Enviar ao Editor':`Enviar ${toSend} ${toSend===1?'cena pronta':'cenas prontas'} ao Editor`}</Button>}
         {state?.editorProjectId&&(state.delivered||state.editorSceneIds?.length)&&<Link className="ap-button ap-secondary ap-editor-link" to={'/editor/'+state.editorProjectId}><ExternalLink size={14}/> Abrir no Editor</Link>}

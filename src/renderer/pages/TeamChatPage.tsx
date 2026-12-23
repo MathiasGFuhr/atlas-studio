@@ -24,6 +24,7 @@ import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
 import { getAtlasApi } from '../lib/api'
 import { useToast } from '../components/Toast'
+import { useConfirm } from '../hooks/useConfirm'
 import { cn } from '../lib/utils'
 
 const EMOJIS = [
@@ -157,6 +158,7 @@ function ChatAvatar({
 type ComposerMode = 'dm' | 'group' | 'add' | null
 
 export function TeamChatPage({ account }: { account: AtlasAccount }) {
+  const { confirm, dialog: confirmDialog } = useConfirm()
   const api = getAtlasApi()
   const { push, pushError } = useToast()
   const [searchParams] = useSearchParams()
@@ -480,10 +482,15 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
   async function hideConversation(roomId: string) {
     const room = rooms.find((item) => item.id === roomId)
     const title = room?.title || 'esta conversa'
-    const confirmed = window.confirm(
-      `Apagar a conversa com ${title} só para você?\n\nO outro usuário continua vendo o histórico normalmente.`,
-    )
-    if (!confirmed || busyAction) return
+    if (busyAction) return
+    const confirmed = await confirm({
+      title: 'Apagar a conversa para você?',
+      details: [{ label: 'Conversa', value: title }],
+      message: 'Ela some só para você. As outras pessoas continuam vendo o histórico.',
+      confirmLabel: 'Apagar para mim',
+      tone: 'danger',
+    })
+    if (!confirmed) return
 
     setBusyAction(true)
     setRoomMenuOpen(false)
@@ -598,6 +605,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
 
   return (
     <PageShell scroll={false} className="flex min-w-0 flex-col !px-3 !py-3 sm:!px-5 sm:!py-4 lg:!px-6">
+      {confirmDialog}
       <header className="mb-3 flex min-w-0 shrink-0 items-end justify-between gap-3 sm:mb-4">
         <div className="min-w-0">
           <p className="text-xs font-medium text-muted-2">Equipe</p>

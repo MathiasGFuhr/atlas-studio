@@ -1,9 +1,11 @@
 import { useEffect,useRef,useState } from 'react'
 import type { NeuralMemoryScope,NeuralTransferExport } from '../../../shared/neural/contracts'
 import { getAtlasApi } from '../../lib/api'
+import { useConfirm } from '../../hooks/useConfirm'
 const btn='rounded-lg border border-border px-3 py-2 text-body-sm text-text hover:bg-hover disabled:opacity-50'
 export function NeuralMemoryTransferPanel({accountId,scope,targetId,label,onUpdated}:{accountId:string;scope:NeuralMemoryScope;targetId:string|null;label:string;onUpdated:()=>void}){
   const api=getAtlasApi()
+  const {confirm,dialog}=useConfirm()
   const [exported,setExported]=useState<NeuralTransferExport|null>(null)
   const [input,setInput]=useState('')
   const [busy,setBusy]=useState(false)
@@ -19,7 +21,8 @@ export function NeuralMemoryTransferPanel({accountId,scope,targetId,label,onUpda
     finally{if(alive.current)setBusy(false)}
   }
   async function importFile(){
-    if(busy||!input.trim()||!window.confirm('Importar neste escopo: '+label+'? Todas as memórias novas aguardam revisão.'))return
+    if(busy||!input.trim())return
+    if(!await confirm({title:'Importar memórias?',details:[{label:'Destino',value:label}],message:'As memórias novas entram aguardando a sua revisão.',confirmLabel:'Importar'}))return
     setBusy(true);setStatus('')
     try{
       const r=await api.neural.importMemory({...base,json:input})
@@ -45,6 +48,7 @@ export function NeuralMemoryTransferPanel({accountId,scope,targetId,label,onUpda
     setTimeout(()=>URL.revokeObjectURL(url),1000)
   }
   return <details className="mt-4 rounded-lg border border-border p-3">
+    {dialog}
     <summary className="cursor-pointer text-body font-medium text-text">Transferir memórias · {label}</summary>
     <p className="mt-3 text-body-sm text-muted">Exporte somente confirmadas em pacotes locais de até 20 regras. Importe em outro escopo como candidatas; nenhuma confirmação via arquivo. Regras da pesquisa web ficam fora deste formato, que ainda não preserva fontes.</p>
     <div className="mt-3 flex flex-wrap gap-2">
