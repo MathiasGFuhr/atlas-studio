@@ -33,6 +33,8 @@ export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,
   const total=(current?.scenes.length??0)-skipped
   const failed=current?.scenes.filter(s=>s.status==='failed').length??0
   const running=state?.status==='running'
+  const inEditor=current?.editorSceneIds?.length??0
+  const toSend=current?.scenes.filter(s=>s.status==='ready'&&!current.editorSceneIds?.includes(s.sceneId)).length??0
   const selectedVideo=current?.scenes.find(s=>s.sceneId===selected)
   const comfyConfig=comfyQueue.config
   const hasComfyScenes=
@@ -111,8 +113,8 @@ export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,
         {running&&<Button secondary disabled={busy} onClick={()=>onControl('pause')}><Pause size={15}/> Pausar</Button>}
         {state?.batch&&<Button secondary disabled={busy} onClick={()=>{if(window.confirm('Interromper o lote de vídeos? Tarefas já em execução podem terminar ou consumir créditos.'))onControl('cancel')}}><Square size={14}/> Encerrar lote</Button>}
         {current&&!current.batch&&!running&&failed>0&&<Button secondary disabled={busy||!approved} onClick={()=>authorize('retry')}><RefreshCw size={14}/> Repetir falhas ({failed})</Button>}
-        {current&&!current.delivered&&ready===total&&total>0&&!running&&<Button secondary disabled={busy||!approved} onClick={()=>onControl('deliver')}>Enviar ao Editor</Button>}
-        {state?.delivered&&state.editorProjectId&&<Link className="ap-button ap-secondary ap-editor-link" to={'/editor/'+state.editorProjectId}><ExternalLink size={14}/> Abrir no Editor</Link>}
+        {current&&!current.delivered&&toSend>0&&!running&&<Button secondary disabled={busy||!approved} onClick={()=>onControl('deliver')}>{ready===total&&!inEditor?'Enviar ao Editor':`Enviar ${toSend} ${toSend===1?'cena pronta':'cenas prontas'} ao Editor`}</Button>}
+        {state?.editorProjectId&&(state.delivered||state.editorSceneIds?.length)&&<Link className="ap-button ap-secondary ap-editor-link" to={'/editor/'+state.editorProjectId}><ExternalLink size={14}/> Abrir no Editor</Link>}
       </div>
     </div>
     {hasComfyScenes&&<ComfyRunpodBar
@@ -136,6 +138,7 @@ export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,
         {current.status==='paused'&&<span className="ap-caption">Pausada · tarefas já enviadas podem terminar</span>}
         {current.status==='uncertain'&&<span className="ap-error">Tarefa sem confirmação. Verifique o provedor antes de repetir.</span>}
         {current.delivered&&<span className="ap-video-ready"><Check size={14}/> Montagem sincronizada no Editor</span>}
+        {!current.delivered&&inEditor>0&&<span className="ap-video-ready"><Check size={14}/> {inEditor} de {total} no Editor{running?' · as próximas entram sozinhas':''}</span>}
         <Button secondary onClick={()=>setExpanded(v=>!v)} aria-expanded={expanded}>{expanded?'Ocultar plano':'Conferir prompts e cenas'}</Button>
       </div>
       {comfyProgress?.message&&<div role="status" className={comfyProgress.managedRunpod&&comfyProgress.batchStatus==='running'?'ap-video-comfy-status':'ap-video-comfy-warn'}>
@@ -143,6 +146,7 @@ export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,
         <span>{comfyProgress.message}</span>
       </div>}
       {current.error&&current.error!==comfyProgress?.message&&<p role="alert" className="ap-error">{current.error}</p>}
+      {current.editorError&&<p role="alert" className="ap-error">A geração continua, mas o Editor não recebeu as cenas novas: {current.editorError}</p>}
       {selectedVideo&&<div className="ap-video-selected">
         <div className="ap-panel-head"><strong>{selectedVideo.title}</strong><div className="ap-stage-toolbar"><span className="ap-tag">{selectedVideo.engine==='comfy'?'ComfyUI':'Flow'} · {previewVideoLabel(selectedVideo)}</span>
           {!running&&!current.batch&&['ready','failed'].includes(selectedVideo.status)&&<Button secondary disabled={busy||!approved} onClick={()=>authorize('retry',selectedVideo.sceneId)}><RefreshCw size={13}/> Regenerar apenas esta cena</Button>}</div></div>

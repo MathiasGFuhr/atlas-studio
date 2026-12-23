@@ -30,6 +30,7 @@ export type StartEditorExportInput =
       startSec?: number
       endSec?: number
       aspect?: EditorAspect
+      includeClosingOutro?: boolean
       onBeforeExport: () => Promise<void>
     }
   | {
@@ -220,7 +221,13 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
               videoOnly: input.videoOnly,
               maxQuality: input.maxQuality,
               ...(isRange
-                ? { startSec: input.startSec, endSec: input.endSec }
+                ? {
+                    startSec: input.startSec,
+                    endSec: input.endSec,
+                    ...(input.includeClosingOutro !== undefined
+                      ? { includeClosingOutro: input.includeClosingOutro }
+                      : {}),
+                  }
                 : {}),
               ...(input.aspect ? { aspect: input.aspect } : {}),
             })

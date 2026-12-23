@@ -383,6 +383,9 @@ export function InternalProcessMonitorButton() {
     ? formatProcessElapsed(Math.max(primaryActive.elapsedMs, nowMs - Date.parse(primaryActive.startedAt)))
     : null
 
+  // Sem nada rodando nem falha recente, o histórico fica em Configurações.
+  if (!open && !primaryActive && !recentFailure && !snapshot?.developerDiagnosticsMode) return null
+
   return (
     <div ref={containerRef} className="relative">
       <button

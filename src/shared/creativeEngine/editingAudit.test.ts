@@ -172,7 +172,7 @@ function makeRepresentativeFixture(input: {
 }
 
 describe('Fase 1 — Auditoria empírica da repetição na edição atual do Atlas', () => {
-  it('comprova quantitativamente que o motor atual gera montagens altamente repetitivas para 3 músicas artísticas opostas', () => {
+  it('o motor local varia transições e efeitos entre 3 músicas opostas', () => {
     const gospel = makeRepresentativeFixture({
       id: 'proj-gospel',
       name: 'Silêncio no Altar',
@@ -231,15 +231,13 @@ describe('Fase 1 — Auditoria empírica da repetição na edição atual do Atl
       sampleDirectorPrompt: samplePrompt,
     })
 
-    // Open Editing Engine (13/12/2026): o plano determinístico local continua idêntico entre
-    // produções (é o caminho 'manual'/fallback — reproduzibilidade, não criatividade), portanto a
-    // repetição estrutural medida aqui permanece alta. O que mudou é o PROMPT do provedor IA,
-    // que deixou de impor receita (verificação abaixo).
+    // O plano local é sempre igual para a mesma música, mas muda de música para música.
     expect(report.crossProduction.comparedCount).toBe(3)
-    expect(report.crossProduction.meanEffectOverlap).toBeGreaterThanOrEqual(0.9)
-    expect(report.crossProduction.meanTransitionOverlap).toBeGreaterThanOrEqual(0.9)
-    expect(report.crossProduction.structuralRepetitionScore).toBeGreaterThanOrEqual(70)
-    expect(report.crossProduction.diversityIndex).toBeLessThanOrEqual(30)
+    expect(report.crossProduction.meanEffectOverlap).toBeLessThanOrEqual(0.7)
+    // Transições e efeitos passaram a variar por música (antes: 90% ou mais iguais em todo clipe).
+    expect(report.crossProduction.meanTransitionOverlap).toBeLessThanOrEqual(0.4)
+    expect(report.crossProduction.structuralRepetitionScore).toBeLessThanOrEqual(60)
+    expect(report.crossProduction.diversityIndex).toBeGreaterThanOrEqual(40)
 
     // Open Editing Engine: os vieses prescritivos do prompt foram REMOVIDOS a pedido do usuário.
     expect(report.promptAudit.hasMandatoryOpFloor).toBe(false)
@@ -253,7 +251,7 @@ describe('Fase 1 — Auditoria empírica da repetição na edição atual do Atl
 
     // As causas remanescentes mapeiam as lacunas de contexto que ainda abertas (Fases futuras).
     const causeIds = new Set(report.findings.map((f) => f.causeId))
-    expect(causeIds.has('deterministic_repetition')).toBe(true)
+    expect(causeIds.has('deterministic_repetition')).toBe(false)
     expect(causeIds.has('missing_visual_analysis')).toBe(true)
     expect(causeIds.has('missing_creative_memory')).toBe(true)
   })

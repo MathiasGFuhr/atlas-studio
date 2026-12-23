@@ -1,3 +1,4 @@
+import { TRANSITION_INTENTS, buildTransitionVocabularyLines, pickTransitionPalette } from '../editor/transitionVocabulary'
 import { CinematicBookendJudgmentSchema, CinematicBookendPlanSchema } from './cinematicBookends'
 import { toJSONSchema } from 'zod'
 import { creativeDirectionComparisonJsonSchema, verifyCreativeDirectionComparison } from './creativeDirectionComparison'
@@ -674,8 +675,9 @@ export function buildOpenCreativeDirectorPrompt(input: {
       truncated: false,
     },
     editableClips,
+    transitionVocabulary: buildTransitionVocabularyLines(),
     supportedOperationsReference: [
-      'set_transition: { type, clipId, transitionId: "film-dissolve"|"bokeh-dissolve"|"fade"|"defocus"|"cross-zoom"|"flash-fade"|null, duration?, reason }',
+      'set_transition: { type, clipId, transitionId: id de transitionVocabulary ou null (corte seco), duration?, reason }',
       'set_fades: { type, clipId, fadeIn?, fadeOut?, reason }',
       'set_clip_animation: { type, clipId, kind: "in"|"out"|"combo", animationId: "in-fade"|"in-blur"|"in-zoom-out"|"combo-pulse"|"combo-float"|null, inDuration?, outDuration?, reason }',
       'set_clip_effect: { type, clipId, effectId, intensity?, remove?, reason }',
@@ -900,9 +902,11 @@ export function compileOriginalDirectionToTimeline(input: {
     const bridgeSec = input.musicalMap.sections.find((s) => s.role === 'bridge')
 
     // Escolhe transições motivadas respeitando a lista de exclusão da Memória Cinematográfica
+    const pickFresh = (pool: readonly string[]) =>
+      pickTransitionPalette(pool.filter((id) => !avoidTrans.has(id)), brolls.map((clip) => `${clip.assetId}@${clip.start}`).join('|'), 4)
     const candidateTrans = isLiveShowClimax
-      ? ['cross-zoom', 'flash-fade', 'slide-left', 'wipe-left'].filter((t) => !avoidTrans.has(t))
-      : ['film-dissolve', 'bokeh-dissolve', 'fade', 'defocus'].filter((t) => !avoidTrans.has(t))
+      ? pickFresh([...TRANSITION_INTENTS[1]!.ids, ...TRANSITION_INTENTS[2]!.ids])
+      : pickFresh([...TRANSITION_INTENTS[0]!.ids, 'bokeh-dissolve', 'ink-bleed', 'luma-wipe'])
 
     let appliedTransCount = 0
     for (const broll of brolls) {

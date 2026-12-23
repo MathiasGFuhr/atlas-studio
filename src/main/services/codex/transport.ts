@@ -91,6 +91,7 @@ export async function runCodexPrompt(options: {
   ignoreUserConfig?: boolean
   jsonEvents?: boolean
   stripOpenAiApiKey?: boolean
+  webSearch?: boolean
   onChunk?: (text: string) => void
   onTokenUsage?: (usage: ProviderTokenUsage) => void
   signal?: AbortSignal
@@ -133,6 +134,8 @@ export function buildCodexExecInvocation(options: {
   ignoreUserConfig?: boolean
   jsonEvents?: boolean
   stripOpenAiApiKey?: boolean
+  /** Pesquisa nativa do Codex. Ausente = configuração padrão do CLI, como antes. */
+  webSearch?: boolean
   baseEnv?: NodeJS.ProcessEnv
 }): { args: string[]; env: NodeJS.ProcessEnv; safeLogArgs: string[] } {
   const requestedSandbox = options.sandboxMode ?? 'read-only'
@@ -159,6 +162,8 @@ export function buildCodexExecInvocation(options: {
   if (options.jsonEvents) {
     args.push('--json')
   }
+
+  if (options.webSearch) args.push('-c', 'web_search="live"')
 
   if (isLikelyCodexModel(options.model)) {
     args.push('--model', options.model!.trim())
@@ -249,6 +254,7 @@ async function runCliExec(options: {
   ignoreUserConfig?: boolean
   jsonEvents?: boolean
   stripOpenAiApiKey?: boolean
+  webSearch?: boolean
   onChunk?: (text: string) => void
   onTokenUsage?: (usage: ProviderTokenUsage) => void
   signal?: AbortSignal
@@ -274,6 +280,7 @@ async function runCliExec(options: {
     ignoreUserConfig: options.ignoreUserConfig,
     jsonEvents: options.jsonEvents,
     stripOpenAiApiKey: options.stripOpenAiApiKey,
+    webSearch: options.webSearch,
     baseEnv: process.env,
   })
 

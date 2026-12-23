@@ -8,7 +8,7 @@ import { channelRepository } from './channelRepository'
 import { importChannelImage } from '../services/storage/channelMedia'
 import { localImageThumbUrl } from '../services/media/localImageUrl'
 import { emptyProductionCenter, normalizeProductionConversationUrl, detectProductionProvider, nextArtworkSelection, removeProductionArtwork, namedProjectArtworkKind,
-  type ProductionCenterData, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionArtwork, type ProductionArtworkKind, type ProductionEditorCandidate } from '../../shared/productionCenter'
+  type ProductionCenterData, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionPublicationDraft, type ProductionArtwork, type ProductionArtworkKind, type ProductionEditorCandidate } from '../../shared/productionCenter'
 import type { Project } from '../../shared/types'
 import { sameLipSyncFolder } from '../../shared/lipSyncRefs'
 
@@ -176,6 +176,19 @@ function snapshot(id: string): ProductionCenterSnapshot {
   const lipsync = getDb().prepare("SELECT COUNT(*) AS n FROM lipsync_refs WHERE project_id = ? AND COALESCE(NULLIF(TRIM(status),''),'active') = 'active'").get(id) as {n:number}
   return { projectId:id, data:{ ...data, flowProjectId:linked, editorProjectId:editors.some(e=>e.id===data.editorProjectId)?data.editorProjectId:null, artworks:data.artworks.map(materialView) }, flow, flowCandidates, editors, conversations:convs.map(c=>({id:c.id,title:c.title,updatedAt:c.updated_at})), lipsyncCount:Number(lipsync.n) }
 }
+/** Narrow canonical publication mutation for the authenticated Neural bridge. No broad
+ * snapshot, Flow candidate enumeration, thumbnail import, or external publication. */
+function savePublicationDraft(id: string, publication: ProductionPublicationDraft): void {
+  // Project authorization is the caller's responsibility, just as for mutate().
+  const row = getDb().prepare('SELECT workspace, project_type FROM projects WHERE id = ?').get(id)
+  if (!row || row.workspace === 'flow' || row.project_type !== 'music') throw new Error('Projeto musical não encontrado.')
+  const data = readData(id)
+  save(id, { ...data, publication: normalizePublicationDraft(publication) })
+}
+function normalizePublicationDraft(publication: ProductionPublicationDraft): ProductionPublicationDraft {
+  return { title: clean(publication?.title, 250), description: clean(publication?.description, 30000),
+    tags: clean(publication?.tags, 5000), notes: clean(publication?.notes, 20000) }
+}
 function mutate(id: string, action: ProductionCenterAction): ProductionCenterSnapshot {
   requireMusicProject(id)
   let data = readData(id)
@@ -205,7 +218,7 @@ function mutate(id: string, action: ProductionCenterAction): ProductionCenterSna
       data = { ...data, conversationLinks:data.conversationLinks.filter(c=>c.id!==action.id) }; break
     case 'select_artwork': data = nextArtworkSelection(data, action.id); break
     case 'remove_artwork': data = removeProductionArtwork(data,action.id); break
-    case 'save_publication': data = { ...data, publication:{title:clean(action.publication?.title,250),description:clean(action.publication?.description,30000),tags:clean(action.publication?.tags,5000),notes:clean(action.publication?.notes,20000)} }; break
+    case 'save_publication': data = { ...data, publication: normalizePublicationDraft(action.publication) }; break
     default: throw new Error('Ação desconhecida.')
   }
   save(id,data)
@@ -373,6 +386,7 @@ async function syncNamedArtworks(id: string): Promise<ProductionCenterSnapshot> 
 export const productionCenterRepository = {
   snapshot,
   mutate,
+  savePublicationDraft,
   importArtworks,
   syncNamedArtworks,
   syncPrimaryThumbnailToLinkedCalendarVideo,

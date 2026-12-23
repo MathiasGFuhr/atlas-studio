@@ -22,7 +22,8 @@ import { killActiveFfmpegProcesses } from './services/audio/ffmpeg'
 import { killActiveTranscribeProcesses } from './services/shorts/transcribeLocal'
 import { silentProcessManager } from './services/process/SilentProcessManager'
 import { teamChatService } from './services/teamChat/teamChatService'
-import { comfyQueueService, remapActiveComfyOutputDirs } from './services/comfy'
+import { automaticBackupService } from './db/automaticBackup'
+import { comfyQueueService, manualPodCleanup, remapActiveComfyOutputDirs } from './services/comfy'
 import { flowStudioService } from './services/flow'
 import { flowVideoQueueService } from './services/flow/video/FlowVideoQueueService'
 import {
@@ -327,6 +328,8 @@ if (hasSingleInstanceLock) {
       startAppUpdateService({ getWindow: getMainWindow })
       remapActiveComfyOutputDirs()
       comfyQueueService.resumeOnBoot()
+      manualPodCleanup.start()
+      automaticBackupService.start()
 
       app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -374,6 +377,8 @@ app.on('before-quit', () => {
   splashController?.dispose()
   splashController = null
   teamChatService.stop()
+  manualPodCleanup.stop()
+  automaticBackupService.stop()
   comfyQueueService.stop()
   flowStudioService.stop()
   flowVideoQueueService.stop()

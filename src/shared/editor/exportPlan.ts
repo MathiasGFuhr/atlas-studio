@@ -1,7 +1,9 @@
 import { editorAnimationById } from './animationsCatalog'
+import { transitionMixFilters, transitionPairs, withoutOwnEntrance } from './transitionLooks'
 import { clipFfmpegEffects } from './effectsCatalog'
 import { buildParametricColorGradeFfmpegFilters } from '../creativeEngine/hyperframesAndExport'
 import { resolveTextPresentation } from './textStyleResolve'
+import { SHORT_CAPTION_LINE_HEIGHT } from '../shortCaptions'
 import {
   clipDuration,
   isEffectClip,
@@ -13,6 +15,7 @@ import {
 } from './timelineOps'
 import type { EditorAssetKind, EditorClip, EditorClipAnimation, EditorTimeline } from './types'
 import { watermarkMarginPx, watermarkOverlayXy, watermarkWidthPx } from './watermark'
+import type { CutEndingOutroRenderPlan } from '../shortsCutOutro'
 
 export type EditorExportAssetInput = {
   path: string
@@ -34,6 +37,14 @@ export type EditorExportPlan = {
   visualClipCount: number
   audioClipCount: number
 }
+
+/**
+ * Pedaço da exportação, para timelines com muitas cenas. O tempo dentro do grafo continua absoluto, então
+ * legendas, efeitos e transições caem exatamente no mesmo quadro da exportação inteira.
+ */
+export type EditorExportPart =
+  | { kind: 'video'; start: number; end: number }
+  | { kind: 'audio'; clipIds: ReadonlySet<string> }
 
 const AUDIO_RATE = 48000
 
@@ -74,11 +85,12 @@ function withTimeEnable(ffmpegChain: string, start: number, end: number): string
 /** Escapa texto para filtro `drawtext` do FFmpeg dentro de aspas simples (`text='...'`). */
 function escapeDrawtext(value: string): string {
   return value
-    .replace(/\\/g, '\\\\')
+    .replace(/\\/g, '\\\\\\\\')
     .replace(/:/g, '\\:')
-    .replace(/'/g, "'\\''")
-    .replace(/%/g, '\\%')
-    .replace(/\r?\n/g, '\\n')
+    // Duas leituras (grafo e opções) antes do drawtext: com um nível só, o texto inteiro sumia sem erro.
+    .replace(/'/g, "'\\\\\\''")
+    .replace(/%/g, '\\\\%')
+    .replace(/\r\n/g, '\n')
 }
 
 function sanitizeFfmpegColor(raw: string | null | undefined, fallback: string): string {
@@ -206,6 +218,8 @@ function visualFilter(
   label: string,
   size: { width: number; height: number },
   fps: number,
+  /** Segundos já pulados na fonte quando o clipe começa antes do pedaço exportado. */
+  skipped = 0,
 ): string {
   const { width: w, height: h } = size
   // lanczos melhora o upscale quando a fonte é menor que a resolução de export.
@@ -240,7 +254,9 @@ function visualFilter(
   // BUG-P13-03: tpad clona até 0,12 s no final do stream do clipe (cortado exatamente em `clip.end` pelo
   // `enable=between(t,start,end)` do overlay), evitando flash preto de 1 frame por EOF precoce em cortes
   // com duração não múltipla exata do frame rate (ex.: 6,76 s a 24 fps = 162,24 frames).
-  return `[${inputIndex}:v]fps=${fps},${fit}${effects},${transform},tpad=stop_mode=clone:stop_duration=0.12${anim}${transFade}${clipFades},setpts=PTS-STARTPTS+${t(clip.start)}/TB[${label}]`
+  const resume = skipped > 0 ? `,setpts=PTS-STARTPTS+${t(skipped)}/TB` : ''
+  const place = skipped > 0 ? `setpts=PTS+${t(clip.start)}/TB` : `setpts=PTS-STARTPTS+${t(clip.start)}/TB`
+  return `[${inputIndex}:v]fps=${fps}${resume},${fit}${effects},${transform},tpad=stop_mode=clone:stop_duration=0.12${anim}${transFade}${clipFades},${place}[${label}]`
 }
 
 /**
@@ -260,6 +276,9 @@ export function buildEditorExportPlan(input: {
   /** Caminho de fonte TrueType local (ex.: C:/Windows/Fonts/arial.ttf) para drawtext estável no Windows sem fontconfig. */
   defaultFontFile?: string | null
   drawtextFontFiles?: Readonly<Record<string, string>>
+  /** Encerramento automático (fade de música + fade de imagem + cartão único para o canal) em Shorts e cortes. */
+  endingOutro?: CutEndingOutroRenderPlan | null
+  part?: EditorExportPart | null
 }): EditorExportPlan {
   const {
     timeline,
@@ -267,20 +286,26 @@ export function buildEditorExportPlan(input: {
     motionOverlays,
     width,
     height,
-    videoOnly = false,
     maxQuality = false,
     transparentBackground = false,
     defaultFontFile = null,
     drawtextFontFiles = {},
+    endingOutro = null,
+    part = null,
   } = input
+  const videoOnly = part ? part.kind === 'video' : (input.videoOnly ?? false)
+  const audioOnly = part?.kind === 'audio'
   const duration = timelineDuration(timeline)
+  const from = part?.kind === 'video' ? part.start : 0
+  const to = part?.kind === 'video' ? Math.min(part.end, duration) : duration
+  const inPart = (start: number, end: number) => end > from && start < to
   if (duration < MIN_CLIP_DURATION) throw new Error('A timeline está vazia.')
   const fps = timeline.fps
   const size = { width, height }
 
   const bgSource = transparentBackground
-    ? `color=c=black@0.0:s=${width}x${height}:r=${fps}:d=${t(duration)},format=rgba`
-    : `color=c=black:s=${width}x${height}:r=${fps}:d=${t(duration)}`
+    ? `color=c=black@0.0:s=${width}x${height}:r=${fps}:d=${t(to - from)},format=rgba`
+    : `color=c=black:s=${width}x${height}:r=${fps}:d=${t(to - from)}`
 
   const inputArgs: string[] = [
     '-f',
@@ -294,9 +319,14 @@ export function buildEditorExportPlan(input: {
   ]
   let nextInput = 2
   const inputByClip = new Map<string, number>()
+  const skippedByClip = new Map<string, number>()
 
   const addInput = (clip: EditorClip, asset: EditorExportAssetInput) => {
-    const length = clipDuration(clip)
+    // Clipe longo que começou bem antes do pedaço: abre perto do ponto certo em vez de decodificar tudo.
+    const before = part?.kind === 'video' ? from - clip.start - 1 : 0
+    const skipped = before > 1 ? Math.floor(before * fps) / fps : 0
+    if (skipped > 0) skippedByClip.set(clip.id, skipped)
+    const length = clipDuration(clip) - skipped
     if (asset.kind === 'image') {
       inputArgs.push('-loop', '1', '-framerate', String(fps), '-t', t(length), '-i', asset.path)
     } else {
@@ -311,7 +341,7 @@ export function buildEditorExportPlan(input: {
       if (isWebmAlpha) {
         inputArgs.push('-c:v', 'libvpx-vp9')
       }
-      inputArgs.push('-ss', t(clip.inPoint), '-t', t(length), '-i', asset.path)
+      inputArgs.push('-ss', t(clip.inPoint + skipped), '-t', t(length), '-i', asset.path)
     }
     inputByClip.set(clip.id, nextInput)
     nextInput += 1
@@ -323,6 +353,8 @@ export function buildEditorExportPlan(input: {
     if (isEffectClip(clip) || isTextClip(clip) || isPlaceholderClip(clip)) continue
     const asset = assets[clip.assetId]
     if (!asset || !trackById.has(clip.trackId)) continue
+    if (part?.kind === 'video' && (asset.kind === 'audio' || !inPart(clip.start, clip.start + clipDuration(clip) + 0.2))) continue
+    if (part?.kind === 'audio' && !part.clipIds.has(clip.id)) continue
     addInput(clip, asset)
   }
 
@@ -331,29 +363,64 @@ export function buildEditorExportPlan(input: {
   // Composição: da faixa de vídeo de baixo para a de cima.
   const videoTracks = timeline.tracks.filter((track) => track.kind === 'video' && !track.hidden).reverse()
   let base = '0:v'
+  if (from > 0) {
+    filters.push(`[0:v]setpts=PTS+${t(from)}/TB[vbase]`)
+    base = 'vbase'
+  }
   let visualCount = 0
-  for (const track of videoTracks) {
+  const mixByClip = new Map(
+    transitionPairs(timeline)
+      .filter((pair) => [pair.from, pair.to].every((clip) => assets[clip.assetId] && assets[clip.assetId]!.kind !== 'audio'))
+      .map((pair) => [pair.from.id, pair]),
+  )
+  const entersByMix = new Set([...mixByClip.values()].map((pair) => pair.to.id))
+  for (const track of audioOnly ? [] : videoTracks) {
     const clips = ordered.filter((clip) => clip.trackId === track.id && inputByClip.has(clip.id))
     for (const clip of clips) {
       const asset = assets[clip.assetId]
       if (!asset || asset.kind === 'audio') continue
       const label = `v${visualCount}`
       const out = `o${visualCount}`
-      filters.push(visualFilter(clip, inputByClip.get(clip.id)!, label, size, fps))
+      const pair = mixByClip.get(clip.id)
+      const shown = entersByMix.has(clip.id) ? withoutOwnEntrance(clip) : clip
+      filters.push(visualFilter(pair ? { ...shown, transitionOut: null } : shown, inputByClip.get(clip.id)!, label, size, fps, skippedByClip.get(clip.id)))
       const end = clip.start + clipDuration(clip)
       filters.push(
         `[${base}][${label}]overlay=format=auto:eof_action=pass:enable='between(t,${t(clip.start)},${t(end)})'[${out}]`,
       )
       base = out
       visualCount += 1
+      if (!pair || !inPart(pair.start, pair.end)) continue
+
+      // Troca real: o fim deste clipe e a entrada do próximo se misturam num trecho próprio por cima do corte.
+      // O próximo clipe usa o que existe antes do corte dele; se não houver, segura o primeiro quadro.
+      const mixId = `t${visualCount}`
+      const lead = Math.min(pair.duration, Math.max(0, pair.to.inPoint))
+      const held = pair.duration - lead
+      const still = { start: 0, fadeIn: 0, fadeOut: 0, transitionOut: null }
+      const tail: EditorClip = { ...clip, ...still, id: `${clip.id}:tail`, animation: { ...clip.animation, inId: null, outId: null }, inPoint: clip.outPoint - pair.duration }
+      const headLength = Math.max(lead, 2 / fps)
+      const headIn = pair.to.inPoint - lead
+      const head: EditorClip = { ...withoutOwnEntrance(pair.to), ...still, id: `${pair.to.id}:head`, inPoint: headIn, outPoint: headIn + headLength }
+      for (const [side, source] of [['a', tail], ['b', head]] as const) {
+        const index = nextInput
+        addInput({ ...source, start: from }, assets[source.assetId]!)
+        const raw = side === 'b' && held > 0.001 ? `${mixId}raw` : `${mixId}${side}`
+        filters.push(visualFilter(source, index, raw, size, fps))
+        if (raw !== `${mixId}${side}`) filters.push(`[${raw}]tpad=start_mode=clone:start_duration=${t(held)}[${mixId}${side}]`)
+      }
+      filters.push(...transitionMixFilters({ id: clip.transitionOut!.id, a: `${mixId}a`, b: `${mixId}b`, out: `${mixId}m`, duration: pair.duration, fps, width, height }))
+      filters.push(`[${mixId}m]setpts=PTS-STARTPTS+${t(pair.start)}/TB[${mixId}s]`)
+      filters.push(`[${base}][${mixId}s]overlay=format=auto:eof_action=pass:enable='between(t,${t(pair.start)},${t(pair.end)})'[${mixId}o]`)
+      base = `${mixId}o`
     }
   }
 
   // Spans de efeito (faixas effect): de baixo para cima, com enable between.
   const effectTracks = timeline.tracks.filter((track) => track.kind === 'effect' && !track.hidden).reverse()
   let effectSpanCount = 0
-  for (const track of effectTracks) {
-    const spans = ordered.filter((clip) => clip.trackId === track.id && isEffectClip(clip))
+  for (const track of audioOnly ? [] : effectTracks) {
+    const spans = ordered.filter((clip) => clip.trackId === track.id && isEffectClip(clip) && inPart(clip.start, clip.start + clipDuration(clip)))
     for (const clip of spans) {
       const chain = clipFfmpegEffects(clip.effects)
       if (chain.length === 0) continue
@@ -380,11 +447,11 @@ export function buildEditorExportPlan(input: {
   }
 
   let watermarkCount = 0
-  for (const watermark of timeline.watermarks) {
+  for (const watermark of audioOnly ? [] : timeline.watermarks) {
     const watermarkAsset = assets[watermark.assetId]
     if (!watermarkAsset || watermarkAsset.kind !== 'image') continue
     const wmIndex = nextInput
-    inputArgs.push('-loop', '1', '-framerate', String(fps), '-t', t(duration), '-i', watermarkAsset.path)
+    inputArgs.push('-loop', '1', '-framerate', String(fps), '-t', t(to - from), '-i', watermarkAsset.path)
     nextInput += 1
     const wmW = watermarkWidthPx({ width }, watermark)
     const margin = watermarkMarginPx({ width, height }, watermark)
@@ -394,7 +461,7 @@ export function buildEditorExportPlan(input: {
     const wmLabel = `wm${watermarkCount}`
     const wmOut = `wmout${watermarkCount}`
     filters.push(
-      `[${wmIndex}:v]scale=${wmW}:-1:flags=lanczos,format=rgba,colorchannelmixer=aa=${opacity}${wmAnim}[${wmLabel}]`,
+      `[${wmIndex}:v]${from > 0 ? `setpts=PTS+${t(from)}/TB,` : ''}scale=${wmW}:-1:flags=lanczos,format=rgba,colorchannelmixer=aa=${opacity}${wmAnim}[${wmLabel}]`,
     )
     filters.push(`[${base}][${wmLabel}]overlay=x=${x}:y=${y}:format=auto[${wmOut}]`)
     base = wmOut
@@ -405,8 +472,8 @@ export function buildEditorExportPlan(input: {
   const textTracks = timeline.tracks.filter((track) => track.kind === 'text' && !track.hidden).reverse()
   let textSpanCount = 0
   let motionSpanCount = 0
-  for (const track of textTracks) {
-    const spans = ordered.filter((clip) => clip.trackId === track.id && isTextClip(clip) && clip.text)
+  for (const track of audioOnly ? [] : textTracks) {
+    const spans = ordered.filter((clip) => clip.trackId === track.id && isTextClip(clip) && clip.text && inPart(clip.start, clip.start + clipDuration(clip)))
     for (const clip of spans) {
       const end = clip.start + clipDuration(clip)
       if (isMotionTextClip(clip)) {
@@ -437,6 +504,39 @@ export function buildEditorExportPlan(input: {
         const key = family.split(',')[0]!.replace(/["']/g, '').trim().toLowerCase()
         const file = drawtextFontFiles[key] ?? defaultFontFile
         return file?.trim() ? `:fontfile='${file.trim().replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'")}'` : ''
+      }
+      if (content.shortCaption) {
+        const boldFile = (family: string) => {
+          const key = family.split(',')[0]!.replace(/["']/g, '').trim().toLowerCase()
+          return drawtextFontFiles[`${key} bold`] ? `${key} bold` : family
+        }
+        const block = (text: string, style: { fontSizePercent: number; color: string; fontFamily: string }, fallback: string) =>
+          text.split('\n').filter((line) => line.trim()).map((line) => ({
+            line, font: Math.max(8, Math.round((style.fontSizePercent / 100) * height)),
+            color: sanitizeFfmpegColor(style.color, fallback), family: boldFile(style.fontFamily),
+          }))
+        const rows = [
+          ...block(presentation.title, presentation.titleStyle, '#ffffff'),
+          ...(presentation.subtitleStyle ? block(presentation.subtitle, presentation.subtitleStyle, '#dddddd') : []),
+        ]
+        const total = rows.reduce((sum, row) => sum + row.font * SHORT_CAPTION_LINE_HEIGHT, 0)
+        let top = (presentation.yPercent / 100) * height - total / 2
+        const rise = clip.fadeIn > 0 ? `clip((t-${t(clip.start)})/${t(clip.fadeIn)},0,1)` : '1'
+        const fall = clip.fadeOut > 0 ? `clip((${t(end)}-t)/${t(clip.fadeOut)},0,1)` : '1'
+        const drawn = rows.map((row) => {
+          // Linha de base fixa: letras com ou sem perna não fazem a linha subir ou descer.
+          const baseline = Math.round(top + row.font * 0.95)
+          top += row.font * SHORT_CAPTION_LINE_HEIGHT
+          return `drawtext=text='${escapeDrawtext(row.line)}'${fontfileArg(row.family)}:fontsize=${row.font}:fontcolor=${row.color}` +
+            `:borderw=${Math.max(2, Math.round(row.font * 0.06))}:bordercolor=black@0.82:shadowcolor=black@0.5:shadowx=0:shadowy=${Math.max(1, Math.round(row.font * 0.04))}` +
+            `:x=(w-text_w)/2:y=${baseline}-ascent:alpha='${clip.opacity}*min(${rise},${fall})':${enable}`
+        })
+        if (drawn.length === 0) continue
+        const out = `tx${textSpanCount}`
+        filters.push(`[${base}]${drawn.join(',')}[${out}]`)
+        base = out
+        textSpanCount += 1
+        continue
       }
       const { x, y } = drawtextXy(presentation.align, presentation.xPercent, presentation.yPercent)
       const cinematic = content.cinematicMotion
@@ -476,7 +576,38 @@ export function buildEditorExportPlan(input: {
     }
   }
 
-  filters.push(`[${base}]format=${transparentBackground ? 'yuva444p10le' : 'yuv420p'}[vout]`)
+  if (endingOutro && !transparentBackground && !audioOnly) {
+    const { timing, overlayImagePath } = endingOutro
+    const fadeOutBase = 'voutro_fade'
+    filters.push(
+      `[${base}]fade=t=out:st=${t(timing.videoFadeStartSec)}:d=${t(timing.videoFadeDurationSec)}:color=black[${fadeOutBase}]`,
+    )
+    base = fadeOutBase
+    if (overlayImagePath && inPart(timing.cardStartSec, timing.cardEndSec)) {
+      const outroIndex = nextInput
+      inputArgs.push(
+        '-loop',
+        '1',
+        '-framerate',
+        String(fps),
+        '-t',
+        t(timing.cardDurationSec),
+        '-i',
+        overlayImagePath,
+      )
+      nextInput += 1
+      const fadeOutLocal = Math.max(0, timing.cardDurationSec - timing.cardFadeOutSec)
+      filters.push(
+        `[${outroIndex}:v]fps=${fps},scale=${width}:${height}:flags=lanczos,format=rgba,fade=t=in:st=0:d=${t(timing.cardFadeInSec)}:alpha=1,fade=t=out:st=${t(fadeOutLocal)}:d=${t(timing.cardFadeOutSec)}:alpha=1,setpts=PTS-STARTPTS+${t(timing.cardStartSec)}/TB[voutro_card]`,
+      )
+      filters.push(
+        `[${base}][voutro_card]overlay=x=0:y=0:format=auto:eof_action=pass:enable='between(t,${t(timing.cardStartSec)},${t(timing.cardEndSec)})'[voutro_done]`,
+      )
+      base = 'voutro_done'
+    }
+  }
+
+  if (!audioOnly) filters.push(`[${base}]${from > 0 ? `setpts=PTS-${t(from)}/TB,` : ''}format=${transparentBackground ? 'yuva444p10le' : 'yuv420p'}[vout]`)
 
   const audioLabels: string[] = []
   if (!videoOnly) {
@@ -502,17 +633,22 @@ export function buildEditorExportPlan(input: {
       audioLabels.push(label)
     }
     filters.push(`[1:a]atrim=0:${t(duration)},asetpts=PTS-STARTPTS[asil]`)
+    const audioOutroFade = endingOutro && !audioOnly
+      ? `,afade=t=out:st=${t(endingOutro.timing.audioFadeStartSec)}:d=${t(endingOutro.timing.audioFadeDurationSec)}:curve=hsin`
+      : ''
     if (audioLabels.length > 0) {
       const mixInputs = ['asil', ...audioLabels].map((label) => `[${label}]`).join('')
       filters.push(
-        `${mixInputs}amix=inputs=${audioLabels.length + 1}:duration=first:dropout_transition=0:normalize=0,atrim=0:${t(duration)}[aout]`,
+        `${mixInputs}amix=inputs=${audioLabels.length + 1}:duration=first:dropout_transition=0:normalize=0${audioOnly ? '' : ',alimiter=limit=0.95:level=false'},atrim=0:${t(duration)}${audioOutroFade}[aout]`,
       )
     } else {
       filters.push('[asil]anull[aout]')
     }
   }
 
-  const outputArgs = transparentBackground
+  const outputArgs = audioOnly
+    ? ['-map', '[aout]', '-vn', '-c:a', 'pcm_f32le', '-ar', String(AUDIO_RATE), '-t', t(duration), input.outputPath]
+    : transparentBackground
     ? [
         '-map',
         '[vout]',
@@ -533,7 +669,7 @@ export function buildEditorExportPlan(input: {
         String(fps),
         ...(videoOnly ? [] : ['-c:a', 'pcm_s16le', '-ar', String(AUDIO_RATE)]),
         '-t',
-        t(duration),
+        t(to - from),
         input.outputPath,
       ]
     : [
@@ -554,7 +690,7 @@ export function buildEditorExportPlan(input: {
         '-movflags',
         '+faststart',
         '-t',
-        t(duration),
+        t(to - from),
         input.outputPath,
       ]
 

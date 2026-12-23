@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildEditorExportPlan } from './exportPlan'
+import { computeCutOutroTiming } from '../shortsCutOutro'
 import {
   addTrack,
   createEmptyTimeline,
@@ -338,7 +339,7 @@ describe('buildEditorExportPlan', () => {
       "[fxo0][fxp0]overlay=x=0:y=0:format=auto:eof_action=pass:enable='between(t,1.000,1.600)'[fx0]",
     )
     expect(plan.filterGraph).toContain("negate=enable='between(t,3.000,3.500)'")
-    expect(plan.filterGraph).toContain("drawtext=text='D'\\''água'")
+    expect(plan.filterGraph).toContain("drawtext=text='D'\\\\\\''água'")
   })
 
   it('BUG-P13-03: injeta tpad=stop_mode=clone antes de setpts para evitar flash preto de 1 frame por EOF precoce em cortes não alinhados ao fps', () => {
@@ -357,5 +358,45 @@ describe('buildEditorExportPlan', () => {
     expect(plan.filterGraph.indexOf('tpad=stop_mode=clone:stop_duration=0.12')).toBeLessThan(
       plan.filterGraph.indexOf('setpts=PTS-STARTPTS'),
     )
+  })
+
+  it('aplica fade final de imagem, fade de áudio e overlay do cartão único quando endingOutro é fornecido', () => {
+    const { timeline } = sample()
+    const timing = computeCutOutroTiming(8)!
+    const plan = buildEditorExportPlan({
+      timeline,
+      assets,
+      width: 1080,
+      height: 1920,
+      outputPath: 'short.mp4',
+      endingOutro: {
+        timing,
+        overlayImagePath: 'C:\\tmp\\outro.png',
+      },
+    })
+
+    expect(plan.inputArgs).toContain('C:\\tmp\\outro.png')
+    expect(plan.filterGraph).toContain(
+      `fade=t=out:st=${timing.videoFadeStartSec.toFixed(3)}:d=${timing.videoFadeDurationSec.toFixed(3)}:color=black[voutro_fade]`,
+    )
+    expect(plan.filterGraph).toContain('[voutro_fade][voutro_card]overlay=')
+    expect(plan.filterGraph).toContain('[voutro_done]format=yuv420p[vout]')
+    expect(plan.filterGraph).toContain(
+      `afade=t=out:st=${timing.audioFadeStartSec.toFixed(3)}:d=${timing.audioFadeDurationSec.toFixed(3)}:curve=hsin[aout]`,
+    )
+
+    const alphaPlan = buildEditorExportPlan({
+      timeline,
+      assets,
+      width: 1080,
+      height: 1920,
+      outputPath: 'alpha.mov',
+      transparentBackground: true,
+      endingOutro: {
+        timing,
+        overlayImagePath: 'C:\\tmp\\outro.png',
+      },
+    })
+    expect(alphaPlan.filterGraph).not.toContain('[voutro_fade]')
   })
 })

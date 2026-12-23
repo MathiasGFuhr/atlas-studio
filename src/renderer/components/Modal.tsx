@@ -6,6 +6,9 @@ import { Button } from './Button'
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+/** Diálogos abertos, do mais antigo ao mais novo: só o do topo responde ao teclado. */
+const openModals: symbol[] = []
+
 export function Modal({
   open,
   title,
@@ -42,7 +45,11 @@ export function Modal({
       }
     }
 
+    const layer = Symbol('modal')
+    openModals.push(layer)
+
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (openModals[openModals.length - 1] !== layer) return
       if (event.key === 'Escape' && !event.isComposing) {
         event.preventDefault()
         event.stopPropagation()
@@ -75,6 +82,7 @@ export function Modal({
     window.addEventListener('keydown', handleKeyDown, true)
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true)
+      openModals.splice(openModals.indexOf(layer), 1)
       if (previousFocus && previousFocus.isConnected) {
         previousFocus.focus({ preventScroll: true })
       }

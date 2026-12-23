@@ -588,6 +588,8 @@ export class ReferenceBatchService {
     maxRetriesPerRef?: number
     authorizationId?: string
     autonomousAdvancerOwned?: boolean
+    /** ID do pedido do chamador, persistido no lote para recuperação exata. */
+    clientRequestId?: string
   }): Promise<ReferenceBatchRecord> {
     if (this.activeRunners.has(input.runId)) {
       throw new Error('Já existe um lote de geração de referências em execução para esta produção.')
@@ -752,6 +754,7 @@ export class ReferenceBatchService {
     })
 
     const batch: ReferenceBatchRecord = {
+      ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
       batchId: `refbatch_${crypto.randomUUID()}`,
       ownerUserId: input.ownerUserId,
       projectId: project.id,

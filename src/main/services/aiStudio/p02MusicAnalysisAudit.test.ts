@@ -44,7 +44,7 @@ import { AiStudioStructuredAiRouter, type AiStudioStructuredStepRunner } from '.
 import { CodexService } from '../codex/CodexService'
 import { CodexRuntimeManager } from '../codex/CodexRuntimeManager'
 import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
-import { transcribeLocalAudio } from '../shorts/transcribeLocal'
+import { selectBestMusicWhisperModels, transcribeLocalAudio } from '../shorts/transcribeLocal'
 import { writeAtomicJsonArtifact } from './projectWorkspaceLayout'
 
 function makeBaseSnapshot(overrides?: Partial<AiStudioIpcWorkspaceSnapshot>): AiStudioIpcWorkspaceSnapshot {
@@ -500,6 +500,8 @@ describe('P02 — Auditoria, melhorias cirúrgicas e execução real da análise
 
     const audioSha = crypto.createHash('sha256').update(wav).digest('hex')
     const officialLyrics = 'Seu filho vai voltar'
+    // O modelo principal depende do número de núcleos do computador.
+    const modelPlan = selectBestMusicWhisperModels({ cachedModels: ['small', 'turbo'] })
     const cacheKey = crypto
       .createHash('sha256')
       .update(
@@ -508,8 +510,8 @@ describe('P02 — Auditoria, melhorias cirúrgicas e execução real da análise
           audioSha256: audioSha,
           lyricsSha256: crypto.createHash('sha256').update(officialLyrics, 'utf8').digest('hex'),
           language: 'pt',
-          primaryModel: 'small',
-          refinementModel: 'turbo',
+          primaryModel: modelPlan.primaryModel,
+          refinementModel: modelPlan.refinementModel,
           vocalSeparationMode: 'dsp_center_vocal',
         }),
       )

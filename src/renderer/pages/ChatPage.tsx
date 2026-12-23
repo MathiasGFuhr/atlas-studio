@@ -24,6 +24,7 @@ import type { Project } from '@shared/types'
 import { getAtlasApi } from '../lib/api'
 import { cn } from '../lib/utils'
 import { Button } from '../components/Button'
+import { ConfirmDialog } from '../components/Modal'
 import { ChatActionCards } from '../components/chat/ChatActionCards'
 import { ChatAgentBar } from '../components/chat/ChatAgentBar'
 import { useAgentModels } from '../hooks/useAgentModels'
@@ -260,6 +261,8 @@ export function ChatPage({
     await loadConversation(created.id)
   }
 
+  const [removing, setRemoving] = useState<{ id: string; title: string } | null>(null)
+
   async function send() {
     const text = draft.trim()
     if ((!text && attachments.length === 0) || sending) return
@@ -298,7 +301,12 @@ export function ChatPage({
       }
     } catch (error) {
       pushError(error, 'Não foi possível enviar a mensagem.')
-      if (viewingRef.current === origin) setAttachments(pendingAttachments)
+      if (viewingRef.current === origin) {
+        setAttachments(pendingAttachments)
+        setDraft((current) => current || text)
+      }
+      // A mensagem pode ter sido gravada antes da falha: a lista mostra a conversa que já existe.
+      await loadList().catch(() => undefined)
     } finally {
       sendingFromRef.current = undefined
       setSending(false)
@@ -343,7 +351,13 @@ export function ChatPage({
   }
 
   async function removeConversation(id: string) {
-    await api.chat.removeConversation(id)
+    setRemoving(null)
+    try {
+      await api.chat.removeConversation(id)
+    } catch (error) {
+      pushError(error, 'Não foi possível excluir a conversa.')
+      return
+    }
     const list = await loadList()
     if (activeId === id) {
       if (list[0]) await loadConversation(list[0].id)
@@ -438,7 +452,7 @@ export function ChatPage({
                 )}
                 <button
                   type="button"
-                  className="hidden rounded p-1 text-muted hover:text-text group-hover:block"
+                  className="rounded p-1 text-muted opacity-0 hover:text-text focus-visible:opacity-100 group-hover:opacity-100"
                   aria-label="Renomear conversa"
                   onClick={() => {
                     setRenamingId(item.id)
@@ -449,9 +463,9 @@ export function ChatPage({
                 </button>
                 <button
                   type="button"
-                  className="hidden rounded p-1 text-muted hover:text-danger group-hover:block"
+                  className="rounded p-1 text-muted opacity-0 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
                   aria-label="Excluir conversa"
-                  onClick={() => void removeConversation(item.id)}
+                  onClick={() => setRemoving({ id: item.id, title: item.title })}
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -702,6 +716,15 @@ export function ChatPage({
           )}
         </footer>
       </section>
+      <ConfirmDialog
+        open={Boolean(removing)}
+        title="Excluir conversa?"
+        message={`"${removing?.title ?? ''}" será apagada e não poderá ser recuperada.`}
+        confirmLabel="Excluir"
+        tone="danger"
+        onConfirm={() => { if (removing) void removeConversation(removing.id) }}
+        onClose={() => setRemoving(null)}
+      />
     </div>
   )
 }

@@ -10,6 +10,8 @@ import {
 import { ShortPublicationRoute } from '../components/shorts/ShortPublicationRoute'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
+import { AtlasErrorState } from '../components/atlas/AtlasStateView'
+import { AgendaClocks } from '../components/home/AgendaClocks'
 import { HomeScheduledVideoCard } from '../components/home/HomeScheduledVideoCard'
 import { getAtlasApi } from '../lib/api'
 import { onVideosChanged } from '../lib/videoEvents'
@@ -22,15 +24,21 @@ export function ChannelAgendaPage() {
   const { push } = useToast()
   const [videos, setVideos] = useState<ChannelVideo[]>([])
   const [loaded, setLoaded] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
-    const list = await api.videos.list({
-      from: todayDateKey(),
-      limit: AGENDA_UPCOMING_VIDEO_LIMIT,
-      excludeStatus: 'publicado',
-    })
-    setVideos(list)
-    setLoaded(true)
+    try {
+      const list = await api.videos.list({
+        from: todayDateKey(),
+        limit: AGENDA_UPCOMING_VIDEO_LIMIT,
+        excludeStatus: 'publicado',
+      })
+      setVideos(list)
+      setLoaded(true)
+      setLoadError(null)
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : String(error))
+    }
   }, [api])
 
   useEffect(() => {
@@ -79,7 +87,11 @@ export function ChannelAgendaPage() {
         hint="Vídeos publicados saem desta lista e ficam em Vídeos publicados."
       />
 
-      {!loaded ? (
+      <AgendaClocks />
+
+      {loadError && !loaded ? (
+        <AtlasErrorState title="Não foi possível carregar a agenda" error={loadError} onRetry={() => void load()} />
+      ) : !loaded ? (
         <p data-tour="page-actions" className="text-sm text-muted">Carregando agenda…</p>
       ) : videos.length === 0 ? (
         <div data-tour="page-actions" className="rounded-xl border border-border-soft bg-card p-6">

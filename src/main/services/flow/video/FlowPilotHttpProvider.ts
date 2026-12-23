@@ -1,4 +1,5 @@
 import { identifyFlowDownloadPlan, type FlowRemoteDownloadQuality } from '../../../../shared/flowAssetDownload'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -693,6 +694,22 @@ export function resetSharedConsentedFlowJobsForTests(): void {
 // Coalesce only reads that are already in flight. Never cache or replay a generation
 // submission, and never share responses across token, endpoint or injected transport.
 const flowPilotReads = new WeakMap<typeof fetch, Map<string, Promise<unknown>>>()
+
+/** O FlowPilot recusa o pedido inteiro quando a mesma imagem chega em dois arquivos: mantém só a primeira. */
+function dropRepeatedReferenceFiles(paths: string[]): string[] {
+  const seen = new Set<string>()
+  return paths.filter((file) => {
+    let key = file
+    try {
+      key = createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+    } catch {
+      /* a validação de arquivo já ocorreu; sem leitura, compara pelo caminho */
+    }
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
 
 export class FlowPilotHttpProvider implements FlowProvider {
   readonly id = 'flowpilot'
@@ -1922,14 +1939,14 @@ export class FlowPilotHttpProvider implements FlowProvider {
   }
 
   async submitImage(req: FlowImageSubmitRequest): Promise<FlowJobSubmission> {
-    const ingredientPaths = req.references.map((r) => {
+    const ingredientPaths = dropRepeatedReferenceFiles(req.references.map((r) => {
       if (!r.uploadRightsConsented) {
         throw new Error(
           `Consentimento de direitos de upload obrigatório para a referência "${r.name}" antes de enviar ao Google Flow.`,
         )
       }
       return this.validateLocalReferenceFile(r.localPath, `referência "${r.name}"`)
-    })
+    }))
 
     if (ingredientPaths.length > 0 && !req.uploadRightsConsented) {
       throw new Error(
@@ -2140,14 +2157,14 @@ export class FlowPilotHttpProvider implements FlowProvider {
       }
       needsUploadRightsConsent = true
     } else if (req.references.length > 0) {
-      ingredientPaths = req.references.map((r) => {
+      ingredientPaths = dropRepeatedReferenceFiles(req.references.map((r) => {
         if (!r.uploadRightsConsented) {
           throw new Error(
             `Consentimento de direitos de upload obrigatório para a referência "${r.name}" antes de enviar ao Google Flow.`,
           )
         }
         return this.validateLocalReferenceFile(r.localPath, `referência "${r.name}"`)
-      })
+      }))
       if (!req.uploadRightsConsented) {
         throw new Error(
           'Confirme os direitos de upload das referências antes de enviar ao FlowPilot.',

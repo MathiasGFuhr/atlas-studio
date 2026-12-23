@@ -2480,6 +2480,15 @@ export class ComfyLipsyncExecutionService {
     }
 
     try {
+        const isRunFinalized = (): boolean => {
+          try {
+            const run = aiStudioRepository.getRun(input.runId)
+            const seen = [run?.status, run?.productionState, run?.lastCheckpointStep].map((v) => String(v ?? '').trim().toLowerCase())
+            return seen.some((v) => ['cancelled', 'cancelled_by_user', 'completed', 'exported', 'manually_finalized'].includes(v))
+          } catch {
+            return false
+          }
+        }
         const isRunPausedOrFinalized = (): string | null => {
           try {
             const liveRun = aiStudioRepository.getRun(input.runId)
@@ -5060,8 +5069,9 @@ export class ComfyLipsyncExecutionService {
           if (input.abortSignal?.aborted) {
             throw new Error(`RUNPOD_WAIT_ABORTED: renderização de ${input.sceneId} cancelada pelo usuário.`)
           }
-          if (isRunPausedOrFinalized()) {
-            throw new Error(`RUNPOD_RUN_PAUSED_OR_FINALIZED: produção pausada ou finalizada durante renderização de ${input.sceneId}.`)
+          // Pausar só impede novos disparos: a cena que já renderiza termina, para não pagar a GPU duas vezes.
+          if (isRunFinalized()) {
+            throw new Error(`RUNPOD_RUN_PAUSED_OR_FINALIZED: produção finalizada ou cancelada durante renderização de ${input.sceneId}.`)
           }
           pollTick += 1
           let entry = null as Awaited<ReturnType<ComfyClient['history']>>
@@ -5090,6 +5100,9 @@ export class ComfyLipsyncExecutionService {
             }
             outputFile = pickComfyVideoOutput(entry.outputs, profile.mapping.saveNode)
             if (outputFile) break
+            if (entry.status?.status_str === 'success') {
+              throw new Error(`COMFY_NO_VIDEO_OUTPUT: o ComfyUI concluiu ${input.sceneId} sem gerar vídeo. Confira o nó de saída do workflow.`)
+            }
           } else if (typeof client.queue === 'function') {
             const isMissingCheckTick = pollTick >= 6 && pollTick % 10 === 0
             const shouldRefreshQueueState =

@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { AudioLines, CalendarDays, Clapperboard, FolderOpen, Image, Images, LayoutDashboard, Library, MessageSquare, Scissors, Smartphone } from 'lucide-react'
+import { AudioLines, CalendarDays, ChevronDown, Clapperboard, FolderOpen, Image, Images, LayoutDashboard, Library, MessageSquare, Scissors, Smartphone } from 'lucide-react'
 import { PRODUCTION_TABS, productionPath, productionOrigin, productionFlowPath, productionNavigationContext, type ProductionNavigationTab } from '@shared/productionCenter'
 import { MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
 import { useOptionalActiveProject } from '../../hooks/useActiveProject'
@@ -12,8 +12,10 @@ const icons = { overview:LayoutDashboard, cuts:Scissors, lipsync:AudioLines, flo
 const items: {id:ProductionNavigationTab;label:string}[] = [
   ...PRODUCTION_TABS.slice(0,5),
   {id:'materials',label:'Artes e capas'},
-  {id:'prompts',label:'Biblioteca de prompts'},
   {id:'publication',label:'Publicação'},
+]
+const moreItems: typeof items = [
+  {id:'prompts',label:'Biblioteca de prompts'},
   {id:'shorts',label:'Shorts'},
   {id:'conversations',label:'Conversas IA'},
   {id:'files',label:'Arquivos'},
@@ -23,6 +25,7 @@ const items: {id:ProductionNavigationTab;label:string}[] = [
 export function ProductionNavigation({collapsed,compact}:{collapsed:boolean;compact:boolean}) {
   const loc=useLocation(),navigate=useNavigate(),api=getAtlasApi(),ctx=useOptionalActiveProject()
   const {pushError}=useToast()
+  const [more,setMore]=useState(false)
   const routeContext=productionNavigationContext(loc.pathname,loc.search)
   const context=productionNavigationContext(loc.pathname,loc.search,ctx?.activeProjectId)
   const project=ctx?.projects.find(p=>p.id===context?.projectId)
@@ -58,20 +61,28 @@ export function ProductionNavigation({collapsed,compact}:{collapsed:boolean;comp
     }
     go(productionPath(id,tab))
   }
+  const moreOpen=more||moreItems.some(item=>item.id===context.tab)
+  const rowClass=cn('flex min-w-0 items-center rounded-md text-left text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent',
+    compact?'h-8':'h-9',collapsed?'justify-center':'gap-2.5 px-2.5')
+  const row=(item:(typeof items)[number])=>{
+    const Icon=icons[item.id],selected=context.tab===item.id
+    return <button key={item.id} type="button" aria-label={item.label} aria-current={selected?'page':undefined}
+      title={item.label} onClick={()=>void open(item.id)}
+      className={cn(rowClass,selected?'bg-elevated text-text':'text-muted hover:bg-card hover:text-text')}>
+      <Icon strokeWidth={selected?2:1.75} className={cn('h-4 w-4 shrink-0',selected?'text-accent':'text-muted')} aria-hidden/>
+      {!collapsed&&<span className="truncate">{item.label}</span>}
+    </button>
+  }
   return (
     <div role="group" aria-label={`Ferramentas de ${project.name}`} className={cn('mt-1 flex flex-col gap-0.5 border-t border-border-soft pt-2',collapsed?'':'ml-2')}>
       {!collapsed&&<p className="mb-1 truncate px-2.5 py-1 text-xs font-semibold text-text" title={project.name}>{project.name}</p>}
-      {items.map(item=>{
-        const Icon=icons[item.id],selected=context.tab===item.id
-        return <button key={item.id} type="button" aria-label={item.label} aria-current={selected?'page':undefined}
-          title={item.label} onClick={()=>void open(item.id)}
-          className={cn('flex min-w-0 items-center rounded-md text-left text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent',
-          compact?'h-8':'h-9',collapsed?'justify-center':'gap-2.5 px-2.5',
-          selected?'bg-elevated text-text':'text-muted hover:bg-card hover:text-text')}>
-          <Icon strokeWidth={selected?2:1.75} className={cn('h-4 w-4 shrink-0',selected?'text-accent':'text-muted')} aria-hidden/>
-          {!collapsed&&<span className="truncate">{item.label}</span>}
-        </button>
-      })}
+      {items.map(row)}
+      <button type="button" aria-expanded={moreOpen} aria-label="Mais ferramentas do projeto" title="Mais ferramentas" onClick={()=>setMore(!moreOpen)}
+        className={cn(rowClass,'text-muted hover:bg-card hover:text-text')}>
+        <ChevronDown className={cn('h-4 w-4 shrink-0 transition-transform',moreOpen&&'rotate-180')} aria-hidden/>
+        {!collapsed&&<span>Mais</span>}
+      </button>
+      {moreOpen&&moreItems.map(row)}
     </div>
   )
 }

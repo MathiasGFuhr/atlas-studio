@@ -1,6 +1,8 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
+import { parseNeuralProductionAction, type NeuralProductionAction } from '../../shared/neural/productionActions'
+import { parseNeuralEditorAction, type NeuralEditorAction } from '../../shared/neural/editorActions'
 import {
   NEURAL_FRAMING_TYPES,
   NEURAL_KNOWLEDGE_FORMATS,
@@ -37,6 +39,7 @@ import { recordCinematographyDecisionFeedback } from '../services/neural/NeuralF
 import { readCinematographyMetricsSnapshot } from '../services/neural/NeuralCinematographyMetrics'
 import { musicRepository } from '../repositories/musicRepository'
 import { ownerStationGate } from '../services/security/ownerStationGate'
+import { neuralActionSessionGrant } from '../services/neural/NeuralActionSessionGrant'
 
 const SetEnabledSchema = z.object({
   expectedAccountId: z.string().min(1).max(128),
@@ -58,6 +61,11 @@ const ChatSendSchema = z.object({
   category: z.string().trim().max(80).optional(),
   confirmImmediately: z.boolean().optional(),
   imagePaths: z.array(z.string().trim().min(1).max(1200)).max(10).optional(),
+  readProjectContext: z.boolean().optional(),
+  suggestEditorActions: z.boolean().optional(),
+  suggestProductionActions: z.boolean().optional(),
+  readProductionStatus: z.boolean().optional(),
+  webResearch: z.boolean().optional(),
 }).strict()
 const ChatSaveMemorySchema = z.object({
   ...scoped,
@@ -82,7 +90,110 @@ export function registerNeuralHandlers(deps?: NeuralChatRuntimeDeps): void {
     await ownerStationGate.assertAllowed()
     const parsed = SetEnabledSchema.extend({ automaticLocal: z.boolean().optional() }).strict().parse(input)
     const owner = await resolveNeuralOwner()
-    return setNeuralEnabled(owner, parsed)
+    const result = setNeuralEnabled(owner, parsed)
+    if (parsed.enabled === false) neuralActionSessionGrant.revoke()
+    return result
+  })
+  // Dedicated typed action channels; no generic operation/JSON, provider or token.
+  // The action runtime is lazy so native SQLite availability never blocks Atlas startup.
+  const actionId = z.string().min(1).max(128).refine(value => value.trim() === value && !/[\u0000-\u001f\u007f]/.test(value))
+  const actionAccess = z.object({ expectedAccountId: actionId }).strict()
+  const actionProject = actionAccess.extend({ projectId: actionId, editorProjectId: actionId }).strict()
+  const actionPlan = actionProject.extend({ planId: z.string().uuid() }).strict()
+  ipcMain.handle(IPC.neural.getActionAccess, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = actionAccess.parse(input)
+    return (await import('../services/neural/NeuralActionRuntime')).getNeuralActionAccess(parsed.expectedAccountId)
+  })
+  ipcMain.handle(IPC.neural.setActionAccess, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = actionAccess.extend({ enabled: z.boolean() }).strict().parse(input)
+    return (await import('../services/neural/NeuralActionRuntime')).setNeuralActionAccess(parsed.expectedAccountId, parsed.enabled)
+  })
+  ipcMain.handle(IPC.neural.listActionProjects, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = actionAccess.parse(input)
+    return (await import('../services/neural/NeuralActionRuntime')).listNeuralActionProjects(parsed.expectedAccountId)
+  })
+  ipcMain.handle(IPC.neural.listActionClips, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = actionProject.parse(input)
+    return (await import('../services/neural/NeuralActionRuntime')).listNeuralActionClips(parsed)
+  })
+  ipcMain.handle(IPC.neural.proposeLockAction, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = actionProject.extend({ clipId: actionId, expectedVersion: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER) }).strict().parse(input)
+    return (await import('../services/neural/NeuralActionRuntime')).proposeNeuralLockAction(parsed)
+  })
+  ipcMain.handle(IPC.neural.proposeEditorAction, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = actionProject.extend({
+      expectedVersion: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+      action: z.custom<NeuralEditorAction>(value => parseNeuralEditorAction(value) !== null),
+    }).strict().parse(input)
+    return (await import('../services/neural/NeuralActionRuntime')).proposeNeuralEditorAction(parsed)
+  })
+  ipcMain.handle(IPC.neural.getCapabilityCatalog, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = actionAccess.parse(input)
+    const owner = await resolveNeuralOwner()
+    return (await import('../services/neural/NeuralCapabilityCatalog')).getNeuralCapabilityCatalog(owner, parsed.expectedAccountId)
+  })
+  const productionProject = actionAccess.extend({ projectId: actionId }).strict()
+  ipcMain.handle(IPC.neural.listProductionProjects, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    return (await import('../services/neural/NeuralProductionRuntime')).listNeuralProductionProjects(actionAccess.parse(input).expectedAccountId)
+  })
+  ipcMain.handle(IPC.neural.getProductionWorkspace, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    return (await import('../services/neural/NeuralProductionRuntime')).getNeuralProductionWorkspace(productionProject.parse(input))
+  })
+  ipcMain.handle(IPC.neural.planRunPodBudget, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = productionProject.extend({ maxUsd: z.number().finite().min(0.01).max(10000), maxMinutes: z.number().int().min(1).max(1440) }).strict().parse(input)
+    return (await import('../services/neural/NeuralProductionRuntime')).getNeuralRunPodBudget(parsed)
+  })
+  ipcMain.handle(IPC.neural.proposeProductionAction, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = productionProject.extend({ action: z.custom<NeuralProductionAction>(value => parseNeuralProductionAction(value) !== null) }).strict().parse(input)
+    return (await import('../services/neural/NeuralProductionRuntime')).proposeNeuralProductionAction(parsed)
+  })
+  ipcMain.handle(IPC.neural.confirmProductionAction, async (event, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = productionProject.extend({ planId: z.string().uuid(), planHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(input)
+    return (await import('../services/neural/NeuralProductionRuntime')).confirmNeuralProductionAction(event, parsed)
+  })
+  ipcMain.handle(IPC.neural.reconcileProductionAction, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = productionProject.extend({ planId: z.string().uuid() }).strict().parse(input)
+    return (await import('../services/neural/NeuralProductionRuntime')).reconcileNeuralProductionAction(parsed)
+  })
+  ipcMain.handle(IPC.neural.closeProductionAction, async (event, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = productionProject.extend({ planId: z.string().uuid() }).strict().parse(input)
+    return (await import('../services/neural/NeuralProductionRuntime')).closeNeuralProductionAction(event, parsed)
+  })
+  const missions = async () => { await ownerStationGate.assertAllowed(); return import('../services/neural/NeuralMissionRuntime') }
+  ipcMain.handle(IPC.neural.getMission, async (_e, input: unknown) => (await missions()).getNeuralMission(productionProject.parse(input)))
+  ipcMain.handle(IPC.neural.startMission, async (_e, input: unknown) => (await missions()).startNeuralMission(
+    productionProject.extend({ target: z.enum(['export', 'publication']), note: z.string().max(300), runId: actionId.nullable() }).strict().parse(input)))
+  ipcMain.handle(IPC.neural.endMission, async (_e, input: unknown) => (await missions()).endNeuralMission(productionProject.extend({ missionId: z.string().uuid() }).strict().parse(input)))
+  ipcMain.handle(IPC.neural.listUnresolvedActions, async (_e, input: unknown) => (await missions()).listNeuralUnresolvedActions(actionAccess.parse(input)))
+  ipcMain.handle(IPC.neural.checkAllUnresolvedActions, async (_e, input: unknown) => (await missions()).checkAllNeuralUnresolvedActions(actionAccess.parse(input)))
+  ipcMain.handle(IPC.neural.confirmLockAction, async (event, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = actionPlan.extend({ planHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(input)
+    return (await import('../services/neural/NeuralActionRuntime')).confirmNeuralLockAction(event, parsed)
+  })
+  ipcMain.handle(IPC.neural.listLockActions, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = actionProject.parse(input)
+    return (await import('../services/neural/NeuralActionRuntime')).listNeuralLockActions(parsed)
+  })
+  ipcMain.handle(IPC.neural.reconcileLockAction, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = actionPlan.parse(input)
+    return (await import('../services/neural/NeuralActionRuntime')).reconcileNeuralLockAction(parsed)
   })
   ipcMain.handle(IPC.neural.listLibrary, async (_e, input: unknown) => {
     await ownerStationGate.assertAllowed()
@@ -161,7 +272,13 @@ export function registerNeuralHandlers(deps?: NeuralChatRuntimeDeps): void {
   ipcMain.handle(IPC.neural.sendChat, async (_e, input: unknown) => {
     await ownerStationGate.assertAllowed()
     const parsed = ChatSendSchema.parse(input)
-    return sendNeuralChat(await resolveNeuralOwner(), parsed, { ...chatDeps, resolveOwner: resolveNeuralOwner })
+    return sendNeuralChat(await resolveNeuralOwner(), parsed, {
+      ...chatDeps,
+      resolveOwner: async () => {
+        if (parsed.readProjectContext === true || parsed.suggestEditorActions === true || parsed.suggestProductionActions === true || parsed.readProductionStatus === true) await ownerStationGate.assertAllowed()
+        return resolveNeuralOwner()
+      },
+    })
   })
   ipcMain.handle(IPC.neural.saveChatMemory, async (_e, input: unknown) => {
     await ownerStationGate.assertAllowed()

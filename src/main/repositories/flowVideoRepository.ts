@@ -799,6 +799,26 @@ export const flowVideoRepository = {
     return mapJob(getDb().prepare(`SELECT * FROM flow_video_jobs WHERE id = ?`).get(jobId) as JobRow)
   },
 
+  listRunningBatches(): Array<{ id: string; updatedAt: string }> {
+    return (getDb().prepare(`SELECT id, updated_at FROM flow_video_batches WHERE status = 'running'`).all() as Array<{ id: string; updated_at: string }>)
+      .map((row) => ({ id: row.id, updatedAt: row.updated_at }))
+  },
+
+  /** Prompt exato enviado ao provedor neste job. */
+  getJobPrompt(jobId: string): string {
+    const row = getDb().prepare('SELECT request_payload_json AS payload FROM flow_video_jobs WHERE id = ?').get(jobId) as { payload?: string } | undefined
+    try {
+      const prompt = (JSON.parse(row?.payload ?? '{}') as { prompt?: unknown }).prompt
+      return typeof prompt === 'string' ? prompt.trim() : ''
+    } catch {
+      return ''
+    }
+  },
+
+  isExternalJobLinked(externalJobId: string): boolean {
+    return Boolean(getDb().prepare('SELECT 1 AS found FROM flow_video_jobs WHERE external_job_id = ? LIMIT 1').get(externalJobId))
+  },
+
   listIncompleteJobs(): FlowVideoJob[] {
     const rows = getDb()
       .prepare(

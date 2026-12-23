@@ -94,6 +94,7 @@ export class CodexService implements ICodexService {
       ignoreUserConfig?: boolean
       jsonEvents?: boolean
       stripOpenAiApiKey?: boolean
+      webSearch?: boolean
       onStdoutChunk?: (chunk: string) => void
       onTokenUsage?: (usage: ProviderTokenUsage) => void
     },
@@ -123,6 +124,7 @@ export class CodexService implements ICodexService {
       jsonEvents: override?.jsonEvents ?? Boolean(override?.onTokenUsage),
       onTokenUsage: override?.onTokenUsage,
       stripOpenAiApiKey: override?.stripOpenAiApiKey,
+      webSearch: override?.webSearch,
       onChunk: override?.onStdoutChunk,
       signal,
     })

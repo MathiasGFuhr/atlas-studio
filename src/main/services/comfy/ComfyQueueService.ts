@@ -1,3 +1,4 @@
+import { ManagedRunpodGoneError } from './runpod/runpodLifecycleSafety'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type {
@@ -28,6 +29,11 @@ import type { ComfyStore, StoredComfyJob, ComfyBatchSetup, ComfyJobPatch } from 
 const TICK_MS = 3_000
 const MAX_BACKOFF_TICK_MS = 30_000
 const MAX_LOST_PROMPT_RETRIES = 3
+const MAX_DOWNLOAD_RETRIES = 3
+/** GPU automática sem ComfyUI respondendo: libera em vez de seguir cobrando até o prazo máximo. */
+export const MANAGED_UNREACHABLE_LIMIT_MS = 12 * 60_000
+/** Vídeo pronto que não baixa: tempo para o usuário agir antes de a GPU automática ser liberada. */
+export const MANAGED_UNDOWNLOADED_LIMIT_MS = 20 * 60_000
 const RECOVER_CANCELED_PROMPT = 'Verificando o resultado anterior…'
 
 export type ComfyQueueDeps = {
@@ -61,7 +67,12 @@ export type ComfyQueueDeps = {
     managedRunpod: boolean
     okCount: number
     errorCount: number
+    /** Vídeos prontos no servidor que ainda não chegaram ao computador. */
+    undownloadedCount: number
   }) => void | Promise<void>
+  /** Senha do ComfyUI conectado agora, ao retomar um lote cuja GPU já foi apagada. */
+  currentComfyAuth?: () => string
+  now?: () => number
   managedRunpod?: {
     validateStart(): void
     prepare(batchId: string, setup: ComfyBatchSetup, signal: AbortSignal, progress: (message: string) => void): Promise<{ baseUrl: string; auth: string }>
@@ -92,6 +103,11 @@ export class ComfyQueueService {
   private readonly recoverConnection?: ComfyQueueDeps['recoverConnection']
   private readonly onBatchFinished?: ComfyQueueDeps['onBatchFinished']
   private readonly managedRunpod?: ComfyQueueDeps['managedRunpod']
+  private readonly currentComfyAuth: () => string
+  private readonly now: () => number
+  private readonly unreachableSince = new Map<string, number>()
+  private readonly undownloadedSince = new Map<string, number>()
+  private readonly downloadFailures = new Map<string, number>()
   private readonly preparations = new Map<string, AbortController>()
   private readonly verifiedLtx25Pods = new Set<string>()
   private readonly clientId = randomUUID()
@@ -114,6 +130,8 @@ export class ComfyQueueService {
     this.recoverConnection = deps.recoverConnection
     this.onBatchFinished = deps.onBatchFinished
     this.managedRunpod = deps.managedRunpod
+    this.currentComfyAuth = deps.currentComfyAuth ?? (() => '')
+    this.now = deps.now ?? Date.now
   }
 
   /** Ao abrir o Atlas: envios interrompidos no meio voltam para a fila e o lote continua. */
@@ -290,9 +308,17 @@ export class ComfyQueueService {
     this.reconcileSavedVideos(batch)
     let retried = 0
     const setup = this.store.getBatchSetup?.(batchId)
-    const remoteAvailable = !setup?.managedRunpod || Boolean(setup.baseUrl)
+    const missing = this.store.listJobs(batchId).some(job => job.status !== 'done')
+    if (setup?.podReleased && missing) {
+      // A GPU deste lote já foi apagada: as cenas que faltam vão para o ComfyUI conectado agora.
+      const baseUrl = this.store.getConfig().baseUrl
+      if (!baseUrl || baseUrl === setup.baseUrl) throw new Error('A GPU deste clipe já foi apagada. Conecte outra GPU na aba LipSync e retome as cenas que faltam.')
+      this.store.updateBatchSetup?.(batchId, { ...setup, baseUrl, podReleased: undefined }, this.currentComfyAuth())
+    }
+    const remoteAvailable = !setup?.podReleased && (!setup?.managedRunpod || Boolean(setup.baseUrl))
     for (const job of this.store.listJobs(batchId)) {
       if (this.downloads.has(job.id)) continue
+      this.downloadFailures.delete(job.id)
       if (job.status !== 'error' && job.status !== 'canceled' &&
           !(batch.status === 'canceled' && job.status === 'downloading')) continue
       // Reaproveita histórico ou download do servidor original antes de reenviar.
@@ -416,6 +442,36 @@ export class ComfyQueueService {
     return ok
   }
 
+  /**
+   * Libera a GPU automática que não serve mais ao lote e devolve as cenas sem vídeo à fila.
+   * O Pod foi apagado com confirmação, então nenhuma geração antiga continua em execução.
+   * Outra GPU só é contratada quando o usuário clicar em Retomar.
+   */
+  private async releaseStalledManaged(batchId: string, reason: string): Promise<boolean> {
+    if ((await this.releaseManaged(batchId)) !== true) return false
+    for (const job of this.store.listJobs(batchId)) {
+      if (this.downloads.has(job.id) || job.outputPath) continue
+      if (['uploading', 'queued', 'downloading'].includes(job.status) || (job.status === 'error' && job.output)) {
+        this.store.updateJob(job.id, { status: 'pending', promptId: null, output: null, error: null })
+      }
+    }
+    this.unreachableSince.delete(batchId)
+    this.undownloadedSince.delete(batchId)
+    this.store.updateBatch(batchId, { status: 'paused', lastError: reason })
+    this.log('comfy.managed_runpod.released_stalled', { batchId, reason })
+    return true
+  }
+
+  private async noteUnreachable(batchId: string, setup: ComfyBatchSetup) {
+    this.unreachableStreak += 1
+    if (!setup.managedRunpod) return
+    const since = this.unreachableSince.get(batchId) ?? this.now()
+    this.unreachableSince.set(batchId, since)
+    if (this.now() - since < MANAGED_UNREACHABLE_LIMIT_MS) return
+    // Se o computador estiver sem internet, a exclusão não é confirmada e o lote continua como está.
+    await this.releaseStalledManaged(batchId, 'O ComfyUI parou de responder. A GPU foi desligada e apagada para não continuar cobrando. Clique em Retomar para gerar as cenas que faltam em outra GPU.')
+  }
+
   private startManagedPreparation(batch: ComfyBatch, setup: ComfyBatchSetup) {
     if (!this.managedRunpod || this.preparations.has(batch.id) || batch.status !== 'running') return
     const controller = new AbortController()
@@ -450,7 +506,11 @@ export class ComfyQueueService {
       // Retomada só usa o Pod original; jamais procura a URL de outro projeto.
       try { await this.managedRunpod?.maintain(batch.id) }
       catch (error) {
-        this.store.updateBatch(batch.id, { status: 'paused', lastError: errorMessage(error) })
+        const message = errorMessage(error)
+        if (!(error instanceof ManagedRunpodGoneError) ||
+            !(await this.releaseStalledManaged(batch.id, `${message} Clique em Retomar para gerar as cenas que faltam em outra GPU.`))) {
+          this.store.updateBatch(batch.id, { status: 'paused', lastError: message })
+        }
         return
       }
     }
@@ -470,8 +530,8 @@ export class ComfyQueueService {
           return
         }
       }
-      this.unreachableStreak += 1
       this.store.updateBatch(batch.id, { lastError: error.message })
+      await this.noteUnreachable(batch.id, setup)
       return
     }
 
@@ -510,8 +570,8 @@ export class ComfyQueueService {
           this.verifiedLtx25Pods.add(baseUrl)
         } catch (error) {
           if (error instanceof ComfyUnreachableError) {
-            this.unreachableStreak += 1
             this.store.updateBatch(batch.id, { lastError: error.message })
+            await this.noteUnreachable(batch.id, setup)
             return
           }
           throw error
@@ -527,12 +587,14 @@ export class ComfyQueueService {
       )
       if (reachable) {
         this.unreachableStreak = 0
+        this.unreachableSince.delete(batch.id)
         if (current.lastError) this.store.updateBatch(batch.id, { lastError: null })
       } else {
-        this.unreachableStreak += 1
+        await this.noteUnreachable(batch.id, setup)
       }
     } else if (current?.status === 'paused') {
       this.unreachableStreak = 0
+      this.unreachableSince.delete(batch.id)
     }
 
     const latestBatch = this.store.getBatch(batch.id)
@@ -546,7 +608,11 @@ export class ComfyQueueService {
     }
     if (finished && !pendingDownloads) {
       if (setup.managedRunpod && jobs.some(job => job.status === 'error' && job.output && !job.outputPath)) {
-        this.store.updateBatch(batch.id, { status: 'paused', lastError: 'Há vídeo gerado cujo download falhou. Retente as cenas com erro ou cancele para encerrar a GPU.' })
+        const since = this.undownloadedSince.get(batch.id) ?? this.now()
+        this.undownloadedSince.set(batch.id, since)
+        if (this.now() - since >= MANAGED_UNDOWNLOADED_LIMIT_MS &&
+            await this.releaseStalledManaged(batch.id, 'Um vídeo pronto não pôde ser baixado e a GPU foi desligada e apagada para não continuar cobrando. Clique em Retomar para gerar só as cenas que faltam.')) return
+        this.store.updateBatch(batch.id, { status: 'paused', lastError: 'Há vídeo gerado cujo download falhou. Retente as cenas com erro em até 20 minutos; depois disso a GPU é desligada e apagada para não continuar cobrando.' })
         return
       }
       await this.finishBatch(latestBatch, jobs, setup)
@@ -569,6 +635,7 @@ export class ComfyQueueService {
           managedRunpod,
           okCount: counts.done,
           errorCount: counts.error,
+          undownloadedCount: jobs.filter(job => job.status === 'error' && job.output && !job.outputPath).length,
         })
       } catch (err) {
         this.log('comfy.batch.on_finished_error', { batchId: batch.id, error: errorMessage(err) })
@@ -776,7 +843,10 @@ export class ComfyQueueService {
           return
         }
         // Falha de rede: continua em "downloading" e tenta no próximo ciclo; o arquivo segue no pod.
-        const retry = error instanceof ComfyUnreachableError
+        // Outras falhas (arquivo parcial, disco ocupado) ganham novas tentativas: o vídeo já foi pago.
+        const failures = (this.downloadFailures.get(job.id) ?? 0) + 1
+        this.downloadFailures.set(job.id, failures)
+        const retry = error instanceof ComfyUnreachableError || failures < MAX_DOWNLOAD_RETRIES
         this.store.updateJob(job.id, retry ? { error: errorMessage(error) } : { status: 'error', error: errorMessage(error) })
       })
       .finally(() => {

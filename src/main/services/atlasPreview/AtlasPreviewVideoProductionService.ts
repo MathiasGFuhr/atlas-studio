@@ -6,7 +6,7 @@ import { countComfyJobs, type ComfyBatchView } from '../../../shared/comfy'
 import { projectTimeline } from '../../../shared/atlasPreview/timeline'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
 import { createExactReferenceSelection, toRefSnapshot, DEFAULT_VIDEO_GENERATION_SETTINGS, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS } from '../../../shared/flowVideo'
-import type { EditorTimeline } from '../../../shared/editor/types'
+import type { EditorClip, EditorTimeline } from '../../../shared/editor/types'
 import { insertTextClip } from '../../../shared/editor/timelineOps'
 import { automationRunning, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { comfyQueueService } from '../comfy'
@@ -271,49 +271,101 @@ async function startFlow(p:PreviewProject,state:PreviewVideoProduction,targets:P
   for(const s of targets)s.status='queued'
   write(state)
 }
+const visibleScenes=(state:PreviewVideoProduction)=>state.scenes.filter(s=>s.status!=='skipped')
+const readyScenes=(state:PreviewVideoProduction)=>state.scenes.filter(s=>s.status==='ready'&&s.video&&exists(s.video.path))
+const editorName=(p:PreviewProject,state:PreviewVideoProduction)=>`Atlas Preview · ${p.name} · ${p.id.slice(0,8)} R${state.revision} V${state.deliveryNumber}`
+
+/** Acrescenta clipes sem mexer nos que já existem; se o lugar estiver ocupado, usa uma faixa própria. */
+function appendClips(timeline:EditorTimeline,incoming:EditorClip[],tracks:EditorTimeline['tracks']):EditorTimeline{
+  const next={...timeline,tracks:[...timeline.tracks],clips:[...timeline.clips]}
+  const end=(c:EditorClip)=>c.start+c.outPoint-c.inPoint
+  for(const c of incoming){
+    if(next.clips.some(x=>x.id===c.id))continue
+    const busy=next.clips.some(x=>x.trackId===c.trackId&&x.start<end(c)-1e-3&&end(x)>c.start+1e-3)
+    const base=tracks.find(t=>t.id===c.trackId)!
+    const trackId=busy?c.trackId+'-novas':c.trackId
+    if(!next.tracks.some(t=>t.id===trackId)){
+      const track={...base,id:trackId,name:busy?base.name+' · novas':base.name},at=next.tracks.findIndex(t=>t.id===c.trackId)
+      next.tracks.splice(Math.max(0,at),0,track)
+    }
+    next.clips.push({...c,trackId})
+  }
+  return next
+}
+
+/** Leva ao Editor as cenas prontas que ainda não estão lá. Pode rodar várias vezes na mesma produção. */
 async function deliver(p:PreviewProject,state:PreviewVideoProduction){
   if(state.delivered)return
-  if(state.scenes.some(s=>s.status!=='skipped'&&(s.status!=='ready'||!s.video||!exists(s.video.path))))throw new Error('Aguarde todos os vídeos visíveis.')
-  const name=`Atlas Preview · ${p.name} · ${p.id.slice(0,8)} R${state.revision} V${state.deliveryNumber}`
+  if(!readyScenes(state).length)throw new Error('Nenhum vídeo pronto para enviar ao Editor.')
   let editor=state.editorProjectId?editorRepository.getProject(state.editorProjectId):null
   if(!editor){
     // Recover the empty dedicated project if the process stopped before its ID was written.
+    const name=editorName(p,state)
     editor=editorRepository.listProjects().find(e=>e.name===name&&!e.musicProjectId&&!e.musicTrackId)??editorRepository.createProject({name,aspect:'16:9',channelId:p.sourceChannelId})
-    state.editorProjectId=editor.id;write(state)
+    state.editorProjectId=editor.id;state.editorSceneIds=undefined;write(state)
   }
-  if(editor.timeline.clips.length){
-    // Never overwrite a timeline the user may already be editing.
-    if(editor.hasAiOriginalSnapshot){state.delivered=true;write(state);return}
-    throw new Error('O projeto de destino já contém edição. Nenhuma montagem foi sobrescrita.')
+  const first=!editor.timeline.clips.length&&!state.editorSceneIds
+  if(!first&&!state.editorSceneIds){
+    // A montagem foi salva, mas o processo parou antes de anotar quais cenas entraram.
+    if(!editor.hasAiOriginalSnapshot)throw new Error('O projeto de destino já contém edição. Nenhuma montagem foi sobrescrita.')
+    const present=new Set(editor.timeline.clips.map(c=>c.id))
+    state.editorSceneIds=state.scenes.filter(s=>present.has(s.sceneId)).map(s=>s.sceneId)
   }
-  const ready=state.scenes.filter(s=>s.status==='ready'&&s.video)
-  const files=[p.masterPath,...ready.map(s=>s.video!.path)]
-  const imported=await importEditorMedia({projectId:editor.id,paths:files,origin:'file'})
-  if(imported.errors.length||imported.assets.length!==files.length)throw new Error('Falha ao importar mídias no Editor: '+imported.errors.join('; '))
-  await ownerStationGate.assertAllowed();currentApproved(p.id,state.revision)
-  const data=projectTimeline(p,new Map(ready.map(s=>[s.sceneId,s.video!])))
-  const included=new Set(ready.map(s=>s.sceneId))
-  const bySource=new Map(imported.assets.map(a=>[path.resolve(a.sourcePath),a]))
-  const clips=data.timeline.clips.filter(c=>c.id==='master'||included.has(c.id)).map(c=>{
-    const source=data.assets.get(c.assetId)!
-    const asset=bySource.get(path.resolve(source.sourcePath))
-    if(!asset)throw new Error('Mídia não encontrada no Editor.')
-    return {...c,assetId:asset.id,sourceDuration:asset.duration}
-  })
-  let timeline:EditorTimeline={...data.timeline,clips,tracks:[{id:'captions',kind:'text' as const,name:'Legenda',muted:false,hidden:false,locked:false},...data.timeline.tracks]}
-  for(const c of p.captions??[]){
-    if(c.end<=c.start||c.start>=p.duration)continue
-    const result=insertTextClip(timeline,'classic-bold',{trackId:'captions',start:c.start,duration:Math.min(c.end,p.duration)-c.start,exactStart:true,title:c.text,subtitle:''})
-    timeline=result.timeline
-    const clip=timeline.clips.find(x=>x.id===result.clipId)
-    if(clip?.text){clip.text.yPercent=88;clip.text.motionId=null;clip.text.align='center';clip.text.titleStyle={fontSizePercent:3.5,color:'#ffffff',textTransform:'none'};clip.text.showPlate=false}
+  const sent=new Set(state.editorSceneIds??[])
+  const fresh=readyScenes(state).filter(s=>!sent.has(s.sceneId))
+  if(first||fresh.length){
+    const files=[...(first?[p.masterPath]:[]),...fresh.map(s=>s.video!.path)]
+    const imported=await importEditorMedia({projectId:editor.id,paths:files,origin:'file'})
+    if(imported.errors.length||imported.assets.length!==files.length)throw new Error('Falha ao importar mídias no Editor: '+imported.errors.join('; '))
+    await ownerStationGate.assertAllowed();currentApproved(p.id,state.revision)
+    const data=projectTimeline(p,new Map(fresh.map(s=>[s.sceneId,s.video!])))
+    const included=new Set(fresh.map(s=>s.sceneId))
+    const bySource=new Map(imported.assets.map(a=>[path.resolve(a.sourcePath),a]))
+    const clips=data.timeline.clips.filter(c=>first&&c.id==='master'||included.has(c.id)).map(c=>{
+      const source=data.assets.get(c.assetId)!
+      const asset=bySource.get(path.resolve(source.sourcePath))
+      if(!asset)throw new Error('Mídia não encontrada no Editor.')
+      return {...c,assetId:asset.id,sourceDuration:asset.duration}
+    })
+    const current=editorRepository.getProject(editor.id)
+    if(!current||first&&current.timeline.clips.length)throw new Error('A timeline de destino foi alterada. Nenhuma edição manual foi sobrescrita.')
+    let timeline:EditorTimeline
+    if(first){
+      timeline={...data.timeline,clips,tracks:[{id:'captions',kind:'text' as const,name:'Legenda',muted:false,hidden:false,locked:false},...data.timeline.tracks]}
+      for(const c of p.captions??[]){
+        if(c.end<=c.start||c.start>=p.duration)continue
+        const result=insertTextClip(timeline,'classic-bold',{trackId:'captions',start:c.start,duration:Math.min(c.end,p.duration)-c.start,exactStart:true,title:c.text,subtitle:''})
+        timeline=result.timeline
+        const clip=timeline.clips.find(x=>x.id===result.clipId)
+        if(clip?.text){clip.text.yPercent=88;clip.text.motionId=null;clip.text.align='center';clip.text.titleStyle={fontSizePercent:3.5,color:'#ffffff',textTransform:'none'};clip.text.showPlate=false}
+      }
+    }else timeline=appendClips(current.timeline,clips,data.timeline.tracks)
+    const original=first?timeline:appendClips(editorRepository.getAiOriginalTimeline(editor.id)??current.timeline,clips,data.timeline.tracks)
+    const updated=editorRepository.updateProject(editor.id,{timeline,expectedVersion:current.timelineVersion})
+    if(!updated)throw new Error('Não foi possível salvar a timeline no Editor.')
+    editorRepository.recordAiAssembledTimeline(editor.id,original,{preserveExistingOriginal:false,resetManualEdits:!current.hasManualEdits})
+    state.editorSceneIds=[...sent,...included]
+    onDelivered?.({projectId:editor.id,message:first?'Montagem criada com as cenas prontas do Atlas Preview.':`${fresh.length} ${fresh.length===1?'cena nova':'cenas novas'} do Atlas Preview na timeline.`})
   }
-  const fresh=editorRepository.getProject(editor.id)
-  if(!fresh||fresh.timeline.clips.length)throw new Error('A timeline de destino foi alterada. Nenhuma edição manual foi sobrescrita.')
-  const updated=editorRepository.updateProject(editor.id,{timeline,expectedVersion:fresh.timelineVersion})
-  if(!updated)throw new Error('Não foi possível salvar a timeline no Editor.')
-  editorRepository.recordAiAssembledTimeline(editor.id,timeline)
-  state.delivered=true;delete state.error;write(state)
+  state.delivered=visibleScenes(state).every(s=>state.editorSceneIds!.includes(s.sceneId))
+  delete state.editorError
+  if(state.delivered)delete state.error
+  write(state)
+}
+
+let onDelivered:((event:{projectId:string;message:string})=>void)|null=null
+export function onPreviewDelivered(listener:typeof onDelivered){onDelivered=listener}
+
+/** Uma falha ao montar no Editor nunca interrompe uma geração paga; tenta de novo quando outra cena termina. */
+const attempted=new Map<string,number>()
+async function deliverProgress(state:PreviewVideoProduction){
+  const ready=readyScenes(state),pending=ready.filter(s=>!state.editorSceneIds?.includes(s.sceneId))
+  if(!pending.length||attempted.get(state.previewId)===ready.length)return
+  // Projeto apagado pelo usuário no meio da produção: só a entrega final cria outro.
+  if(state.editorProjectId&&!editorRepository.getProject(state.editorProjectId))return
+  attempted.set(state.previewId,ready.length)
+  try{await deliver(currentApproved(state.previewId,state.revision),state);attempted.delete(state.previewId)}
+  catch(e){state.editorError=message(e);write(state)}
 }
 function pauseProvider(state:PreviewVideoProduction){
   if(!state.batch?.id)return
@@ -328,6 +380,7 @@ async function advance(id:string){
   try{
     await ownerStationGate.assertAllowed()
     const p=currentApproved(id,state.revision)
+    await deliverProgress(state)
     if(state.batch)return state
     if(state.scenes.some(s=>s.status==='uncertain')){state.status='uncertain';stopSession(id);return write(state)}
     const waiting=state.scenes.filter(s=>s.status==='waiting')
@@ -344,7 +397,9 @@ async function advance(id:string){
       return state
     }
     if(state.scenes.some(s=>s.status==='failed')){state.status='failed';stopSession(id);return write(state)}
-    await deliver(p,state);state.status='complete';stopSession(id);return write(state)
+    await deliver(p,state)
+    if(!state.delivered)throw new Error('Há vídeo pronto sem arquivo no disco. Regenere a cena antes de concluir.')
+    state.status='complete';stopSession(id);return write(state)
   }catch(e){
     state.error=message(e)
     if(state.batch&&!state.batch.id)state.status='uncertain'
@@ -389,7 +444,7 @@ export async function controlPreviewVideos(id:string,revision:number,action:'sta
       return write(state)
     }
     const p=currentApproved(id,revision)
-    if(action==='deliver'){await deliver(p,state);state.status='complete';return write(state)}
+    if(action==='deliver'){await deliver(p,state);if(state.delivered)state.status='complete';return write(state)}
     if(!confirmed)throw new Error('Autorize custos de GPU/Flow e envio das referências antes de iniciar.')
     if(sessions.has(id))return state
     await refresh(state)
@@ -398,7 +453,8 @@ export async function controlPreviewVideos(id:string,revision:number,action:'sta
       if(state.batch)throw new Error('Aguarde o lote atual terminar.')
       const targets=state.scenes.filter(s=>sceneId?s.sceneId===sceneId&&(s.status==='failed'||s.status==='ready'):s.status==='failed')
       if(!targets.length)throw new Error('Não há cenas elegíveis para regenerar.')
-      if(state.delivered){archive(state);state.deliveryNumber++;delete state.editorProjectId;state.delivered=false}
+      if(state.delivered||targets.some(s=>state.editorSceneIds?.includes(s.sceneId))){archive(state);state.deliveryNumber++;delete state.editorProjectId;delete state.editorSceneIds;state.delivered=false}
+      attempted.delete(id)
       for(const s of targets){s.status='waiting';delete s.error}
     }else if(state.status==='complete'||state.status==='failed')throw new Error('Use regenerar para as cenas desejadas.')
     validatePlan(p,state)

@@ -67,6 +67,7 @@ export function ExportModal({
   const [maxQuality, setMaxQuality] = useState(false)
   const [keepClipAudio, setKeepClipAudio] = useState(true)
   const [onlySelectedClips, setOnlySelectedClips] = useState(false)
+  const [includeClosingOutro, setIncludeClosingOutro] = useState(true)
   const wasOpenRef = useRef(false)
   const autoCloseArmedRef = useRef(false)
 
@@ -174,6 +175,7 @@ export function ExportModal({
             startSec: selectedRange.start,
             endSec: selectedRange.end,
             aspect: effectiveAspect,
+            includeClosingOutro,
           }
         : {}),
       onBeforeExport,
@@ -469,6 +471,25 @@ export function ExportModal({
             </div>
 
             <div className="space-y-2 rounded-xl border border-border-soft bg-surface p-3">
+              {isRangeExport && format === 'mp4' ? (
+                <label className="flex cursor-pointer items-start gap-2.5 pb-1">
+                  <input
+                    type="checkbox"
+                    disabled={running}
+                    checked={includeClosingOutro}
+                    onChange={(event) => setIncludeClosingOutro(event.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[var(--color-accent)]"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold text-ivory">
+                      Encerramento com fade e chamada para o canal
+                    </span>
+                    <span className="mt-0.5 block text-xs leading-snug text-muted-2">
+                      Aplica fade na música e na imagem com aviso único de música completa e inscrição (varia a cada exportação).
+                    </span>
+                  </span>
+                </label>
+              ) : null}
               <label className="flex cursor-pointer items-start gap-2.5">
                 <input
                   type="checkbox"

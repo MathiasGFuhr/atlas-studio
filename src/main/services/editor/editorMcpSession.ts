@@ -147,7 +147,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
   allowBrollPlanning?: boolean
   /** Ferramentas negadas só nesta sessão (apenas endurece; nunca libera nada). */
   extraDeniedTools?: readonly string[]
-  stageToolScope?: { kind: 'planning' | 'segment' | 'final_review'; visualFlow: boolean }
+  stageToolScope?: { kind: 'planning' | 'segment' | 'refinement' | 'final_review'; visualFlow: boolean }
 }): BrokerSessionToolPolicy {
   const allowed = new Set<string>(EDITOR_READ_ONLY_ALLOWED_TOOLS)
   const denied = new Set<string>([
@@ -263,7 +263,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     if (backendBlocked.has(tool)) continue
     if (scope?.kind === 'planning' && !planningTools.has(tool)) continue
     if (scope?.kind === 'final_review' && !reviewTools.has(tool)) continue
-    if (scope?.kind === 'segment' && !scope.visualFlow && unrelatedSegmentTools.has(tool)) continue
+    if ((scope?.kind === 'segment' || scope?.kind === 'refinement') && !scope.visualFlow && unrelatedSegmentTools.has(tool)) continue
     finalAllowed.push(tool)
   }
 
@@ -323,7 +323,7 @@ export function createScopedEditorMcpSession(opts: {
   allowBrollPlanning?: boolean
   /** Ferramentas negadas só nesta sessão. */
   extraDeniedTools?: readonly string[]
-  stageToolScope?: { kind: 'planning' | 'segment' | 'final_review'; visualFlow: boolean }
+  stageToolScope?: { kind: 'planning' | 'segment' | 'refinement' | 'final_review'; visualFlow: boolean }
   /**
    * Quando true (ex.: Antigravity CLI), gera nome de servidor único para evitar colisão em sessões concorrentes.
    * Curto de propósito: ver `AGY_MCP_PLUGIN_NAME`.

@@ -370,6 +370,8 @@ export interface ExecuteRealFlowReferenceInput {
   requireProviderQuotedCost?: boolean
   /** Quando `true` (ou teto financeiro = 0), bloqueia se a modalidade deixar de ser gratuita (0 créditos) sem fallback para paga. */
   expectedFreeOnly?: boolean
+  /** Main-only final admission for one explicitly reviewed Atlas Neural reference. Never supplied by MCP or renderer. */
+  neuralBeforeSubmit?: () => Promise<void>
   /** Teto adicional de créditos por job aplicado no FlowPilot (menor valor entre este e o saldo da autorização). */
   maxCreditsPerJob?: number
   /** Quando true, exige cadastro explícito em `artist_profiles` além dos nós permanentes do grafo. */
@@ -742,6 +744,18 @@ export class FlowReferenceGenerationService {
     const refId = input.referenceId.trim()
     let prompt = input.prompt.trim()
 
+    // Opt-in Neural route is intentionally narrower than legacy generation. No replay/resume,
+    // reference upload, automatic revision or implicit free-to-paid fallback. The caller revalidates
+    // ownership and the exact reviewed plan again immediately before provider submission.
+    if (input.neuralBeforeSubmit && (
+      input.expectedFreeOnly !== true || input.requireProviderQuotedCost !== true ||
+      input.maxCreditsPerJob !== 0 || input.variants !== 1 || input.uploadRightsConsented !== false ||
+      input.editExistingVersion === true || !input.imageModel?.trim() ||
+      aiStudioRepository.getCostLedgerByRequestId(input.requestId)
+    )) {
+      throw new Error('NEURAL_REFERENCE_ADMISSION_DENIED')
+    }
+
     if (!prompt || prompt.length < 15) {
       return {
         status: 'fatal_error',
@@ -837,6 +851,10 @@ export class FlowReferenceGenerationService {
     const promptPrepStartedAt = Date.now()
     // Hierarquia de identidade: em toda referência que contém o cantor ou músicos oficiais, a CharacterSheet/BandSheet
     // oficial vem antes do look, da roupa e da composição (genérico para qualquer artista/banda).
+    if (input.neuralBeforeSubmit && (!rawTargetNodePre || rawTargetNodePre.nodeKind !== 'primary_architecture' ||
+        rawTargetNodePre.upstreamRefIds.length !== 0 || rawTargetNodePre.currentVersion !== 0 || rawTargetNodePre.status !== 'planned')) {
+      throw new Error('NEURAL_REFERENCE_TARGET_CHANGED')
+    }
     if (rawTargetNodePre && referenceNodeInvolvesSinger(rawTargetNodePre.nodeKind)) {
       const run = aiStudioRepository.getRun(input.runId)
       const director = resolveEffectiveStageDirector(run?.productionConfig, 'visual_bible')
@@ -919,6 +937,10 @@ export class FlowReferenceGenerationService {
     // Sincronizar TODAS as raízes permanentes (CharacterSheet do cantor, CharacterSheets individuais dos músicos e BandSheet consolidada)
     // Re-lê o grafo fresco DENTRO da mutação serializada para nunca sobrescrever aprovações/edições concorrentes.
     const permSyncPreview = syncPermanentIdentityRootsInGraph(structuredClone(graphRecord.graph), selectedArtistProfilePre)
+    if (input.neuralBeforeSubmit && permSyncPreview.changed) {
+      // Do not silently repair or replace unrelated permanent identities in this narrow Neural action.
+      throw new Error('NEURAL_REFERENCE_PERMANENT_IDENTITY_SYNC_REQUIRED')
+    }
     if (permSyncPreview.changed) {
       const freshSaved = await withSerializedDbMutation(() => {
         const freshRec = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
@@ -1487,7 +1509,7 @@ export class FlowReferenceGenerationService {
         }
       } else {
         const cachedEntry = getValidFlowPreflight<RefPreflightCachedPayload>(buildCurrentPreflightKeyInput())
-        if (cachedEntry && isValidRefPreflight(cachedEntry.payload)) {
+        if (!input.neuralBeforeSubmit && cachedEntry && isValidRefPreflight(cachedEntry.payload)) {
           preflightCacheHit = true
           preflightPayload = cachedEntry.payload
         }
@@ -1501,11 +1523,11 @@ export class FlowReferenceGenerationService {
         const outcome: PreflightOutcome = await withFlowPilotPreflightLock(async () => {
           // Double-checked locking: outro chamador concorrente pode ter acabado de popular o cache.
           const rechecked = getValidFlowPreflight<RefPreflightCachedPayload>(buildCurrentPreflightKeyInput())
-          if (rechecked && isValidRefPreflight(rechecked.payload)) {
+          if (!input.neuralBeforeSubmit && rechecked && isValidRefPreflight(rechecked.payload)) {
             return { ok: true as const, payload: rechecked.payload, cacheHit: true }
           }
 
-          const dedupeKey = buildFlowPreflightCacheKey(buildCurrentPreflightKeyInput())
+          const dedupeKey = buildFlowPreflightCacheKey(buildCurrentPreflightKeyInput()) + (input.neuralBeforeSubmit ? ':neural:' + input.requestId : '')
           return runDedupedFlowPreflight<PreflightOutcome>(dedupeKey, async () => {
             // 4.1A Selftest DOM (cacheado por versão + revisão em GATE)
             if (healthReport) {
@@ -1783,7 +1805,14 @@ export class FlowReferenceGenerationService {
               throw capsErr
             }
 
-            const discoveredLiveImg = caps.image.discoveredModels ?? []
+            const discoveredLiveImg = (caps.image.discoveredModels ?? []).filter(m => !input.neuralBeforeSubmit || m.discoveredFromProvider !== false)
+            if (input.neuralBeforeSubmit && discoveredLiveImg.length === 0) {
+              return {
+                ok: false as const,
+                envelope: { status: 'needs_approval', requestId: input.requestId,
+                  error: { code: 'PROVIDER_COST_NOT_IDENTIFIED', message: 'Atlas Neural requires a current provider-discovered zero-credit image modality.' } },
+              }
+            }
             if (caps.busyWithRunningJob && discoveredLiveImg.length === 0) {
               return {
                 ok: false as const,
@@ -2504,6 +2533,16 @@ export class FlowReferenceGenerationService {
         }
 
         // 8. Submeter geração ao Google Flow via FlowPilot (FORA do lock de banco!)
+        if (input.neuralBeforeSubmit) {
+          // Check cost evidence from canonical preflight itself, not an estimate sent by the UI.
+          // The normal FlowPilot request below also receives maxCreditsPerJob=0.
+          if (!effectiveExpectedFreeOnly || providerQuotedPerImage !== 0 ||
+              reservedCreditsForJob !== 0 || chosenModelId !== input.imageModel?.trim() ||
+              verifiedIngredients.length !== 0 || variants !== 1) {
+            throw new Error('NEURAL_REFERENCE_QUOTE_OR_INGREDIENTS_CHANGED')
+          }
+          await input.neuralBeforeSubmit()
+        }
         const uploadSubmitStartedAt = Date.now()
         let submission: Awaited<ReturnType<FlowProvider['submitImage']>>
         try {
@@ -3661,7 +3700,7 @@ export class FlowReferenceGenerationService {
 
       const primaryImg = downloadedRecords[0]!
       const processingDurationMs = Date.now() - startedAtMs
-      const becamePaidPost = false
+      const becamePaidPost = Boolean(input.neuralBeforeSubmit) && effectiveExpectedFreeOnly && actualCreditsConsumed > 0
 
       const sentReferencesAudit: SentFlowReferenceAuditEntry[] = verifiedIngredients.map((s) => {
         const normOrig = path.resolve(s.localPath).replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase()
@@ -4091,7 +4130,7 @@ export class FlowReferenceGenerationService {
 
       // Toda referência visual gerada no Google Flow recebe upgrade automático para 4K (0 créditos)
       // em segundo plano, atualizando atomicamente arquivo, SHA-256 e grafo sem atrasar a prévia nem o QC.
-      if (primaryImg.remoteMediaId && persistedFlowProjectId) {
+      if (!input.neuralBeforeSubmit && primaryImg.remoteMediaId && persistedFlowProjectId) {
         this.enqueueReference4kUpgrade({
           ownerUserId: input.ownerUserId,
           projectId: input.projectId,

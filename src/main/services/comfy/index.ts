@@ -18,6 +18,7 @@ import {
   pickRunpodComfyPod,
   planComfyScenes,
   podIdFromComfyUrl,
+  resolveAiStudioOwnComfyUrl,
 } from '../../../shared/comfy'
 import type {
   RunpodInfraStatus,
@@ -44,6 +45,7 @@ import { validateComfyIntegrationCredentials } from './credentialValidator'
 import { sqliteComfyStore } from './comfyStore'
 import { coerceComfyDownloadDir, ensureComfyDownloadDir, isLiveDirectorLayerBBatch } from './outputDir'
 import { createRunpodClient, listRunpodPods, resolveRunpodComfyUrl } from './runpod'
+import { ManualPodCleanup } from './runpod/ManualPodCleanup'
 import { RunpodLifecycleManager } from './runpod/RunpodLifecycleManager'
 import { ComfyConnectOrchestrator } from './runpod/comfyConnectOrchestrator'
 import type {
@@ -216,7 +218,62 @@ const lipsyncRunpodAutoService = new LipsyncRunpodAutoService({
   writeLeases: leases => sqliteComfyStore.writeManagedRunpodLeases(leases),
   createClient: createRunpodClient,
   log: (event, detail) => logger.info(event, detail),
+  onLateRelease: (batchId) => {
+    const setup = sqliteComfyStore.getBatchSetup?.(batchId)
+    if (setup) sqliteComfyStore.updateBatchSetup?.(batchId, { ...setup, baseUrl: '' }, '')
+    sqliteComfyStore.updateBatch(batchId, { lastError: 'GPU desligada e apagada na RunPod.' })
+  },
 })
+
+/** Outro lote ou o Clipe com IA pode estar no mesmo Pod; apagar aqui perderia a renderização dele. */
+async function isManualPodInUse(podId: string): Promise<boolean> {
+  const cfg = sqliteComfyStore.getConfig()
+  const usedByBatch = sqliteComfyStore.activeBatches().some((batch) => {
+    const setup = sqliteComfyStore.getBatchSetup?.(batch.id)
+    return podIdFromRunpodProxyUrl(setup ? setup.baseUrl : cfg.baseUrl) === podId
+  })
+  if (usedByBatch) return true
+  const { persistentProductionQueueStore } = await import('../aiStudio/PersistentProductionQueueStore')
+  const active = persistentProductionQueueStore.listItems({ queueKind: 'comfy_lipsync', statuses: ['queued', 'waiting_retry', 'running'] })
+  return active.length > 0 && (
+    podIdFromRunpodProxyUrl(resolveAiStudioOwnComfyUrl(cfg) ?? '') === podId ||
+    active.some((item) => JSON.stringify(item.payload ?? null).includes(podId)))
+}
+
+export const manualPodCleanup = new ManualPodCleanup({
+  getApiKey: () => sqliteComfyStore.getRunpodApiKey(),
+  createClient: createRunpodClient,
+  isPodInUse: isManualPodInUse,
+  isComfyReachable: async (baseUrl) => {
+    const response = await fetch(new URL('/system_stats', baseUrl), { signal: AbortSignal.timeout(15_000) })
+    await response.body?.cancel().catch(() => undefined)
+    // O proxy da RunPod devolve 404 ou 5xx quando o Pod não existe mais ou está parado.
+    return response.status !== 404 && response.status < 500
+  },
+  read: () => sqliteComfyStore.readManualPodCleanup(),
+  write: (entries) => sqliteComfyStore.writeManualPodCleanup(entries),
+  notify: (entry, message) => {
+    if (entry.batchId && sqliteComfyStore.getBatch(entry.batchId)?.status === 'done') {
+      sqliteComfyStore.updateBatch(entry.batchId, { lastError: message })
+    }
+  },
+  onDeleted: (entry) => {
+    clearRunpodStatusCache()
+    const setup = entry.batchId ? sqliteComfyStore.getBatchSetup?.(entry.batchId) : null
+    if (entry.batchId && setup) sqliteComfyStore.updateBatchSetup?.(entry.batchId, { ...setup, podReleased: true }, '')
+    // O endereço salvo apontava para um Pod que não existe mais.
+    const cfg = sqliteComfyStore.getConfig()
+    if (podIdFromRunpodProxyUrl(cfg.baseUrl) === entry.podId) saveComfyConfig({ baseUrl: '' })
+  },
+  log: (event, data) => logger.info(event, data),
+})
+
+/** Clipe concluído em um Pod escolhido pelo usuário: desliga e apaga, se a chave da aba LipSync estiver ligada. */
+export function scheduleManualPodDeletion(baseUrl: string, batchId: string | null) {
+  const podId = podIdFromRunpodProxyUrl(baseUrl)
+  if (!podId || sqliteComfyStore.getConfig().runpodAutoStopManualPod === false) return
+  manualPodCleanup.schedule({ podId, batchId, baseUrl })
+}
 
 export const comfyQueueService = new ComfyQueueService({
   managedRunpod: lipsyncRunpodAutoService,
@@ -237,39 +294,16 @@ export const comfyQueueService = new ComfyQueueService({
   onVideoDownloaded: async (info) => {
     if (editorIngestHook) await editorIngestHook(info)
   },
-  onBatchFinished: async ({ batch, baseUrl, managedRunpod }) => {
+  currentComfyAuth: () => sqliteComfyStore.getComfyAuthTokenSafe(),
+  onBatchFinished: ({ batch, baseUrl, managedRunpod, undownloadedCount }) => {
     if (managedRunpod) return
-    const cfg = sqliteComfyStore.getConfig()
-    if (cfg.runpodAutoStopManualPod === false) return
-    const podId = podIdFromRunpodProxyUrl(baseUrl)
-    if (!podId) return
-    const apiKey = sqliteComfyStore.getRunpodApiKey()
-    if (!apiKey) {
-      logger.info('comfy.manual_pod.auto_stop_skipped_no_key', { batchId: batch.id, podId })
+    if (undownloadedCount > 0) {
+      if (podIdFromRunpodProxyUrl(baseUrl) && sqliteComfyStore.getConfig().runpodAutoStopManualPod !== false) {
+        sqliteComfyStore.updateBatch(batch.id, { lastError: 'Atenção: o Pod continua ligado porque há vídeo pronto que não baixou. Clique em Retomar faltantes; depois do download ele é apagado.' })
+      }
       return
     }
-    // Não desliga o Pod se outro projeto ainda estiver usando o mesmo Pod neste instante.
-    const otherUsingSamePod = sqliteComfyStore.activeBatches().some((other) => {
-      if (other.id === batch.id) return false
-      const otherSetup = sqliteComfyStore.getBatchSetup?.(other.id)
-      const otherUrl = otherSetup ? otherSetup.baseUrl : cfg.baseUrl
-      return podIdFromRunpodProxyUrl(otherUrl) === podId
-    })
-    if (otherUsingSamePod) {
-      logger.info('comfy.manual_pod.auto_stop_deferred_other_batch', { batchId: batch.id, podId })
-      return
-    }
-    try {
-      await createRunpodClient(apiKey).stopPod(podId)
-      clearRunpodStatusCache()
-      logger.info('comfy.manual_pod.auto_stopped', { batchId: batch.id, podId })
-    } catch (error) {
-      logger.warn('comfy.manual_pod.auto_stop_failed', {
-        batchId: batch.id,
-        podId,
-        error: error instanceof Error ? error.message : String(error),
-      })
-    }
+    scheduleManualPodDeletion(baseUrl, batch.id)
   },
   recoverConnection: async () => {
     if (!sqliteComfyStore.getRunpodApiKey()) return null

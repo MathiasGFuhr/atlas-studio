@@ -1,5 +1,5 @@
 import { isRunpodNotFound } from '../comfy/runpod/runpodLifecycleSafety'
-import { getDb } from '../../db/database'
+import { flushDatabasePersist, getDb } from '../../db/database'
 import { logger } from '../logging/logger'
 import { isTemporaryPilotPodName } from '../../../shared/aiStudio/ltx23Provisioning'
 import type { RunpodV2Pod } from '../comfy/runpod/RunpodClientV2'
@@ -155,6 +155,12 @@ export class RunpodTempPodRegistry {
         this.iso(nowMs),
         this.iso(nowMs + Math.max(1, input.maxLifetimeMinutes) * 60_000),
       )
+    // Precisa estar no disco antes do gasto: é o que permite reconhecer o Pod após uma queda.
+    try {
+      flushDatabasePersist()
+    } catch {
+      /* a gravação adiada continua agendada */
+    }
     return this.get(input.podName)!
   }
 

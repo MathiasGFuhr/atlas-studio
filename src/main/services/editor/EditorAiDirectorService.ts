@@ -78,6 +78,8 @@ import type { EditorClip, EditorProject } from '../../../shared/editor/types'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { editorRepository } from '../../repositories/editorRepository'
 import { musicRepository } from '../../repositories/musicRepository'
+import { CinematicMemoryStore } from '../creativeEngine/CinematicMemoryStore'
+import type { ArtistRepetitionDiagnosis } from '../../../shared/creativeEngine/cinematicMemory'
 import { settingsRepository } from '../../repositories/settingsRepository'
 import { editorRoot, enqueueAssetProcessing } from './editorMedia'
 import { createScopedEditorMcpSession } from './editorMcpSession'
@@ -1470,8 +1472,8 @@ export class EditorAiDirectorService {
       typeof input.maxToolCalls === 'number' && input.maxToolCalls > 0
         ? Math.floor(input.maxToolCalls)
         : isConsultationTurn
-          ? 12
-          : 24
+          ? 16
+          : 40
 
     const mcpSession = claudeUsesHttpApi
       ? null
@@ -1517,6 +1519,10 @@ export class EditorAiDirectorService {
     const allowNewImages = true
     const previousPlanId = getPendingEditorAtlasFlowPlan(project.id)?.id
 
+    // Antigravity pesquisa com ferramentas próprias; a leitura de páginas segue as permissões do CLI.
+    const webResearch = mergedPermissions.allowWebResearch === true && !claudeUsesHttpApi && input.scopes.some((s) => s !== 'chat_light')
+    const webTools = webResearch ? ['WebSearch', 'WebFetch'] : []
+
     const prompt = buildAgenticChatPrompt({
       flowGeneration: wantsGeneration
         ? { state: autonomyMode === 'assisted' ? 'confirm' : 'start', allowNewImages, planningOnly: prepareBroll }
@@ -1535,6 +1541,8 @@ export class EditorAiDirectorService {
       readOnlyStage: isConsultationTurn,
       notice: input.notice ?? null,
       neuralContext: neuralContext?.block,
+      artistRepetition: this.readArtistRepetition(project),
+      webResearch,
     })
     ctx.mark('context_ready')
 
@@ -1603,7 +1611,7 @@ export class EditorAiDirectorService {
       : null
     mcpProgressPoller?.unref?.()
 
-    const timeoutMs = Math.max(30_000, input.timeoutMs ?? 8 * 60 * 1000)
+    const timeoutMs = Math.max(30_000, input.timeoutMs ?? (input.staged ? 25 : 15) * 60 * 1000)
 
     let tokenUsage: ProviderTokenUsage | null = null
     let modelUsed: string | null = request.model?.trim() || linkedRunDirectorModel || null
@@ -1629,12 +1637,13 @@ export class EditorAiDirectorService {
             ? {
                 mcpConfigPath: mcpSession.mcpConfigPath,
                 strictMcpConfig: true,
-                allowedTools: [`mcp__${mcpSession.serverName}__*`],
+                allowedTools: [`mcp__${mcpSession.serverName}__*`, ...webTools],
                 disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit'],
               }
             : {
                 mcpConfigPath: lightweightEmptyMcpConfigPath(),
                 strictMcpConfig: true,
+                ...(webTools.length ? { allowedTools: webTools } : {}),
                 disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit'],
               }),
           onTextDelta: onDelta,
@@ -1664,6 +1673,7 @@ export class EditorAiDirectorService {
             ...(mcpSession?.attached && mcpSession.mcpServers
               ? { mcpServers: mcpSession.mcpServers }
               : {}),
+            ...(webResearch ? { webSearch: true } : {}),
             onTokenUsage: (usage) => { tokenUsage = usage },
             onStdoutChunk: (chunk: string) => {
               if (!sawChunk) {
@@ -2026,13 +2036,42 @@ export class EditorAiDirectorService {
               ...(resolveAgenticContextScopes({ userText: [turn.userText, turn.stage.objective].filter(Boolean).join(' '), mode: 'execute' }).includes('visual_flow') ? ['visual_flow' as const] : []),
               ...(turn.stage.kind !== 'planning' ? ['review' as const] : []),
             ],
-            maxToolCalls: 24,
+            maxToolCalls: turn.stage.kind === 'planning' ? 24 : 40,
             staged: { briefing: turn.briefing, label: turn.label, readOnly: turn.readOnly, stage: turn.stage, ...(onCheckpoint ? {neuralAuditTurnId:ctx.turnId}: {}) },
           }),
       },
       ctx,
       input,
-    ).finally(()=>onCheckpoint?.dispose())
+    ).then((outcome) => {
+      if ((outcome.result?.stagedEdit as { status?: string } | undefined)?.status === 'completed') this.rememberArtistEdit(projectId)
+      return outcome
+    }).finally(()=>onCheckpoint?.dispose())
+  }
+
+  /** Padrões repetidos nos clipes anteriores do mesmo artista. Falha de leitura nunca impede a edição. */
+  private readArtistRepetition(project: EditorProject): ArtistRepetitionDiagnosis | null {
+    const artistId = project.channelId || project.channelName
+    if (!artistId) return null
+    try {
+      return new CinematicMemoryStore().diagnoseForNewProduction(artistId, 5, project.id)
+    } catch {
+      return null
+    }
+  }
+
+  /** Guarda a estrutura do clipe concluído para que o próximo do artista não a repita. */
+  private rememberArtistEdit(projectId: string): void {
+    try {
+      const project = editorRepository.getProject(projectId)
+      const artistId = project?.channelId || project?.channelName
+      if (!project || !artistId) return
+      new CinematicMemoryStore().recordProductionTimeline({
+        artistId, artistName: project.channelName || artistId, projectId: project.id, projectName: project.name, timeline: project.timeline,
+        narrativeStrategy: this.stagedEditStore.get(projectId)?.direction.slice(0, 400) ?? '', paletteSummary: '', typographyStyle: '', userApproved: false,
+      })
+    } catch (error) {
+      logger.warn('editor.artist_memory.record_failed', { projectId, message: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   /** Rollback determinístico local para o modo `manual` (quando o usuário pede para desfazer). */
@@ -2781,7 +2820,8 @@ export class EditorAiDirectorService {
       /* ignore */
     }
 
-    return { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM }
+    // Sem escolha salva, a IA do Editor pode pesquisar. Uma escolha gravada sempre prevalece.
+    return { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM, allowWebResearch: true }
   }
 
   updateProductionCreativeFreedom(

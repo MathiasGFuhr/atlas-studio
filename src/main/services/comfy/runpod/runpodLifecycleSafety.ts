@@ -1,5 +1,8 @@
 import { RunpodApiError, type RunpodClientV2, type RunpodV2Pod } from './RunpodClientV2'
 
+/** A GPU automática deste lote acabou de vez (prazo ou parada remota); outra só com novo pedido do usuário. */
+export class ManagedRunpodGoneError extends Error {}
+
 /** Lease renovável no provedor: se Atlas/computador cair, a GPU para em até 30 minutos. */
 export const RUNPOD_REMOTE_LEASE_MINUTES = 30
 export function runpodHardDeadlineMs(input: { startedAtMs: number; maxMinutes: number; maxUsd: number; costPerHr: number }): number {

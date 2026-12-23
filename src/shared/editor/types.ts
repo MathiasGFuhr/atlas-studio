@@ -128,6 +128,8 @@ export type EditorTextContent = {
   /** Propriedades do motor determinístico AtlasMotion (quando o modelo pertence à biblioteca de 338+ títulos). */
   motion?: AtlasMotionProperties | null
   cinematicMotion?: { travelPercent: number }
+  /** Só na timeline temporária do Short: linhas centralizadas uma a uma, em negrito e com contorno. */
+  shortCaption?: boolean
 }
 
 export type EditorClipEffect = {
@@ -411,6 +413,8 @@ export type EditorExportRequest = {
   endSec?: number
   /** Proporção de saída opcional (ex.: '16:9' ao exportar trecho horizontal). */
   aspect?: EditorAspect
+  /** Em exportações de trecho (ex.: corte 16:9), aplica fade de áudio/imagem e cartão final único. Padrão: true. */
+  includeClosingOutro?: boolean
   /** Compatibilidade com automações/MCP: somente o nome do arquivo é aproveitado; o destino é Exportação do projeto. */
   outputPath?: string
 }
@@ -433,6 +437,8 @@ export type EditorMakeShortRequest = {
   startSec?: number
   endSec?: number
   resolution?: EditorExportResolution
+  /** Aplica fade final de música/imagem + chamada única para o canal. Padrão: true. */
+  includeClosingOutro?: boolean
 }
 
 export type EditorMakeShortResult = {

@@ -184,6 +184,10 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
   const emojiRef = useRef<HTMLDivElement>(null)
   const roomMenuRef = useRef<HTMLDivElement>(null)
   const activeRoomIdRef = useRef<string | null>(null)
+  /** Rascunho por conversa: o texto de uma pessoa nunca segue para outra. */
+  const draftsRef = useRef(new Map<string, string>())
+  const draftRef = useRef('')
+  draftRef.current = draft
   const requestedRoomIdRef = useRef(requestedRoomId)
   requestedRoomIdRef.current = requestedRoomId
 
@@ -203,18 +207,31 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
 
   const loadRoom = useCallback(
     async (roomId: string) => {
+      const previous = activeRoomIdRef.current
+      if (previous !== roomId) {
+        if (previous) draftsRef.current.set(previous, draftRef.current)
+        setDraft(draftsRef.current.get(roomId) ?? '')
+        setAttachmentPath(null)
+        setAttachmentPreview(null)
+        setMessages([])
+        setMembers([])
+      }
       activeRoomIdRef.current = roomId
       setActiveRoomId(roomId)
       void api.teamChat.setActiveRoom(roomId)
-      const [nextMessages, nextMembers] = await Promise.all([
-        api.teamChat.listMessages(roomId),
-        api.teamChat.listMembers(roomId),
-      ])
-      if (activeRoomIdRef.current !== roomId) return
-      setMessages(nextMessages)
-      setMembers(nextMembers)
+      try {
+        const [nextMessages, nextMembers] = await Promise.all([
+          api.teamChat.listMessages(roomId),
+          api.teamChat.listMembers(roomId),
+        ])
+        if (activeRoomIdRef.current !== roomId) return
+        setMessages(nextMessages)
+        setMembers(nextMembers)
+      } catch (error) {
+        if (activeRoomIdRef.current === roomId) pushError(error, 'Não foi possível abrir a conversa. Clique nela para tentar de novo.')
+      }
     },
-    [api],
+    [api, pushError],
   )
 
   useEffect(() => {
@@ -533,8 +550,11 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
         body,
         attachmentPath,
       })
-      setDraft('')
-      clearAttachment()
+      draftsRef.current.delete(activeRoom.id)
+      if (activeRoomIdRef.current === activeRoom.id) {
+        setDraft('')
+        clearAttachment()
+      }
       // A sala pode ter mudado durante o envio; só anexa na lista da sala certa.
       if (activeRoomIdRef.current === message.roomId) {
         setMessages((current) => appendTeamMessage(current, message))

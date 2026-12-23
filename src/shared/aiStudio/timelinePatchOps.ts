@@ -20,6 +20,7 @@ import {
   textAssetId,
 } from '../editor/timelineOps'
 import { editorTransitionById } from '../editor/transitionsCatalog'
+import { TRANSITION_INTENTS, transitionRepetitionNote } from '../editor/transitionVocabulary'
 import { roundTime } from '../audio/time'
 import type { TimelinePatchAction } from './contracts'
 
@@ -546,7 +547,7 @@ export function applyTimelinePatchOperations(input: {
         const def = editorTransitionById(op.transitionId)
         if (!def) {
           throw new Error(
-            `Transição "${op.transitionId}" não existe no catálogo suportado pelo renderizador do Editor.`,
+            `Transição "${op.transitionId}" não existe no catálogo suportado pelo renderizador do Editor. Use uma destas: ${TRANSITION_INTENTS.flatMap((group) => group.ids).join(', ')}.`,
           )
         }
         const dur = roundTime(op.durationSec ?? def.defaultDuration, 3)
@@ -832,6 +833,9 @@ export function applyTimelinePatchOperations(input: {
       diffSummary.push(`resolve_placeholder(${target.id} -> asset=${asset.id} [${inPoint.toFixed(2)}..${desiredOut.toFixed(2)}])`)
     }
   }
+
+  const repetition = diffSummary.some((line) => line.startsWith('set_transition(')) ? transitionRepetitionNote(next) : null
+  if (repetition) diffSummary.push(repetition)
 
   return { timeline: next, touchedClipIds, diffSummary }
 }

@@ -10,11 +10,13 @@
  * garante que os trechos cubram a música inteira, sem buracos e em tamanho executável.
  */
 
+import { CREATIVE_SCORE_AXES, CREATIVE_TARGET_SCORE } from './creativeExcellence'
 import type { DirectorToolExecutionRecord } from '../creativeEngine/sessionContracts'
 import type { DirectorTemporalReview } from '../creativeEngine/directorTemporalReview'
 
 export type StagedEditStageStatus = 'pending' | 'running' | 'done' | 'failed'
-export type StagedEditStageKind = 'segment' | 'final_review'
+/** `refinement`: crítica do clipe montado e reforço dos momentos fracos, antes da conferência técnica. */
+export type StagedEditStageKind = 'segment' | 'refinement' | 'final_review'
 export type StagedEditJobStatus = 'running' | 'paused' | 'completed'
 
 export interface StagedEditStage {
@@ -235,8 +237,13 @@ export function buildStagedEditPlan(
     stages: [
       ...segments.map((seg, i) => newStage(seg, i, 'segment')),
       newStage(
-        { title: 'Revisão final', objective: '', startSec: 0, endSec: duration },
+        { title: 'Refinamento criativo', objective: '', startSec: 0, endSec: duration },
         segments.length,
+        'refinement',
+      ),
+      newStage(
+        { title: 'Revisão final', objective: '', startSec: 0, endSec: duration },
+        segments.length + 1,
         'final_review',
       ),
     ],
@@ -263,9 +270,10 @@ function stageRange(stage: Pick<StagedEditStage, 'startSec' | 'endSec'>): string
 export function buildStagedPlanningBriefing(durationSec: number): string {
   return [
     'PLANEJAMENTO DA EDIÇÃO EM ETAPAS (somente leitura; nada é alterado agora):',
-    `O usuário pediu a edição do clipe inteiro (${durationSec.toFixed(1)} s). O Atlas vai executar o pedido em etapas consecutivas. Cada etapa será uma sessão nova sua, com ferramentas de edição e cerca de 24 chamadas próprias.`,
+    `O usuário pediu a edição do clipe inteiro (${durationSec.toFixed(1)} s). O Atlas vai executar o pedido em etapas consecutivas. Cada etapa será uma sessão nova sua, com ferramentas de edição e cerca de 40 chamadas próprias.`,
     '- Consulte a letra com tempos, a estrutura musical e a timeline o suficiente para decidir. Guarde a inspeção visual detalhada para as etapas.',
     `- Divida pela estrutura da música em trechos de ${STAGED_EDIT_MIN_STAGE_SEC} a ${STAGED_EDIT_MAX_STAGE_SEC} s; prefira 40–60 s e agrupe seções curtas adjacentes sem perder seus timecodes/objetivos. Não crie uma sessão por cena.`,
+    '- Comece `direction` pela ideia central em uma frase, seguida do momento inesperado do clipe e de como o visual evolui do início ao fim.',
     '- Defina uma direção artística única (ritmo, cor, tipografia, transições e o que evitar) para que as etapas formem um só clipe.',
     '- Em cada etapa, descreva o que fazer naquele trecho. "Preservar como está" é uma decisão válida.',
     'Responda SOMENTE com um bloco JSON neste formato:',
@@ -307,6 +315,16 @@ export function buildStageBriefing(
         `- A revisão atual ainda precisa destas janelas: ${uncoveredRanges.map((range) => `${range.startSec.toFixed(3)}–${range.endSec.toFixed(3)} s`).join(', ')}. Se mantiver a revisão atual, reutilize as prévias válidas e inspecione só as faltantes; se editar, revise a nova versão inteira.`,
       ] : uncoveredRanges ? ['- A cobertura já foi inspecionada integralmente nesta revisão. Se mantiver a timeline, não renderize novamente.'] : []),
     )
+  } else if (stage.kind === 'refinement') {
+    lines.push(
+      'O que fazer nesta etapa:',
+      '- Assista ao clipe montado como um espectador exigente que nunca viu a produção. Renderize com `render_timeline_proxy` os primeiros segundos, os refrões e as passagens em que tiver dúvida (até 30 s por chamada) e observe os quadros devolvidos.',
+      `- Dê nota de 0 a 10 para: ${CREATIVE_SCORE_AXES.join('; ')}. Baseie cada nota no que viu e cite o tempo. O que não pôde ser verificado fica "sem prova", nunca com nota alta.`,
+      `- Reforce os momentos com nota abaixo de ${CREATIVE_TARGET_SCORE}, começando pelos três mais fracos. Troque tomada, duração, ordem, cor ou grafismo conforme a causa; não esconda problema de imagem com efeito.`,
+      '- Renderize de novo o que mudou e compare. Se piorou, volte à versão anterior com `timeline_rollback`.',
+      '- Respeite o pedido do usuário e preserve o que já está forte. Se faltar material melhor, diga qual cena resolveria.',
+      '- Termine com um resumo curto do que mudou e, na última linha, a menor nota verificada depois das mudanças, neste formato: MENOR_NOTA: 7,5',
+    )
   } else {
     lines.push(
       'O que fazer nesta etapa:',
@@ -323,6 +341,13 @@ export function buildStageBriefing(
     )
   }
   return lines.join('\n')
+}
+
+/** Menor nota declarada no refinamento. É opinião do modelo: só decide se vale mais uma passagem. */
+export function parseLowestCreativeScore(text: string | null | undefined): number | null {
+  const m = /MENOR_NOTA:\s*(\d{1,2}(?:[.,]\d+)?)/i.exec(String(text ?? ''))
+  const n = m ? Number(m[1]!.replace(',', '.')) : NaN
+  return n >= 0 && n <= 10 ? n : null
 }
 
 // ---------------------------------------------------------------------------

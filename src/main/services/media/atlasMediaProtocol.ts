@@ -271,7 +271,7 @@ export function filePathFromAtlasMediaUrl(url: string): string | null {
     const parsed = new URL(url)
     const encoded = parsed.searchParams.get('p')
     if (!encoded) return null
-    return path.resolve(decodeURIComponent(encoded))
+    return path.resolve(encoded) // `searchParams` já decodificou; repetir quebra nomes com "%"
   } catch {
     return null
   }

@@ -22,7 +22,10 @@ import {
   isMotionTextClip,
   isPlaceholderClip,
   isTextClip,
+  timelineDuration,
 } from '../../../shared/editor/timelineOps'
+import type { CutEndingOutroRenderPlan } from '../../../shared/shortsCutOutro'
+import { generateCutOutroOverlay, type CutOutroMetadataContext } from './cutOutroGenerator'
 import {
   editorOutputSize,
   type EditorExportClipsResult,
@@ -31,10 +34,8 @@ import {
   type EditorTimeline,
 } from '../../../shared/editor/types'
 import { renderTimelineMotionOverlays } from './motionTitleExportRenderer'
+import { exportInParts, exportNeedsParts, ffmpegArgsForPlan } from './segmentedExport'
 import { reserveDeliveryPath } from '../storage/editorExportStorage'
-
-/** Acima disso o grafo vai para arquivo: a linha de comando do Windows tem limite de ~32k. */
-const INLINE_FILTER_LIMIT = 6000
 
 export function resolveDefaultDrawtextFontFile(): string | null {
   const candidates =
@@ -68,7 +69,9 @@ export function resolveDrawtextFontFiles(): Record<string, string> {
   if (process.platform !== 'win32') return prepared
   const dir = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts')
   const files = { 'segoe ui': 'segoeui.ttf', arial: 'arial.ttf', georgia: 'georgia.ttf',
-    'times new roman': 'times.ttf', 'courier new': 'cour.ttf', verdana: 'verdana.ttf', 'trebuchet ms': 'trebuc.ttf' }
+    'times new roman': 'times.ttf', 'courier new': 'cour.ttf', verdana: 'verdana.ttf', 'trebuchet ms': 'trebuc.ttf',
+    'segoe ui bold': 'segoeuib.ttf', 'arial bold': 'arialbd.ttf', 'georgia bold': 'georgiab.ttf', 'times new roman bold': 'timesbd.ttf',
+    'courier new bold': 'courbd.ttf', 'verdana bold': 'verdanab.ttf', 'trebuchet ms bold': 'trebucbd.ttf' }
   return { ...prepared, ...Object.fromEntries(Object.entries(files).map(([family, file]) => [family, path.join(dir, file)]).filter(([, file]) => fs.existsSync(file))) }
 }
 
@@ -95,6 +98,8 @@ export async function exportEditorProject(input: {
   maxQuality?: boolean
   /** Somente prévias parciais/proxies de draft podem ignorar placeholders não resolvidos (T40 / P11 §17.1). */
   allowPlaceholdersForPreview?: boolean
+  /** Encerramento automático (fade de música + fade de imagem + cartão único para o canal) em Shorts e cortes. */
+  endingOutro?: CutEndingOutroRenderPlan | CutOutroMetadataContext | null
 }): Promise<string> {
   const project = editorRepository.getProject(input.projectId)
   if (!project) throw new Error('Projeto de edição não encontrado.')
@@ -137,7 +142,14 @@ export async function exportEditorProject(input: {
   for (const mark of timeline.watermarks) {
     if (mark.assetId) used.add(mark.assetId)
   }
-  for (const asset of editorRepository.listAssets(project.id)) {
+  const registered = editorRepository.listAssets(project.id)
+  const orphaned = timeline.clips.filter((clip) => used.has(clip.assetId) && !registered.some((asset) => asset.id === clip.assetId))
+  if (orphaned.length > 0) {
+    throw new Error(
+      `${orphaned.length} clipe(s) da timeline usam uma mídia que saiu do projeto (primeiro em ${orphaned[0]!.start.toFixed(1)} s). Importe a mídia de novo ou remova esses clipes antes de exportar.`,
+    )
+  }
+  for (const asset of registered) {
     if (!used.has(asset.id)) continue
     if (!fs.existsSync(asset.sourcePath)) {
       missing.push(asset.name)
@@ -186,57 +198,78 @@ export async function exportEditorProject(input: {
         })
       : {}
 
-    const plan = buildEditorExportPlan({
+    let resolvedEndingOutro: CutEndingOutroRenderPlan | null = null
+    if (input.endingOutro && !transparentBackground) {
+      if ('overlayImagePath' in input.endingOutro && 'timing' in input.endingOutro) {
+        resolvedEndingOutro = input.endingOutro
+      } else {
+        const totalDuration = timelineDuration(timeline)
+        resolvedEndingOutro = await generateCutOutroOverlay({
+          ...input.endingOutro,
+          width: size.width,
+          height: size.height,
+          durationSec: totalDuration,
+          workDir,
+        })
+      }
+    }
+
+    // Grava ao lado e só assume o nome final quando o FFmpeg termina: falha não deixa MP4 incompleto.
+    fs.mkdirSync(workDir, { recursive: true })
+    const partialPath = path.join(workDir, `render${path.extname(outputPath)}`)
+    const planInput: Parameters<typeof buildEditorExportPlan>[0] = {
       timeline,
       assets,
       motionOverlays,
       ...size,
-      outputPath,
+      outputPath: partialPath,
       videoOnly: input.videoOnly,
       maxQuality: input.maxQuality,
       transparentBackground,
       defaultFontFile: resolveDefaultDrawtextFontFile(),
       drawtextFontFiles: resolveDrawtextFontFiles(),
-    })
-
-    const args = ['-y', '-hide_banner', ...plan.inputArgs]
-    if (plan.filterGraph.length > INLINE_FILTER_LIMIT) {
-      fs.mkdirSync(workDir, { recursive: true })
-      const scriptPath = path.join(workDir, 'graph.txt')
-      fs.writeFileSync(scriptPath, plan.filterGraph, 'utf8')
-      args.push('-filter_complex_script', scriptPath)
-    } else {
-      args.push('-filter_complex', plan.filterGraph)
+      endingOutro: resolvedEndingOutro,
     }
-    args.push(...plan.outputArgs)
+    const plan = buildEditorExportPlan(planInput)
+    const inParts = exportNeedsParts(plan)
 
     logger.info('editor.export.start', {
       projectId: project.id,
       duration: plan.duration,
       visualClips: plan.visualClipCount,
       audioClips: plan.audioClipCount,
+      inParts,
       motionClips: Object.keys(motionOverlays).length,
       format: input.format ?? 'mp4',
       width: size.width,
       height: size.height,
     })
 
-    await runFfmpegResult(args, {
-      timeoutMs: Math.max(15 * 60_000, Math.round(plan.duration * 15_000)),
-      timeoutMessage: 'O FFmpeg demorou demais para exportar o vídeo.',
-      failMessage: 'Falha ao exportar o vídeo.',
-      onStderr: (chunk) => {
-        const current = parseFfmpegProgressTime(chunk)
-        if (current == null) return
-        const rawPct = ffmpegProgressPercent(current, plan.duration)
-        const percent = hasMotionClips
-          ? Math.min(99, motionWeight + Math.round((rawPct / 100) * (100 - motionWeight)))
-          : rawPct
-        if (percent === lastPercent) return
-        lastPercent = percent
-        input.onProgress(percent, `Compondo vídeo final... ${percent}%`)
-      },
-    })
+    const report = (rawPct: number) => {
+      const percent = hasMotionClips
+        ? Math.min(99, motionWeight + Math.round((rawPct / 100) * (100 - motionWeight)))
+        : rawPct
+      if (percent === lastPercent) return
+      lastPercent = percent
+      input.onProgress(percent, `Compondo vídeo final... ${percent}%`)
+    }
+    if (inParts) {
+      await exportInParts({ plan: planInput, workDir, onProgress: (fraction) => report(Math.min(99, Math.round(fraction * 100))) })
+    } else {
+      await runFfmpegResult(ffmpegArgsForPlan(plan, workDir), {
+        timeoutMs: Math.max(15 * 60_000, Math.round(plan.duration * 15_000)),
+        timeoutMessage: 'O FFmpeg demorou demais para exportar o vídeo.',
+        failMessage: 'Falha ao exportar o vídeo.',
+        onStderr: (chunk) => {
+          const current = parseFfmpegProgressTime(chunk)
+          if (current != null) report(ffmpegProgressPercent(current, plan.duration))
+        },
+      })
+    }
+    if (!fs.existsSync(partialPath) || fs.statSync(partialPath).size < 1024) {
+      throw new Error('O vídeo exportado ficou vazio.')
+    }
+    fs.renameSync(partialPath, outputPath)
   } finally {
     try {
       fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })

@@ -671,6 +671,8 @@ export type FlowVideoBatch = {
   batchRefOverrides: FlowRefScopeOverride
   defaultSettings: FlowVideoGenerationSettings
   status: FlowVideoBatchRunState
+  /** Por que o lote está parado ou esperando (só na sessão atual). */
+  notice?: string | null
   scenes: FlowVideoScene[]
   createdAt: string
   updatedAt: string

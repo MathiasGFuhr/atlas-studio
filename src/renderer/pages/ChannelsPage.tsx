@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CalendarDays, CheckCircle2, FolderOpen, Layers, MessageSquareText, Plus, Search, ShieldCheck, Trash2, Tv, UserCheck, Users } from 'lucide-react'
+import { CalendarDays, CheckCircle2, FolderOpen, Layers, MessageSquareText, Pencil, Plus, Search, ShieldCheck, Trash2, Tv, UserCheck, Users } from 'lucide-react'
 import type { Channel } from '@shared/types'
 import type { ArtistIdentitySummaryCard } from '@shared/aiStudio/ipcTypes'
-import { PROJECT_TYPE_LABEL } from '@shared/types'
 import { LocalImageThumb } from '../components/aiStudio/AiStudioMediaPreview'
 import { channelAgendaPath, channelPublishedPath } from '@shared/channelVideos'
 import { PageHeader } from '../components/PageHeader'
@@ -22,7 +21,6 @@ import { getAtlasApi } from '../lib/api'
 import { useToast } from '../components/Toast'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import { MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
-import { ENVIRONMENTS } from '../lib/environments'
 import { notifyChannelsChanged } from '../lib/channelEvents'
 
 function folderTail(folderPath: string): string {
@@ -265,14 +263,10 @@ export function ChannelsPage() {
               {/* Cinema Artist Stage Header */}
               <div className="relative flex items-center gap-3.5 border-b border-border-soft bg-topbar/75 p-4">
                 <div
-                  className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
-                  style={{ background: channel.color || 'var(--color-accent)' }}
-                />
-                <div
                   className="h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-border-soft bg-cinema-stage"
                   style={
                     !channel.avatarDataUrl && !heroLocalPath
-                      ? { background: `linear-gradient(145deg, ${channel.color}28, var(--color-cinema-stage))` }
+                      ? { background: `${channel.color}28` }
                       : undefined
                   }
                 >
@@ -296,14 +290,13 @@ export function ChannelsPage() {
                     <h3 className="truncate font-display text-lg leading-snug text-ivory" title={channel.name}>
                       {channel.name}
                     </h3>
-                    <StatusBadge
-                      className="shrink-0"
-                      status={channel.active ? 'ativo' : 'rascunho'}
-                      label={channel.active ? 'Ativo' : 'Inativo'}
-                    />
+                    {channel.active ? null : <StatusBadge className="shrink-0" status="rascunho" label="Inativo" />}
                   </div>
-                  <p className="mt-0.5 line-clamp-2 break-words text-xs leading-relaxed text-muted">
-                    {channel.description || 'Sem descrição editorial'}
+                  {channel.description ? (
+                    <p className="mt-0.5 line-clamp-2 break-words text-xs leading-relaxed text-muted">{channel.description}</p>
+                  ) : null}
+                  <p className="mt-1 text-xs tabular-nums text-muted">
+                    {channel.videoCount ?? 0} {(channel.videoCount ?? 0) === 1 ? 'vídeo' : 'vídeos'}
                   </p>
                 </div>
               </div>
@@ -322,19 +315,19 @@ export function ChannelsPage() {
                     {identity?.readyForPaidGeneration
                       ? 'Identidade oficial pronta'
                       : identity?.hasPermanentProfile
-                        ? `${identity.missingMandatoryCount} ref(s) pendente(s)`
+                        ? `Faltam ${identity.missingMandatoryCount} referência${identity.missingMandatoryCount === 1 ? '' : 's'}`
                         : 'Identidade não configurada'}
                   </span>
                   {identity?.hasPermanentCharacterSheet ? (
                     <span className="inline-flex items-center gap-1 rounded-md border border-info/30 bg-info/10 px-2 py-0.5 text-info">
                       <Layers className="h-3.5 w-3.5" />
-                      CharacterSheet
+                      Ficha do artista
                     </span>
                   ) : null}
                   {identity?.hasPermanentBandSheet ? (
                     <span className="inline-flex items-center gap-1 rounded-md border border-gold/30 bg-gold/10 px-2 py-0.5 text-gold">
                       <Users className="h-3.5 w-3.5" />
-                      BandSheet
+                      Ficha da banda
                     </span>
                   ) : null}
                   {identity && identity.bandMembersCount > 0 ? (
@@ -343,18 +336,6 @@ export function ChannelsPage() {
                       {identity.bandMembersCount} músico{identity.bandMembersCount === 1 ? '' : 's'}
                     </span>
                   ) : null}
-                </div>
-
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted">
-                  <span className="shrink-0 tabular-nums">
-                    {channel.videoCount ?? 0} {(channel.videoCount ?? 0) === 1 ? 'vídeo' : 'vídeos'}
-                  </span>
-                  <span
-                    className="min-w-0 truncate font-medium"
-                    style={{ color: ENVIRONMENTS.music.color }}
-                  >
-                    {PROJECT_TYPE_LABEL.music}
-                  </span>
                 </div>
 
                 <button
@@ -378,40 +359,42 @@ export function ChannelsPage() {
                   </span>
                 </button>
 
-                <div className="mt-auto flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-border-soft pt-3">
+                <div className="mt-auto flex min-w-0 items-center gap-1.5 border-t border-border-soft pt-3">
+                  <Button
+                    variant="secondary"
+                    className="h-9 shrink-0 px-3 text-xs"
+                    icon={<CalendarDays className="h-3.5 w-3.5" />}
+                    onClick={() => navigate(`/canais/${channel.id}`)}
+                  >
+                    Calendário
+                  </Button>
                   <Button
                     variant="ghost"
-                    className="h-8 shrink-0 px-2.5 text-xs text-muted hover:text-danger"
-                    icon={<Trash2 className="h-3.5 w-3.5" />}
-                    onClick={() => setDeleting(channel)}
+                    className="h-9 shrink-0 px-2.5 text-xs"
+                    icon={<UserCheck className="h-3.5 w-3.5" />}
+                    onClick={() => navigate(`/canais/${channel.id}/identidade`)}
                   >
-                    Excluir
+                    Identidade
                   </Button>
-                  <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-                    <Button
-                      variant="secondary"
-                      className="h-8 shrink-0 px-2.5 text-xs"
-                      onClick={() => openEdit(channel)}
-                    >
-                      Editar
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      className="h-8 shrink-0 px-2.5 text-xs"
-                      icon={<UserCheck className="h-3.5 w-3.5" />}
-                      onClick={() => navigate(`/canais/${channel.id}/identidade`)}
-                    >
-                      Identidade Visual
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      className="h-8 shrink-0 px-3 text-xs"
-                      icon={<CalendarDays className="h-3.5 w-3.5" />}
-                      onClick={() => navigate(`/canais/${channel.id}`)}
-                    >
-                      Calendário
-                    </Button>
-                  </div>
+                  <span className="flex-1" />
+                  <button
+                    type="button"
+                    title="Editar canal"
+                    aria-label={`Editar ${channel.name}`}
+                    onClick={() => openEdit(channel)}
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <Pencil aria-hidden className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Excluir canal"
+                    aria-label={`Excluir ${channel.name}`}
+                    onClick={() => setDeleting(channel)}
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <Trash2 aria-hidden className="h-4 w-4" />
+                  </button>
                 </div>
               </div>
             </Card>

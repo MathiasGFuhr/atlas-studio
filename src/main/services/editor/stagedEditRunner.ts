@@ -14,10 +14,12 @@ import {
   describeStagedEditOutcome,
   describeStagedEditPlan,
   nextStagedEditStage,
+  parseLowestCreativeScore,
   stageLabel,
   type StagedEditJob,
 } from '../../../shared/editor/stagedEdit'
 import { auditDirectorTemporalReview, type DirectorTemporalReview } from '../../../shared/creativeEngine/directorTemporalReview'
+import { CREATIVE_TARGET_SCORE } from '../../../shared/editor/creativeExcellence'
 import type { ChatTurnExecutionContext, ChatTurnOutcome } from './EditorChatTurnManager'
 import type { EditorStageContext } from '../../../shared/editor/agenticChatContext'
 import type { StagedEditJobStore } from './StagedEditJobStore'
@@ -197,6 +199,7 @@ export async function runStagedEdit(
       stage.toolCalls += tools.length
       stage.toVersion = deps.getTimelineVersion()
       if (outcome.text?.trim()) stage.summary = outcome.text.trim().slice(0, 700)
+      const lowestScore = stage.kind === 'refinement' ? parseLowestCreativeScore(outcome.text) : null
       const { providerUsed, modelUsed } = outcome.result ?? {}
       if (providerUsed) providerInfo = { providerUsed, modelUsed }
 
@@ -227,7 +230,8 @@ export async function runStagedEdit(
       if (isFinalReview) {
         previewReview = auditPreview()
         if (previewReview?.complete) break
-      } else if (!stage.hitToolLimit) {
+      } else if (!stage.hitToolLimit && (lowestScore === null || lowestScore >= CREATIVE_TARGET_SCORE)) {
+        // Refinamento abaixo da meta ganha uma segunda e última passagem.
         break
       }
     }

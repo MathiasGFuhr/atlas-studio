@@ -98,8 +98,13 @@ function splitLinesOrCommas(raw: string): string[] {
     .filter(Boolean)
 }
 
+/** Uma instância por artista: o perfil de um nunca é salvo no outro ao navegar pelo histórico. */
 export function ArtistIdentityPage() {
-  const { id: channelId } = useParams<{ id: string }>()
+  const { id } = useParams<{ id: string }>()
+  return <ArtistIdentityView key={id} channelId={id} />
+}
+
+function ArtistIdentityView({ channelId }: { channelId: string | undefined }) {
   const navigate = useNavigate()
   const api = getAtlasApi()
   const { push, pushError } = useToast()

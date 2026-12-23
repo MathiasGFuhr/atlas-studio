@@ -5,6 +5,7 @@ import type { Channel, Project, ProjectType } from '@shared/types'
 import type { MusicTrack } from '@shared/musicAnalysis'
 import { formatTimecode } from '@shared/musicAnalysis'
 import { PageShell } from '../components/PageShell'
+import { AtlasErrorState } from '../components/atlas/AtlasStateView'
 import { Card } from '../components/Card'
 import { Button } from '../components/Button'
 import { ConfirmDialog } from '../components/Modal'
@@ -200,7 +201,9 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
   if (loading && (!project || project.id !== id)) {
     return <div className="p-8 text-sm text-muted">Carregando projeto...</div>
   }
-  if (!project || project.id !== id) return null
+  if (!project || project.id !== id) {
+    return <AtlasErrorState title="Não foi possível abrir o projeto" onRetry={() => void load()} />
+  }
 
   return (
     <PageShell>

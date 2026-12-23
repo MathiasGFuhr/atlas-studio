@@ -31,6 +31,7 @@ import {
   updateTextContent,
 } from './timelineOps'
 import { editorTransitionById } from './transitionsCatalog'
+import { TRANSITION_INTENTS, buildTransitionVocabularyLines, pickFromPool, pickTransitionPalette } from './transitionVocabulary'
 import type { EditorAsset, EditorClip, EditorTextAlign, EditorTimeline } from './types'
 
 export type EditorAiPresetId =
@@ -332,42 +333,6 @@ const CURATED_EFFECT_IDS = [
   'pixi-motion-blur',
   'pixi-radial-blur',
 ].filter((id) => Boolean(editorEffectById(id)))
-
-/** Curadoria ampla de transições profissionais para videoclipes. */
-const CURATED_TRANSITION_IDS = [
-  'fade',
-  'dissolve',
-  'film-dissolve',
-  'film-burn',
-  'fade-color',
-  'fade-grayscale',
-  'flash-fade',
-  'overexposure',
-  'bloom-dissolve',
-  'bokeh-dissolve',
-  'defocus',
-  'cross-zoom',
-  'simple-zoom',
-  'dreamy',
-  'dreamy-zoom',
-  'whip-pan',
-  'slide-left',
-  'slide-up',
-  'wipe-left',
-  'wipe-right',
-  'directional-wipe',
-  'horizontal-open',
-  'circle-open',
-  'glitch-displace',
-  'glitch-bands',
-  'glitch-flicker',
-  'vhs-tracking',
-  'lens-flare',
-  'edge-glow',
-  'smoke',
-  'heat-haze',
-  'cross-warp',
-].filter((id) => Boolean(editorTransitionById(id)))
 
 const CURATED_ANIMATION_IN_IDS = [
   'in-fade',
@@ -744,7 +709,7 @@ export function buildEditorAiDirectorPrompt(input: {
     '4. Em `sk:"vocal"` (LipSync), proteja a boca: use cortes secos, `split_and_punch_clip` (que mantém frame exato!) e cor/luz (`add_effect_span`/`set_clip_effect`), evitando dissolves longos no meio do canto.',
     '5. Use SOMENTE IDs válidos do catálogo:',
     `   - effectId: ${CURATED_EFFECT_IDS.join(',')}`,
-    `   - transitionId: ${CURATED_TRANSITION_IDS.join(',')} (ou null)`,
+    '   - transitionId: um id do vocabulário de transições abaixo, ou null para corte seco',
     `   - anim in: ${CURATED_ANIMATION_IN_IDS.join(',')}`,
     `   - anim out: ${CURATED_ANIMATION_OUT_IDS.join(',')}`,
     `   - anim combo: ${CURATED_ANIMATION_COMBO_IDS.join(',')}`,
@@ -752,6 +717,7 @@ export function buildEditorAiDirectorPrompt(input: {
     `   - textOverlay templateId: ${CURATED_TEXT_TEMPLATE_IDS.join(',')}`,
     `   - textOverlay motionId: ${CURATED_TEXT_MOTION_IDS.join(',')}`,
     ...userDirectives,
+    ...buildTransitionVocabularyLines(),
     '6. Escreva `summary`, `editorialNotes` (4 a 8 notas ricas de direção) e cada `reason` em português do Brasil.',
     '',
     'OPERAÇÕES JSON PERMITIDAS:',
@@ -1174,6 +1140,10 @@ export function buildLocalDeterministicAiPlan(input: {
     const isDynamic = input.preset === 'dynamic_music_video'
     const isCinematic = input.preset === 'cinematic_rhythm'
 
+    const songSeed = videoClips.map((clip) => `${clip.assetId}@${clip.start}`).join('|')
+    const pickLook = (pool: string[], moment: string) =>
+      pickFromPool(pool.filter((id) => Boolean(editorEffectById(id))), `${songSeed}:${moment}`, 1)[0]!
+
     // 1. Look global multicamada (grade + vinheta + assinatura de lente/película)
     const primaryGrade = isShow
       ? 'blockbuster'
@@ -1225,7 +1195,7 @@ export function buildLocalDeterministicAiPlan(input: {
       })
       operations.push({
         type: 'add_effect_span',
-        effectId: isShow ? 'high-contrast' : isDynamic ? 'vivid' : 'warm',
+        effectId: pickLook(isShow || isDynamic ? ['high-contrast', 'vivid', 'teal-orange', 'anamorphic'] : ['warm', 'teal-orange', 'vivid', 'anamorphic'], 'refrao'),
         start: chorus1Start,
         duration: Math.max(4, Math.min(22, totalDur * 0.18)),
         intensity: 0.7,
@@ -1233,7 +1203,7 @@ export function buildLocalDeterministicAiPlan(input: {
       })
       operations.push({
         type: 'add_effect_span',
-        effectId: isShow ? 'bleach-bypass' : 'cool',
+        effectId: pickLook(isShow ? ['bleach-bypass', 'cool', 'film-noir', 'day-for-night'] : ['cool', 'day-for-night', 'old-film', 'bleach-bypass'], 'ponte'),
         start: bridgeStart,
         duration: Math.max(4, Math.min(16, totalDur * 0.14)),
         intensity: 0.65,
@@ -1241,7 +1211,7 @@ export function buildLocalDeterministicAiPlan(input: {
       })
       operations.push({
         type: 'add_effect_span',
-        effectId: isShow ? 'camera-shake' : 'white-flash',
+        effectId: pickLook(isShow ? ['camera-shake', 'white-flash', 'zoom-blur'] : ['white-flash', 'zoom-blur'], 'climax'),
         start: climaxStart,
         duration: isShow ? 0.55 : 0.35,
         intensity: 0.85,
@@ -1284,13 +1254,16 @@ export function buildLocalDeterministicAiPlan(input: {
     }
 
     // 4. Transições limpas e vida de câmera nos B-rolls (in + combo sem efeitos atmosféricos/glow)
-    const transitionPalette = isShow
-      ? ['flash-fade', 'cross-zoom', 'whip-pan', 'film-burn', 'film-dissolve']
-      : isDynamic
-        ? ['whip-pan', 'cross-zoom', 'flash-fade', 'slide-left', 'film-dissolve']
-        : isCinematic
-          ? ['film-dissolve', 'bokeh-dissolve', 'fade', 'defocus', 'film-burn']
-          : ['film-dissolve', 'cross-zoom', 'fade', 'flash-fade', 'whip-pan']
+    // Cada música ganha a própria combinação, dentro do tom do preset.
+    const [soft, impact, motion, chapter, organic, urban] = TRANSITION_INTENTS.map((group) => group.ids)
+    const transitionPalette = pickTransitionPalette(
+      isShow
+        ? [...impact!, ...motion!, ...urban!.slice(0, 3), 'led-wall', 'film-burn']
+        : isDynamic
+          ? [...impact!, ...motion!, ...chapter!]
+          : [...soft!, ...organic!, ...chapter!.slice(0, 5)],
+      songSeed,
+    )
 
     const inAnimPalette = isShow || isDynamic
       ? ['in-zoom', 'in-flash-white', 'in-zoom-out', 'in-shake', 'in-blur']

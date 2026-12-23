@@ -231,9 +231,6 @@ export function AppSidebar({
     })
   }
 
-  const shortCommit = buildInfo?.commitShort
-    ? `${buildInfo.commitShort}${buildInfo.dirty ? '+' : ''}`
-    : null
   const envCompactLabel = isDesignLabEnv
     ? 'Design Lab'
     : buildInfo?.isDevPilot
@@ -241,9 +238,9 @@ export function AppSidebar({
       : buildInfo?.isIsolatedBeta
         ? 'Beta'
         : null
-  const buildDisplayText = [`v${appVersion}`, envCompactLabel, shortCommit].filter(Boolean).join(' · ')
+  const buildDisplayText = [`v${appVersion}`, envCompactLabel].filter(Boolean).join(' · ')
   const buildTitleText = buildInfo
-    ? `${buildInfo.environmentBadgeLabel ?? buildInfo.label}${buildInfo.branch ? ` · ${buildInfo.branch}` : ''}`
+    ? `${buildInfo.environmentBadgeLabel ?? buildInfo.label}${buildInfo.branch ? ` · ${buildInfo.branch}` : ''}${buildInfo.commitShort ? ` · ${buildInfo.commitShort}${buildInfo.dirty ? '+' : ''}` : ''}`
     : `Atlas Studio v${appVersion}`
 
   function renderNavLink(item: NavItem) {

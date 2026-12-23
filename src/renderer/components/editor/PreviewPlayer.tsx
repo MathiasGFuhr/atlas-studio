@@ -10,6 +10,7 @@ import {
   useSyncExternalStore,
   type CSSProperties,
 } from 'react'
+import { transitionPairs, transitionPreview, withoutOwnEntrance, type TransitionPair } from '@shared/editor/transitionLooks'
 import { resolveAnimationStyle } from '@shared/editor/animationsCatalog'
 import { buildParametricColorGradeCssFilter } from '@shared/creativeEngine/hyperframesAndExport'
 import { clipCssFilter, clipEffectOverlays } from '@shared/editor/effectsCatalog'
@@ -70,6 +71,8 @@ type TransitionStyle = {
   transform: string
   filter: string
   clipPath: string
+  mask: string
+  maskSize: string
 }
 
 const IDENTITY_TRANSITION: TransitionStyle = {
@@ -77,6 +80,8 @@ const IDENTITY_TRANSITION: TransitionStyle = {
   transform: '',
   filter: '',
   clipPath: '',
+  mask: '',
+  maskSize: '',
 }
 
 export type PreviewScaleOption = 'fit' | '0.75' | '0.5'
@@ -147,95 +152,40 @@ function resolveTransitionOutStyle(clip: EditorClip, local: number, duration: nu
   const startAt = duration - transDur
   if (local <= startAt || transDur <= 0) return IDENTITY_TRANSITION
 
+  // Sem próximo clipe colado: some com o mesmo fade da exportação.
   const p = Math.max(0, Math.min(1, (local - startAt) / transDur))
-  const eased = 1 - (1 - p) * (1 - p)
-  const id = trans.id
+  return { ...IDENTITY_TRANSITION, opacity: 1 - p, filter: transitionPreview(trans.id, p, 1).out.filter }
+}
 
-  if (id === 'slide-left' || id === 'whip-pan') {
-    return { opacity: 1 - p * 0.15, transform: `translateX(${(-eased * 100).toFixed(2)}%)`, filter: '', clipPath: '' }
+type TransitionRole = { side: 'out' | 'in'; pair: TransitionPair; aspect: number }
+
+/** Em qual lado de uma troca este clipe está agora, se estiver em alguma. */
+function transitionRoleAt(pairs: readonly TransitionPair[], clipId: string, time: number, aspect: number): TransitionRole | null {
+  for (const pair of pairs) {
+    if (time < pair.start || time >= pair.end) continue
+    if (pair.from.id === clipId) return { side: 'out', pair, aspect }
+    if (pair.to.id === clipId) return { side: 'in', pair, aspect }
   }
-  if (id === 'slide-up') {
-    return { opacity: 1 - p * 0.15, transform: `translateY(${(-eased * 100).toFixed(2)}%)`, filter: '', clipPath: '' }
-  }
-  if (id === 'wipe-left') {
-    return { opacity: 1, transform: '', filter: '', clipPath: `inset(0 ${(eased * 100).toFixed(1)}% 0 0)` }
-  }
-  if (id === 'wipe-right') {
-    return { opacity: 1, transform: '', filter: '', clipPath: `inset(0 0 0 ${(eased * 100).toFixed(1)}%)` }
-  }
-  if (id === 'wipe-up') {
-    return { opacity: 1, transform: '', filter: '', clipPath: `inset(0 0 ${(eased * 100).toFixed(1)}% 0)` }
-  }
-  if (id === 'wipe-down' || id === 'directional' || id === 'directional-wipe') {
-    return { opacity: 1, transform: '', filter: '', clipPath: `inset(${(eased * 100).toFixed(1)}% 0 0 0)` }
-  }
-  if (id === 'horizontal-open') {
-    const half = (eased * 50).toFixed(1)
-    return { opacity: 1, transform: '', filter: '', clipPath: `inset(0 ${half}% 0 ${half}%)` }
-  }
-  if (id === 'vertical-open') {
-    const half = (eased * 50).toFixed(1)
-    return { opacity: 1, transform: '', filter: '', clipPath: `inset(${half}% 0 ${half}% 0)` }
-  }
-  if (id === 'circle-open' || id === 'circle-iris' || id === 'circle-crop') {
-    return { opacity: 1, transform: '', filter: '', clipPath: `circle(${((1 - eased) * 75).toFixed(1)}% at 50% 50%)` }
-  }
-  if (id === 'cross-zoom' || id === 'simple-zoom' || id === 'dreamy-zoom' || id === 'zoom-circles') {
-    return {
-      opacity: 1 - eased,
-      transform: `scale(${(1 + eased * 0.45).toFixed(3)})`,
-      filter: id === 'dreamy-zoom' ? `blur(${(eased * 6).toFixed(1)}px)` : '',
-      clipPath: '',
-    }
-  }
-  if (id === 'fade-grayscale') {
-    return { opacity: 1 - eased, transform: '', filter: `grayscale(${eased.toFixed(2)})`, clipPath: '' }
-  }
-  if (id === 'flash-fade' || id === 'overexposure') {
-    return {
-      opacity: 1 - eased,
-      transform: '',
-      filter: `brightness(${(1 + Math.sin(p * Math.PI) * 1.1).toFixed(2)})`,
-      clipPath: '',
-    }
-  }
-  if (id === 'defocus') {
-    return { opacity: 1 - eased, transform: '', filter: `blur(${(eased * 12).toFixed(1)}px)`, clipPath: '' }
-  }
-  if (id === 'glitch-displace' || id === 'glitch-bands' || id === 'glitch-flicker' || id === 'glitch-memories' || id === 'datamosh') {
-    const jitter = Math.sin(p * Math.PI * 10) * 3 * (1 - p)
-    return {
-      opacity: 1 - eased,
-      transform: `translateX(${jitter.toFixed(1)}%)`,
-      filter: `contrast(${(1 + p * 0.5).toFixed(2)}) saturate(${(1 + p).toFixed(2)})`,
-      clipPath: '',
-    }
-  }
-  if (id === 'rotate-scale' || id === 'swirl' || id === 'vortex' || id === 'pinwheel') {
-    return {
-      opacity: 1 - eased,
-      transform: `rotate(${(eased * 22).toFixed(1)}deg) scale(${(1 - eased * 0.35).toFixed(3)})`,
-      filter: '',
-      clipPath: '',
-    }
-  }
-  return { opacity: 1 - eased, transform: '', filter: '', clipPath: '' }
+  return null
 }
 
 function applyVisualStyle(
   el: MediaEl,
-  clip: EditorClip,
+  sourceClip: EditorClip,
   visible: boolean,
   time: number,
   bypassEffects: boolean,
+  role: TransitionRole | null = null,
 ) {
   if (el instanceof HTMLAudioElement) return
+  const clip = el.dataset.mixed ? withoutOwnEntrance(sourceClip) : sourceClip
   const duration = clipDuration(clip)
   const local = time - clip.start
   const anim = visible
     ? resolveAnimationStyle(clip.animation, local, duration)
     : { opacity: 0, transform: '', filter: '', clipPath: '' }
-  const trans = visible ? resolveTransitionOutStyle(clip, local, duration) : IDENTITY_TRANSITION
+  const mix = visible && role ? transitionPreview(role.pair.from.transitionOut!.id, (time - role.pair.start) / role.pair.duration, role.aspect) : null
+  const trans: TransitionStyle = mix ? mix[role!.side] : visible ? resolveTransitionOutStyle(clip, local, duration) : IDENTITY_TRANSITION
   let fadeOpacity = 1
   if (visible && duration > 0) {
     const fadeIn = Math.max(0, Math.min(clip.fadeIn || 0, duration * 0.5))
@@ -261,6 +211,11 @@ function applyVisualStyle(
   el.style.transformOrigin = 'center center'
   el.style.filter = filters.join(' ')
   el.style.clipPath = trans.clipPath || anim.clipPath || 'none'
+  el.style.maskImage = trans.mask || 'none'
+  el.style.maskSize = trans.maskSize || 'auto'
+  // Ordem dentro da mesma faixa: durante a troca, quem recorta fica na frente.
+  const layer = Number(el.dataset.layer || 0) * 2
+  el.style.zIndex = String(layer + (mix && mix.front === role!.side ? 1 : 0))
 }
 
 function playbackVolume(clip: EditorClip, time: number): number {
@@ -284,13 +239,15 @@ function syncMedia(
   bypassEffects: boolean,
   holdLastFrameAtEnd = false,
   hasMasterAudioClock = false,
+  role: TransitionRole | null = null,
 ) {
   const { clip, el } = entry
   const end = clipEnd(clip)
   const atFinalFrame = holdLastFrameAtEnd && !playing && time >= clip.start && Math.abs(time - end) < 0.02
-  const active = (clip.start <= time && time < end) || atFinalFrame
+  const entering = role?.side === 'in' && time < clip.start
+  const active = (clip.start <= time && time < end) || atFinalFrame || entering
   if (el instanceof HTMLImageElement) {
-    applyVisualStyle(el, clip, active && entry.visible, time, bypassEffects)
+    applyVisualStyle(el, clip, active && entry.visible, time, bypassEffects, role)
     return
   }
   if (!active) {
@@ -309,12 +266,18 @@ function syncMedia(
     }
     return
   }
-  applyVisualStyle(el, clip, entry.visible, time, bypassEffects)
-  el.muted = !entry.audible
+  applyVisualStyle(el, clip, entry.visible, time, bypassEffects, role)
+  el.muted = !entry.audible || entering
   el.volume = playbackVolume(clip, time)
   const target = atFinalFrame
     ? Math.max(clip.inPoint, clip.outPoint - 1 / Math.max(1, fps))
-    : sourceTimeAt(clip, time)
+    : Math.max(0, sourceTimeAt(clip, time))
+  if (entering && target === 0) {
+    // Não existe imagem antes do corte: segura o primeiro quadro, como na exportação.
+    if (!el.paused) el.pause()
+    if (!el.seeking && el.readyState >= 1 && el.currentTime > 0.5 / fps) el.currentTime = 0
+    return
+  }
   const tolerance = previewDriftTolerance(fps, entry.syncCritical)
   if (playing) {
     if (el.paused) {
@@ -668,6 +631,9 @@ export const PreviewPlayer = forwardRef<
   const wmRefs = useRef(new Map<string, HTMLImageElement>())
   const timelineRef = useRef(timeline)
   timelineRef.current = timeline
+  const pairs = useMemo(() => transitionPairs(timeline), [timeline])
+  const pairsRef = useRef(pairs)
+  pairsRef.current = pairs
   const compareRef = useRef(compareMode)
   compareRef.current = compareMode
   const auditionRef = useRef(auditionMotion)
@@ -738,7 +704,10 @@ export const PreviewPlayer = forwardRef<
     // 3º: sincroniza vídeos e imagens contra o relógio real do áudio
     for (const entry of entries.current.values()) {
       if (!(entry.el instanceof HTMLAudioElement)) {
-        syncMedia(entry, videoClockTime, playing, tl.fps, bypass, holdLastFrameAtEnd, hasMasterAudioClock)
+        entry.el.dataset.layer = String(tl.tracks.length - (trackOrder.get(entry.clip.trackId) ?? 0))
+        entry.el.dataset.mixed = pairsRef.current.some((pair) => pair.to.id === entry.clip.id) ? '1' : ''
+        syncMedia(entry, videoClockTime, playing, tl.fps, bypass, holdLastFrameAtEnd, hasMasterAudioClock,
+          transitionRoleAt(pairsRef.current, entry.clip.id, videoClockTime, aspectRatioValue(tl.aspect)))
       }
     }
 
@@ -760,7 +729,7 @@ export const PreviewPlayer = forwardRef<
         el.style.filter = style.filter || ''
       }
     }
-  }, [store])
+  }, [store, trackOrder])
 
   useEffect(() => store.subscribe(syncAll), [store, syncAll])
 
@@ -1028,7 +997,7 @@ export const PreviewPlayer = forwardRef<
         className="relative overflow-hidden rounded-[3px] bg-black shadow-[0_12px_40px_rgba(0,0,0,0.68)] ring-1 ring-white/[0.1]"
         style={{ width: box.width, height: box.height, cursor: empty ? 'default' : 'pointer' }}
       >
-        <div ref={stageRef} className="absolute inset-0">
+        <div ref={stageRef} className="absolute inset-0 isolate">
           {mounted.map((clip) => {
             const asset = assets.get(clip.assetId)
             if (!asset) return null

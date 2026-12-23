@@ -751,4 +751,90 @@ describe('ComfyQueueService', () => {
       svc.stop()
     }
   })
+
+  describe('GPU automática que para de responder', () => {
+    class ManagedStore extends MemoryStore {
+      private setups = new Map<string, ComfyBatchSetup>()
+      createBatch(batch: ComfyBatch, jobs: ComfyJob[], setup?: ComfyBatchSetup) {
+        super.createBatch(batch, jobs)
+        if (setup) this.setups.set(batch.id, setup)
+      }
+      getBatchSetup(id: string) { return this.setups.get(id) ?? null }
+      updateBatchSetup(id: string, setup: ComfyBatchSetup, _auth: string) { this.setups.set(id, setup) }
+    }
+    let managed: ManagedStore
+    let now = 0
+    const release = vi.fn(async () => true)
+
+    beforeEach(() => {
+      now = 1_000_000
+      release.mockReset().mockResolvedValue(true)
+      managed = new ManagedStore()
+      managed.config = { ...managed.config, lipsyncRunpodAutomatic: true, baseUrl: '' }
+      service.stop()
+      service = new ComfyQueueService({
+        store: managed, createClient: () => comfy, now: () => now,
+        managedRunpod: {
+          validateStart: () => {}, prepare: async () => ({ baseUrl: 'https://gpu-8188.proxy.runpod.net', auth: 'x' }),
+          release, recoverOrphans: async () => {}, maintain: async () => {},
+        },
+      })
+    })
+
+    it('espera uma queda curta, mas apaga a GPU depois de 12 minutos e guarda as cenas que faltam', async () => {
+      const { batch } = service.startBatch({ projectId: 'p', outputDir, scenes: scenes(2) })
+      for (let i = 0; i < 4; i += 1) await cycle()
+      expect(comfy.submitted.length).toBeGreaterThan(0)
+      comfy.online = false
+      await cycle()
+      now += 5 * 60_000
+      await cycle()
+      expect(release).not.toHaveBeenCalled()
+      now += 8 * 60_000
+      await cycle()
+      expect(release).toHaveBeenCalledWith(batch.id)
+      expect(managed.getBatch(batch.id)).toMatchObject({ status: 'paused', lastError: expect.stringContaining('desligada e apagada') })
+      expect(managed.listJobs(batch.id).map((job) => job.status)).toEqual(['pending', 'pending'])
+    })
+
+    it('sem confirmação da RunPod, não diz que a GPU foi apagada', async () => {
+      const { batch } = service.startBatch({ projectId: 'p', outputDir, scenes: scenes(1) })
+      for (let i = 0; i < 4; i += 1) await cycle()
+      release.mockResolvedValue(false)
+      comfy.online = false
+      await cycle()
+      now += 13 * 60_000
+      await cycle()
+      expect(release).toHaveBeenCalled()
+      expect(managed.getBatch(batch.id)?.status).toBe('running')
+    })
+
+    it('apaga a GPU quando um vídeo pronto não consegue ser baixado', async () => {
+      const { batch } = service.startBatch({ projectId: 'p', outputDir, scenes: scenes(1) })
+      for (let i = 0; i < 4; i += 1) await cycle()
+      comfy.download = async () => { throw new Error('download recusado') }
+      comfy.finishRunning()
+      for (let i = 0; i < 12; i += 1) await cycle()
+      expect(release).not.toHaveBeenCalled()
+      now += 21 * 60_000
+      for (let i = 0; i < 3; i += 1) await cycle()
+      expect(release).toHaveBeenCalledWith(batch.id)
+      expect(managed.getBatch(batch.id)?.status).toBe('paused')
+    })
+
+    it('clipe cuja GPU manual foi apagada só retoma em outra GPU conectada', async () => {
+      managed.config = { ...managed.config, lipsyncRunpodAutomatic: false, baseUrl: 'https://velha-8188.proxy.runpod.net' }
+      const { batch } = service.startBatch({ projectId: 'p', outputDir, scenes: scenes(1) })
+      await cycle()
+      comfy.finishRunning('error')
+      await cycle()
+      await cycle()
+      const setup = managed.getBatchSetup(batch.id)!
+      managed.updateBatchSetup(batch.id, { ...setup, podReleased: true }, '')
+      expect(() => service.retryFailed(batch.id)).toThrow(/já foi apagada/)
+      managed.config = { ...managed.config, baseUrl: 'https://nova-8188.proxy.runpod.net' }
+      service.retryFailed(batch.id)
+      expect(managed.getBatchSetup(batch.id)).toMatchObject({ baseUrl: 'https://nova-8188.proxy.runpod.net', podReleased: undefined })
+    })
+  })
 })

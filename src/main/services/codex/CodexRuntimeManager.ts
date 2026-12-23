@@ -881,7 +881,13 @@ export class CodexRuntimeManager extends EventEmitter {
     this.restartTimer = setTimeout(() => {
       void this.startAppServer()
         .then(() => {
-          this.restartAttempts = 0
+          // `startAppServer` também resolve quando o processo cai cedo: só zera após ficar estável.
+          const started = this.appServerProcess
+          if (started) {
+            setTimeout(() => {
+              if (this.appServerProcess === started) this.restartAttempts = 0
+            }, 15_000).unref?.()
+          }
           this.emitStateToRenderer()
         })
         .catch(() => {

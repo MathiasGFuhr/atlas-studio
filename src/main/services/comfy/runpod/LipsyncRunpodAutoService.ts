@@ -7,7 +7,7 @@ import { ComfyClient } from '../ComfyClient'
 import type { ComfyBatchSetup } from '../comfyStore'
 import { summarizeGpuType } from './mapRunpodV2'
 import { RunpodApiError, type RunpodClientV2, type RunpodV2Pod } from './RunpodClientV2'
-import { isDefiniteRunpodCreateRejection, isRunpodNotFound, runpodLeaseStopAt, terminateRunpodVerified } from './runpodLifecycleSafety'
+import { ManagedRunpodGoneError, isDefiniteRunpodCreateRejection, isRunpodNotFound, runpodLeaseStopAt, terminateRunpodVerified } from './runpodLifecycleSafety'
 
 export type ManagedLipsyncLease = {
   batchId: string; name: string; podId: string | null; account: string; cost: number
@@ -28,6 +28,8 @@ type Dependencies = {
   wait?: (ms: number) => Promise<void>
   now?: () => number
   log?: (event: string, detail: Record<string, unknown>) => void
+  /** A exclusão só foi confirmada em uma nova tentativa, depois de o lote já ter terminado. */
+  onLateRelease?: (batchId: string) => void
 }
 const MAX_LIFETIME_MS = 180 * 60_000
 // Limita Pods efetivamente contratados que falham na partida, não as recusas de capacidade.
@@ -49,6 +51,7 @@ export class LipsyncRunpodAutoService {
   private gate: Promise<unknown> = Promise.resolve()
   private timers = new Map<string, ReturnType<typeof setInterval>>()
   private cleanupInFlight = new Map<string, Promise<boolean>>()
+  private releaseRetries = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly wait: (ms: number) => Promise<void>
   private readonly now: () => number
   constructor(private readonly deps: Dependencies) {
@@ -169,9 +172,19 @@ export class LipsyncRunpodAutoService {
           let ready = false
           let lastStatus = ''
           let sawExpectedRuntime = false
+          let lookupFailures = 0
           for (let i = 0; i < 90; i++) {
             signal.throwIfAborted()
-            const remote = await rp.getPod(pod.id)
+            let remote: Awaited<ReturnType<typeof rp.getPod>>
+            try {
+              remote = await rp.getPod(pod.id)
+              lookupFailures = 0
+            } catch (error) {
+              // Oscilação de rede não descarta uma GPU já paga; erro da própria API ou repetido, sim.
+              if (error instanceof RunpodApiError || ++lookupFailures >= 5) throw error
+              await new Promise((resolve) => setTimeout(resolve, 3_000))
+              continue
+            }
             if (typeof remote.cost === 'number' && remote.cost > liveMax + 1e-8) throw new Error('O preço real do Pod excede o limite autorizado.')
             if (remote.name !== lease.name) throw new Error('A identidade do Pod mudou durante a preparação.')
             lastStatus = String(remote.status ?? '').toUpperCase()
@@ -251,11 +264,11 @@ export class LipsyncRunpodAutoService {
     const lease = this.lease(batchId)
     const key = this.requireKey()
     if (!lease?.podId || lease.state !== 'active' || lease.account !== accountHash(key)) throw new Error('Vínculo da GPU do projeto indisponível. Não será usado outro Pod automaticamente.')
-    if (this.now() >= lease.deadline) { this.stopTimer(batchId); throw new Error('Prazo máximo da GPU atingido. Confira os resultados e cancele o lote para liberar a GPU.') }
+    if (this.now() >= lease.deadline) { this.stopTimer(batchId); throw new ManagedRunpodGoneError('O prazo máximo de 3 horas da GPU terminou e ela foi apagada.') }
     if (this.timers.has(batchId)) return
     const rp = this.deps.createClient(key)
     const pod = await rp.getPod(lease.podId)
-    if (pod.name !== lease.name || !isActive(pod)) throw new Error('O Pod original não está ativo. Para contratar outro, encerre este lote e inicie um novo.')
+    if (pod.name !== lease.name || !isActive(pod)) throw new ManagedRunpodGoneError('A GPU deste clipe foi desligada pela RunPod.')
     await rp.setPodStopAt(lease.podId, runpodLeaseStopAt(this.now(), lease.deadline))
     this.armLease(lease, rp, key)
   }
@@ -263,9 +276,26 @@ export class LipsyncRunpodAutoService {
   release(batchId: string): Promise<boolean> {
     const existing = this.cleanupInFlight.get(batchId)
     if (existing) return existing
-    const task = this.releaseInternal(batchId).finally(() => this.cleanupInFlight.delete(batchId))
+    const task = this.releaseInternal(batchId)
+      .catch(error => { this.scheduleReleaseRetry(batchId); throw error })
+      .then(ok => { if (!ok) this.scheduleReleaseRetry(batchId); return ok })
+      .finally(() => this.cleanupInFlight.delete(batchId))
     this.cleanupInFlight.set(batchId, task)
     return task
+  }
+  /** Exclusão sem confirmação não pode ficar esquecida: insiste até a RunPod confirmar. */
+  private scheduleReleaseRetry(batchId: string) {
+    if (this.releaseRetries.has(batchId) || !this.lease(batchId)) return
+    const timer = setTimeout(() => {
+      this.releaseRetries.delete(batchId)
+      void this.release(batchId).then(ok => {
+        if (!ok) return
+        this.deps.log?.('lipsync.runpod.release_confirmed_late', { batchId })
+        this.deps.onLateRelease?.(batchId)
+      }).catch(() => undefined)
+    }, 60_000)
+    timer.unref?.()
+    this.releaseRetries.set(batchId, timer)
   }
   private async releaseInternal(batchId: string) {
     this.stopTimer(batchId)

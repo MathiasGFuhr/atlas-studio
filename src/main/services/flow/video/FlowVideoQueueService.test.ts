@@ -1128,6 +1128,104 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     restartedService.stop()
   })
 
+  async function interruptedBatch(title: string) {
+    const project = projectRepository.create({ name: title, projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, title, mode: 'direct_video' })
+    service.importScenes(batch.id, [1, 2].map(n => ({ sceneNumber: n, mode: 'direct_video' as const, videoPrompt: `Cena ${n}` })))
+    for (const scene of flowVideoRepository.getBatch(batch.id)!.scenes) flowVideoRepository.updateScene(scene.id, { status: 'queued' })
+    flowVideoRepository.updateBatch(batch.id, { status: 'running' })
+    return batch.id
+  }
+
+  it('ao reabrir o Atlas continua o lote interrompido há pouco', async () => {
+    const id = await interruptedBatch('Recente')
+    await service.reconcileOnBoot()
+    await waitUntil(() => flowVideoRepository.getBatch(id)!.status === 'completed')
+    expect(flowVideoRepository.getBatch(id)!.scenes.every(s => s.jobs.length === 1)).toBe(true)
+  })
+
+  it('ao reabrir o Atlas pausa o lote antigo com motivo e não envia nada', async () => {
+    const id = await interruptedBatch('Antigo')
+    activeDb!.prepare('UPDATE flow_video_batches SET updated_at = ? WHERE id = ?').run('2026-01-01T00:00:00.000Z', id)
+    await service.reconcileOnBoot()
+    const batch = flowVideoRepository.getBatch(id)!
+    expect(batch.status).toBe('paused')
+    expect(batch.scenes.flatMap(s => s.jobs)).toHaveLength(0)
+    const snapshot = await service.getWorkspaceSnapshot(batch.projectId, id)
+    expect(snapshot?.activeBatch?.notice).toContain('Clique em Continuar')
+  })
+
+  it('não mexe nos lotes do Live Director ao reabrir', async () => {
+    const id = await interruptedBatch('Live Director — Clipe')
+    await service.reconcileOnBoot()
+    await new Promise(r => setTimeout(r, 60))
+    expect(flowVideoRepository.getBatch(id)!.status).toBe('running')
+    expect(flowVideoRepository.getBatch(id)!.scenes.flatMap(s => s.jobs)).toHaveLength(0)
+  })
+
+  it('botão de gerar desabilitado tenta de novo sozinho, no máximo duas vezes', async () => {
+    const original = mockProvider.getJob.bind(mockProvider)
+    const getJob = vi.spyOn(mockProvider, 'getJob').mockImplementation(async id => ({ ...(await original(id)), status: 'failed', assets: [], errorMessage: 'The Start generation button did not become enabled.' }))
+    const project = projectRepository.create({ name: 'Botão', projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, mode: 'direct_video' })
+    service.importScenes(batch.id, [{ sceneNumber: 1, mode: 'direct_video', videoPrompt: 'Cena' }])
+    await service.startBatch(batch.id, { confirmedPaidRun: true })
+    await waitUntil(() => flowVideoRepository.getBatch(batch.id)!.scenes[0]!.status === 'failed')
+    expect(flowVideoRepository.getBatch(batch.id)!.scenes[0]!.jobs).toHaveLength(3)
+    getJob.mockRestore()
+  })
+
+  it('cena à espera de confirmação não impede as outras e o lote não fica gerando para sempre', async () => {
+    const project = projectRepository.create({ name: 'Confirmar', projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, mode: 'direct_video' })
+    service.importScenes(batch.id, [1, 2].map(n => ({ sceneNumber: n, mode: 'direct_video' as const, videoPrompt: `Cena ${n}` })))
+    const [held] = flowVideoRepository.getBatch(batch.id)!.scenes
+    const job = flowVideoRepository.createJob({ batchId: batch.id, sceneId: held!.id, projectId: project.id, step: 'video', idempotencyKey: 'x', providerId: 'mock', isMock: true, requestPayload: {}, refsSnapshot: [] })
+    flowVideoRepository.updateJob(job.id, { status: 'reconciliation_required', reconciliationRequired: true })
+    flowVideoRepository.updateScene(held!.id, { status: 'paused' })
+    await service.startBatch(batch.id, { confirmedPaidRun: true })
+    await waitUntil(() => flowVideoRepository.getBatch(batch.id)!.status === 'paused')
+    const after = flowVideoRepository.getBatch(batch.id)!
+    expect(after.scenes.map(s => s.status)).toEqual(['paused', 'completed'])
+    expect(after.scenes[0]!.jobs).toHaveLength(1)
+    await expect(service.startBatch(batch.id, { onlySceneIds: [held!.id], confirmedPaidRun: true })).rejects.toThrow('aguardando reconciliação')
+  })
+
+  it('recibo perdido: encontra o pedido pelo prompt e acompanha sem reenviar', async () => {
+    service.stop()
+    let posts = 0
+    let body: Record<string, unknown> = {}
+    let createdAt = ''
+    const engine = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47825', authToken: 'test-local' }), { fetchImpl: async (url, init) => {
+      const route = new URL(String(url)).pathname
+      const json = (value: unknown) => new Response(JSON.stringify(value))
+      if (route === '/health') return json({ ok: true, version: 'test' })
+      if (route === '/config') return json({ acceptUploadRights: false })
+      if (route === '/models') return json([{ id: 'Nano Banana 3', type: 'image' }])
+      if (route === '/projects') return json([{ id: 'flow-project-a', title: 'A' }])
+      const remote = { id: 'job-perdido', status: 'running', createdAt, projectId: 'flow-project-a', request: { ...body, type: 'image' } }
+      if (route === '/jobs' && init?.method === 'POST') {
+        posts += 1; body = JSON.parse(String(init.body)); createdAt = new Date().toISOString()
+        throw new Error('timeout')
+      }
+      if (route === '/jobs') return json([remote])
+      if (route === '/jobs/job-perdido') return json(remote)
+      return json({})
+    } })
+    service = new FlowVideoQueueService({ baseOutputRoot: outRoot, flowpilotProvider: engine })
+    await service.updateProviderConfig({ activeProviderId: 'atlas_flow', autoStartFlowPilot: false })
+    const project = projectRepository.create({ name: 'Recibo', projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, mode: 'image_only', flowProjectMode: 'existing', flowProjectId: 'flow-project-a' })
+    service.addScene(batch.id, { mode: 'image_only', imagePrompt: 'Um palco' })
+    const scene = flowVideoRepository.getBatch(batch.id)!.scenes[0]!
+    service.updateScene(scene.id, { settings: { ...scene.settings, imageModel: 'Nano Banana 3', maxCreditsPerJob: 0 } })
+    await service.startBatch(batch.id, { confirmedPaidRun: true })
+    await waitUntil(() => flowVideoRepository.getScene(scene.id)!.status === 'paused')
+    await waitUntil(() => flowVideoRepository.getScene(scene.id)!.status === 'generating_image', 9_000)
+    expect(flowVideoRepository.getScene(scene.id)!.jobs[0]!.externalJobId).toBe('job-perdido')
+    expect(posts).toBe(1)
+  }, 15_000)
+
   it('McpFlowProvider bloqueia hosts não-loopback e descobre capacidades via HTTP loopback e MCP stdio', async () => {
     expect(isLoopbackHttpUrl('http://127.0.0.1:47825')).toBe(true)
     expect(isLoopbackHttpUrl('http://localhost:47825')).toBe(true)

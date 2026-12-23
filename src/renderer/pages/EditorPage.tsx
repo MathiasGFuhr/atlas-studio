@@ -585,11 +585,12 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               const mergedRaw = mergeProgressiveTimelineUpdate(
                 timelineRef.current,
                 fresh.project.timeline,
-                { localAssetKinds },
+                { localAssetKinds, savedTimeline: savedRef.current },
               )
               const mergedUpgraded = autoUpgradeImageClipsToVideos(mergedRaw, fresh.assets, { candidateVideos: fresh.assets.filter(asset => asset.origin !== 'lipsync') })
               const merged = mergedUpgraded.timeline
               rebase(merged)
+              savedRef.current = fresh.project.timeline
               pendingRef.current = merged
               setSaveState('dirty')
             } else {
@@ -666,6 +667,12 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       }
     }
   }, [api, project.id])
+
+  /** Exportar lê o banco: sem salvar antes, o arquivo sairia com a versão antiga. */
+  const flushForExport = useCallback(async () => {
+    await flush()
+    if (pendingRef.current) throw new Error('As últimas alterações não foram salvas. Tente de novo antes de exportar.')
+  }, [flush])
 
   useEffect(() => {
     if (timeline === savedRef.current) return
@@ -1121,7 +1128,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     setShortBusy(true)
     setShortPercent(0)
     try {
-      await flush()
+      await flushForExport()
       const result = await api.editor.makeShort({
         projectId: project.id,
         startSec: activeRange.start,
@@ -1141,7 +1148,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       setShortBusy(false)
       setShortPercent(null)
     }
-  }, [api, flush, navigate, project.id, push, pushError, shortBusy, store])
+  }, [api, flushForExport, navigate, project.id, push, pushError, shortBusy, store])
 
   const syncAssetsToMusic = useCallback(
     async (inputAssets: EditorAsset[]): Promise<boolean> => {
@@ -3253,7 +3260,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
       <AutomaticShortsModal open={automaticShortsOpen} projectId={project.id} timeline={timeline} percent={shortPercent}
         onClose={()=>setAutomaticShortsOpen(false)}
-        onBegin={async()=>{store.pause();store.clearPlayRange();setShortBusy(true);setShortPercent(0);await flush()}}
+        onBegin={async()=>{store.pause();store.clearPlayRange();setShortBusy(true);setShortPercent(0);await flushForExport()}}
         onEnd={()=>{setShortBusy(false);setShortPercent(null)}}/>
 
 
@@ -3271,7 +3278,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         rangeAspect="16:9"
         lastExportPath={exportStatus.outputPath}
         lastExportAt={exportStatus.exportedAt}
-        onBeforeExport={flush}
+        onBeforeExport={flushForExport}
         onClose={() => setExportOpen(false)}
       />
 

@@ -2100,6 +2100,8 @@ export const mockApi = {
     },
     readText: async () => navigator.clipboard.readText(),
     openPath: async () => true,
+    getDatabaseBackupStatus: async () => ({ folder: 'C:/Atlas/backups/automaticos', enabled: true, running: false, lastAt: '2026-12-22T14:30:00.000Z', lastSizeBytes: 13_585_000, count: 3, nextAt: '2026-12-25T14:30:00.000Z', error: null }),
+    createDatabaseBackup: async () => ({ folder: 'C:/Atlas/backups/automaticos', enabled: true, running: false, lastAt: new Date().toISOString(), lastSizeBytes: 13_585_000, count: 3, nextAt: null, error: null }),
     listProcesses: async () => ({
       developerDiagnosticsMode: false,
       activeCount: 0,

@@ -206,9 +206,7 @@ export function ActiveProjectsBar() {
           aria-label="Projetos em andamento"
           className="flex min-w-0 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          {openProjects.length === 0 ? (
-            <span className="px-1 text-xs text-muted">Nenhum projeto pendente aberto</span>
-          ) : (
+          {openProjects.length === 0 ? null : (
             openProjects.map((project) => {
               const isActive = project.id === activeProjectId
               const channel = project.channelId ? (channelsById.get(project.channelId) ?? null) : null

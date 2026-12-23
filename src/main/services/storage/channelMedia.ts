@@ -50,6 +50,15 @@ export function importChannelImage(
   const destDir = channelDir(channelId)
   fs.mkdirSync(destDir, { recursive: true })
 
+  // Copia antes de apagar: a origem pode ser o próprio arquivo atual, e a cópia pode falhar.
+  const incoming = path.join(destDir, `.novo-${process.pid}-${Date.now()}${ext}`)
+  try {
+    fs.copyFileSync(resolved, incoming)
+  } catch (error) {
+    fs.rmSync(incoming, { force: true })
+    throw error
+  }
+
   for (const name of fs.readdirSync(destDir)) {
     if (name.toLowerCase().startsWith(filenameStem.toLowerCase())) {
       try {
@@ -61,7 +70,7 @@ export function importChannelImage(
   }
 
   const dest = path.join(destDir, `${filenameStem}${ext}`)
-  fs.copyFileSync(resolved, dest)
+  fs.renameSync(incoming, dest)
   clearImageDataUrlCache(dest)
   return dest
 }

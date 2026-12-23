@@ -488,7 +488,7 @@ export function runCurrentEditingStateAudit(input: {
     causeId: 'missing_artistic_freedom',
     severity: 'high',
     title: 'Falta de liberdade para compor efeitos sob demanda, buscar stock licenciado ou expandir cenas no Flow/ComfyUI',
-    evidence: 'Export FFmpeg achata transições para fade alpha, ignora cor paramétrica e não integra composições programáveis (Creative Code Lab / HyperFrames alpha) nem expansão criativa.',
+    evidence: 'A exportação FFmpeg já aplica as transições reais do catálogo, mas não integra composições programáveis (Creative Code Lab / HyperFrames alpha) nem expansão criativa.',
     originFiles: [
       'src/shared/editor/exportPlan.ts',
       'src/shared/editor/transitionsCatalog.ts',

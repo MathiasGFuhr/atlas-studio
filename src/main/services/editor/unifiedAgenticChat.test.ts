@@ -286,7 +286,7 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(t2.mode).toBe('consult')
     expect(t2.timelineMutated).toBe(false)
     expect(state.mcpSessionOpts.at(-1)?.consultationTurn).toBe(false)
-    expect(state.mcpSessionOpts.at(-1)?.maxToolCalls).toBe(24)
+    expect(state.mcpSessionOpts.at(-1)?.maxToolCalls).toBe(40)
 
     // Turno 3: pedir 3 ideias → consulta natural sem disparar edição.
     const t3 = await service.sendChatMessage({ projectId: 'ed-unified-1', provider: 'claude', userText: 'Me dê três ideias de abertura.' })
@@ -311,7 +311,7 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(t5.timelineMutated).toBe(true)
     expect(t5.intent).toBe('creative_resource')
     expect(state.mcpSessionOpts.at(-1)?.consultationTurn).toBe(false)
-    expect(state.mcpSessionOpts.at(-1)?.maxToolCalls).toBe(24)
+    expect(state.mcpSessionOpts.at(-1)?.maxToolCalls).toBe(40)
     expect(state.mcpSessionOpts.at(-1)?.maxConsecutiveIdenticalCalls).toBe(4)
     expect(t5.toolsInvoked?.map((t) => t.toolName)).toEqual(['execute_creative_code', 'timeline_apply_patch'])
     expect(capturedPrompts.at(-1)).toContain('Gostei da segunda.')
@@ -340,7 +340,7 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(continuation.mode).toBe('consult')
     expect(continuation.timelineMutated).toBe(true)
     expect(service.getConversation('ed-unified-1').messages.at(-1)?.mode).toBe('execute')
-    expect(state.mcpSessionOpts.at(-1)).toMatchObject({ consultationTurn: false, interactiveChat: true, maxToolCalls: 24 })
+    expect(state.mcpSessionOpts.at(-1)).toMatchObject({ consultationTurn: false, interactiveChat: true, maxToolCalls: 40 })
     expect(capturedPrompts.at(-1)).toContain('EDIÇÃO CONVERSACIONAL COM APLICAÇÃO DIRETA')
     expect(capturedPrompts.at(-1)).toContain('timeline_apply_patch')
 

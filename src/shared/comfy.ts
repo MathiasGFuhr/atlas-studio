@@ -95,7 +95,7 @@ export type ComfyConfig = {
   lipsyncRunpodAutomatic?: boolean
   /** Pod preferido para start/monitoramento (Fase 2). */
   runpodPreferredPodId: string
-  /** Quando true, desliga automaticamente o Pod RunPod (stopPod) ao concluir a fila no modo URL manual. */
+  /** Quando true (padrão), desliga e APAGA o Pod RunPod da URL manual ao concluir o clipe. */
   runpodAutoStopManualPod?: boolean
   /**
    * Quando true (padrão), "Iniciar Pod" só simula o fluxo sem POST de cobrança.

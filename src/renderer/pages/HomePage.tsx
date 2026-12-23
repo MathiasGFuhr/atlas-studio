@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Activity, ChevronDown, Clock3, Plus } from 'lucide-react'
+import { Activity, ChevronDown, Plus } from 'lucide-react'
 import type { AtlasTask, Channel, ChannelVideo, Project, ProjectType } from '@shared/types'
 import type { FlowProjectCardSummary } from '@shared/flowVideo'
 import type { MusicTrack } from '@shared/musicAnalysis'
-import type { WorldClock } from '@shared/worldClocks'
-import { normalizeWorldClocks } from '@shared/worldClocks'
 import { dueDateState, pendingDueTodayCount, pendingTasksForHome } from '@shared/tasks'
 import { buildHomeActivity } from '@shared/homeActivity'
 import { buildHomeModuleStats } from '@shared/homeStats'
@@ -21,11 +19,9 @@ import { HomeUpcoming } from '../components/home/HomeUpcoming'
 import { buildHomeRecentProjects } from '../lib/homeRecentProjects'
 import { AtlasButton } from '../components/atlas'
 import { HomeCalendarCard } from '../components/home/HomeCalendarCard'
-import { HomeMarketsCard } from '../components/home/HomeMarketsCard'
 import { HomeActivityCard } from '../components/home/HomeActivityCard'
 import { HomeTasksCard } from '../components/home/HomeTasksCard'
 import { LocalEnvironmentBanner } from '../components/home/LocalEnvironmentBanner'
-import { notifySettingsChanged } from '../lib/settingsEvents'
 import {
   EMPTY_PROJECT_FORM,
   ProjectEditorModal,
@@ -68,18 +64,16 @@ export function HomePage() {
   const [flowProjects, setFlowProjects] = useState<FlowProjectCardSummary[]>([])
   const [homeLoading, setHomeLoading] = useState(true)
   const [loadErrors, setLoadErrors] = useState<string[]>([])
-  const [detail, setDetail] = useState<'activity' | 'clocks' | null>(null)
+  const [activityOpen, setActivityOpen] = useState(false)
   const [tasks, setTasks] = useState<AtlasTask[]>([])
   const [channels, setChannels] = useState<Channel[]>([])
   const [tracks, setTracks] = useState<MusicTrack[]>([])
   const [upcomingVideos, setUpcomingVideos] = useState<ChannelVideo[]>([])
   const [publishedCount, setPublishedCount] = useState<number | null>(null)
   const [accountName, setAccountName] = useState('')
-  const [worldClocks, setWorldClocks] = useState<WorldClock[]>([])
   const [createType, setCreateType] = useState<ProjectType | null>(null)
   const [form, setForm] = useState<ProjectFormValues>(EMPTY_PROJECT_FORM)
   const [saving, setSaving] = useState(false)
-  const [savingClocks, setSavingClocks] = useState(false)
   const loadSeq = useRef(0)
 
   const load = useCallback(async () => {
@@ -117,7 +111,6 @@ export function HomePage() {
     else errors.push('Publicações')
     if (settings.status === 'fulfilled') {
       setAccountName(settings.value.accountName?.trim() ?? '')
-      setWorldClocks(normalizeWorldClocks(settings.value.worldClocks))
     } else errors.push('Configurações')
     setLoadErrors(errors)
     setHomeLoading(false)
@@ -141,7 +134,6 @@ export function HomePage() {
       void getCachedSettings(api)
         .then((settings) => {
           setAccountName(settings.accountName?.trim() ?? '')
-          setWorldClocks(normalizeWorldClocks(settings.worldClocks))
         })
         .catch(() => undefined)
     })
@@ -227,23 +219,6 @@ export function HomePage() {
     }
   }
 
-  async function saveWorldClocks(next: WorldClock[]) {
-    const previous = worldClocks
-    const normalizedNext = normalizeWorldClocks(next)
-    setWorldClocks(normalizedNext)
-    setSavingClocks(true)
-    try {
-      const saved = await api.settings.update({ worldClocks: normalizedNext })
-      setWorldClocks(normalizeWorldClocks(saved.worldClocks))
-      notifySettingsChanged()
-    } catch (error) {
-      setWorldClocks(previous)
-      pushError(error, 'Falha ao salvar fusos horários')
-    } finally {
-      setSavingClocks(false)
-    }
-  }
-
   const createChannels = channels.filter((channel) => channel.channelType === createType)
   const tasksHint =
     overdueCount > 0
@@ -303,40 +278,21 @@ export function HomePage() {
             />
           </aside>
 
-          <section aria-labelledby="home-more-heading">
-            <h2 id="home-more-heading" className="mb-3 text-lg font-semibold tracking-[-0.02em]">Acompanhamento</h2>
-            <div className="divide-y divide-border-soft rounded-xl border border-border-soft bg-card">
-              {([
-                ['activity', 'Atividade recente', Activity],
-                ['clocks', 'Fusos horários', Clock3],
-              ] as const).map(([id, label, Icon]) => (
-                <div key={id}>
-                  <button
-                    type="button"
-                    aria-expanded={detail === id}
-                    aria-controls={`home-detail-${id}`}
-                    onClick={() => setDetail((current) => current === id ? null : id)}
-                    className="flex min-h-12 w-full items-center gap-3 rounded-lg px-4 py-3 text-left hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                  >
-                    <Icon aria-hidden className="h-4 w-4 text-muted" />
-                    <span className="flex-1 text-sm font-medium">{label}</span>
-                    <ChevronDown aria-hidden className={`h-4 w-4 text-muted ${detail === id ? 'rotate-180' : ''}`} />
-                  </button>
-                </div>
-              ))}
+          <section>
+            <button
+              type="button"
+              aria-expanded={activityOpen}
+              aria-controls="home-activity"
+              onClick={() => setActivityOpen((open) => !open)}
+              className="flex min-h-12 w-full items-center gap-3 rounded-xl border border-border-soft bg-card px-4 py-3 text-left hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Activity aria-hidden className="h-4 w-4 text-muted" />
+              <span className="flex-1 text-sm font-medium">Atividade recente</span>
+              <ChevronDown aria-hidden className={`h-4 w-4 text-muted ${activityOpen ? 'rotate-180' : ''}`} />
+            </button>
+            <div id="home-activity" hidden={!activityOpen} className="mt-3">
+              {activityOpen ? <HomeActivityCard items={activity.slice(0, 8)} onOpen={(href) => navigate(href)} /> : null}
             </div>
-            <div className={detail ? 'mt-3' : ''}>
-              {(['activity', 'clocks'] as const).map((id) => (
-                <div key={id} id={`home-detail-${id}`} hidden={detail !== id}>
-                  {detail === id && id === 'activity' ? (
-                    <HomeActivityCard items={activity.slice(0, 8)} onOpen={(href) => navigate(href)} />
-                  ) : detail === id && id === 'clocks' ? (
-                    <HomeMarketsCard clocks={worldClocks} saving={savingClocks} onChange={(next) => void saveWorldClocks(next)} />
-                  ) : null}
-                </div>
-              ))}
-            </div>
-
           </section>
         </div>
       </div>

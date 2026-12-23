@@ -344,7 +344,7 @@ export function ComfyQueueDock() {
             </div>
 
             {selected.batch.lastError ? (
-              <p role="status" className={cn('rounded-xl border px-3 py-2 text-xs', selected.managedRunpod && selected.batch.status === 'running' ? 'border-border-soft bg-bg/50 text-text' : 'border-danger/25 bg-danger/10 text-danger')}>
+              <p role="status" className={cn('rounded-xl border px-3 py-2 text-xs', (selected.managedRunpod && selected.batch.status === 'running') || (selected.batch.status === 'done' && selected.batch.lastError.startsWith('GPU')) ? 'border-border-soft bg-bg/50 text-text' : 'border-danger/25 bg-danger/10 text-danger')}>
                 {selected.batch.lastError}
               </p>
             ) : null}

@@ -2952,16 +2952,6 @@ export function LipSyncRefsPage() {
                             <button
                               type="button"
                               className="inline-flex items-center gap-1 text-xs font-semibold text-accent transition-colors hover:text-accent-hover disabled:opacity-40"
-                              disabled={editsDisabled || visibleItems.length === 0}
-                              title="Cola ou puxa do PC (.txt/.md) prompts separados por linha em branco, lista numerada ou documento de direção para o Comfy."
-                              onClick={() => void openNumberedPrompts()}
-                            >
-                              <ClipboardPaste className="h-3.5 w-3.5" />
-                              Colocar lista
-                            </button>
-                            <button
-                              type="button"
-                              className="inline-flex items-center gap-1 text-xs font-semibold text-accent transition-colors hover:text-accent-hover disabled:opacity-40"
                               disabled={editsDisabled}
                               onClick={() => setSavedPromptTarget({ kind: 'scene', id: selectedItem.id })}
                             >
@@ -3095,9 +3085,9 @@ export function LipSyncRefsPage() {
             </section>
           </div>
 
-          <section className="mt-3 shrink-0 rounded-xl border border-border-soft bg-card px-3.5 py-3">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-ivory">Storyboard da música</h2>
+          <details className="group/story mt-3 shrink-0 rounded-xl border border-border-soft bg-card px-3.5 py-3">
+            <summary className="cursor-pointer text-sm font-semibold text-ivory focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">Storyboard da música</summary>
+            <div className="mb-2 flex justify-end">
               <button
                 type="button"
                 className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text"
@@ -3130,7 +3120,7 @@ export function LipSyncRefsPage() {
                 Nova cena
               </button>
             </div>
-          </section>
+          </details>
         </div>
       )}
 

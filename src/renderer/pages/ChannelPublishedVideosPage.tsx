@@ -8,6 +8,7 @@ import {
 } from '@shared/channelVideos'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
+import { AtlasErrorState } from '../components/atlas/AtlasStateView'
 import { HomeScheduledVideoCard } from '../components/home/HomeScheduledVideoCard'
 import { getAtlasApi } from '../lib/api'
 import { onVideosChanged } from '../lib/videoEvents'
@@ -20,11 +21,17 @@ export function ChannelPublishedVideosPage() {
   const { push } = useToast()
   const [videos, setVideos] = useState<ChannelVideo[]>([])
   const [loaded, setLoaded] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
-    const list = await api.videos.list({ status: 'publicado' })
-    setVideos(sortPublishedChannelVideos(list))
-    setLoaded(true)
+    try {
+      const list = await api.videos.list({ status: 'publicado' })
+      setVideos(sortPublishedChannelVideos(list))
+      setLoaded(true)
+      setLoadError(null)
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : String(error))
+    }
   }, [api])
 
   useEffect(() => {
@@ -72,7 +79,9 @@ export function ChannelPublishedVideosPage() {
         hint="Para voltar um vídeo para o calendário, abra o registro e mude o status."
       />
 
-      {!loaded ? (
+      {loadError && !loaded ? (
+        <AtlasErrorState title="Não foi possível carregar os publicados" error={loadError} onRetry={() => void load()} />
+      ) : !loaded ? (
         <p data-tour="page-actions" className="text-sm text-muted">Carregando publicados…</p>
       ) : videos.length === 0 ? (
         <div data-tour="page-actions" className="rounded-xl border border-border-soft bg-card p-6">

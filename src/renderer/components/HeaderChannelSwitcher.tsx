@@ -38,7 +38,7 @@ function ChannelAvatar({
 
 export function HeaderChannelSwitcher() {
   const navigate = useNavigate()
-  const { pathname, channels, selected, setPrimaryChannel } = usePrimaryChannel()
+  const { channels, selected, setPrimaryChannel } = usePrimaryChannel()
   const [menuOpen, setMenuOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -63,7 +63,7 @@ export function HeaderChannelSwitcher() {
   function selectChannel(channel: Channel) {
     setPrimaryChannel(channel)
     setMenuOpen(false)
-    if (pathname !== '/') navigate(channelCalendarPath(channel.id))
+    navigate(channelCalendarPath(channel.id))
   }
 
   function openManage() {
@@ -115,11 +115,11 @@ export function HeaderChannelSwitcher() {
               <button
                 key={channel.id}
                 type="button"
-                title={channel.name}
+                title={`Abrir a agenda de ${channel.name}`}
                 aria-label={
                   current
-                    ? `${channel.name}, canal principal`
-                    : `Definir ${channel.name} como canal principal`
+                    ? `Abrir a agenda de ${channel.name}, canal principal`
+                    : `Abrir a agenda de ${channel.name} e definir como canal principal`
                 }
                 aria-pressed={current}
                 onClick={() => selectChannel(channel)}
@@ -166,7 +166,7 @@ export function HeaderChannelSwitcher() {
               Canal principal
             </p>
             <p className="mt-1 text-xs leading-snug text-muted">
-              Define qual agenda aparece no Início.
+              Escolha um canal para abrir a agenda dele.
             </p>
           </div>
 

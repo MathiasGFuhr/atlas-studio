@@ -4,12 +4,14 @@ import { timelineDuration, isPlaceholderClip, isEffectClip, isTextClip, EDITOR_P
 
 export const SHORT_WATERMARK_OPACITY = 0.30
 export const SHORT_WATERMARK_SCALE = 0.40
+/** A marca com o nome do cantor é só texto e precisa de mais largura para ser lida no celular. */
+export const SHORT_NAME_WATERMARK_SCALE = 0.62
 
 /** A marca do clipe principal não é alterada; o Short utiliza uma só marca fixa, central. */
-export function centerShortWatermark(timeline: EditorTimeline, replacement?: EditorWatermark): EditorTimeline {
+export function centerShortWatermark(timeline: EditorTimeline, replacement?: EditorWatermark, scale = SHORT_WATERMARK_SCALE): EditorTimeline {
   const mark = replacement ?? timeline.watermarks[0]
   if (!mark) return timeline
-  return { ...timeline, watermarks: [{ ...mark, corner:'center', opacity:SHORT_WATERMARK_OPACITY, scale: SHORT_WATERMARK_SCALE, margin:0, animation:{ ...EDITOR_DEFAULT_CLIP_ANIMATION } }] }
+  return { ...timeline, watermarks: [{ ...mark, corner:'center', opacity:SHORT_WATERMARK_OPACITY, scale, margin:0, animation:{ ...EDITOR_DEFAULT_CLIP_ANIMATION } }] }
 }
 
 export type AutomaticShortRange = { start:number; end:number; score:number }

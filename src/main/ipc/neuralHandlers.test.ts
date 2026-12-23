@@ -42,7 +42,7 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
 
   it('registra os canais uma vez e não consulta conta legada se deslogado', async () => {
     registerNeuralHandlers()
-    expect(mocks.handlers.size).toBe(30)
+    expect(mocks.handlers.size).toBe(52)
     expect(await get()).toEqual({ accountId: null, enabled: false, personalMemoryCounts: null })
     await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
   })
@@ -52,6 +52,38 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
     await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
     await expect(set({ expectedAccountId: 'owner-b', enabled: true, ownerUserId: 'owner-a' })).rejects.toThrow()
     expect(await get()).toMatchObject({ accountId: 'owner-b', enabled: false })
+  })
+
+  it('ações Neural rejeitam payload livre, proprietário ou confirmação fabricada no IPC', async () => {
+    session('owner-a')
+    await set({ expectedAccountId: 'owner-a', enabled: true })
+    const proposal = mocks.handlers.get(IPC.neural.proposeLockAction)!
+    const generic = mocks.handlers.get(IPC.neural.proposeEditorAction)!
+    const confirm = mocks.handlers.get(IPC.neural.confirmLockAction)!
+    const revoke = mocks.handlers.get(IPC.neural.setActionAccess)!
+    const req = { expectedAccountId: 'owner-a', projectId: 'p', editorProjectId: 'e' }
+    const plan = { ...req, planId: 'd9428888-122b-4ef7-b16f-79c63e043bb6', planHash: 'a'.repeat(64) }
+    await expect(proposal({}, { ...req, clipId: 'c', expectedVersion: 1, tool: 'delete_project' })).rejects.toThrow()
+    await expect(proposal({}, { ...req, clipId: 'c', expectedVersion: -1 })).rejects.toThrow()
+    await expect(generic({}, { ...req, expectedVersion: 1, action: { op: 'delete_clip', clipId: 'c' } })).rejects.toThrow()
+    await expect(generic({}, { ...req, expectedVersion: 1, action: { op: 'set_clip_lock', clipId: 'c', locked: false } })).rejects.toThrow()
+    await expect(generic({}, { ...req, expectedVersion: 1, action: { op: 'set_fades', clipId: 'c', fadeIn: 1, fadeOut: 0, rawTool: 'x' } })).rejects.toThrow()
+    await expect(confirm({}, { ...plan, confirmationId: 'forged' })).rejects.toThrow()
+    await expect(confirm({}, { ...plan, operation: { op: 'delete' } })).rejects.toThrow()
+    await expect(revoke({}, { expectedAccountId: 'owner-a', enabled: true, ownerUserId: 'owner-b' })).rejects.toThrow()
+  })
+
+  it('produção Neural não admite tool genérica, orçamento falso, dono ou confirmação fabricada', async () => {
+    session('owner-a')
+    const q = { expectedAccountId: 'owner-a', projectId: 'p' }
+    const propose = mocks.handlers.get(IPC.neural.proposeProductionAction)!
+    const confirm = mocks.handlers.get(IPC.neural.confirmProductionAction)!
+    const budget = mocks.handlers.get(IPC.neural.planRunPodBudget)!
+    await expect(propose({}, { ...q, action: { kind: 'runpod_start', podId: 'x' } })).rejects.toThrow()
+    await expect(propose({}, { ...q, action: { kind: 'generate_flow_reference', runId: 'r', referenceId: 'x', cost: 0 } })).rejects.toThrow()
+    await expect(budget({}, { ...q, maxUsd: -1, maxMinutes: 60 })).rejects.toThrow()
+    await expect(budget({}, { ...q, maxUsd: 5, maxMinutes: 0 })).rejects.toThrow()
+    await expect(confirm({}, { ...q, planId: 'd9428888-122b-4ef7-b16f-79c63e043bb6', planHash: 'a'.repeat(64), confirmed: true })).rejects.toThrow()
   })
 
   it('cada conta preserva sua própria preferência entre trocas de sessão', async () => {

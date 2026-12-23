@@ -96,8 +96,7 @@ export function HomeRecentProjects({
                   </div>
                   <h3 className="truncate text-sm font-semibold text-text" title={project.name}>{project.name}</h3>
                   {project.channel ? <p className="truncate text-xs text-muted" title={project.channel}>{project.channel}</p> : null}
-                  <p className="text-xs leading-relaxed text-muted">{project.detail}</p>
-                  <p className="mt-auto pt-0.5 text-xs text-muted">{formatRelativeDate(project.updatedAt)}</p>
+                  <p className="mt-auto pt-0.5 text-xs text-muted">{project.detail} · {formatRelativeDate(project.updatedAt)}</p>
                 </div>
               </Link>
             ))}

@@ -13,7 +13,7 @@ import type { NeuralGraphSnapshot } from '../../../shared/neural/contracts'
 import type { AnatomyPart } from './brainAnatomy'
 import { computeBrainLineCoverage } from './neuralBrainGrowth'
 
-const BG_COLOR = '#060a08'
+const BG_COLOR = '#0f0d0d'
 const BLUEPRINT_TINT = new Color('#366958')
 const JADE_CORE = new Color('#62f0ba')
 const JADE_OUTER = new Color('#298a6b')

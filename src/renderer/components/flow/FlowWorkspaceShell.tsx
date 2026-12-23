@@ -139,6 +139,8 @@ export function FlowWorkspaceShell({
 }) {
   const api = getAtlasApi()
   const { push, pushError } = useToast()
+  /** O Live Director embute esta tela e mantém o cabeçalho completo; o Atlas Flow usa o enxuto. */
+  const embeddedInLiveDirector = approveWithoutDownloadModal
 
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState(false)
@@ -379,14 +381,14 @@ export function FlowWorkspaceShell({
       images: railCountsOverride?.images ?? scenes.filter((s) => s.mode === 'image_only').length,
       videos: railCountsOverride?.videos ?? scenes.filter((s) => s.mode !== 'image_only').length,
       references: displayedReferences.length,
-      downloads: workspace?.batches.reduce(
+      downloads: (!embeddedInLiveDirector && activeDownloads) || (workspace?.batches.reduce(
         (acc, b) => acc + b.scenes.reduce((a, s) => a + s.assets.length, 0),
         0,
-      ) ?? 0,
+      ) ?? 0),
       library: projectImages.filter((i) => i.approvalStatus === 'approved' || i.reusable).length,
       trash: trashCount,
     }
-  }, [activeBatch, displayedReferences, projectImages, railCountsOverride, workspace])
+  }, [activeBatch, activeDownloads, displayedReferences, embeddedInLiveDirector, projectImages, railCountsOverride, workspace])
 
   function requestBack() {
     if (composerDirty) {
@@ -734,15 +736,17 @@ export function FlowWorkspaceShell({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => setSettingsDrawerOpen(true)}
-            className="hidden items-center gap-1.5 rounded-lg border border-border-soft bg-elevated/70 px-2.5 py-1 text-xs text-muted transition hover:border-border hover:bg-hover hover:text-text xl:inline-flex"
-            title="Configurar destino no Google Flow"
-          >
-            <FolderKanban className="h-3.5 w-3.5 text-muted" />
-            <span className="max-w-[180px] truncate">{flowTargetLabel}</span>
-          </button>
+          {embeddedInLiveDirector && (
+            <button
+              type="button"
+              onClick={() => setSettingsDrawerOpen(true)}
+              className="hidden items-center gap-1.5 rounded-lg border border-border-soft bg-elevated/70 px-2.5 py-1 text-xs text-muted transition hover:border-border hover:bg-hover hover:text-text xl:inline-flex"
+              title="Configurar destino no Google Flow"
+            >
+              <FolderKanban className="h-3.5 w-3.5 text-muted" />
+              <span className="max-w-[180px] truncate">{flowTargetLabel}</span>
+            </button>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -789,19 +793,22 @@ export function FlowWorkspaceShell({
             type="button"
             onClick={() => setSettingsDrawerOpen(true)}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted transition hover:bg-hover hover:text-text"
-            title="Configurações do projeto"
+            title={embeddedInLiveDirector ? 'Configurações do projeto' : `Configurações do projeto · destino: ${flowTargetLabel}`}
+            aria-label="Configurações do projeto"
           >
             <Settings className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">Configurações</span>
+            <span className="hidden max-w-[180px] truncate xl:inline">{embeddedInLiveDirector ? 'Configurações' : flowTargetLabel}</span>
           </button>
 
-          <button type="button" onClick={() => onSelectRailTab('downloads')}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted transition hover:bg-hover hover:text-text"
-            title="Acompanhar downloads em segundo plano">
-            <Download className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Downloads</span>
-            {activeDownloads > 0 && <span className="rounded bg-accent px-1.5 font-mono text-xs font-semibold tabular-nums text-on-accent">{activeDownloads}</span>}
-          </button>
+          {embeddedInLiveDirector && (
+            <button type="button" onClick={() => onSelectRailTab('downloads')}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted transition hover:bg-hover hover:text-text"
+              title="Acompanhar downloads em segundo plano">
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Downloads</span>
+              {activeDownloads > 0 && <span className="rounded bg-accent px-1.5 font-mono text-xs font-semibold tabular-nums text-on-accent">{activeDownloads}</span>}
+            </button>
+          )}
 
           <button
             type="button"
@@ -824,6 +831,11 @@ export function FlowWorkspaceShell({
         />
 
         <section className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-bg">
+          {!embeddedInLiveDirector && activeBatch?.notice ? (
+            <p role="status" className="shrink-0 border-b border-caution/25 bg-caution/10 px-4 py-2 text-xs text-text">
+              {activeBatch.notice}
+            </p>
+          ) : null}
           {/* Disconnected / Auth needed subtle inline notice (non-blocking) */}
           {capabilities && !capabilities.connected && (
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-soft bg-surface px-4 py-2 text-xs">

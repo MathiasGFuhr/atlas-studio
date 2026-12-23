@@ -7227,6 +7227,7 @@ export class AiStudioProductionOrchestrator {
       maxRetriesPerRef?: number
       authorizationId?: string
       autonomousAdvancerOwned?: boolean
+      clientRequestId?: string
     } = {},
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
     const run = this.assertRunAccess(runId, ownerUserId)
@@ -7251,6 +7252,7 @@ export class AiStudioProductionOrchestrator {
       maxRetriesPerRef: input.maxRetriesPerRef,
       authorizationId: input.authorizationId,
       autonomousAdvancerOwned: owned,
+      ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
     })
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
@@ -7290,6 +7292,9 @@ export class AiStudioProductionOrchestrator {
       autoChainBrollVideos?: boolean
       brollDownloadQuality?: 'original' | '1080p' | '4k'
       autonomousAdvancerOwned?: boolean
+      /** Teto pago aprovado para os vídeos do lote. */
+      videoCreditBudget?: { maxCreditsPerJob: number; maxCreditsTotal: number }
+      clientRequestId?: string
     } = {},
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
     const run = this.assertRunAccess(runId, ownerUserId)
@@ -7308,6 +7313,8 @@ export class AiStudioProductionOrchestrator {
       scope: input.scope,
       autoChainBrollVideos: input.autoChainBrollVideos,
       brollDownloadQuality: input.brollDownloadQuality,
+      ...(input.videoCreditBudget ? { videoCreditBudget: input.videoCreditBudget } : {}),
+      ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
     })
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
@@ -8292,6 +8299,10 @@ export class AiStudioProductionOrchestrator {
       editExistingVersion?: boolean
       /** Motivo / instrução de revisão localizada registrada no histórico de decisões. */
       revisionReason?: string
+      /** Teto pago aprovado para este vídeo B-roll. */
+      videoCreditBudget?: { maxCreditsPerJob: number; maxCreditsTotal: number }
+      /** ID do pedido do chamador, para recuperação exata; nunca reutilizado. */
+      requestId?: string
     },
   ): Promise<{
     queuedTaskId: string
@@ -8687,8 +8698,12 @@ export class AiStudioProductionOrchestrator {
       }
     }
 
+    if (input.requestId && defaultAiStudioAsyncJobManager.getJobByRequestId(input.requestId)) {
+      throw new Error('REQUEST_ALREADY_REGISTERED: este pedido já foi registrado e não será enviado de novo.')
+    }
     const requestId =
       reconcileRequestId ??
+      input.requestId ??
       `ui-${input.kind}-${input.referenceId || input.sceneId || input.sceneNumber || 'job'}${input.requestNewVersion ? '-vnew' : ''}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`
 
     let boundLtxInput: LtxSceneInputBinding | undefined
@@ -8962,6 +8977,7 @@ export class AiStudioProductionOrchestrator {
                       : undefined,
                   requireProviderQuotedCost: false,
                   expectedFreeOnly: run.productionConfig?.flowModality === 'free_only',
+                  ...(input.videoCreditBudget ? { videoCreditBudget: { ...input.videoCreditBudget, id: requestId } } : {}),
                   durationSec: input.durationSec,
                   downloadQuality:
                     input.downloadQuality ?? run.productionConfig?.flowDownloadQuality ?? 'original',
@@ -13531,7 +13547,8 @@ export class AiStudioProductionOrchestrator {
       const outName =
         opts.outputFileName?.trim() ||
         (isFinalExport ? `clipe_final_${Date.now()}.mp4` : `pilot_miniclip_preview_v1.mp4`)
-      const requestedHeight = opts.height ?? (run.aspectRatio === '9:16' ? 1280 : 720)
+      // Entrega final em 1080p por padrão; a prévia continua leve.
+      const requestedHeight = opts.height ?? (isFinalExport ? 1080 : run.aspectRatio === '9:16' ? 1280 : 720)
       const resolution: EditorExportResolution =
         requestedHeight >= 2160 ? 2160 : requestedHeight >= 1080 ? 1080 : 720
       const renderedSize = editorOutputSize(linkedEditor.timeline.aspect, resolution)
@@ -13544,6 +13561,7 @@ export class AiStudioProductionOrchestrator {
           projectId: linkedEditor.id,
           outputPath: finalPath,
           resolution,
+          ...(isFinalExport ? { maxQuality: true } : {}),
           onProgress: () => undefined,
           allowPlaceholdersForPreview: !isFinalExport,
         })

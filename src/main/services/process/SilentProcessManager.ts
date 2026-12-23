@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder'
 import {
   spawn,
   type ChildProcess,
@@ -600,8 +601,14 @@ export class SilentProcessManager {
       this.emitUpdate(true)
     }
 
+    // Processo que sai antes de ler tudo: o código de saída relata a falha; o erro do pipe derrubaria o app.
+    child.stdin?.on?.('error', () => undefined)
+    // Acento dividido entre dois blocos não vira caractere inválido.
+    const stdoutDecoder = new StringDecoder('utf8')
+    const stderrDecoder = new StringDecoder('utf8')
+
     child.stdout?.on('data', (chunk: Buffer | string) => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+      const text = typeof chunk === 'string' ? chunk : stdoutDecoder.write(chunk)
       if (shouldTrack) {
         record.stdoutTail = appendCapped(
           record.stdoutTail,
@@ -619,7 +626,7 @@ export class SilentProcessManager {
     })
 
     child.stderr?.on('data', (chunk: Buffer | string) => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+      const text = typeof chunk === 'string' ? chunk : stderrDecoder.write(chunk)
       if (shouldTrack) {
         record.stderrTail = appendCapped(
           record.stderrTail,

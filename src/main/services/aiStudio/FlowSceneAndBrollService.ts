@@ -323,6 +323,70 @@ export interface GenerateSceneInitialFrameInput {
   allowStandaloneWithoutGraph?: boolean
 }
 
+/**
+ * Teto de créditos aprovado explicitamente para um grupo de vídeos (opcional).
+ * Ausente = comportamento atual. O controle lê o ledger, portanto sobrevive a pausa, retomada e reinício.
+ */
+export interface VideoCreditBudget {
+  /** Identifica o grupo no ledger: ID do lote ou da solicitação individual. */
+  id: string
+  maxCreditsPerJob: number
+  maxCreditsTotal: number
+}
+
+export function isValidVideoCreditBudget(b: Omit<VideoCreditBudget, 'id'>): boolean {
+  return (
+    Number.isSafeInteger(b.maxCreditsPerJob) &&
+    Number.isSafeInteger(b.maxCreditsTotal) &&
+    b.maxCreditsPerJob > 0 &&
+    b.maxCreditsTotal >= b.maxCreditsPerJob
+  )
+}
+
+/** Decide se o próximo vídeo cabe no teto. Retorna o motivo da recusa ou `null`. Função pura. */
+export function checkVideoCreditBudget(input: {
+  budget: VideoCreditBudget
+  requestId: string
+  quotedCredits: number | null
+  entries: AiStudioCostLedgerEntry[]
+}): { code: string; message: string } | null {
+  const { budget, quotedCredits } = input
+  const stop = (code: string, message: string) => ({ code: `CREDIT_BUDGET_${code}`, message })
+  if (!budget.id || !isValidVideoCreditBudget(budget)) return stop('INVALID', 'Teto de créditos inválido.')
+  if (quotedCredits == null || !Number.isFinite(quotedCredits) || quotedCredits < 0) {
+    return stop('PRICE_UNKNOWN', 'O preço atual do modelo não foi confirmado; nada foi enviado.')
+  }
+  if (quotedCredits > budget.maxCreditsPerJob) {
+    return stop('PER_JOB', `O preço atual (${quotedCredits} créditos) passa do limite por vídeo (${budget.maxCreditsPerJob}).`)
+  }
+  let committed = 0
+  for (const entry of input.entries) {
+    if (entry.metadata?.creditBudgetId !== budget.id) continue
+    if (entry.status === 'reserved') {
+      // A própria reserva é reutilizada pelo mesmo pedido e não conta duas vezes.
+      if (entry.requestId !== input.requestId) committed += entry.reservedCredits
+      continue
+    }
+    if (entry.status === 'released') {
+      // Aceito pelo provedor e depois falho: o ledger grava 0, mas a cobrança não foi comprovada.
+      if (entry.providerJobId) return stop('CHARGE_UNCONFIRMED', 'Um vídeo aceito pelo Flow falhou sem comprovação de cobrança.')
+      continue
+    }
+    if (entry.status !== 'committed') return stop('CHARGE_UNCONFIRMED', 'Há um vídeo com cobrança incerta neste grupo.')
+    if (entry.metadata?.creditAttribution !== 'confirmed_provider' || entry.actualCredits == null) {
+      return stop('CHARGE_UNCONFIRMED', 'O Flow não confirmou os créditos cobrados em um vídeo anterior.')
+    }
+    if (entry.actualCredits > entry.reservedCredits) {
+      return stop('CHARGE_ABOVE_QUOTE', 'O Flow cobrou mais que o preço cotado em um vídeo anterior.')
+    }
+    committed += entry.actualCredits
+  }
+  if (committed + quotedCredits > budget.maxCreditsTotal) {
+    return stop('TOTAL', `O próximo vídeo passaria do teto total de ${budget.maxCreditsTotal} créditos (${committed} já comprometidos).`)
+  }
+  return null
+}
+
 export interface GenerateBrollVideoInput {
   requestId: string
   ownerUserId: string
@@ -351,6 +415,8 @@ export interface GenerateBrollVideoInput {
   expectedFreeOnly?: boolean
   /** Teto explícito de créditos por job repassado ao FlowPilot (0 = trava fail-closed gratuita). */
   maxCreditsPerJob?: number
+  /** Teto pago aprovado: conferido no ledger antes de cada envio e repassado ao FlowPilot por pedido. */
+  videoCreditBudget?: VideoCreditBudget
   /** Exige frame inicial aprovado e não rejeitado em disco antes de gerar vídeo B-roll (padrão: true). */
   requireApprovedFrame?: boolean
   /** Quando true (cadeia automática B-roll), salva o vídeo concluído como aprovado após validação técnica. */
@@ -5846,9 +5912,26 @@ export class FlowSceneAndBrollService {
       const graphRec = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
       const boundFlowProjectId = input.flowProjectId ?? graphRec?.flowProjectId ?? undefined
 
-      if (ledgerAnchor) {
+      const creditBudget = input.videoCreditBudget
+      let budgetRefusal: { code: string; message: string } | null = null
+      if (creditBudget && !ledgerAnchor) {
+        budgetRefusal = { code: 'CREDIT_BUDGET_INVALID', message: 'Sem produção registrada não há como controlar o teto de créditos.' }
+      } else if (creditBudget && chosenDownloadQuality !== 'original') {
+        budgetRefusal = { code: 'CREDIT_BUDGET_INVALID', message: 'O teto de créditos cobre somente o download original, sem upscale.' }
+      } else if (ledgerAnchor) {
         await withSerializedDbMutation(
-          () => ({
+          () => {
+            // Conferência e reserva na mesma seção serializada: dois envios não disputam o mesmo saldo.
+            if (creditBudget) {
+              budgetRefusal = checkVideoCreditBudget({
+                budget: creditBudget,
+                requestId: input.requestId,
+                quotedCredits: totalQuotedCredits,
+                entries: aiStudioRepository.listCostLedgerByRun(input.runId),
+              })
+              if (budgetRefusal) return { ok: false }
+            }
+            return {
             ok: true,
             entry: aiStudioRepository.reserveCostLedgerEntry({
               ownerUserId: input.ownerUserId,
@@ -5877,11 +5960,21 @@ export class FlowSceneAndBrollService {
                 flowProjectId: boundFlowProjectId ?? null,
                 flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId ?? null),
                 accountId: observedAccountId,
+                ...(creditBudget ? { creditBudgetId: creditBudget.id } : {}),
               },
             }),
-          }),
+            }
+          },
           { flush: 'immediate' },
         )
+      }
+      const refusal = budgetRefusal as { code: string; message: string } | null
+      if (refusal) {
+        await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: refusal.code, errorMessage: refusal.message })
+        return {
+          ok: false,
+          envelope: { status: 'fatal_error', requestId: input.requestId, jobId: asyncJob.jobId, error: refusal },
+        }
       }
 
       let dispatchedStartFrame: string | null = null
@@ -5991,7 +6084,12 @@ export class FlowSceneAndBrollService {
             durationSec: durationForFlow,
             resolution: resolutionForFlow,
             videoDownloadQuality: chosenDownloadQuality,
-            ...(expectedFreeOnly ? { maxCreditsPerJob: 0 } : {}),
+            // Com teto pago, o limite enviado é o próprio preço cotado: qualquer aumento é recusado pelo FlowPilot.
+            ...(expectedFreeOnly
+              ? { maxCreditsPerJob: 0 }
+              : creditBudget && totalQuotedCredits != null
+                ? { maxCreditsPerJob: Math.floor(Math.min(creditBudget.maxCreditsPerJob, totalQuotedCredits)) }
+                : {}),
           }),
           flowProjectId: boundFlowProjectId,
           flowNewProjectTitle: !boundFlowProjectId

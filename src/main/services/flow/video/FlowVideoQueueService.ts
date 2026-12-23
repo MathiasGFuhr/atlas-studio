@@ -214,6 +214,22 @@ function isTransientFlowQueueError(message: string): boolean {
   )
 }
 
+/** O Flow nem chegou a receber o pedido (botão de gerar desabilitado): repetir não duplica nem cobra. */
+function isPreSubmitButtonFailure(message: string): boolean {
+  return /start generation button did not become enabled/i.test(message) && !/was submitted|credits were spent/i.test(message)
+}
+
+function isFlowRateLimited(message: string): boolean {
+  return /rate_limited|rate.?limit|unusual activity/i.test(message)
+}
+
+const MAX_CONNECTION_RETRIES = 10
+const MAX_PRE_SUBMIT_RETRIES = 2
+const RATE_LIMIT_COOLDOWN_MS = 90_000
+/** Um lote interrompido há mais tempo que isto espera o clique do usuário ao abrir o Atlas. */
+const BOOT_RESUME_MAX_AGE_MS = 12 * 60 * 60_000
+const UNCERTAIN_LOOKUP_DELAYS_MS = [5_000, 30_000, 90_000]
+
 export class FlowVideoQueueService {
   private getWindow: () => BrowserWindow | null = () => null
   private flowpilotProvider: FlowPilotHttpProvider
@@ -235,6 +251,14 @@ export class FlowVideoQueueService {
   private pumpingBatches = new Set<string>()
   private pendingBatchPumps = new Set<string>()
   private startingBatches = new Set<string>()
+  /** Explica na tela por que o lote parou ou está esperando. */
+  private readonly batchNotices = new Map<string, string>()
+  private readonly connectionRetries = new Map<string, number>()
+  private readonly batchRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly batchCooldownUntil = new Map<string, number>()
+  private readonly uncertainStreak = new Map<string, number>()
+  private readonly preSubmitRetries = new Map<string, number>()
+  private readonly lookupTimers = new Set<ReturnType<typeof setTimeout>>()
   private lastAutoStartAt = 0
   private readonly canRefreshLocalHook: boolean
   private readonly autoProvisionEnabled: boolean
@@ -340,11 +364,118 @@ export class FlowVideoQueueService {
     this.pumpingBatches.clear()
     this.pendingBatchPumps.clear()
     this.startingBatches.clear()
+    for (const timer of this.batchRetryTimers.values()) clearTimeout(timer)
+    this.batchRetryTimers.clear()
+    for (const timer of this.lookupTimers) clearTimeout(timer)
+    this.lookupTimers.clear()
+  }
+
+  /** Pausa dizendo o motivo; nunca deixa o lote parado sem explicação. */
+  private pauseWithNotice(batchId: string, notice: string): void {
+    this.connectionRetries.delete(batchId)
+    this.batchNotices.set(batchId, notice)
+    flowVideoRepository.updateBatch(batchId, { status: 'paused' })
+    logger.warn('flow_video.batch_paused', { batchId, notice })
+  }
+
+  private scheduleBatchRetry(batchId: string, delayMs: number): void {
+    const previous = this.batchRetryTimers.get(batchId)
+    if (previous) clearTimeout(previous)
+    const timer = setTimeout(() => {
+      this.batchRetryTimers.delete(batchId)
+      void this.pumpBatch(batchId)
+    }, delayMs)
+    timer.unref?.()
+    this.batchRetryTimers.set(batchId, timer)
+  }
+
+  /** Conexão caiu antes de enviar: nada foi gerado, então o lote espera e tenta de novo sozinho. */
+  private async waitForConnection(batch: FlowVideoBatch, reason: string): Promise<void> {
+    const attempts = (this.connectionRetries.get(batch.id) ?? 0) + 1
+    if (attempts > MAX_CONNECTION_RETRIES) {
+      this.pauseWithNotice(batch.id, `O Google Flow não respondeu depois de ${MAX_CONNECTION_RETRIES} tentativas. Confira a conexão nas Configurações e clique em Continuar. (${reason})`)
+    } else {
+      this.connectionRetries.set(batch.id, attempts)
+      this.batchNotices.set(batch.id, `Google Flow sem resposta. O lote continua sozinho quando ele voltar (tentativa ${attempts} de ${MAX_CONNECTION_RETRIES}).`)
+      this.maybeTriggerBackgroundAutoStart()
+      this.scheduleBatchRetry(batch.id, Math.min(60_000, 5_000 * 2 ** (attempts - 1)))
+    }
+    await this.emitSnapshot(batch.projectId, batch.id)
+  }
+
+  /**
+   * Envio sem confirmação: segura só esta cena, sem reenviar, e procura o pedido no conector.
+   * O lote só para se isso se repetir ou se um projeto novo pode ter sido criado sem recibo.
+   */
+  private async holdUncertainSubmit(batch: FlowVideoBatch, scene: FlowVideoScene, jobId: string, message: string, provider: FlowProvider): Promise<void> {
+    this.scenePipelineStages.set(scene.id, 'reconciling')
+    flowVideoRepository.updateJob(jobId, { status: 'reconciliation_required', reconciliationRequired: true, errorMessage: message })
+    flowVideoRepository.updateScene(scene.id, { status: 'paused', activeJobId: null, errorMessage: 'Envio não confirmado. O Atlas está procurando esta cena no Flow antes de permitir repetir.' })
+    const streak = (this.uncertainStreak.get(batch.id) ?? 0) + 1
+    this.uncertainStreak.set(batch.id, streak)
+    const mayDuplicateProject = batch.flowProjectMode === 'create_new' && !batch.flowProjectId
+    if (streak >= 2 || mayDuplicateProject) {
+      this.pauseWithNotice(batch.id, mayDuplicateProject
+        ? 'O Flow não confirmou a criação do projeto. Confira no Google Flow e vincule o projeto antes de continuar.'
+        : 'O Flow não confirmou dois envios seguidos. O lote parou para não gerar cenas repetidas. Confira a conexão e clique em Continuar.')
+    } else if (!provider.isMock) {
+      // Dá tempo de a conexão se recuperar antes da próxima cena.
+      this.batchCooldownUntil.set(batch.id, Date.now() + 15_000)
+    }
+    this.scheduleUncertainLookup(jobId, batch.id, provider)
+    await this.emitSnapshot(batch.projectId, batch.id)
+  }
+
+  private scheduleUncertainLookup(jobId: string, batchId: string, provider: FlowProvider, attempt = 0): void {
+    const delay = UNCERTAIN_LOOKUP_DELAYS_MS[attempt]
+    if (delay === undefined || provider.isMock || !provider.listJobs) return
+    const timer = setTimeout(() => {
+      this.lookupTimers.delete(timer)
+      void this.adoptUncertainSubmit(jobId, batchId, provider)
+        .catch(() => false)
+        .then((found) => { if (!found) this.scheduleUncertainLookup(jobId, batchId, provider, attempt + 1) })
+    }, delay)
+    timer.unref?.()
+    this.lookupTimers.add(timer)
+  }
+
+  /**
+   * Procura no conector o pedido cujo recibo se perdeu. Só vincula com prova: mesmo prompt, mesmo tipo,
+   * mesmo projeto, criado depois do envio, ainda sem dono e único. Nunca envia nada.
+   */
+  private async adoptUncertainSubmit(jobId: string, batchId: string, provider: FlowProvider): Promise<boolean> {
+    const batch = flowVideoRepository.getBatch(batchId)
+    const job = batch?.scenes.flatMap((scene) => scene.jobs).find((item) => item.id === jobId)
+    if (!batch || !job || !job.reconciliationRequired || job.externalJobId) return true
+    const prompt = flowVideoRepository.getJobPrompt(job.id)
+    if (!prompt || !provider.listJobs) return false
+    const createdAt = Date.parse(job.createdAt)
+    const matches = (await provider.listJobs({ limit: 100 })).filter((remote) => {
+      const remoteCreated = Date.parse(remote.createdAt ?? '')
+      const remoteProject = remote.resolvedFlowProjectId || remote.flowProjectId
+      return remote.promptText?.trim() === prompt && remote.requestType === job.step &&
+        Number.isFinite(remoteCreated) && remoteCreated >= createdAt - 2_000 && remoteCreated <= createdAt + 3 * 60_000 &&
+        (!batch.flowProjectId || !remoteProject || remoteProject === batch.flowProjectId) &&
+        !flowVideoRepository.isExternalJobLinked(remote.externalJobId)
+    })
+    if (matches.length !== 1) return false
+    const externalJobId = matches[0]!.externalJobId
+    flowVideoRepository.updateJob(job.id, { externalJobId, status: 'running', reconciliationRequired: false, errorMessage: null })
+    flowVideoRepository.updateScene(job.sceneId, {
+      status: job.step === 'image' ? 'generating_image' : 'generating_video', activeJobId: job.id, errorMessage: null,
+    })
+    this.uncertainStreak.delete(batchId)
+    this.scenePipelineStages.set(job.sceneId, 'generating_in_flow')
+    logger.info('flow_video.uncertain_submit_adopted', { batchId, jobId, externalJobId })
+    await this.emitSnapshot(batch.projectId, batchId)
+    this.scheduleJobPoll(job.id, batchId, provider.id)
+    return true
   }
 
   private decorateBatchWithStages(batch: FlowVideoBatch): FlowVideoBatch {
     return {
       ...batch,
+      notice: ['running', 'paused'].includes(batch.status) ? this.batchNotices.get(batch.id) ?? null : null,
       scenes: batch.scenes.map((scene) => ({
         ...scene,
         pipelineStage: this.scenePipelineStages.get(scene.id) ?? null,
@@ -1340,8 +1471,13 @@ export class FlowVideoQueueService {
       const targetSet = options.onlySceneIds ? new Set(options.onlySceneIds) : null
 
       // Valida todas as cenas elegíveis antes de colocar na fila (nunca descarta refs silenciosamente)
+      const needsReview = (scene: FlowVideoScene) => scene.jobs.some((job) => job.reconciliationRequired)
+      // Em "gerar todas", uma cena à espera de confirmação não impede as outras; pedida sozinha, ela explica o bloqueio.
+      const skipReview = !targetSet || targetSet.size > 1
       const targetScenes = batch.scenes.filter((scene) => {
         if (targetSet && !targetSet.has(scene.id)) return false
+        if (skipReview && needsReview(scene) && batch.scenes.some((other) => (!targetSet || targetSet.has(other.id)) && !needsReview(other) &&
+          ['draft', 'paused', 'failed', 'cancelled'].includes(other.status))) return false
         return scene.status === 'draft' || scene.status === 'paused' || scene.status === 'failed' || scene.status === 'cancelled'
       })
 
@@ -1389,7 +1525,9 @@ export class FlowVideoQueueService {
           flowVideoRepository.updateScene(scene.id, { status: 'paused' })
         }
       }
+      this.clearBatchWait(batchId)
       for (const scene of targetScenes) {
+        this.preSubmitRetries.delete(scene.id)
         flowVideoRepository.updateScene(scene.id, {
           status: 'queued',
           errorMessage: null,
@@ -1412,6 +1550,7 @@ export class FlowVideoQueueService {
   }
 
   pauseBatch(batchId: string, sceneIds?: string[]): FlowVideoBatch | null {
+    if (!sceneIds) this.clearBatchWait(batchId)
     if (sceneIds) {
       const batch = flowVideoRepository.getBatch(batchId)
       if (!batch) return null
@@ -1439,6 +1578,16 @@ export class FlowVideoQueueService {
     return null
   }
 
+  private clearBatchWait(batchId: string): void {
+    const timer = this.batchRetryTimers.get(batchId)
+    if (timer) clearTimeout(timer)
+    this.batchRetryTimers.delete(batchId)
+    this.batchNotices.delete(batchId)
+    this.connectionRetries.delete(batchId)
+    this.batchCooldownUntil.delete(batchId)
+    this.uncertainStreak.delete(batchId)
+  }
+
   async resumeBatch(batchId: string, sceneIds?: string[]): Promise<FlowVideoBatch | null> {
     const batch = flowVideoRepository.getBatch(batchId)
     if (!batch) return null
@@ -1454,6 +1603,7 @@ export class FlowVideoQueueService {
         throw new Error('Vincule o projeto já criado no Flow antes de retomar o lote.')
       }
     }
+    this.clearBatchWait(batchId)
     for (const scene of batch.scenes) {
       if (ids && !ids.has(scene.id)) {
         // A retomada desta aba não despacha a fila oculta de um lote pausado.
@@ -1660,6 +1810,7 @@ export class FlowVideoQueueService {
    * - Nunca reenvia automaticamente tarefa de status desconhecido (evita consumo duplicado de créditos).
    */
   async reconcileOnBoot(): Promise<{ reconciled: number; awaitingConfirmation: number }> {
+    const interrupted = flowVideoRepository.listRunningBatches()
     const incomplete = flowVideoRepository.listIncompleteJobs()
     let reconciled = 0
     let awaitingConfirmation = 0
@@ -1677,6 +1828,7 @@ export class FlowVideoQueueService {
           errorMessage: 'Reconciliação necessária após reinício (envio não confirmado).',
         })
         awaitingConfirmation += 1
+        this.scheduleUncertainLookup(job.id, job.batchId, this.getActiveProvider(job.providerId))
         continue
       }
 
@@ -1710,6 +1862,12 @@ export class FlowVideoQueueService {
         }
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error)
+        if (isTransientFlowQueueError(msg)) {
+          // O conector do Flow abre depois do Atlas: continua consultando em vez de travar a cena.
+          this.scheduleJobPoll(job.id, job.batchId, job.providerId, 5_000)
+          reconciled += 1
+          continue
+        }
         flowVideoRepository.updateJob(job.id, {
           status: 'reconciliation_required',
           reconciliationRequired: true,
@@ -1724,7 +1882,27 @@ export class FlowVideoQueueService {
       }
     }
 
+    await this.continueInterruptedBatches(interrupted)
     return { reconciled, awaitingConfirmation }
+  }
+
+  /** Lote que estava gerando quando o Atlas fechou: continua sozinho se foi há pouco; senão espera o clique. */
+  private async continueInterruptedBatches(interrupted: Array<{ id: string; updatedAt: string }>): Promise<void> {
+    const paidBlocked = ['1', 'true'].includes(process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS ?? '')
+    for (const { id, updatedAt } of interrupted) {
+      const batch = flowVideoRepository.getBatch(id)
+      if (!batch || batch.status !== 'running') continue
+      const hasQueued = batch.scenes.some((scene) => scene.status === 'queued')
+      const recent = Date.now() - Date.parse(updatedAt) < BOOT_RESUME_MAX_AGE_MS
+      // O Live Director controla os próprios lotes.
+      if (batch.title.startsWith('Live Director — ')) continue
+      if (hasQueued && (!recent || paidBlocked)) {
+        this.pauseBatch(id)
+        this.batchNotices.set(id, 'O Atlas foi fechado durante este lote. Clique em Continuar para gerar as cenas que faltam.')
+        continue
+      }
+      void this.pumpBatch(id)
+    }
   }
 
   /** Confirma manualmente limpar flag de reconciliação para permitir reenvio de uma cena. */
@@ -1858,6 +2036,17 @@ export class FlowVideoQueueService {
                 status: anyFailed && !freshBatch.scenes.some((s) => s.status === 'completed') ? 'failed' : 'completed',
               })
               await this.emitSnapshot(freshBatch.projectId, batchId)
+            } else {
+              const held = freshBatch.scenes.filter((s) => s.status === 'paused')
+              const working = freshBatch.scenes.some((s) => ['queued', 'generating_image', 'generating_video', 'waiting_image_approval'].includes(s.status))
+              if (held.length > 0 && !working) {
+                // Nada mais a enviar: libera o botão Continuar em vez de ficar "gerando" para sempre.
+                const numbers = held.map((s) => String(s.sceneNumber).padStart(2, '0')).join(', ')
+                this.pauseWithNotice(batchId, held.length === 1
+                  ? `As outras cenas terminaram. Falta conferir a cena ${numbers}.`
+                  : `As outras cenas terminaram. Falta conferir as cenas ${numbers}.`)
+                await this.emitSnapshot(freshBatch.projectId, batchId)
+              }
             }
           }
           break
@@ -1865,16 +2054,30 @@ export class FlowVideoQueueService {
 
         const scene = freshBatch.scenes.find((s) => s.id === action.sceneId)
         if (!scene || this.submitRetryTimers.has(scene.id)) break
+        const cooldown = (this.batchCooldownUntil.get(batchId) ?? 0) - Date.now()
+        if (cooldown > 0) {
+          this.scheduleBatchRetry(batchId, cooldown)
+          break
+        }
 
         // O lote vazio, concluído ou sem capacidade nunca sonda o navegador.
         // Após a consulta assíncrona, reavalie a fila e seu limite real.
         if (!caps) {
           caps = await (provider.capabilitiesForDispatch?.() ?? provider.capabilities({ probeMode: 'quick' }))
           if (!caps.connected || (!provider.isMock && !caps.authenticated)) {
-            flowVideoRepository.updateBatch(batchId, { status: 'paused' })
-            await this.emitSnapshot(batch.projectId, batchId)
+            if (provider.isMock) {
+              flowVideoRepository.updateBatch(batchId, { status: 'paused' })
+              await this.emitSnapshot(batch.projectId, batchId)
+            } else if (caps.connected && (this.connectionRetries.get(batchId) ?? 0) >= 2) {
+              this.pauseWithNotice(batchId, 'O Google Flow pediu login. Entre na sua conta Google nas Configurações do Flow e clique em Continuar.')
+              await this.emitSnapshot(batch.projectId, batchId)
+            } else {
+              await this.waitForConnection(freshBatch, caps.connected ? 'login não confirmado' : caps.error || 'conector fora do ar')
+            }
             return
           }
+          this.connectionRetries.delete(batchId)
+          this.batchNotices.delete(batchId)
           maxConcurrency = resolveFlowVideoConcurrency(caps, freshBatch)
           continue
         }
@@ -1888,8 +2091,13 @@ export class FlowVideoQueueService {
     } catch (error) {
       const batch = flowVideoRepository.getBatch(batchId)
       if (batch) {
-        flowVideoRepository.updateBatch(batchId, { status: 'paused' })
-        logger.warn('flow_video.pump_paused', { batchId, error: error instanceof Error ? error.message : String(error) })
+        const reason = error instanceof Error ? error.message : String(error)
+        // Este erro ocorre antes do envio; os envios tratam os próprios erros.
+        if (!this.getActiveProvider(batch.providerId).isMock && isTransientFlowQueueError(reason)) {
+          await this.waitForConnection(batch, reason)
+          return
+        }
+        this.pauseWithNotice(batchId, `O lote parou: ${reason}`)
         await this.emitSnapshot(batch.projectId, batch.id)
       }
     } finally {
@@ -2159,6 +2367,7 @@ export class FlowVideoQueueService {
         throw new Error('[UNCERTAIN_SUBMIT] O Flow retornou projeto diferente do vínculo solicitado.')
       }
       this.submitRetries.delete(scene.id)
+      this.uncertainStreak.delete(batch.id)
       flowVideoRepository.updateJob(job.id, {
         status: 'running',
         externalJobId: submission.externalJobId,
@@ -2202,11 +2411,7 @@ export class FlowVideoQueueService {
       }
       this.submitRetries.delete(scene.id)
       if (isUncertainPostSubmitError(message)) {
-        this.scenePipelineStages.set(scene.id, 'reconciling')
-        flowVideoRepository.updateJob(job.id, { status: 'reconciliation_required', reconciliationRequired: true, errorMessage: message })
-        flowVideoRepository.updateScene(scene.id, { status: 'paused', activeJobId: null, errorMessage: 'Envio não confirmado. Reconcilie o job no Flow antes de reenviar.' })
-        flowVideoRepository.updateBatch(batch.id, { status: 'paused' })
-        await this.emitSnapshot(batch.projectId, batch.id)
+        await this.holdUncertainSubmit(batch, scene, job.id, message, provider)
         return
       }
       this.scenePipelineStages.set(scene.id, 'failed')
@@ -2364,6 +2569,7 @@ export class FlowVideoQueueService {
         throw new Error('[UNCERTAIN_SUBMIT] O Flow retornou projeto diferente do vínculo solicitado.')
       }
       this.submitRetries.delete(scene.id)
+      this.uncertainStreak.delete(batch.id)
       flowVideoRepository.updateJob(job.id, {
         status: 'running',
         externalJobId: submission.externalJobId,
@@ -2407,11 +2613,7 @@ export class FlowVideoQueueService {
       }
       this.submitRetries.delete(scene.id)
       if (isUncertainPostSubmitError(message)) {
-        this.scenePipelineStages.set(scene.id, 'reconciling')
-        flowVideoRepository.updateJob(job.id, { status: 'reconciliation_required', reconciliationRequired: true, errorMessage: message })
-        flowVideoRepository.updateScene(scene.id, { status: 'paused', activeJobId: null, errorMessage: 'Envio não confirmado. Reconcilie o job no Flow antes de reenviar.' })
-        flowVideoRepository.updateBatch(batch.id, { status: 'paused' })
-        await this.emitSnapshot(batch.projectId, batch.id)
+        await this.holdUncertainSubmit(batch, scene, job.id, message, provider)
         return
       }
       this.scenePipelineStages.set(scene.id, 'failed')
@@ -2439,7 +2641,7 @@ export class FlowVideoQueueService {
       if (resolvedId) {
         flowVideoRepository.updateBatch(batch.id, { flowProjectMode: 'existing', flowProjectId: resolvedId })
       } else {
-        flowVideoRepository.updateBatch(batch.id, { status: 'paused' })
+        this.pauseWithNotice(batch.id, 'O Flow gerou a cena, mas não informou em qual projeto. Vincule o projeto criado no Flow antes de continuar.')
         logger.warn('flow_video.project_binding_unconfirmed', { batchId: batch.id, jobId: job.id })
       }
     }
@@ -2548,6 +2750,26 @@ export class FlowVideoQueueService {
         flowVideoRepository.updateScene(job.sceneId, { status: 'paused', activeJobId: null, errorMessage: 'Confirme o resultado no Flow antes de repetir; o envio anterior pode ter gerado mídia.' })
         await this.emitSnapshot(job.projectId, batchId)
         void this.pumpBatch(batchId)
+        return
+      }
+      const failure = result.errorMessage ?? ''
+      if (isFlowRateLimited(failure)) {
+        // Insistir agora só derruba as próximas cenas também.
+        this.batchCooldownUntil.set(batchId, Date.now() + (provider.isMock ? 0 : RATE_LIMIT_COOLDOWN_MS))
+        this.batchNotices.set(batchId, 'O Google Flow pediu uma pausa por excesso de pedidos. O lote continua sozinho em 90 segundos.')
+      }
+      const preSubmitAttempts = (this.preSubmitRetries.get(job.sceneId) ?? 0) + 1
+      if (isPreSubmitButtonFailure(failure) && preSubmitAttempts <= MAX_PRE_SUBMIT_RETRIES) {
+        this.preSubmitRetries.set(job.sceneId, preSubmitAttempts)
+        flowVideoRepository.updateJob(job.id, { status: 'failed', errorMessage: failure, finishedAt: new Date().toISOString() })
+        const stillRunning = flowVideoRepository.getBatch(batchId)?.status !== 'paused'
+        flowVideoRepository.updateScene(job.sceneId, {
+          status: stillRunning ? 'queued' : 'paused', activeJobId: null,
+          errorMessage: `O botão de gerar do Flow não habilitou e nada foi enviado. Nova tentativa automática (${preSubmitAttempts} de ${MAX_PRE_SUBMIT_RETRIES}).`,
+        })
+        this.scenePipelineStages.set(job.sceneId, 'queued')
+        await this.emitSnapshot(job.projectId, batchId)
+        if (stillRunning) this.scheduleSubmitRetry(batchId, job.sceneId, provider.isMock ? 25 : 8_000)
         return
       }
       // Failed

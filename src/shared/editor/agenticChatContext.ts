@@ -13,7 +13,10 @@
 
 import type { EditingDirectorAutonomyMode, EditingDirectorProvider } from '../agents/claude'
 import type { ProjectReferenceResolution } from '../aiStudio/projectReferenceResolver'
+import type { ArtistRepetitionDiagnosis } from '../creativeEngine/cinematicMemory'
 import type { ChatToolIntent } from './chatIntent'
+import { buildTransitionVocabularyLines } from './transitionVocabulary'
+import { buildCreativeExcellenceLines, buildNoveltyLines, WEB_RESEARCH_LINES } from './creativeExcellence'
 import {
   buildConversationContextBlock,
   type EditorConversationMessage,
@@ -414,7 +417,7 @@ export function buildCompactEditContext(input: {
 }
 
 export interface EditorStageContext {
-  kind: 'planning' | 'segment' | 'final_review'
+  kind: 'planning' | 'segment' | 'refinement' | 'final_review'
   startSec: number
   endSec: number
   objective?: string
@@ -469,6 +472,10 @@ export interface AgenticChatPromptInput {
   context: AgenticChatOnDemandContext
   historyMessages: EditorConversationMessage[]
   neuralContext?: string
+  /** Padrões já repetidos nos clipes anteriores do artista. */
+  artistRepetition?: ArtistRepetitionDiagnosis | null
+  /** Pesquisa nativa do provedor liberada neste turno. */
+  webResearch?: boolean
   stageContext?: EditorStageContext
   mcpAttached: boolean
   exposedTools: string[]
@@ -578,6 +585,16 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
       'CONTEXTO LEVE: Nenhuma mídia pesada foi pré-carregada para manter a conversa instantânea. Se precisar inspecionar a produção, chame ferramentas de leitura sob demanda.',
     )
   }
+
+  if (!isLightOnly) {
+    lines.push(...buildCreativeExcellenceLines({
+      stage: input.stageContext?.kind,
+      writesPrompts: Boolean(input.flowGeneration) || (input.scopes.includes('visual_flow') && input.stageContext?.kind !== 'final_review'),
+    }))
+    if (input.scopes.includes('edit') && input.stageContext?.kind !== 'final_review') lines.push('', ...buildTransitionVocabularyLines())
+    if (input.stageContext?.kind !== 'final_review') lines.push(...buildNoveltyLines(input.artistRepetition))
+  }
+  if (input.webResearch) lines.push(...WEB_RESEARCH_LINES)
 
   if (input.context.production) {
     lines.push(...buildProductionContextLines(input.context.production, input.scopes.includes('visual_flow'), input.stageContext))

@@ -46,6 +46,8 @@ export type ComfyBatchSetup = {
   /** False somente para uma nova versão solicitada explicitamente de uma cena. */
   reuseExistingOutputs?: boolean
   managedRunpod?: { preset: LtxPresetRuntimeId }
+  /** O Pod da URL manual deste lote já foi apagado; cenas restantes precisam de outra conexão. */
+  podReleased?: boolean
 }
 export interface ComfyStore {
   getConfig(): ComfyConfig
@@ -168,6 +170,7 @@ function mapJob(row: JobRow): StoredComfyJob {
   }
 }
 
+const MANUAL_POD_CLEANUP_KEY = 'comfyManualPodCleanup'
 const RUNPOD_S3_CREDS = 'comfyRunpodS3Creds'
 const RUNPOD_S3_CREDS_ENC = 'comfyRunpodS3CredsEnc'
 
@@ -190,7 +193,23 @@ export const sqliteComfyStore: ComfyStore & {
   readManagedRunpodLeases(): import("./runpod/LipsyncRunpodAutoService").ManagedLipsyncLease[]
   writeManagedRunpodLeases(leases: import("./runpod/LipsyncRunpodAutoService").ManagedLipsyncLease[]): void
   canStoreManagedRunpodAuth(): boolean
+  readManualPodCleanup(): import('./runpod/ManualPodCleanup').ManualPodCleanupEntry[]
+  writeManualPodCleanup(entries: import('./runpod/ManualPodCleanup').ManualPodCleanupEntry[]): void
 } = {
+  readManualPodCleanup() {
+    try {
+      const parsed = JSON.parse(readSetting(MANUAL_POD_CLEANUP_KEY) ?? '[]') as unknown
+      return Array.isArray(parsed) ? parsed : []
+    } catch {
+      return []
+    }
+  },
+
+  writeManualPodCleanup(entries) {
+    writeSetting(MANUAL_POD_CLEANUP_KEY, JSON.stringify(entries))
+    getDb().persist()
+  },
+
   getConfig() {
     const raw = readSetting(CONFIG_KEY)
     const hasRunpodApiKey = Boolean(this.getRunpodApiKey())
@@ -198,8 +217,11 @@ export const sqliteComfyStore: ComfyStore & {
     const hasHfToken = Boolean(this.getHfToken())
     if (!raw) return normalizeComfyConfig({ hasRunpodApiKey, hasComfyAuth, hasHfToken })
     try {
+      const saved = JSON.parse(raw) as Partial<ComfyConfig> & { runpodManualPodPolicy?: string }
       return normalizeComfyConfig({
-        ...(JSON.parse(raw) as Partial<ComfyConfig>),
+        ...saved,
+        // Configuração anterior à regra "terminou, desliga e apaga": vale a regra nova até o usuário mudar a chave.
+        runpodAutoStopManualPod: saved.runpodManualPodPolicy === 'delete' ? saved.runpodAutoStopManualPod : true,
         hasRunpodApiKey,
         hasComfyAuth,
         hasHfToken,
@@ -230,6 +252,7 @@ export const sqliteComfyStore: ComfyStore & {
         runpodAutoInfraEnabled: next.runpodAutoInfraEnabled,
         lipsyncRunpodAutomatic: next.lipsyncRunpodAutomatic,
         runpodAutoStopManualPod: next.runpodAutoStopManualPod,
+        runpodManualPodPolicy: 'delete',
         runpodPreferredPodId: next.runpodPreferredPodId,
         runpodDryRunStarts: next.runpodDryRunStarts,
         runpodUseNetworkVolume: next.runpodUseNetworkVolume,

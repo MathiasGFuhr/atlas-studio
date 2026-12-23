@@ -1,6 +1,7 @@
 import path from 'node:path'
 import fs from 'node:fs'
 import type { VideoProbeInfo } from '../../../shared/shorts'
+import type { CutEndingOutroRenderPlan } from '../../../shared/shortsCutOutro'
 import { buildAnalysisProxyArgs, buildClipProxyArgs, buildKeyframeArgs } from '../../../shared/shorts/analysisProxy'
 import { activeLogoSettings, buildLogoOverlayFilter, type ShortsLogoSettings } from '../../../shared/shortsLogo'
 import { runFfmpegResult } from '../audio/ffmpeg'
@@ -92,31 +93,61 @@ export async function exportVideoClip(input: {
   subtitlePath?: string | null
   logo?: ShortsLogoSettings | null
   outputWidth?: number
+  outputHeight?: number
+  outputFps?: number
+  hasAudio?: boolean
+  endingOutro?: CutEndingOutroRenderPlan | null
   onProgress?: (percent: number) => void
 }): Promise<void> {
   const duration = Math.max(0.4, input.end - input.start)
   fs.mkdirSync(path.dirname(input.outputPath), { recursive: true })
   const subtitleFilter =
     input.subtitlePath && fs.existsSync(input.subtitlePath)
-      ? `subtitles='${input.subtitlePath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'")}':force_style='FontName=Arial,FontSize=16,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BackColour=&H80000000,BorderStyle=3,Outline=1,Shadow=0,Alignment=2,MarginV=80'`
+      ? `subtitles='${input.subtitlePath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'")}'${/\.ass$/i.test(input.subtitlePath) ? '' : `:force_style='FontName=Arial,FontSize=16,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BackColour=&H80000000,BorderStyle=3,Outline=1,Shadow=0,Alignment=2,MarginV=80'`}`
       : null
   const logo = activeLogoSettings(input.logo)
   if (logo && (!logo.imagePath || !fs.existsSync(logo.imagePath))) {
     throw new Error('A logo do Short não foi encontrada. Escolha a imagem de novo.')
   }
+  const outro = input.endingOutro ?? null
+  const hasOutroOverlay = Boolean(outro?.overlayImagePath && fs.existsSync(outro.overlayImagePath))
+  const outWidth = Math.max(320, Math.round(input.outputWidth || 1080))
+  const outHeight = Math.max(320, Math.round(input.outputHeight || 1920))
+  const outFps = Math.max(12, Math.min(60, Math.round(input.outputFps || 30)))
 
   const args = [
     '-y',
     '-ss',
     input.start.toFixed(3),
-    '-i',
-    input.sourcePath,
     '-t',
     duration.toFixed(3),
+    '-i',
+    input.sourcePath,
   ]
-  if (logo?.imagePath) args.push('-i', logo.imagePath)
+  let nextInputIdx = 1
+  let logoInputIdx = -1
+  if (logo?.imagePath) {
+    args.push('-i', logo.imagePath)
+    logoInputIdx = nextInputIdx
+    nextInputIdx += 1
+  }
+  let outroInputIdx = -1
+  if (outro && hasOutroOverlay) {
+    args.push(
+      '-loop',
+      '1',
+      '-framerate',
+      String(outFps),
+      '-t',
+      outro.timing.cardDurationSec.toFixed(3),
+      '-i',
+      outro.overlayImagePath,
+    )
+    outroInputIdx = nextInputIdx
+    nextInputIdx += 1
+  }
 
-  const useGraph = Boolean(input.filterComplex || logo)
+  const useGraph = Boolean(input.filterComplex || logo || outro)
   if (useGraph) {
     let graph = input.filterComplex || '[0:v]format=yuv420p[vout]'
     let label = 'vout'
@@ -127,18 +158,28 @@ export async function exportVideoClip(input: {
       graph = `${graph};[${label}]${subtitleFilter}[vsub]`
       label = 'vsub'
     }
-    if (logo) {
+    if (logo && logoInputIdx >= 0) {
       graph = `${graph};${buildLogoOverlayFilter({
         baseLabel: label,
-        logoInputIndex: 1,
+        logoInputIndex: logoInputIdx,
         outputLabel: 'vlogo',
         opacity: logo.opacity,
         x: logo.x,
         y: logo.y,
         scale: logo.scale,
-        outputWidth: Math.max(320, Math.round(input.outputWidth || 1080)),
+        outputWidth: outWidth,
       })}`
       label = 'vlogo'
+    }
+    if (outro) {
+      const { timing } = outro
+      graph = `${graph};[${label}]fade=t=out:st=${timing.videoFadeStartSec.toFixed(3)}:d=${timing.videoFadeDurationSec.toFixed(3)}:color=black[vfaded]`
+      label = 'vfaded'
+      if (outroInputIdx >= 0) {
+        const fadeOutLocal = Math.max(0, timing.cardDurationSec - timing.cardFadeOutSec)
+        graph = `${graph};[${outroInputIdx}:v]fps=${outFps},scale=${outWidth}:${outHeight}:flags=lanczos,format=rgba,fade=t=in:st=0:d=${timing.cardFadeInSec.toFixed(3)}:alpha=1,fade=t=out:st=${fadeOutLocal.toFixed(3)}:d=${timing.cardFadeOutSec.toFixed(3)}:alpha=1,setpts=PTS-STARTPTS+${timing.cardStartSec.toFixed(3)}/TB[voutro_card];[${label}][voutro_card]overlay=x=0:y=0:format=auto:eof_action=pass:enable='between(t,${timing.cardStartSec.toFixed(3)},${timing.cardEndSec.toFixed(3)})'[voutro]`
+        label = 'voutro'
+      }
     }
     args.push('-filter_complex', graph, '-map', `[${label}]`, '-map', '0:a?')
   } else {
@@ -148,7 +189,16 @@ export async function exportVideoClip(input: {
     if (filters.length > 0) args.push('-vf', filters.join(','))
   }
 
+  if (outro && input.hasAudio !== false) {
+    args.push(
+      '-af',
+      `afade=t=out:st=${outro.timing.audioFadeStartSec.toFixed(3)}:d=${outro.timing.audioFadeDurationSec.toFixed(3)}:curve=hsin`,
+    )
+  }
+
   args.push(
+    '-t',
+    duration.toFixed(3),
     '-c:v',
     'libx264',
     '-preset',
@@ -189,6 +239,7 @@ export async function exportVideoClip(input: {
     const activeFeatures: string[] = []
     if (input.subtitlePath) activeFeatures.push('legendas')
     if (input.filterComplex) activeFeatures.push('enquadramento/logo')
+    if (input.endingOutro) activeFeatures.push('encerramento')
     const suffix =
       activeFeatures.length > 0
         ? ` (recursos ativos: ${activeFeatures.join(' + ')}; nenhuma degradação silenciosa foi aplicada)`

@@ -8,6 +8,18 @@ import type {
   EditingDirectorProvider,
 } from './agents/claude'
 
+/** Situação do backup automático do banco (Configurações → Diagnóstico). */
+export type DatabaseBackupStatus = {
+  folder: string
+  enabled: boolean
+  running: boolean
+  lastAt: string | null
+  lastSizeBytes: number | null
+  count: number
+  nextAt: string | null
+  error: string | null
+}
+
 export type {
   ClaudeIntegrationMode,
   ClaudeLoginStartResult,
@@ -1033,6 +1045,28 @@ export const IPC = {
   },
   neural: {
     getSnapshot: 'neural:getSnapshot',
+    getActionAccess: 'neural:getActionAccess',
+    setActionAccess: 'neural:setActionAccess',
+    listActionProjects: 'neural:listActionProjects',
+    listActionClips: 'neural:listActionClips',
+    proposeLockAction: 'neural:proposeLockAction',
+    proposeEditorAction: 'neural:proposeEditorAction',
+    getCapabilityCatalog: 'neural:getCapabilityCatalog',
+    listProductionProjects: 'neural:listProductionProjects',
+    getProductionWorkspace: 'neural:getProductionWorkspace',
+    planRunPodBudget: 'neural:planRunPodBudget',
+    proposeProductionAction: 'neural:proposeProductionAction',
+    confirmProductionAction: 'neural:confirmProductionAction',
+    reconcileProductionAction: 'neural:reconcileProductionAction',
+    closeProductionAction: 'neural:closeProductionAction',
+    getMission: 'neural:getMission',
+    startMission: 'neural:startMission',
+    endMission: 'neural:endMission',
+    listUnresolvedActions: 'neural:listUnresolvedActions',
+    checkAllUnresolvedActions: 'neural:checkAllUnresolvedActions',
+    confirmLockAction: 'neural:confirmLockAction',
+    listLockActions: 'neural:listLockActions',
+    reconcileLockAction: 'neural:reconcileLockAction',
     setEnabled: 'neural:setEnabled',
     listLibrary: 'neural:listLibrary',
     createMemory: 'neural:createMemory',
@@ -1183,6 +1217,8 @@ export const IPC = {
     copyText: 'system:copyText',
     readText: 'system:readText',
     openPath: 'system:openPath',
+    getDatabaseBackupStatus: 'system:getDatabaseBackupStatus',
+    createDatabaseBackup: 'system:createDatabaseBackup',
     getBuildInfo: 'system:getBuildInfo',
     listProcesses: 'system:listProcesses',
     cancelProcess: 'system:cancelProcess',

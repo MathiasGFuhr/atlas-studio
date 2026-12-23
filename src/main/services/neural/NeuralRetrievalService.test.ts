@@ -3,7 +3,7 @@ import type { AppDatabase } from '../../db/database'
 import { createIsolatedTestDb } from '../aiStudio/aiStudioTestDb'
 import { setNeuralEnabled,setNeuralFeature,setNeuralContinuityEnabled,isNeuralContinuityEnabled } from './NeuralAccessPolicy'
 import { createNeuralMemory,reviewNeuralMemory } from './NeuralMemoryLibrary'
-import { retrieveNeuralContext,prepareEditorNeuralContext,recordNeuralContextUsage } from './NeuralRetrievalService'
+import { retrieveChatNeuralContext,retrieveNeuralContext,prepareEditorNeuralContext,recordNeuralContextUsage } from './NeuralRetrievalService'
 import { projectNeuralGraph } from './NeuralGraphProjectionService'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import type { NeuralMemoryScope } from '../../../shared/neural/contracts'
@@ -151,5 +151,52 @@ describe('Neural Retrieval — seleção estrita e contexto com orçamento',()=>
     expect(String(row?.value)).not.toContain('refrão')
     controller.abort()
     expect(await prepareEditorNeuralContext(input,'a',controller.signal)).toBeNull()
+  })
+})
+
+describe('Neural Retrieval — contexto de chat independente do Editor',()=>{
+  beforeEach(async()=>{
+    db=await createIsolatedTestDb(); seed('a'); seed('b')
+    for(const owner of ['a','b'])setNeuralEnabled(owner,{expectedAccountId:owner,enabled:true})
+  })
+  it('limita a memória revisada relevante aos vínculos provados e não usa fallback',()=>{
+    const ok=add('Corte','Corte seco no refrão','artist')
+    add('Corte pessoal','Corte pessoal sem flash','user')
+    add('Corte projeto','Corte específico na batida','project')
+    add('Corte candidata','MARCADOR_CANDIDATA','artist','a',false)
+    add('Corte externa','MARCADOR_EXTERNA','artist','b')
+    add('Catálogo','MARCADOR_DISTRAIDOR','user')
+    aiStudioRepository.recordMemoryItem({ownerUserId:'a',scope:'user',category:'Corte',memoryKey:'Legado',memoryValue:{rule:'MARCADOR_LEGADO'},status:'confirmed'})
+    expect(retrieveNeuralContext('a',input)).toBeNull() // opt-in do Editor continua desligado.
+    const query={scope:'artist' as const,targetId:'channel-a',userText:'Corte'}
+    const result=retrieveChatNeuralContext('a',query)!
+    expect(result.selected.map(x=>x.id)).toContain(ok.id)
+    expect(result.selected).toHaveLength(2)
+    expect(result.block).not.toContain('Corte específico')
+    expect(result.block).not.toContain('MARCADOR_')
+    expect(retrieveChatNeuralContext('a',{...query,userText:'inexistentexyz'})).toBeNull()
+    expect(()=>retrieveChatNeuralContext('a',{...query,targetId:'channel-b'})).toThrow('não autorizado')
+    expect(db.prepare("SELECT value FROM app_settings WHERE key LIKE 'atlas_neural:v1:receipt:%'").get()).toBeFalsy()
+    setNeuralEnabled('a',{expectedAccountId:'a',enabled:false})
+    expect(retrieveChatNeuralContext('a',query)).toBeNull()
+  })
+  it('preserva precedência, conflito, orçamento e literalidade no chat',()=>{
+    add('Transição','Refrão com fade.','user')
+    const specific=add('Transição','Introdução em corte seco.','project')
+    const query={scope:'project' as const,targetId:'song-a',userText:'Refrão fade'}
+    expect(retrieveChatNeuralContext('a',query)).toBeNull()
+    expect(retrieveChatNeuralContext('a',{...query,userText:'Introdução seco'})?.selected.map(x=>x.id)).toEqual([specific.id])
+    add('Ambígua A','Refrão com fade.','project')
+    add('Ambígua B','Refrão sem fade.','project')
+    expect(retrieveChatNeuralContext('a',query)).toBeNull()
+    for(let i=0;i<20;i++)add('Luz '+i,'Iluminação codigo'+i+' '+('âmbar '.repeat(40)),'project')
+    add('Luz longa','Iluminação '+('longa '.repeat(150))+' MARCADOR_FIM','project')
+    const result=retrieveChatNeuralContext('a',{...query,userText:'Iluminação'})!
+    expect(result.selected.length).toBeGreaterThan(0)
+    expect(result.selected.length).toBeLessThanOrEqual(8)
+    expect(result.block.length).toBeLessThanOrEqual(2400)
+    expect(result.block).not.toContain('Luz longa')
+    expect(result.block).not.toContain('MARCADOR_FIM')
+    expect(retrieveChatNeuralContext('a',{...query,userText:'Iluminação'})?.block).toBe(result.block)
   })
 })

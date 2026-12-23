@@ -84,6 +84,8 @@ export class AtlasFlowMcpProvider implements FlowProvider {
   submitImage(req: FlowImageSubmitRequest) { return this.call('flow_submit_image', req) }
   submitImageEdit(req: FlowImageEditSubmitRequest) { return this.call('flow_submit_image_edit', req) }
   submitVideo(req: FlowVideoSubmitRequest) { return this.call('flow_submit_video', req) }
+  /** Leitura da lista de pedidos do conector; permite reencontrar um envio cujo recibo se perdeu. */
+  get listJobs(): FlowProvider['listJobs'] { return this.engine.listJobs?.bind(this.engine) }
   getJob(externalJobId: string) { return this.call('flow_get_job', { externalJobId }) }
   downloadAsset(assetRef: FlowRemoteAssetRef, destPath: string) { return this.call('flow_download_asset', { assetRef, destPath }) }
   cancelJob(externalJobId: string) { return this.call('flow_cancel_job', { externalJobId }) }

@@ -1798,7 +1798,7 @@ export async function sendPreviewChat(
             ? 'Produção de vídeos pausada'
             : action.action === 'cancel'
               ? 'Lote de vídeos encerrado'
-              : `Montagem de vídeos entregue ao Editor${res.editorProjectId ? ` (${res.editorProjectId})` : ''}`
+              : `${res.delivered ? 'Montagem de vídeos entregue' : `${res.editorSceneIds?.length ?? 0} cena(s) pronta(s) enviada(s)`} ao Editor${res.editorProjectId ? ` (${res.editorProjectId})` : ''}`
         appliedActions.push({
           kind: action.kind,
           status: 'applied',

@@ -25,6 +25,8 @@ export interface PreviewVideoScene {
 export interface PreviewVideoProduction {
   previewId:string; revision:number; status:'prepared'|'running'|'paused'|'failed'|'complete'|'uncertain'
   scenes:PreviewVideoScene[]; editorProjectId?:string; delivered?:boolean; error?:string
+  /** Cenas já colocadas no Editor; `delivered` só vale com todas. */
+  editorSceneIds?:string[]; editorError?:string
   /** Durable reservation; never repeat an ambiguous submission. */
   batch?:{engine:'comfy'|'flow'; token:string; id?:string; sceneIds:string[]; flowSceneIds?:Record<string,string>; location?:string; flowProjectId?:string}
   comfyProgress?:PreviewComfyProgress

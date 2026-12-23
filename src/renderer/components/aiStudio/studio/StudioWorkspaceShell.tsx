@@ -208,6 +208,8 @@ export function StudioWorkspaceShell({
   )
 
   useEffect(() => {
+    // Com a gaveta aberta, uma atualização da produção não pode desfazer o que está sendo escolhido.
+    if (settingsOpen) return
     setCfgRefImageModel(resolveRunReferenceImageModel(snapshot.run))
     setCfgSceneImageModel(resolveRunSceneImageModel(snapshot.run))
     setCfgBrollModel(resolveRunBrollModel(snapshot.run))
@@ -248,6 +250,7 @@ export function StudioWorkspaceShell({
     setCfgSceneMode(snapshot.run.sceneGenerationMode ?? 'automatic')
     setCfgReferenceMode(snapshot.run.referenceGenerationMode ?? 'automatic')
   }, [
+    settingsOpen,
     snapshot.run.imageModel,
     snapshot.run.productionConfig?.referenceImageModel,
     snapshot.run.productionConfig?.sceneImageModel,

@@ -1,3 +1,5 @@
+import type { NeuralProductionAction } from './productionActions'
+import type { NeuralEditorAction } from './editorActions'
 import type { NeuralCinematographyKnowledge } from './cinematography'
 export * from './cinematography'
 
@@ -11,6 +13,80 @@ export interface NeuralSnapshot {
   visionEnabled?: boolean
   webResearchEnabled?: boolean
   personalMemoryCounts: { confirmed: number; candidate: number } | null
+}
+
+/** Ações locais: API estreita, sem ferramenta livre, payload MCP ou ID de consentimento no renderer. */
+export interface NeuralActionAccessQuery {
+  expectedAccountId: string
+}
+export interface NeuralActionAccess {
+  enabled: boolean
+  available: boolean
+  reason?: string
+}
+export interface NeuralSetActionAccessInput extends NeuralActionAccessQuery {
+  enabled: boolean
+}
+export interface NeuralActionProject {
+  projectId: string
+  editorProjectId: string
+  label: string
+}
+export interface NeuralActionProjectQuery extends NeuralActionAccessQuery {
+  projectId: string
+  editorProjectId: string
+}
+export interface NeuralActionClip {
+  clipId: string
+  label: string
+  startSec?: number
+  endSec?: number
+  inPoint?: number
+  outPoint?: number
+  fadeIn?: number
+  fadeOut?: number
+  scale?: number
+  opacity?: number
+  fit?: 'cover' | 'contain'
+}
+export interface NeuralActionClips {
+  version: number
+  /** Somente clipes desbloqueados elegíveis, consultados pelo processo principal. */
+  clips: NeuralActionClip[]
+}
+export interface NeuralProposeLockActionInput extends NeuralActionProjectQuery {
+  clipId: string
+  expectedVersion: number
+}
+export interface NeuralProposeEditorActionInput extends NeuralActionProjectQuery {
+  expectedVersion: number
+  action: NeuralEditorAction
+}
+export interface NeuralConfirmLockActionInput extends NeuralActionProjectQuery {
+  planId: string
+  planHash: string
+}
+export interface NeuralReconcileLockActionInput extends NeuralActionProjectQuery {
+  planId: string
+}
+export interface NeuralLockActionView {
+  planId: string
+  planHash: string
+  projectId: string
+  editorProjectId: string
+  clipId: string
+  expectedVersion: number
+  createdAt: number
+  expiresAt: number
+  action?: NeuralEditorAction
+  state: 'proposed' | 'approved' | 'started' | 'uncertain' | 'succeeded'
+  receipt?: {
+    previousVersion: number
+    newVersion: number
+    snapshotId: string
+    observedAt: number
+    source: 'broker_response' | 'canonical_idempotency'
+  }
 }
 
 export interface NeuralSetEnabledInput {
@@ -274,6 +350,8 @@ export interface NeuralChatProviderStatus {
   id: NeuralChatProvider
   label: string
   ready: boolean
+  /** Capacidade de proposta separada do chat comum; depende de modalidade segura. */
+  editorProposalsReady?: boolean
   message: string
 }
 
@@ -302,6 +380,29 @@ export interface NeuralChatTokenUsage {
   cachedInputTokens: number | null
 }
 
+/** Metadados de auditoria; nenhum payload, token MCP ou caminho é persistido no recibo. */
+export interface NeuralChatProjectContextReceipt {
+  status: 'ok' | 'partial' | 'unavailable'
+  attemptedTools: string[]
+  successfulTools: string[]
+  unavailableTools: string[]
+}
+
+/** Proposta temporária: não é autorização, plano durável ou execução. Não persistir. */
+export interface NeuralChatEditorActionSuggestion {
+  id: string
+  projectId: string
+  editorProjectId: string
+  expectedVersion: number
+  clipLabel: string
+  action: NeuralEditorAction
+}
+export interface NeuralChatProductionSuggestion {
+  id: string
+  projectId: string
+  label: string
+  action: NeuralProductionAction
+}
 export interface NeuralChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -312,9 +413,14 @@ export interface NeuralChatMessage {
   scope: NeuralMemoryScope
   targetId: string | null
   scopeLabel: string
+  /** Marcação para excluir a conversa de ações da recuperação/reciclagem de memória. */
+  editorActionTurn?: true
+  editorActionSuggestions?: NeuralChatEditorActionSuggestion[]
+  productionActionSuggestions?: NeuralChatProductionSuggestion[]
   proposals?: NeuralChatMemoryProposal[]
   savedMemory?: NeuralChatSavedMemoryRef
   usedMemories?: number
+  projectContextReceipt?: NeuralChatProjectContextReceipt
   tokenUsage?: NeuralChatTokenUsage
   /** Quantidade de imagens de exemplo analisadas nesta mensagem (sem salvar bytes no banco). */
   attachedImageCount?: number
@@ -345,6 +451,16 @@ export interface NeuralChatSendInput {
   confirmImmediately?: boolean
   /** Caminhos locais de até 10 imagens de exemplo para estudo visual com IA (Visão → cartões de memória). */
   imagePaths?: string[]
+  /** Consentimento explícito para consultar e enviar somente o resumo do projeto neste turno. */
+  readProjectContext?: boolean
+  /** Opt-in independente, somente neste turno: permitir sugestões tipadas de edição local. */
+  suggestEditorActions?: boolean
+  /** Explicit project-scoped per-turn production proposals. */
+  suggestProductionActions?: boolean
+  /** Explicit read-only production status per turn. */
+  readProductionStatus?: boolean
+  /** Pesquisa nativa do provedor neste envio. Nunca combina com dados do projeto nem com propostas de ação. */
+  webResearch?: boolean
 }
 
 export interface NeuralChatSendResult {

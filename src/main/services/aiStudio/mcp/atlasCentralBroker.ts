@@ -26,6 +26,7 @@ import {
   type CreativeMcpExtensionProvider,
 } from '../../creativeEngine/CreativeToolkitService'
 import { createCreativeRuntimeMcpExtension } from '../../creativeRuntime/CreativeRuntimeMcpExtension'
+import { bindNeuralTimelineLock, isNeuralLockId, type BoundNeuralTimelineLock, type NeuralTimelineLockAdmission } from './neuralTimelineLockAdmission'
 
 export interface BrokerSessionToolPolicy {
   /**
@@ -101,6 +102,8 @@ export interface RunningCentralBroker {
     toolPolicy?: BrokerSessionToolPolicy,
     options?: { ttlMs?: number },
   ) => BrokerSessionGrant
+  /** In-process main capability; no callback or broader tool grant crosses IPC. */
+  issueNeuralTimelineLockToken?: (authenticatedUserId: string, admission: NeuralTimelineLockAdmission) => BrokerSessionGrant
   revokeSessionToken: (token: string) => void
   getSessionToolEvents: (token: string) => BrokerToolExecutionRecord[]
   getExposedToolNames: (toolPolicy?: BrokerSessionToolPolicy) => string[]
@@ -163,6 +166,13 @@ export function inspectActiveDbOwnerLock(dbPath = getDatabasePath()): DbOwnerLoc
     }
     return null
   } catch {
+    // Vazio ou corrompido (queda de energia): sem isto o Atlas não abriria mais. Um arquivo recente
+    // pode estar sendo criado agora por outro processo, então só um antigo é tratado como órfão.
+    try {
+      if (Date.now() - fs.statSync(lockPath).mtimeMs > 5_000) fs.unlinkSync(lockPath)
+    } catch {
+      /* ignore */
+    }
     return null
   }
 }
@@ -276,6 +286,7 @@ export async function startAtlasCentralBroker(
 
   const executor = opts.executor ?? new AtlasToolsExecutor()
   const grantsByToken = new Map<string, BrokerSessionGrant>()
+  const neuralLockAdmissions = new Map<string, BoundNeuralTimelineLock>()
   const toolEventsByToken = new Map<string, BrokerToolExecutionRecord[]>()
   const toolCallCountByToken = new Map<string, number>()
   const toolCallStreakByToken = new Map<string, { signature: string; count: number }>()
@@ -359,8 +370,9 @@ export async function startAtlasCentralBroker(
       return
     }
     if (typeof grant.expiresAtMs === 'number' && Date.now() >= grant.expiresAtMs) {
-      observeNeuralBrokerRevocation(grant.toolPolicy?.editorDirectionContext?.editorProjectId ?? '',token)
+      observeNeuralBrokerRevocation(neuralLockAdmissions.get(token)?.editorProjectId ?? grant.toolPolicy?.editorDirectionContext?.editorProjectId ?? '',token)
       grantsByToken.delete(token)
+      neuralLockAdmissions.delete(token)
       toolEventsByToken.delete(token)
       toolCallCountByToken.delete(token)
       toolCallStreakByToken.delete(token)
@@ -376,8 +388,16 @@ export async function startAtlasCentralBroker(
       return
     }
 
+    const neuralLock = neuralLockAdmissions.get(token)
     const chunks: Buffer[] = []
-    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    let neuralBytes = 0
+    req.on('data', (chunk: Buffer) => {
+      if (neuralLock) {
+        neuralBytes += chunk.length
+        if (neuralBytes > 16_384) { req.destroy(); return }
+      }
+      chunks.push(chunk)
+    })
     req.on('end', () => {
       // A autorização no cabeçalho não é suficiente após uma espera pelo corpo.
       // Um token revogado/expirado nesse intervalo não admite uma nova operação.
@@ -387,7 +407,7 @@ export async function startAtlasCentralBroker(
         res.end(JSON.stringify({ jsonrpc:'2.0', id:null, error:{code:-32001,message:'Unauthorized broker token'} }))
         return
       }
-      const releaseEditorExecution = trackEditorExecution(grant.toolPolicy?.editorDirectionContext?.editorProjectId ?? '', 'mcp:'+crypto.randomUUID())
+      const releaseEditorExecution = trackEditorExecution(neuralLock?.editorProjectId ?? grant.toolPolicy?.editorDirectionContext?.editorProjectId ?? '', 'mcp:'+crypto.randomUUID())
       let settleNeuralEffect: ((success:boolean)=>void)|undefined
       let neuralEffectSucceeded=false
       void (async () => {
@@ -407,6 +427,13 @@ export async function startAtlasCentralBroker(
           return
         }
 
+        // A bound token may never call metadata, a different tool or a different payload.
+        if (neuralLock && !neuralLock.matches(rpcReq)) {
+          res.writeHead(403, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcReq?.id ?? null,
+            error: { code: -32003, message: 'Neural action admission denied' } }))
+          return
+        }
         const authContext: ExecutionAuthContext = {
           authenticatedUserId: grant.authenticatedUserId,
           authVerified: true,
@@ -425,6 +452,15 @@ export async function startAtlasCentralBroker(
         const toolDesc = calledToolName
           ? allDescriptors.find((d) => d.name === calledToolName)
           : undefined
+
+        // An extension, unknown or reclassified descriptor cannot service this capability.
+        if (neuralLock && (!toolDesc || toolDesc.readOnly !== false || toolDesc.paidExternal !== false ||
+            activeExtensions.some(ext => ext.canHandle(calledToolName)))) {
+          res.writeHead(403, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcReq.id ?? null,
+            error: { code: -32003, message: 'Neural action admission denied' } }))
+          return
+        }
 
         const forbidAllPaidEnv =
           process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
@@ -613,7 +649,7 @@ export async function startAtlasCentralBroker(
           },
         })
 
-        settleNeuralEffect=observeNeuralBrokerAdmission(policy?.editorDirectionContext?.editorProjectId??'',grant.authenticatedUserId,token,calledToolName,isLongExternalOperation,policy?.neuralAuditTurnId)
+        settleNeuralEffect=observeNeuralBrokerAdmission(neuralLock?.editorProjectId ?? policy?.editorDirectionContext?.editorProjectId??'',grant.authenticatedUserId,token,calledToolName,isLongExternalOperation,policy?.neuralAuditTurnId)
         let rpcRes: JsonRpcResponse | null
         if (isMetaOrReadOnly) {
           // Leituras e metadados NUNCA aguardam gerações externas de 360s;
@@ -646,7 +682,19 @@ export async function startAtlasCentralBroker(
           rpcRes = await withTrackedExternalWait(() => scopedMcp.handleMessage(rpcReq))
         } else {
           // Mutações locais rápidas de planejamento/timeline permanecem estritamente serializadas em FIFO
-          rpcRes = await runWriteSerialized(() => scopedMcp.handleMessage(rpcReq))
+          rpcRes = await runWriteSerialized(neuralLock ? async () => {
+            // This executes under the existing FIFO mutation lane, NOT when the body arrives.
+            // No await between final consent/ownership checks and calling the synchronous
+            // timeline tool. A revoked/expired capability must never leave the queue as a write.
+            await neuralLock.revalidate()
+            if (!isBrokerGrantCurrent(grant, grantsByToken.get(token)) ||
+                neuralLockAdmissions.get(token) !== neuralLock || !neuralLock.matches(rpcReq)) {
+              throw new Error('neural_lock_admission_denied')
+            }
+            neuralLock.assertCurrent()
+            if (!neuralLock.matches(rpcReq)) throw new Error('neural_lock_admission_denied')
+            return scopedMcp.handleMessage(rpcReq)
+          } : () => scopedMcp.handleMessage(rpcReq))
         }
 
         if (calledToolName) {
@@ -785,9 +833,33 @@ export async function startAtlasCentralBroker(
       observeNeuralBrokerGrant(toolPolicy?.editorDirectionContext?.editorProjectId??'',grant.authenticatedUserId,token,toolPolicy?.neuralAuditTurnId)
       return grant
     },
+    issueNeuralTimelineLockToken(authenticatedUserId: string, admission: NeuralTimelineLockAdmission): BrokerSessionGrant {
+      if (ownerKind !== 'electron_main' || !opts.enforceSingleDbOwner || !targetDbPath || !isNeuralLockId(authenticatedUserId) || authenticatedUserId.toLowerCase() === 'local_default') {
+        throw new Error('neural_lock_admission_denied')
+      }
+      const bound = bindNeuralTimelineLock(admission)
+      const grant: BrokerSessionGrant = {
+        token: `atk_${crypto.randomBytes(24).toString('hex')}`,
+        authenticatedUserId,
+        label: 'atlas-neural-timeline-lock',
+        expiresAtMs: bound.expiresAt,
+        toolPolicy: {
+          allowedTools: ['timeline_apply_patch'], allowPaidExternal: false, maxToolCalls: 1,
+          policyReason: 'Atlas Neural: ação local única aprovada.',
+        },
+      }
+      Object.freeze(grant.toolPolicy!.allowedTools!)
+      Object.freeze(grant.toolPolicy)
+      Object.freeze(grant)
+      neuralLockAdmissions.set(grant.token, bound)
+      grantsByToken.set(grant.token, grant)
+      observeNeuralBrokerGrant(bound.editorProjectId, grant.authenticatedUserId, grant.token)
+      return grant
+    },
     revokeSessionToken(token: string) {
-      observeNeuralBrokerRevocation(grantsByToken.get(token)?.toolPolicy?.editorDirectionContext?.editorProjectId??'',token)
+      observeNeuralBrokerRevocation(neuralLockAdmissions.get(token)?.editorProjectId ?? grantsByToken.get(token)?.toolPolicy?.editorDirectionContext?.editorProjectId??'',token)
       grantsByToken.delete(token)
+      neuralLockAdmissions.delete(token)
       toolEventsByToken.delete(token)
       toolCallCountByToken.delete(token)
       toolCallStreakByToken.delete(token)
@@ -827,6 +899,15 @@ export async function startAtlasCentralBroker(
       }
     },
     async close() {
+      // Invalidate queued Neural capabilities before draining existing writes.
+      for (const [token, bound] of neuralLockAdmissions) {
+        observeNeuralBrokerRevocation(bound.editorProjectId, token)
+        grantsByToken.delete(token)
+        toolEventsByToken.delete(token)
+        toolCallCountByToken.delete(token)
+        toolCallStreakByToken.delete(token)
+      }
+      neuralLockAdmissions.clear()
       await drainPendingDbMutations()
       flushDatabasePersist()
       releaseOwnerLock?.()

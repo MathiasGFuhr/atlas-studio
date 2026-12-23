@@ -109,6 +109,8 @@ export function createOwnerStationGate(
         .then((rawId) => {
           if (!rawId || !rawId.trim()) {
             allowed = false
+            // Leitura falhou (PC ocupado no boot): nega agora e tenta de novo na próxima consulta.
+            checkPromise = null
             return false
           }
           const derived = hashOwnerStationId(rawId, salt)
@@ -121,6 +123,7 @@ export function createOwnerStationGate(
         })
         .catch(() => {
           allowed = false
+          checkPromise = null
           return false
         })
     }

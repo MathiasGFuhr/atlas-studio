@@ -233,4 +233,21 @@ describe('GPU automática do LipSync (RunPod simulado)', () => {
   it('não permite que a descoberta manual se aproprie de GPU exclusiva',()=>{
     expect(pickRunpodComfyPod([{id:'auto',name:'atlas-lipsync-auto-x',status:'RUNNING',ports:['8188/http']}])).toBeNull()
   })
+
+  it('insiste em apagar a GPU quando a RunPod não confirma na primeira vez', async () => {
+    const f=fixture()
+    await f.prepare()
+    vi.useFakeTimers()
+    try {
+      f.rp.terminatePod.mockRejectedValue(new Error('fetch failed'))
+      f.rp.getPod.mockRejectedValue(new Error('fetch failed'))
+      await expect(f.service.release('a').then(ok=>{ if(!ok) throw new Error('sem confirmação') })).rejects.toThrow()
+      expect(f.leases()).toHaveLength(1)
+      f.rp.terminatePod.mockImplementation(async (id:string)=>{ const pod=f.remote.get(id)!; f.remote.delete(id); return {...pod,status:'TERMINATED'} })
+      f.rp.getPod.mockImplementation(async (id:string)=>{ const pod=f.remote.get(id); if(!pod) throw new RunpodApiError('404',404); return pod })
+      await vi.advanceTimersByTimeAsync(61_000)
+      expect(f.remote.size).toBe(0)
+      expect(f.leases()).toHaveLength(0)
+    } finally { vi.useRealTimers() }
+  })
 })

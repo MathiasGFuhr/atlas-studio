@@ -47,6 +47,7 @@ import {
   type ReconciledLedgerFlowJobOutcome,
   type SubmittedBrollVideoJobContext,
   type SubmittedSceneFrameJobContext,
+  isValidVideoCreditBudget,
 } from './FlowSceneAndBrollService'
 import {
   isFlowTimeoutOrPostSubmitUncertainError,
@@ -1117,8 +1118,15 @@ function isAccountOrHardPauseError(code: string): boolean {
   )
 }
 
+/** Campos opcionais gravados no payload do lote; ausentes em todos os lotes que não os pedem. */
+type SceneFrameBatchWithBudget = SceneFrameBatchRecord & {
+  videoCreditBudget?: { maxCreditsPerJob: number; maxCreditsTotal: number }
+  clientRequestId?: string
+}
+
 function isVideoGlobalSessionError(code: string): boolean {
   return (
+    code.startsWith('CREDIT_BUDGET_') ||
     code === 'FLOW_SESSION_NOT_AUTHENTICATED' ||
     code === 'FLOWPILOT_INCOMPATIBILITY_DETECTED' ||
     code === 'FLOW_COMPAT_BLOCKED_PERSISTENT' ||
@@ -1753,7 +1761,14 @@ export class SceneFrameBatchService {
     brollDownloadQuality?: 'original' | '1080p' | '4k'
     /** Lote conduzido pelo orquestrador do Modo Autônomo (pode ser retomado sozinho, com limite). */
     autonomousAdvancerOwned?: boolean
+    /** Teto pago aprovado para os vídeos deste lote; persistido no lote e conferido antes de cada envio. */
+    videoCreditBudget?: { maxCreditsPerJob: number; maxCreditsTotal: number }
+    /** ID do pedido do chamador, persistido no lote para recuperação exata. */
+    clientRequestId?: string
   }): Promise<SceneFrameBatchRecord> {
+    if (input.videoCreditBudget && !isValidVideoCreditBudget(input.videoCreditBudget)) {
+      throw new Error('CREDIT_BUDGET_INVALID: teto de créditos inválido.')
+    }
     this.cancelAutoResumeTimer(input.runId)
     if (this.activeRunners.has(input.runId)) {
       throw new Error('Já existe um lote automático de frames/B-roll em execução para esta produção.')
@@ -1996,6 +2011,9 @@ export class SceneFrameBatchService {
       ...(typeof input.maxCreditsPerJob === 'number' && Number.isFinite(input.maxCreditsPerJob) && input.maxCreditsPerJob >= 0
         ? { maxCreditsPerJob: input.maxCreditsPerJob }
         : {}),
+      // O teto pago vale só para vídeos: uma imagem que este lote precise refazer continua travada em 0 crédito.
+      ...(input.videoCreditBudget ? { videoCreditBudget: { ...input.videoCreditBudget }, maxCreditsPerJob: 0 } : {}),
+      ...(input.clientRequestId ? { clientRequestId: input.clientRequestId } : {}),
       brollDownloadQuality,
       status: hasAnyWork ? 'running' : 'waiting_human_approval',
       currentPhase: hasAnyWork ? 'generating' : 'waiting_human_approval',
@@ -5522,6 +5540,13 @@ export class SceneFrameBatchService {
       if (!isImageBarrierSatisfiedNow()) {
         return null
       }
+      // Lote com teto pago: um vídeo por vez. O próximo só sai depois de a cobrança do anterior ser registrada.
+      if (
+        (batch as SceneFrameBatchWithBudget).videoCreditBudget &&
+        runtime.submittingVideoScenes.size + runtime.watchdogJobs.size + runtime.downloadQueue.length + runtime.activeDownloads.size > 0
+      ) {
+        return null
+      }
       const nowMs = Date.now()
       const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
       const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
@@ -5777,6 +5802,7 @@ export class SceneFrameBatchService {
         })
         lastProviderSubmitAtMs = Date.now()
 
+        const videoCreditBudget = (batch as SceneFrameBatchWithBudget).videoCreditBudget
         const submitRes = await flowSceneService.submitBrollVideoAsync({
           requestId,
           ownerUserId,
@@ -5796,6 +5822,7 @@ export class SceneFrameBatchService {
             'original',
           uploadRightsConsented: true,
           expectedFreeOnly: false,
+          ...(videoCreditBudget ? { videoCreditBudget: { ...videoCreditBudget, id: batch.batchId } } : {}),
           requireApprovedFrame: !isAuthorizedT2v,
           autoApproveVideoOnComplete: batch.approvalMode === 'autonomous',
           allowBusyRemoteJob: true,
@@ -5819,7 +5846,8 @@ export class SceneFrameBatchService {
               errCode === 'FREE_MODALITY_BECAME_PAID' ||
               errCode === 'FREE_MODALITY_UNAVAILABLE' ||
               errCode === 'FLOW_AUTH_EXPIRED' ||
-              errCode === 'FLOW_INSUFFICIENT_CREDITS'
+              errCode === 'FLOW_INSUFFICIENT_CREDITS' ||
+              errCode.startsWith('CREDIT_BUDGET_')
                 ? 'needs_attention'
                 : 'provider_unavailable'
             batch.currentPhase = 'paused'
@@ -5828,7 +5856,9 @@ export class SceneFrameBatchService {
             batch.pausedAt = new Date().toISOString()
             batch.errorMessage = `[${errCode}] ${errMsg}`
             batch.lastStopReasonDetail = batch.errorMessage
-            batch.currentStageLabel = `Lote pausado por indisponibilidade na sessão do Google Flow: ${errMsg}`
+            batch.currentStageLabel = errCode.startsWith('CREDIT_BUDGET_')
+              ? `Lote pausado pelo teto de créditos: ${errMsg}`
+              : `Lote pausado por indisponibilidade na sessão do Google Flow: ${errMsg}`
             pushActivity(batch, {
               sceneNumber: sceneNum,
               sceneId: item.sceneId,

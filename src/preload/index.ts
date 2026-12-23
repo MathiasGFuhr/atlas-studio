@@ -1,6 +1,10 @@
+import type { NeuralProductionProject, NeuralProductionProjectQuery, NeuralProductionWorkspace, NeuralProductionStatusLine, NeuralProductionProposeInput, NeuralProductionConfirmInput, NeuralProductionReconcileInput, NeuralProductionPlanView } from '../shared/neural/productionActions'
+import type { NeuralCheckAllResult, NeuralMissionEndInput, NeuralMissionStartInput, NeuralMissionView, NeuralUnresolvedList } from '../shared/neural/missions'
+import type { NeuralCapabilityCatalog } from '../shared/neural/capabilityCatalog'
 import type { PreviewCatalog, PreviewProject, PreviewEdit, PreviewReference, PreviewAutomaticConfig, PreviewReferenceRegenerateInput } from '../shared/atlasPreview/contracts'
 import type { PreviewAiChatSnapshot, PreviewAiSendInput, PreviewAiSendResult } from '../shared/atlasPreview/chat'
 import type { NeuralChatQuery, NeuralChatSaveMemoryInput, NeuralChatSaveMemoryResult, NeuralChatSendInput, NeuralChatSendResult, NeuralChatSnapshot, NeuralCinematographyMetricsSnapshot, NeuralCinematographyPlanInput, NeuralCinematographyPlanResult, NeuralDecisionFeedbackInput, NeuralDecisionFeedbackResult, NeuralObsidianExportInput, NeuralObsidianExportResult, NeuralObsidianImportInput, NeuralObsidianImportResult, NeuralSaveCinematographyInput, NeuralVisualStudyInput, NeuralVisualStudyResult, NeuralWebResearchQuery, NeuralWebResearchRequest, NeuralWebResearchSnapshot, NeuralWebBudgetInput, NeuralWebCandidateInput, NeuralSetEnabledInput, NeuralSetContinuityInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralVisionInspectionInput, NeuralVisionInspection, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
+import type { NeuralActionAccessQuery, NeuralActionAccess, NeuralSetActionAccessInput, NeuralActionProject, NeuralActionProjectQuery, NeuralActionClips, NeuralProposeLockActionInput, NeuralProposeEditorActionInput, NeuralConfirmLockActionInput, NeuralReconcileLockActionInput, NeuralLockActionView } from '../shared/neural/contracts'
 import type { LiveDirectorAnalyzeMusicInput, LiveDirectorAssembleEditorResult, LiveDirectorBackgroundTask, LiveDirectorDeleteShowResult, LiveDirectorExportDualAudioInput, LiveDirectorExportDualAudioResult, LiveDirectorGenerateDirectionInput, LiveDirectorImportTrackInput, LiveDirectorImportTrackResult, LiveDirectorNeuralPanelSnapshot, LiveDirectorPrepareInstrumentalInput, LiveDirectorPrepareLipSyncInput, LiveDirectorPrepareLipSyncResult, LiveDirectorProjectPlan, LiveDirectorProposeConceptsInput, LiveDirectorRefineSceneInput, LiveDirectorReviewNeuralRuleInput, LiveDirectorSaveNeuralRuleInput, LiveDirectorSendToFlowInput, LiveDirectorSendToFlowResult, LiveDirectorSyncFlowResult, LiveDirectorWorkspaceSnapshot } from '../shared/liveDirector/contracts'
 import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
@@ -631,6 +635,28 @@ const api = {
     },
   },
   neural: {
+    getActionAccess: (input: NeuralActionAccessQuery) => ipcRenderer.invoke(IPC.neural.getActionAccess, input) as Promise<NeuralActionAccess>,
+    setActionAccess: (input: NeuralSetActionAccessInput) => ipcRenderer.invoke(IPC.neural.setActionAccess, input) as Promise<NeuralActionAccess>,
+    listActionProjects: (input: NeuralActionAccessQuery) => ipcRenderer.invoke(IPC.neural.listActionProjects, input) as Promise<NeuralActionProject[]>,
+    listActionClips: (input: NeuralActionProjectQuery) => ipcRenderer.invoke(IPC.neural.listActionClips, input) as Promise<NeuralActionClips>,
+    proposeLockAction: (input: NeuralProposeLockActionInput) => ipcRenderer.invoke(IPC.neural.proposeLockAction, input) as Promise<NeuralLockActionView>,
+    proposeEditorAction: (input: NeuralProposeEditorActionInput) => ipcRenderer.invoke(IPC.neural.proposeEditorAction, input) as Promise<NeuralLockActionView>,
+    listProductionProjects: (input: NeuralActionAccessQuery) => ipcRenderer.invoke(IPC.neural.listProductionProjects, input) as Promise<NeuralProductionProject[]>,
+    getProductionWorkspace: (input: NeuralProductionProjectQuery) => ipcRenderer.invoke(IPC.neural.getProductionWorkspace, input) as Promise<NeuralProductionWorkspace>,
+    planRunPodBudget: (input: NeuralProductionProjectQuery & { maxUsd: number; maxMinutes: number }) => ipcRenderer.invoke(IPC.neural.planRunPodBudget, input) as Promise<NeuralProductionStatusLine[]>,
+    proposeProductionAction: (input: NeuralProductionProposeInput) => ipcRenderer.invoke(IPC.neural.proposeProductionAction, input) as Promise<NeuralProductionPlanView>,
+    confirmProductionAction: (input: NeuralProductionConfirmInput) => ipcRenderer.invoke(IPC.neural.confirmProductionAction, input) as Promise<NeuralProductionPlanView>,
+    reconcileProductionAction: (input: NeuralProductionReconcileInput) => ipcRenderer.invoke(IPC.neural.reconcileProductionAction, input) as Promise<NeuralProductionPlanView>,
+    closeProductionAction: (input: NeuralProductionReconcileInput) => ipcRenderer.invoke(IPC.neural.closeProductionAction, input) as Promise<NeuralProductionPlanView>,
+    getMission: (input: NeuralProductionProjectQuery) => ipcRenderer.invoke(IPC.neural.getMission, input) as Promise<NeuralMissionView>,
+    startMission: (input: NeuralMissionStartInput) => ipcRenderer.invoke(IPC.neural.startMission, input) as Promise<NeuralMissionView>,
+    endMission: (input: NeuralMissionEndInput) => ipcRenderer.invoke(IPC.neural.endMission, input) as Promise<NeuralMissionView>,
+    listUnresolvedActions: (input: NeuralActionAccessQuery) => ipcRenderer.invoke(IPC.neural.listUnresolvedActions, input) as Promise<NeuralUnresolvedList>,
+    checkAllUnresolvedActions: (input: NeuralActionAccessQuery) => ipcRenderer.invoke(IPC.neural.checkAllUnresolvedActions, input) as Promise<NeuralCheckAllResult>,
+    getCapabilityCatalog: (input: NeuralActionAccessQuery) => ipcRenderer.invoke(IPC.neural.getCapabilityCatalog, input) as Promise<NeuralCapabilityCatalog>,
+    confirmLockAction: (input: NeuralConfirmLockActionInput) => ipcRenderer.invoke(IPC.neural.confirmLockAction, input) as Promise<NeuralLockActionView>,
+    listLockActions: (input: NeuralActionProjectQuery) => ipcRenderer.invoke(IPC.neural.listLockActions, input) as Promise<NeuralLockActionView[]>,
+    reconcileLockAction: (input: NeuralReconcileLockActionInput) => ipcRenderer.invoke(IPC.neural.reconcileLockAction, input) as Promise<NeuralLockActionView>,
     getWebResearch:(input:NeuralWebResearchQuery)=>ipcRenderer.invoke(IPC.neural.getWebResearch,input) as Promise<NeuralWebResearchSnapshot>,
     runWebResearch:(input:NeuralWebResearchRequest)=>ipcRenderer.invoke(IPC.neural.runWebResearch,input) as Promise<NeuralWebResearchSnapshot>,
     setWebBudget:(input:NeuralWebBudgetInput)=>ipcRenderer.invoke(IPC.neural.setWebBudget,input) as Promise<void>,
@@ -1350,6 +1376,10 @@ const api = {
     readText: () => ipcRenderer.invoke(IPC.system.readText) as Promise<string>,
     openPath: (targetPath: string) =>
       ipcRenderer.invoke(IPC.system.openPath, targetPath) as Promise<boolean>,
+    getDatabaseBackupStatus: () =>
+      ipcRenderer.invoke(IPC.system.getDatabaseBackupStatus) as Promise<import('../shared/types').DatabaseBackupStatus>,
+    createDatabaseBackup: () =>
+      ipcRenderer.invoke(IPC.system.createDatabaseBackup) as Promise<import('../shared/types').DatabaseBackupStatus>,
     getBuildInfo: () =>
       ipcRenderer.invoke(IPC.system.getBuildInfo) as Promise<import('../shared/types').AtlasRuntimeBuildInfo>,
     listProcesses: () =>

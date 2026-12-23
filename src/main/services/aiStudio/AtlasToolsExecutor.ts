@@ -111,6 +111,7 @@ import {
 import {
   defaultFlowSceneAndBrollService,
   type FlowSceneAndBrollService,
+  type VideoCreditBudget,
 } from './FlowSceneAndBrollService'
 import {
   defaultComfyLipsyncService,
@@ -3884,6 +3885,9 @@ export class AtlasToolsExecutor {
         expectedFreeOnly:
           input.payload?.expectedFreeOnly === true ||
           runForBroll?.productionConfig?.flowModality === 'free_only',
+        ...(input.payload?.videoCreditBudget
+          ? { videoCreditBudget: input.payload.videoCreditBudget as VideoCreditBudget }
+          : {}),
         requireApprovedFrame:
           typeof input.payload?.requireApprovedFrame === 'boolean'
             ? input.payload.requireApprovedFrame

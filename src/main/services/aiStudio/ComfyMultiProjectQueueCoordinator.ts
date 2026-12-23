@@ -94,6 +94,9 @@ export interface ComfyCostAuthorizationRecord {
   gpuLabel?: string | null
 }
 
+/** Distingue a pausa do cancelamento quando a espera da GPU é interrompida. */
+const PAUSE_ABORT_REASON = 'atlas:paused_by_user'
+
 export interface ComfyQueuedProjectPayload {
   batchRequestId: string
   ownerUserId: string
@@ -957,7 +960,7 @@ export class ComfyMultiProjectQueueCoordinator {
           })
         : false
       if (!hasRenderingOrImporting) {
-        this.activeAbortControllersByRun.get(runId)?.abort()
+        this.activeAbortControllersByRun.get(runId)?.abort(PAUSE_ABORT_REASON)
       }
     }
     const pauseStatuses: Array<'queued' | 'waiting_retry' | 'running'> = this.activeWorkersByRun.has(runId)
@@ -1476,7 +1479,7 @@ export class ComfyMultiProjectQueueCoordinator {
         })
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err)
-        const abortedByPause = this.pausedRuns.has(next.runId) && !this.cancelledRuns.has(next.runId)
+        const abortedByPause = (this.pausedRuns.has(next.runId) || runAbortController.signal.reason === PAUSE_ABORT_REASON) && !this.cancelledRuns.has(next.runId)
         const abortedByCancel = !abortedByPause && (this.cancelledRuns.has(next.runId) || runAbortController.signal.aborted)
         if (!abortedByCancel && !abortedByPause) {
           logger.error('ai_studio.comfy_multiproject.item_crashed', {
@@ -1486,7 +1489,8 @@ export class ComfyMultiProjectQueueCoordinator {
           })
         }
         const failedRec = persistentProductionQueueStore.updateItem(next.id, {
-          status: abortedByPause ? 'paused' : abortedByCancel ? 'cancelled' : 'failed',
+          // Retomado antes de a pausa terminar: volta para a fila em vez de ficar parado.
+          status: abortedByPause ? (this.pausedRuns.has(next.runId) ? 'paused' : 'queued') : abortedByCancel ? 'cancelled' : 'failed',
           lastError: abortedByPause ? 'Pausado pelo usuário.' : abortedByCancel ? 'Cancelado pelo usuário.' : errMsg,
           finishedAt: abortedByPause ? null : new Date().toISOString(),
         }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload>
@@ -1538,17 +1542,18 @@ export class ComfyMultiProjectQueueCoordinator {
         })
       }
 
-      const wasCancelled =
+      const abortedByPause = !this.cancelledRuns.has(next.runId) && runAbortController.signal.reason === PAUSE_ABORT_REASON && batchRes.status !== 'ok'
+      const wasCancelled = !abortedByPause && (
         this.cancelledRuns.has(next.runId) ||
         runAbortController.signal.aborted ||
-        batchRes.status === 'cancelled'
+        batchRes.status === 'cancelled')
       const finishedStatus = wasCancelled
         ? 'cancelled'
         : batchRes.status === 'ok'
           ? 'completed'
-          : batchRes.status === 'partial_error'
+          : batchRes.status === 'partial_error' && !abortedByPause
             ? 'partial_error'
-            : batchRes.status === 'paused'
+            : batchRes.status === 'paused' || abortedByPause
               ? this.pausedRuns.has(next.runId)
                 ? 'paused'
                 : 'queued'
@@ -1576,6 +1581,14 @@ export class ComfyMultiProjectQueueCoordinator {
           peakConcurrentImporting: batchRes.peakConcurrentImporting ?? null,
         },
       }) as unknown as PersistentQueueItemRecord<ComfyQueuedProjectPayload>
+
+      const ownComfyUrl = next.payload.spec.comfyBaseUrl
+      if (finishedStatus === 'completed' && ownComfyUrl && /\.proxy\.runpod\.net/i.test(ownComfyUrl)) {
+        // "Meu ComfyUI" num Pod da RunPod: terminou o clipe, desliga e apaga (mesma regra da aba LipSync).
+        void import('../comfy')
+          .then((comfy) => comfy.scheduleManualPodDeletion(ownComfyUrl, null))
+          .catch((error) => logger.warn('comfy.manual_pod.schedule_failed', { error: String(error) }))
+      }
 
       this.callbacks.onItemStatusChanged?.(doneItem, batchRes)
       if (finishedStatus === 'paused') {

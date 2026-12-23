@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildStageBriefing,
   buildStagedEditPlan,
   isStagedEditResumeRequest,
   isWholeClipEditRequest,
+  parseLowestCreativeScore,
   STAGED_EDIT_MAX_STAGE_SEC,
   STAGED_EDIT_MIN_STAGE_SEC,
 } from './stagedEdit'
@@ -64,6 +66,23 @@ describe('isStagedEditResumeRequest', () => {
   })
 })
 
+describe('refinamento criativo', () => {
+  it('lê a menor nota declarada e ignora valores inválidos', () => {
+    expect(parseLowestCreativeScore('Reforcei o refrão.\nMENOR_NOTA: 7,5')).toBe(7.5)
+    expect(parseLowestCreativeScore('MENOR_NOTA: 42')).toBeNull()
+    expect(parseLowestCreativeScore('nota 9')).toBeNull()
+  })
+
+  it('pede crítica com prova visual antes da conferência final', () => {
+    const plan = buildStagedEditPlan(asPlan([{ title: 'Tudo', startSec: 0 }]), 40)
+    const stage = plan.stages.at(-2)!
+    expect(stage.kind).toBe('refinement')
+    const text = buildStageBriefing({ ...plan, request: 'edite o clipe todo', notes: [], durationSec: 40 } as never, stage, false)
+    expect(text).toContain('primeiros 5 segundos')
+    expect(text).toContain('sem prova')
+  })
+})
+
 describe('buildStagedEditPlan', () => {
   it('usa as seções do modelo e fecha buracos e sobreposições', () => {
     const plan = buildStagedEditPlan(
@@ -76,7 +95,7 @@ describe('buildStagedEditPlan', () => {
     )
     expect(plan.planSource).toBe('model')
     expect(plan.direction).toBe('Intimista')
-    expect(plan.stages.map((s) => s.title)).toEqual(['Introdução', 'Verso', 'Refrão', 'Revisão final'])
+    expect(plan.stages.map((s) => s.title)).toEqual(['Introdução', 'Verso', 'Refrão', 'Refinamento criativo', 'Revisão final'])
     expectFullCoverage(plan.stages, 95.4)
   })
 
@@ -102,7 +121,7 @@ describe('buildStagedEditPlan', () => {
     (text) => {
       const plan = buildStagedEditPlan(text, 279.6)
       expect(plan.planSource).toBe('fallback')
-      expect(plan.stages).toHaveLength(7)
+      expect(plan.stages).toHaveLength(8)
       expectFullCoverage(plan.stages, 279.6)
     },
   )

@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BookmarkPlus, BrainCircuit, Check, CheckCheck, ImagePlus, Send, Sparkles, Trash2, X } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { BookmarkPlus, BrainCircuit, Check, CheckCheck, Clapperboard, ImagePlus, Send, Sparkles, Trash2, X } from 'lucide-react'
 import {
   NEURAL_CHAT_CATEGORIES,
+  type NeuralChatEditorActionSuggestion,
+  type NeuralChatProductionSuggestion,
   type NeuralChatMemoryProposal,
   type NeuralChatMessage,
   type NeuralChatMode,
   type NeuralChatProvider,
   type NeuralChatSnapshot,
   type NeuralMemoryScope,
+  type NeuralLockActionView,
 } from '../../../shared/neural/contracts'
 import { getAtlasApi } from '../../lib/api'
+import { neuralActionSpec, parseNeuralProductionAction, type NeuralProductionPlanView } from '../../../shared/neural/productionActions'
+import { NeuralActionFields } from './NeuralActionFields'
+import { hasVerifiedActionReceipt } from './neuralActionView'
+import { describeNeuralEditorAction, parseNeuralEditorAction } from '../../../shared/neural/editorActions'
 
 function scopeKey(scope: NeuralMemoryScope, id: string | null): string {
   return `${scope}:${id ?? ''}`
@@ -61,10 +69,12 @@ interface ProposalDraft {
 
 export function NeuralChatDrawer({
   accountId,
+  contextEnabled = false,
   onClose,
   onMemoryChanged,
 }: {
   accountId: string
+  contextEnabled?: boolean
   onClose: () => void
   onMemoryChanged: () => void
 }) {
@@ -73,8 +83,32 @@ export function NeuralChatDrawer({
   const [mode, setMode] = useState<NeuralChatMode>('ai')
   const [provider, setProvider] = useState<NeuralChatProvider>('codex')
   const [target, setTarget] = useState('user:')
+  const [contextConsentKey, setContextConsentKey] = useState<string | null>(null)
+  const currentContextKey = JSON.stringify([accountId, target, provider, mode, contextEnabled])
+  const [productionConsent, setProductionConsent] = useState<{ key: string; kind: 'read' | 'suggest' } | null>(null)
+  /** Ajustes do dono sobre uma proposta, por ID; a IA nunca preenche campos financeiros ou de consentimento. */
+  const [productionEdits, setProductionEdits] = useState<Record<string, Record<string, unknown>>>({})
+  const [reviewedProduction, setReviewedProduction] = useState<{ suggestionId: string; key: string; plan: NeuralProductionPlanView } | null>(null)
+  const [actionConsentKey, setActionConsentKey] = useState<string | null>(null)
+  const [reviewedAction, setReviewedAction] = useState<{ suggestionId: string; key: string; plan: NeuralLockActionView } | null>(null)
+  const [actionNotice, setActionNotice] = useState('')
+  const [actionBusy, setActionBusy] = useState(false)
+  const actionBusyRef = useRef(false)
+  const liveContextKey = useRef(currentContextKey)
+  liveContextKey.current = currentContextKey
+  useEffect(() => {
+    setContextConsentKey(null)
+    setActionConsentKey(null)
+    setProductionConsent(null)
+    setReviewedProduction(null)
+    setReviewedAction(null)
+    setActionNotice('')
+    setSnapshot(prev => prev ? { ...prev, messages: prev.messages.map(({ editorActionSuggestions: _surplus, productionActionSuggestions: _surplusProduction, ...message }) => message) } : prev)
+  }, [accountId, target, provider, mode, contextEnabled])
   const [category, setCategory] = useState<string>('auto')
   const [input, setInput] = useState('')
+  const [webResearch, setWebResearch] = useState(true)
+  const navigate = useNavigate()
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
   const [savingKey, setSavingKey] = useState<string | null>(null)
@@ -174,6 +208,11 @@ export function NeuralChatDrawer({
         })),
       )
       if (!alive.current) return
+      setContextConsentKey(null)
+      setActionConsentKey(null)
+      setProductionConsent(null)
+      setReviewedProduction(null)
+      setReviewedAction(null)
       setAttachedImages((prev) => [...prev, ...loaded].slice(0, MAX_ATTACHED_IMAGES))
       setMode('ai')
       inputRef.current?.focus()
@@ -226,10 +265,28 @@ export function NeuralChatDrawer({
     }
   }
 
+  /** Leva o texto como rascunho para a IA do Editor. Nada é enviado sem o usuário confirmar lá. */
+  async function openInEditorAi() {
+    const text = input.trim(), projectId = parseScopeKey(target).targetId
+    if (!text || !projectId || sending) return
+    setError('')
+    try {
+      const editor = (await api.editor.list()).filter((p) => p.musicProjectId === projectId)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+      if (!editor) { setError('Este projeto ainda não tem uma edição. Crie uma no Editor e tente de novo.'); return }
+      const key = `atlas-director-prompt:${editor.id}`
+      const draft = window.sessionStorage.getItem(key)?.trim()
+      window.sessionStorage.setItem(key, draft && draft !== text ? `${draft}\n\n${text}` : text)
+      navigate(`/editor/${editor.id}?tool=ai`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível abrir o Editor.')
+    }
+  }
+
   async function submit(action: 'chat' | 'save_memory', overrideText?: string) {
     const text = (overrideText ?? input).trim()
     const hasImages = action === 'chat' && attachedImages.length > 0
-    if ((!text && !hasImages) || sending || loading) return
+    if ((!text && !hasImages) || sending || loading || actionBusyRef.current) return
     if (action === 'chat' && (mode === 'ai' || hasImages) && !selectedProvider?.ready) {
       setError(`${selectedProvider?.label ?? 'A IA'} não está conectada. Troque de provedor ou mude para Sem IA.`)
       return
@@ -239,6 +296,18 @@ export function NeuralChatDrawer({
     try {
       const parsedTarget = parseScopeKey(target)
       const effectiveMode = action === 'save_memory' ? 'local' : hasImages ? 'ai' : mode
+      const productionTurn = contextEnabled && action==='chat' && !hasImages && effectiveMode==='ai' &&
+        parsedTarget.scope==='project' && productionConsent?.key===currentContextKey ? productionConsent.kind : null
+      const suggestEditorActions = !productionTurn && contextEnabled && action === 'chat' && !hasImages && effectiveMode === 'ai'
+        && parsedTarget.scope === 'project' && actionConsentKey === currentContextKey
+      const readProjectContext = !productionTurn && !suggestEditorActions && contextEnabled && action === 'chat' && !hasImages && effectiveMode === 'ai'
+        && parsedTarget.scope === 'project' && contextConsentKey === currentContextKey
+      setContextConsentKey(null)
+      setActionConsentKey(null)
+      setProductionConsent(null)
+      setReviewedProduction(null)
+      setReviewedAction(null)
+      setActionNotice('')
       const result = await api.neural.sendChat({
         expectedAccountId: accountId,
         mode: effectiveMode,
@@ -250,8 +319,12 @@ export function NeuralChatDrawer({
         ...(category !== 'auto' ? { category } : {}),
         ...(action === 'save_memory' ? { confirmImmediately: true } : {}),
         ...(hasImages ? { imagePaths: attachedImages.map((img) => img.path) } : {}),
+        ...(readProjectContext ? { readProjectContext: true } : {}),
+        ...(suggestEditorActions ? { suggestEditorActions: true } : {}),
+        ...(effectiveMode === 'ai' && !hasImages && !readProjectContext && !suggestEditorActions && !productionTurn && webResearch ? { webResearch: true } : {}),
+        ...(productionTurn==='read'?{readProductionStatus:true}:productionTurn==='suggest'?{suggestProductionActions:true}:{}),
       })
-      if (!alive.current) return
+      if (!alive.current || ((suggestEditorActions || productionTurn) && liveContextKey.current !== currentContextKey)) return
       setSnapshot(result.chat)
       if (overrideText === undefined) setInput('')
       if (hasImages) setAttachedImages([])
@@ -301,7 +374,7 @@ export function NeuralChatDrawer({
   }
 
   async function saveMessageDirectly(message: NeuralChatMessage) {
-    if (savingKey || sending) return
+    if (savingKey || sending || message.editorActionTurn) return
     const key = `msg:${message.id}`
     setSavingKey(key)
     setError('')
@@ -329,7 +402,7 @@ export function NeuralChatDrawer({
   }
 
   async function clearHistory() {
-    if (sending || loading || !snapshot?.messages.length) return
+    if (sending || loading || actionBusyRef.current || !snapshot?.messages.length) return
     setError('')
     try {
       const next = await api.neural.clearChat({ expectedAccountId: accountId })
@@ -337,10 +410,128 @@ export function NeuralChatDrawer({
         setSnapshot(next)
         setDrafts({})
         setDismissedProposals({})
+        setReviewedAction(null)
+        setReviewedProduction(null)
+        setProductionConsent(null)
+        setActionNotice('')
       }
     } catch (err) {
       if (alive.current) setError(err instanceof Error ? err.message : 'Não foi possível limpar a conversa.')
     }
+  }
+
+  function actionMatchesSuggestion(plan: NeuralLockActionView, suggestion: NeuralChatEditorActionSuggestion) {
+    const typed = parseNeuralEditorAction(plan.action ?? { op: 'set_clip_lock', clipId: plan.clipId, locked: true })
+    return plan.projectId === suggestion.projectId && plan.editorProjectId === suggestion.editorProjectId &&
+      plan.clipId === suggestion.action.clipId && plan.expectedVersion === suggestion.expectedVersion &&
+      typed !== null && JSON.stringify(typed) === JSON.stringify(suggestion.action)
+  }
+
+  function suggestionIsCurrent(suggestion: NeuralChatEditorActionSuggestion) {
+    return contextEnabled && mode === 'ai' && parseScopeKey(target).scope === 'project' &&
+      parseScopeKey(target).targetId === suggestion.projectId && snapshot?.messages.some(message =>
+        message.editorActionSuggestions?.some(item => item.id === suggestion.id))
+  }
+
+  async function reviewEditorSuggestion(suggestion: NeuralChatEditorActionSuggestion) {
+    if (sending || loading || actionBusyRef.current || !suggestionIsCurrent(suggestion) || reviewedAction || reviewedProduction) return
+    const key = currentContextKey
+    actionBusyRef.current = true
+    setActionBusy(true)
+    setError('')
+    setActionNotice('')
+    try {
+      const plan = await api.neural.proposeEditorAction({
+        expectedAccountId: accountId,
+        projectId: suggestion.projectId, editorProjectId: suggestion.editorProjectId,
+        expectedVersion: suggestion.expectedVersion, action: suggestion.action,
+      })
+      if (!alive.current || liveContextKey.current !== key) return
+      if (plan.state !== 'proposed' || !actionMatchesSuggestion(plan, suggestion) || !plan.planId || !plan.planHash ||
+          !Number.isFinite(plan.expiresAt) || plan.expiresAt <= Date.now()) {
+        throw new Error('O plano retornado não corresponde à proposta. Consulte o histórico de ações.')
+      }
+      setReviewedAction({ suggestionId: suggestion.id, key, plan })
+    } catch (err) {
+      if (alive.current && liveContextKey.current === key) setError(err instanceof Error ? err.message : 'Não foi possível revisar a proposta.')
+    } finally {
+      actionBusyRef.current = false
+      if (alive.current) setActionBusy(false)
+    }
+  }
+
+  async function confirmEditorSuggestion(suggestion: NeuralChatEditorActionSuggestion) {
+    if (sending || loading || actionBusyRef.current || !suggestionIsCurrent(suggestion) ||
+      !reviewedAction || reviewedAction.suggestionId !== suggestion.id || reviewedAction.key !== currentContextKey ||
+      !actionMatchesSuggestion(reviewedAction.plan, suggestion)) return
+    const { plan, key } = reviewedAction
+    setReviewedAction(null)
+    // Consume the temporary affordance before dispatch. No automatic retry on cancellation/uncertainty.
+    setSnapshot(prev => prev ? { ...prev, messages: prev.messages.map(({ editorActionSuggestions: _discard, productionActionSuggestions: _discardProduction, ...message }) => message) } : prev)
+    if (plan.expiresAt <= Date.now()) {
+      setError('A proposta expirou. Consulte o histórico antes de solicitar outra.')
+      return
+    }
+    actionBusyRef.current = true
+    setActionBusy(true)
+    setError('')
+    setActionNotice('')
+    try {
+      const result = await api.neural.confirmLockAction({
+        expectedAccountId: accountId, projectId: plan.projectId, editorProjectId: plan.editorProjectId,
+        planId: plan.planId, planHash: plan.planHash,
+      })
+      if (!alive.current || liveContextKey.current !== key) return
+      if (result.planId !== plan.planId || result.planHash !== plan.planHash || !actionMatchesSuggestion(result, suggestion)) {
+        throw new Error('Resultado não corresponde ao plano revisado.')
+      }
+      setActionNotice(result.state === 'succeeded' && hasVerifiedActionReceipt(result)
+        ? 'Alteração confirmada no histórico. Atualize a timeline para conferir.'
+        : 'Execução não comprovada. Consulte o histórico de Ações locais antes de tentar novamente.')
+    } catch {
+      if (alive.current && liveContextKey.current === key) setError('Resultado não confirmado. Consulte o histórico de Ações locais; não reenvie a alteração.')
+    } finally {
+      actionBusyRef.current = false
+      if (alive.current) setActionBusy(false)
+    }
+  }
+
+  function currentProduction(suggestion: NeuralChatProductionSuggestion) {
+    return contextEnabled&&mode==='ai'&&parseScopeKey(target).scope==='project'&&parseScopeKey(target).targetId===suggestion.projectId&&
+      snapshot?.messages.some(message=>message.productionActionSuggestions?.some(item=>item.id===suggestion.id))
+  }
+  async function reviewProduction(suggestion: NeuralChatProductionSuggestion) {
+    if(sending||loading||actionBusyRef.current||reviewedAction||reviewedProduction||!currentProduction(suggestion))return
+    const action=parseNeuralProductionAction(productionEdits[suggestion.id]??suggestion.action)
+    if(!action)return
+    const key=currentContextKey
+    actionBusyRef.current=true;setActionBusy(true);setError('');setActionNotice('')
+    try{
+      const plan=await api.neural.proposeProductionAction({expectedAccountId:accountId,projectId:suggestion.projectId,action})
+      if(!alive.current||liveContextKey.current!==key)return
+      if(plan.projectId!==suggestion.projectId||plan.actionKind!==suggestion.action.kind||plan.state!=='proposed'||plan.expiresAt<=Date.now())throw Error()
+      setReviewedProduction({suggestionId:suggestion.id,key,plan})
+    }catch{if(alive.current&&liveContextKey.current===key)setError('Não foi possível preparar a produção. Confira os campos, se Ações está ativa e o estado do projeto.')}
+    finally{actionBusyRef.current=false;if(alive.current)setActionBusy(false)}
+  }
+  async function confirmProduction(suggestion: NeuralChatProductionSuggestion) {
+    const reviewed=reviewedProduction
+    if(sending||loading||actionBusyRef.current||!reviewed||reviewed.key!==currentContextKey||reviewed.suggestionId!==suggestion.id||
+      !currentProduction(suggestion)||reviewed.plan.expiresAt<=Date.now())return
+    const {plan,key}=reviewed
+    setReviewedProduction(null)
+    setSnapshot(prev=>prev?{...prev,messages:prev.messages.map(({editorActionSuggestions:_editor,productionActionSuggestions:_production,...message})=>message)}:prev)
+    actionBusyRef.current=true;setActionBusy(true);setError('');setActionNotice('')
+    try{
+      const result=await api.neural.confirmProductionAction({expectedAccountId:accountId,projectId:plan.projectId,planId:plan.id,planHash:plan.hash})
+      if(!alive.current||liveContextKey.current!==key)return
+      if(result.id!==plan.id||result.hash!==plan.hash||result.projectId!==plan.projectId)throw Error()
+      setActionNotice(result.state==='observed'?'Resultado canônico observado. Confira Produção e publicação.':
+        result.state==='submitted'?'Submissão registrada, não concluída. Consulte o histórico.':
+        result.state==='rejected'?'Recusada antes de qualquer efeito. Nada foi enviado.':
+        result.state==='proposed'?'Confirmação cancelada, nenhum trabalho iniciado.':'Resultado não confirmado. Consulte o histórico.')
+    }catch{if(alive.current&&liveContextKey.current===key)setError('Resultado não confirmado. Não repita; consulte Produção e publicação.')}
+    finally{actionBusyRef.current=false;if(alive.current)setActionBusy(false)}
   }
 
   function updateDraft(proposal: NeuralChatMemoryProposal, patch: Partial<ProposalDraft>) {
@@ -559,6 +750,66 @@ export function NeuralChatDrawer({
               </p>
             )}
 
+            {message.projectContextReceipt && (
+              <p className="neural-msg-foot" role="status">
+                Contexto do projeto: {message.projectContextReceipt.status === 'unavailable' ? 'indisponível'
+                  : message.projectContextReceipt.status === 'partial' ? 'parcial' : 'consultado'}
+                {' · '}{message.projectContextReceipt.successfulTools.length}/{message.projectContextReceipt.attemptedTools.length} consultas concluídas
+              </p>
+            )}
+
+            {message.productionActionSuggestions?.map(suggestion => (
+              <div key={suggestion.id} className="neural-proposal-card">
+                <div className="neural-proposal-head"><strong>{suggestion.label}</strong><span>Proposta de produção</span></div>
+                {suggestion.action.kind==='generate_flow_reference'?<p>Gerar uma referência elegível do Flow; custo e vínculo revalidados pelo Atlas.</p>:<>
+                  {'title' in suggestion.action&&<p>{suggestion.action.title}</p>}
+                  {'scheduledDate' in suggestion.action&&<p>Agenda local: {suggestion.action.scheduledDate}</p>}
+                  {['save_publication_draft','schedule_video','schedule_short'].includes(suggestion.action.kind)&&<p className="neural-msg-foot">Não realiza publicação externa.</p>}
+                </>}
+                {reviewedProduction?.suggestionId===suggestion.id&&reviewedProduction.key===currentContextKey?<div>
+                  {reviewedProduction.plan.detail.map((line,i)=><p key={i} className="neural-msg-body">{line}</p>)}
+                  <div className="neural-proposal-actions">
+                    <button type="button" className="neural-btn-confirm" disabled={actionBusy||sending||!currentProduction(suggestion)} onClick={()=>void confirmProduction(suggestion)}>Confirmar no sistema</button>
+                    <button type="button" className="neural-btn-candidate" disabled={actionBusy} onClick={()=>setReviewedProduction(null)}>Encerrar revisão</button>
+                  </div>
+                </div>:<>
+                  {(neuralActionSpec(suggestion.action.kind)?.fields.length??0)>0&&<NeuralActionFields spec={neuralActionSpec(suggestion.action.kind)!}
+                    action={productionEdits[suggestion.id]??suggestion.action} disabled={actionBusy||sending||!!reviewedProduction||!!reviewedAction}
+                    onChange={next=>setProductionEdits(prev=>({...prev,[suggestion.id]:next}))}/>}
+                  <button type="button" className="neural-btn-confirm" disabled={actionBusy||sending||!!reviewedProduction||!!reviewedAction||!currentProduction(suggestion)||!parseNeuralProductionAction(productionEdits[suggestion.id]??suggestion.action)} onClick={()=>void reviewProduction(suggestion)}>Revisar proposta</button>
+                </>}
+              </div>
+            ))}
+
+            {message.editorActionSuggestions?.map(suggestion => (
+              <div key={suggestion.id} className="neural-proposal-card">
+                <div className="neural-proposal-head">
+                  <strong>{suggestion.clipLabel}</strong>
+                  <span>Proposta de edição</span>
+                </div>
+                <p>{describeNeuralEditorAction(suggestion.action)}</p>
+                <p className="neural-msg-foot">Timeline · revisão {suggestion.expectedVersion}. Sem execução automática.</p>
+                {reviewedAction?.suggestionId === suggestion.id && reviewedAction.key === currentContextKey ? (
+                  <div className="neural-proposal-actions">
+                    <button type="button" className="neural-btn-confirm"
+                      disabled={actionBusy || sending || !suggestionIsCurrent(suggestion)}
+                      onClick={() => void confirmEditorSuggestion(suggestion)}>
+                      Confirmar no sistema
+                    </button>
+                    <button type="button" className="neural-btn-candidate" disabled={actionBusy}
+                      onClick={() => {
+                        setReviewedAction(null)
+                        setActionNotice('Revisão encerrada sem executar. O plano fica no histórico.')
+                      }}>Encerrar revisão</button>
+                  </div>
+                ) : (
+                  <button type="button" className="neural-btn-confirm"
+                    disabled={actionBusy || sending || !!reviewedAction || !!reviewedProduction || !suggestionIsCurrent(suggestion)}
+                    onClick={() => void reviewEditorSuggestion(suggestion)}>Revisar proposta</button>
+                )}
+              </div>
+            ))}
+
             {message.savedMemory && (
               <div className="neural-saved-pill" role="status">
                 <Check size={13} aria-hidden="true" />
@@ -683,7 +934,7 @@ export function NeuralChatDrawer({
               )
             })}
 
-            {!message.savedMemory && (!message.proposals || message.proposals.length === 0) && (
+            {!message.editorActionTurn && !message.savedMemory && (!message.proposals || message.proposals.length === 0) && (
               <div className="neural-msg-quick">
                 <button
                   type="button"
@@ -710,6 +961,7 @@ export function NeuralChatDrawer({
         <div ref={listEndRef} />
       </div>
 
+      {actionNotice && <p role="status" className="neural-msg-foot">{actionNotice}</p>}
       {error && (
         <p role="alert" className="neural-chat-error">
           {error}
@@ -723,6 +975,50 @@ export function NeuralChatDrawer({
           void submit('chat')
         }}
       >
+        {mode === 'ai' && parseScopeKey(target).scope === 'project' && attachedImages.length === 0 && (
+          <label className="neural-chat-field">
+            <span>
+              <input
+                type="checkbox"
+                checked={contextConsentKey === currentContextKey}
+                disabled={sending || loading || !contextEnabled || !selectedProvider?.ready}
+                onChange={(event) => { setContextConsentKey(event.target.checked ? currentContextKey : null); setActionConsentKey(null); setProductionConsent(null) }}
+              /> Consultar dados do projeto neste envio (somente leitura)
+            </span>
+            <small>Envia um resumo do projeto à IA escolhida. Precisa do Contexto ativo. Não altera nada.</small>
+          </label>
+        )}
+        {mode === 'ai' && parseScopeKey(target).scope === 'project' && attachedImages.length === 0 && (
+          <label className="neural-chat-field">
+            <span>
+              <input type="checkbox" checked={actionConsentKey === currentContextKey}
+                disabled={sending || loading || actionBusy || !contextEnabled || !selectedProvider?.editorProposalsReady}
+                onChange={event => { setActionConsentKey(event.target.checked ? currentContextKey : null); setContextConsentKey(null); setProductionConsent(null) }}
+              /> Sugerir alterações de edição neste envio
+            </span>
+            <small>Envia à IA uma lista limitada de clipes e consome tokens. Precisa de Contexto e Ações ativos, com Codex ou Claude via API. Você revisa antes de aplicar.</small>
+          </label>
+        )}
+        {mode==='ai'&&parseScopeKey(target).scope==='project'&&attachedImages.length===0&&(
+          <div className="neural-chat-field">
+            <label><input type="checkbox" checked={productionConsent?.key===currentContextKey&&productionConsent.kind==='read'}
+              disabled={sending||loading||actionBusy||!contextEnabled||!selectedProvider?.ready}
+              onChange={e=>{setProductionConsent(e.target.checked?{key:currentContextKey,kind:'read'}:null);setActionConsentKey(null);setContextConsentKey(null)}}/> Consultar produção neste envio</label>
+            <small>Geração, GPU e calendário. Só leitura.</small>
+            <label><input type="checkbox" checked={productionConsent?.key===currentContextKey&&productionConsent.kind==='suggest'}
+              disabled={sending||loading||actionBusy||!contextEnabled||!selectedProvider?.editorProposalsReady}
+              onChange={e=>{setProductionConsent(e.target.checked?{key:currentContextKey,kind:'suggest'}:null);setActionConsentKey(null);setContextConsentKey(null)}}/> Sugerir ações de produção</label>
+            <small>Envia um resumo à IA e exige sua confirmação. Precisa de Contexto e Ações ativos, com Codex ou Claude via API. Não aluga GPU sozinha.</small>
+          </div>
+        )}
+        {mode === 'ai' && attachedImages.length === 0 && (
+          <label className="neural-chat-field">
+            <span>
+              <input type="checkbox" checked={webResearch} disabled={sending || loading}
+                onChange={(event) => setWebResearch(event.target.checked)} /> Pesquisar na internet
+            </span>
+          </label>
+        )}
         {attachedImages.length > 0 && (
           <div className="neural-attached-strip" aria-label="Imagens de exemplo anexadas">
             <div className="neural-attached-strip-head">
@@ -797,19 +1093,32 @@ export function NeuralChatDrawer({
             <button
               type="button"
               className="neural-btn-memory"
-              disabled={sending || loading || !input.trim() || attachedImages.length > 0}
+              disabled={sending || loading || actionBusy || actionConsentKey === currentContextKey || !input.trim() || attachedImages.length > 0}
               title="Salva direto na memória deste escopo sem gastar tokens de IA"
               onClick={() => void submit('save_memory')}
             >
               <BrainCircuit size={14} aria-hidden="true" />
               <span>Mandar para memória</span>
             </button>
+            {mode === 'ai' && parseScopeKey(target).scope === 'project' && (
+              <button
+                type="button"
+                className="neural-btn-memory"
+                disabled={sending || loading || !input.trim()}
+                title="Abre o Editor deste projeto com este texto no chat da IA"
+                onClick={() => void openInEditorAi()}
+              >
+                <Clapperboard size={14} aria-hidden="true" />
+                <span>Levar ao Editor</span>
+              </button>
+            )}
           </div>
           <button
             type="submit"
             className="neural-btn-send"
             disabled={
               sending ||
+              actionBusy ||
               loading ||
               (!input.trim() && attachedImages.length === 0) ||
               ((mode === 'ai' || attachedImages.length > 0) && !selectedProvider?.ready)

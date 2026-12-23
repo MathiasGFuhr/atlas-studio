@@ -162,6 +162,8 @@ function createService(script: Reply[]) {
   return { service, prompts, events, send, messages: () => conversations.getConversation(PROJECT_ID).messages }
 }
 
+const REFINED = 'Nada a reforçar.\nMENOR_NOTA: 8,5'
+
 const editStage = (summary: string): Reply => () => {
   applyPatch()
   return summary
@@ -240,23 +242,24 @@ describe('Edição do clipe inteiro em etapas', () => {
     neuralDb.prepare('INSERT INTO ai_studio_runs(id,owner_user_id,project_id,editor_project_id,created_at,updated_at) VALUES (?,?,?,?,?,?)').run('run-a','a','music-a',PROJECT_ID,now,now)
     setNeuralEnabled('a',{expectedAccountId:'a',enabled:true})
     setNeuralContinuityEnabled('a',{expectedAccountId:'a',enabled:true})
-    const t=createService([PLAN,editStage('Introdução.'),editStage('Refrão.'),editStage('Final.'),inspectPreview()])
+    const t=createService([PLAN,editStage('Introdução.'),editStage('Refrão.'),editStage('Final.'),REFINED,inspectPreview()])
     const result=await t.send(REQUEST)
     expect(result.phase).toBe('completed')
     expect(state.sessions.length).toBeGreaterThan(1)
     expect(state.sessions.every(s=>s.neuralAuditTurnId===result.turnId)).toBe(true)
   })
   it.each(['autonomous_direction', 'assisted'] as const)('planeja em leitura e edita cada trecho (%s) sem confirmação adicional', async (mode) => {
-    const t = createService([PLAN, editStage('Abertura com fade.'), 'O refrão já estava bom.', editStage('Final limpo.'), inspectPreview()])
+    const t = createService([PLAN, editStage('Abertura com fade.'), 'O refrão já estava bom.', editStage('Final limpo.'), REFINED, inspectPreview()])
     const end = await t.send(REQUEST, mode)
 
     expect(end.phase).toBe('completed')
     expect(state.sessions.map((s) => [s.consultationTurn, s.maxToolCalls])).toEqual([
       [true, 24],
-      [false, 24],
-      [false, 24],
-      [false, 24],
-      [false, 24],
+      [false, 40],
+      [false, 40],
+      [false, 40],
+      [false, 40],
+      [false, 40],
     ])
     expect(state.sessions.every(s=>s.neuralAuditTurnId===undefined)).toBe(true)
     expect(state.sessions[0]!.exposedTools).not.toContain('timeline_apply_patch')
@@ -267,17 +270,17 @@ describe('Edição do clipe inteiro em etapas', () => {
     }
 
     // Cada etapa conhece a direção, o próprio trecho e o que as anteriores fizeram.
-    expect(t.prompts[2]).toContain('ETAPA 2 DE 4: "Refrão"')
+    expect(t.prompts[2]).toContain('ETAPA 2 DE 5: "Refrão"')
     expect(t.prompts[2]).toContain('de 30.0 s a 75.0 s')
     expect(t.prompts[2]).toContain('Luz quente e cortes discretos')
     expect(t.prompts[2]).toContain('concluída: Abertura com fade.')
     expect(t.prompts[2]).toContain(REQUEST)
-    expect(t.prompts[4]).toContain('emendas entre os trechos (0:30, 1:15)')
+    expect(t.prompts[5]).toContain('emendas entre os trechos (0:30, 1:15)')
 
     expect(state.snapshots).toEqual([{ label: 'Antes da edição em etapas', version: 1 }])
     const job = jobs().get(PROJECT_ID)!
     expect(job.status).toBe('completed')
-    expect(end.text).toContain('concluída com a prévia revisada: 4 de 4 etapas')
+    expect(end.text).toContain('concluída com a prévia revisada: 5 de 5 etapas')
     expect(end.text).toContain('Introdução (0:00–0:30): timeline alterada (rev 1 → 2)')
     expect(end.text).toContain('Refrão (0:30–1:15): sem alterações')
     expect(end.result?.appliedToProject).toBe(true)
@@ -288,10 +291,10 @@ describe('Edição do clipe inteiro em etapas', () => {
     expect(turnIds.at(-1)).toBe(end.turnId)
     expect(t.messages().some((m) => m.text.includes('```json'))).toBe(false)
     const usage = t.messages().flatMap(m => m.aiUsage ? [m.aiUsage] : [])
-    expect(usage).toHaveLength(5)
-    expect(usage.reduce((sum, entry) => sum + (entry.tokens?.totalTokens ?? 0), 0)).toBe(615)
+    expect(usage).toHaveLength(6)
+    expect(usage.reduce((sum, entry) => sum + (entry.tokens?.totalTokens ?? 0), 0)).toBe(738)
     expect(t.messages().at(-1)?.aiUsage).toBeUndefined()
-    expect(t.events.some((e) => e.message?.startsWith('Etapa 2 de 4 · '))).toBe(true)
+    expect(t.events.some((e) => e.message?.startsWith('Etapa 2 de 5 · '))).toBe(true)
   })
 
   it('continua a mesma etapa em nova sessão quando o limite de ações estoura', async () => {
@@ -300,14 +303,14 @@ describe('Edição do clipe inteiro em etapas', () => {
       state.execs.push(exec('get_timeline', 'error', 'Limite de execução desta sessão atingido (24 chamadas de ferramenta).'))
       return 'Fiz metade.'
     }
-    const t = createService([PLAN, hitLimit, editStage('Completei.'), hitLimit, hitLimit, 'ok', inspectPreview()])
+    const t = createService([PLAN, hitLimit, editStage('Completei.'), hitLimit, hitLimit, 'ok', REFINED, inspectPreview()])
     const end = await t.send(REQUEST)
 
     expect(t.prompts[1]).not.toContain('já foi iniciada em uma sessão anterior')
-    expect(t.prompts[2]).toContain('ETAPA 1 DE 4')
+    expect(t.prompts[2]).toContain('ETAPA 1 DE 5')
     expect(t.prompts[2]).toContain('já foi iniciada em uma sessão anterior')
     const job = jobs().get(PROJECT_ID)!
-    expect(job.stages.map((s) => [s.passes, s.hitToolLimit])).toEqual([[2, false], [2, true], [1, false], [1, false]])
+    expect(job.stages.map((s) => [s.passes, s.hitToolLimit])).toEqual([[2, false], [2, true], [1, false], [1, false], [1, false]])
     expect(end.text).toContain('encerrada no limite de ações')
   })
 
@@ -320,19 +323,27 @@ describe('Edição do clipe inteiro em etapas', () => {
       },
     ])
     const paused = await before.send(REQUEST)
-    expect(paused.text).toContain('Edição pausada: 1 de 4 etapas')
+    expect(paused.text).toContain('Edição pausada: 1 de 5 etapas')
     expect(paused.text).toContain('falhou: Limite de uso do provedor atingido')
     expect(jobs().get(PROJECT_ID)!.status).toBe('paused')
 
     // Serviço novo = app reaberto. Não planeja nem refaz a etapa 1.
-    const after = createService([editStage('Refrão pronto.'), 'ok', inspectPreview()])
+    const after = createService([editStage('Refrão pronto.'), 'ok', REFINED, inspectPreview()])
     const end = await after.send('continue a edição, com refrão mais claro')
-    expect(end.text).toContain('concluída com a prévia revisada: 4 de 4 etapas')
-    expect(after.prompts).toHaveLength(3)
-    expect(after.prompts[0]).toContain('ETAPA 2 DE 4')
+    expect(end.text).toContain('concluída com a prévia revisada: 5 de 5 etapas')
+    expect(after.prompts).toHaveLength(4)
+    expect(after.prompts[0]).toContain('ETAPA 2 DE 5')
     expect(after.prompts[0]).toContain('com refrão mais claro')
     expect(after.prompts[0]).toContain('já foi iniciada em uma sessão anterior')
     expect(state.snapshots).toHaveLength(1)
+  })
+
+  it('refinamento abaixo da meta ganha uma segunda passagem, e só uma', async () => {
+    const weak = 'Refrão ainda fraco.\nMENOR_NOTA: 6'
+    const t = createService([PLAN, 'ok', 'ok', 'ok', weak, weak, inspectPreview()])
+    const end = await t.send(REQUEST)
+    expect(end.phase).toBe('completed')
+    expect(jobs().get(PROJECT_ID)!.stages.find((s) => s.kind === 'refinement')).toMatchObject({ passes: 2, status: 'done' })
   })
 
   it('cancelar impede as próximas etapas e permite continuar', async () => {
@@ -375,14 +386,14 @@ describe('Edição do clipe inteiro em etapas', () => {
     state.project = { ...shortProject, duration: 40, timeline: {
       ...shortProject.timeline, clips: shortProject.timeline.clips.map((clip) => ({ ...clip, outPoint: 40 })),
     } }
-    const t = createService(['{"stages":[{"title":"Montagem","startSec":0}]}', editStage('Clipe curto editado.'), inspectPreview()])
-    expect((await t.send(REQUEST)).text).toContain('concluída com a prévia revisada: 2 de 2 etapas')
+    const t = createService(['{"stages":[{"title":"Montagem","startSec":0}]}', editStage('Clipe curto editado.'), REFINED, inspectPreview()])
+    expect((await t.send(REQUEST)).text).toContain('concluída com a prévia revisada: 3 de 3 etapas')
   })
 
   it('só conclui ao cobrir a revisão atual e reaproveita a prévia válida ao retomar', async () => {
-    const first = createService([PLAN, editStage('Abertura pronta.'), 'ok', 'ok', inspectPreview(0, 120, true), inspectPreview(0, 30)])
+    const first = createService([PLAN, editStage('Abertura pronta.'), 'ok', 'ok', REFINED, inspectPreview(0, 120, true), inspectPreview(0, 30)])
     const paused = await first.send(REQUEST)
-    expect(paused.text).toContain('Edição pausada: 3 de 4 etapas')
+    expect(paused.text).toContain('Edição pausada: 4 de 5 etapas')
     expect(paused.text).toContain('30.0–120.0 s')
     expect(jobs().get(PROJECT_ID)?.stages.at(-1)?.status).toBe('failed')
     expect(state.sessions.at(-1)?.consultationTurn).toBe(true)
@@ -390,16 +401,16 @@ describe('Edição do clipe inteiro em etapas', () => {
     const resumed = createService([inspectPreview(30)])
     const end = await resumed.send('continue a edição')
     expect(resumed.prompts[0]).toContain('30.000–120.000 s')
-    expect(end.text).toContain('concluída com a prévia revisada: 4 de 4 etapas')
+    expect(end.text).toContain('concluída com a prévia revisada: 5 de 5 etapas')
     expect(jobs().get(PROJECT_ID)?.status).toBe('completed')
   })
 
   it('reaproveita inspeções válidas de trechos na mesma revisão, sem renderizar tudo de novo', async () => {
-    const t = createService([PLAN, inspectPreview(0, 30), inspectPreview(30, 75), 'Final já bom.', inspectPreview(75, 120)])
+    const t = createService([PLAN, inspectPreview(0, 30), inspectPreview(30, 75), 'Final já bom.', REFINED, inspectPreview(75, 120)])
     const end = await t.send(REQUEST)
-    expect(t.prompts[4]).toContain('75.000–120.000 s')
-    expect(t.prompts[4]).not.toContain('0.000–120.000 s')
-    expect(end.text).toContain('concluída com a prévia revisada: 4 de 4 etapas')
+    expect(t.prompts[5]).toContain('75.000–120.000 s')
+    expect(t.prompts[5]).not.toContain('0.000–120.000 s')
+    expect(end.text).toContain('concluída com a prévia revisada: 5 de 5 etapas')
   })
 
   it('link do Flow no chat é salvo pelo Atlas e o modelo recebe o resultado', async () => {

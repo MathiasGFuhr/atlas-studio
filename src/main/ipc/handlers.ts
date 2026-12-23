@@ -25,6 +25,8 @@ import type { ProductionCenterAction, ProductionArtworkKind } from '../../shared
 import { getFlowProjectPromptDocument } from '../services/storage/flowPromptDocument'
 import { silentProcessManager } from '../services/process/SilentProcessManager'
 import { describeBuild, getBuildInfo } from '../buildIdentity'
+import { automaticBackupService } from '../db/automaticBackup'
+import { flushDatabasePersist } from '../db/database'
 import { resolveAtlasRuntimeEnvironment } from '../../shared/runtimeEnvironment'
 import type { ComfyConfigPatch } from '../../shared/comfy'
 import type { RunpodStartPodRequest, RunpodStopPodRequest } from '../../shared/runpod'
@@ -160,6 +162,7 @@ import {
 } from '../../shared/shortsExport'
 import { buildFramingExportFilter } from '../../shared/shortsFraming'
 import {
+  SHORTS_OUTPUT_HEIGHT,
   SHORTS_OUTPUT_WIDTH,
   SHORTS_VIDEO_EXTENSIONS,
   shortsExportWindow,
@@ -169,7 +172,13 @@ import {
   type ShortsJob,
   type ShortsPublicationInput,
 } from '../../shared/shorts'
+import { resolveShortsEditorialContext } from '../services/shorts/editorialContext'
+import { generateCutOutroOverlay } from '../services/editor/cutOutroGenerator'
 import { activeLogoSettings, centeredShortLogo } from '../../shared/shortsLogo'
+import { SHORT_NAME_WATERMARK_SCALE } from '../../shared/editor/automaticShorts'
+import { buildShortCaptionAss } from '../../shared/shortCaptions'
+import { getUserDataPath } from '../paths'
+import { ensureShortNameWatermark } from '../services/shorts/shortNameWatermark'
 import { randomWatermarkForChannel } from '../services/editor/editorDeliveryStorage'
 import type { ShortsProjectListFilters } from '../../shared/shortsProject'
 import { taskRepository } from '../repositories/taskRepository'
@@ -1211,6 +1220,12 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.shorts.list, (_e, filters?: ShortsProjectListFilters) =>
     shortsRepository.list(filters).map(presentShortsJob),
   )
+  /** Sem imagem cadastrada, o nome do cantor é a marca central. Aparece na prévia e pode ser trocado lá. */
+  const applySingerNameMark = async (jobId: string, singer: string) => {
+    const mark = await ensureShortNameWatermark(singer, path.join(getUserDataPath(), 'shorts', 'marcas'))
+    const updated = setProjectLogo(jobId, mark.filePath)
+    return updated ? updateProjectSettings(jobId, { logoSettings: { ...updated.logoSettings, scale: SHORT_NAME_WATERMARK_SCALE } }) : null
+  }
   ipcMain.handle(IPC.shorts.get, async (_e, id: string) => {
     const job = shortsRepository.get(id)
     if (!job) return null
@@ -1219,6 +1234,7 @@ export function registerIpcHandlers(deps: {
         const { channel } = resolveShortsSource(job, projectRepository.list({ projectType: 'music', workspace: 'all' }), channelRepository.list({ channelType: 'music' }))
         const logo = randomWatermarkForChannel(channel?.id ?? null)
         if (logo) setProjectLogo(job.id, logo)
+        else if (channel?.name) await applySingerNameMark(job.id, channel.name)
       } catch (error) { console.warn('[shorts] Marca automática indisponível:', error) }
     }
     await ensureShortsClipPosters(job)
@@ -1408,10 +1424,13 @@ export function registerIpcHandlers(deps: {
       let subtitlePath: string | null = null
       if (job.captionsEnabled) {
         const relative = cuesForClip(job.transcript, clip.start, clip.end).filter((cue) => cue.text.trim())
-        const srt = buildSrt(relative)
-        if (srt) {
-          subtitlePath = path.join(workDir, 'captions.srt')
-          fs.writeFileSync(subtitlePath, srt, 'utf8')
+        const vertical = job.aspectMode !== 'original'
+        const captions = vertical
+          ? buildShortCaptionAss(relative, { width: SHORTS_OUTPUT_WIDTH, height: SHORTS_OUTPUT_HEIGHT })
+          : buildSrt(relative)
+        if (captions) {
+          subtitlePath = path.join(workDir, vertical ? 'captions.ass' : 'captions.srt')
+          fs.writeFileSync(subtitlePath, captions, 'utf8')
         }
       }
 
@@ -1429,12 +1448,38 @@ export function registerIpcHandlers(deps: {
         if (registered) {
           const updated = setProjectLogo(job.id, registered)
           logo = updated ? activeLogoSettings(updated.logoSettings) : null
+        } else if (channel?.name) {
+          logo = activeLogoSettings((await applySingerNameMark(job.id, channel.name))?.logoSettings)
         }
       }
       if (logo) logo = centeredShortLogo(logo)
 
       const outputWidth =
         job.aspectMode === 'original' ? job.probe?.width || SHORTS_OUTPUT_WIDTH : SHORTS_OUTPUT_WIDTH
+      const outputHeight =
+        job.aspectMode === 'original' ? job.probe?.height || SHORTS_OUTPUT_HEIGHT : SHORTS_OUTPUT_HEIGHT
+      let editorialArtist: string | null = channel?.name ?? null
+      let editorialSong: string | null = project?.name ?? job.name ?? null
+      let editorialLanguage: string | null = job.contentLanguage ?? null
+      try {
+        const editorial = resolveShortsEditorialContext(job, channel?.id)
+        editorialArtist = editorial.artistName ?? editorialArtist
+        editorialSong = editorial.songTitle ?? editorialSong
+        editorialLanguage = editorial.contentLanguage ?? editorialLanguage
+      } catch {
+        /* fallback seguro para vídeos sem canal musical vinculado */
+      }
+      const endingOutro = await generateCutOutroOverlay({
+        width: outputWidth,
+        height: outputHeight,
+        durationSec: window.duration,
+        workDir,
+        channelId: channel?.id ?? null,
+        projectId: project?.id ?? job.id,
+        artistName: editorialArtist,
+        songTitle: editorialSong,
+        language: editorialLanguage,
+      })
       await exportVideoClip({
         sourcePath: job.sourcePath,
         outputPath: renderedPath,
@@ -1445,6 +1490,10 @@ export function registerIpcHandlers(deps: {
         subtitlePath,
         logo,
         outputWidth,
+        outputHeight,
+        outputFps: job.probe?.fps,
+        hasAudio: job.probe?.hasAudio,
+        endingOutro,
         onProgress: (percent) => emitExportProgress(percent, `Gerando Short... ${percent}%`),
       })
       const outputPath = await commitShortsExport(renderedPath, directory, job.sourceName, clip.index)
@@ -2012,6 +2061,12 @@ export function registerIpcHandlers(deps: {
   })
 
   ipcMain.handle(IPC.system.readText, () => clipboard.readText())
+
+  ipcMain.handle(IPC.system.getDatabaseBackupStatus, () => automaticBackupService.status())
+  ipcMain.handle(IPC.system.createDatabaseBackup, () => {
+    flushDatabasePersist()
+    return automaticBackupService.run()
+  })
 
   ipcMain.handle(IPC.system.getBuildInfo, () => {
     const info = getBuildInfo()

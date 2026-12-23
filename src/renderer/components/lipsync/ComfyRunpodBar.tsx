@@ -224,9 +224,9 @@ export function ComfyRunpodBar({
       push(
         nextValue
           ? config.hasRunpodApiKey
-            ? 'Pod RunPod será desligado automaticamente ao concluir a fila.'
-            : 'Auto-desligamento ativado — cole a RunPod API Key nas Configurações para funcionar.'
-          : 'Auto-desligamento do Pod manual desativado.',
+            ? 'O Pod será desligado e apagado quando o clipe terminar.'
+            : 'Ativado. Falta salvar a chave da RunPod nas Configurações para funcionar.'
+          : 'O Pod vai continuar ligado e cobrando depois do clipe.',
         nextValue && config.hasRunpodApiKey ? 'success' : 'default',
       )
     } catch (error) {
@@ -245,7 +245,7 @@ export function ComfyRunpodBar({
   const automatic = Boolean(config.lipsyncRunpodAutomatic)
   const hint = automatic
     ? !config.hasRunpodApiKey ? 'Salve a chave RunPod nas Configurações para usar GPU automática.'
-      : `GPU exclusiva por projeto · Até US$ ${config.runpodMaxUsdPerHour.toFixed(2)}/h por GPU · Disco local do Pod · Desliga após os downloads.`
+      : `GPU exclusiva por projeto · Até US$ ${config.runpodMaxUsdPerHour.toFixed(2)}/h por GPU · Disco local do Pod · Desliga e apaga após os downloads.`
     : connection
     ? connection.ok
       ? [
@@ -258,7 +258,7 @@ export function ComfyRunpodBar({
           .join(' · ')
       : connection.message
     : config.hasRunpodApiKey
-      ? `A URL é puxada sozinha quando o pod liga. Modelo ativo: ${activeWorkflowLabel}${autoStopManual ? ' · Desliga o Pod ao concluir.' : ''}`
+      ? `A URL é puxada sozinha quando o pod liga. Modelo ativo: ${activeWorkflowLabel}${autoStopManual ? ' · Desliga e apaga o Pod ao concluir.' : ''}`
       : `Modelo ativo: ${activeWorkflowLabel} · Cole a chave da API do RunPod nas Configurações (uma vez) para puxar a URL e desligar o Pod sozinho.`
 
   return (
@@ -398,7 +398,7 @@ export function ComfyRunpodBar({
             disabled={busy}
             title={
               config.hasRunpodApiKey
-                ? 'Envia stopPod pela API do RunPod assim que o último vídeo da fila terminar de baixar (sem excluir o Pod).'
+                ? 'Dois minutos depois que o último vídeo baixar, o Pod é desligado e apagado na RunPod. Arquivos guardados só dentro do Pod são perdidos.'
                 : 'Requer a RunPod API Key salva em Configurações → ComfyUI / RunPod.'
             }
             onClick={() => void toggleAutoStopManualPod()}
@@ -410,7 +410,7 @@ export function ComfyRunpodBar({
             )}
           >
             <Power className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Desligar Pod ao terminar</span>
+            <span>Desligar e apagar Pod ao terminar</span>
           </button>
           {config.hasComfyAuth ? (
             <Button

@@ -4,14 +4,14 @@ import path from 'node:path'
 import { beforeEach,afterEach,describe,it,expect,vi } from 'vitest'
 import type { PreviewProject, PreviewScene } from '../../../shared/atlasPreview/contracts'
 import { defaultStage } from '../../../shared/atlasPreview/stageGeometry'
-import { createEmptyTimeline } from '../../../shared/editor/timelineOps'
+import { createEmptyTimeline, normalizeTimeline } from '../../../shared/editor/timelineOps'
 
 const mock=vi.hoisted(()=>({
   root:'',p:null as unknown as PreviewProject,
   comfyConfig:{workflowPreset:'ltx-2.3-hq-a',durationPadding:1,queueSize:7,workflowMapping:{},baseUrl:'http://comfy',lipsyncRunpodAutomatic:false,hasRunpodApiKey:false} as Record<string,unknown>,
   comfyStart:vi.fn(),comfyView:vi.fn(),comfyPause:vi.fn(),comfyResume:vi.fn(),comfyCancel:vi.fn(),comfyList:vi.fn(),
   flowCreate:vi.fn(),flowAdd:vi.fn(),flowStart:vi.fn(),flowPause:vi.fn(),flowResume:vi.fn(),flowCancel:vi.fn(),flowGet:vi.fn(),register:vi.fn(),
-  checkOwner:vi.fn(),ffmpeg:vi.fn(),probe:vi.fn(),importMedia:vi.fn(),editorCreate:vi.fn(),editorGet:vi.fn(),editorList:vi.fn(),editorUpdate:vi.fn(),editorRecord:vi.fn(),
+  checkOwner:vi.fn(),ffmpeg:vi.fn(),probe:vi.fn(),importMedia:vi.fn(),editorCreate:vi.fn(),editorGet:vi.fn(),editorList:vi.fn(),editorUpdate:vi.fn(),editorRecord:vi.fn(),editorOriginal:vi.fn(),
   capabilities:vi.fn(),ensureFlow:vi.fn(),
 }))
 vi.mock('./AtlasPreviewService',()=>({getPreviewProjectDir:()=>mock.root,readPreviewPlan:()=>structuredClone(mock.p),ensurePreviewVideoFlow:mock.ensureFlow}))
@@ -26,9 +26,9 @@ vi.mock('../../repositories/flowVideoRepository',()=>({flowVideoRepository:{getB
 vi.mock('../../repositories/flowImagesRegistry',()=>({flowImagesRegistry:{registerImage:mock.register}}))
 vi.mock('../audio/ffmpeg',()=>({runFfmpeg:mock.ffmpeg}))
 vi.mock('../editor/editorMedia',()=>({probeEditorMedia:mock.probe,importEditorMedia:mock.importMedia}))
-vi.mock('../../repositories/editorRepository',()=>({editorRepository:{createProject:mock.editorCreate,getProject:mock.editorGet,listProjects:mock.editorList,updateProject:mock.editorUpdate,recordAiAssembledTimeline:mock.editorRecord}}))
+vi.mock('../../repositories/editorRepository',()=>({editorRepository:{createProject:mock.editorCreate,getProject:mock.editorGet,listProjects:mock.editorList,updateProject:mock.editorUpdate,recordAiAssembledTimeline:mock.editorRecord,getAiOriginalTimeline:mock.editorOriginal}}))
 vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>'atlas-media://'+f}))
-import { getPreviewVideos,preparePreviewVideos,controlPreviewVideos } from './AtlasPreviewVideoProductionService'
+import { getPreviewVideos,preparePreviewVideos,controlPreviewVideos,onPreviewDelivered } from './AtlasPreviewVideoProductionService'
 
 let comfy:any,flow:any,editor:any,sourceVideo:string
 const tick=()=>vi.advanceTimersByTimeAsync(2000)
@@ -65,12 +65,13 @@ beforeEach(()=>{
   mock.flowAdd.mockImplementation((_id,input)=>{flow.scenes.push({...input,id:'flow-scene-'+flow.scenes.length,status:'draft',jobs:[],assets:[]});return flow})
   mock.register.mockImplementation(input=>({...input,id:'ref-approved',fileHash:'hash',exists:true}))
   mock.flowStart.mockImplementation(async()=>{flow.status='running';flow.scenes.forEach((s:any)=>s.status='generating_video');return flow})
-  mock.importMedia.mockImplementation(async input=>({errors:[],assets:input.paths.map((f:string,i:number)=>({id:'asset-'+i,sourcePath:f,duration:i===0?10:8}))}))
+  mock.importMedia.mockImplementation(async input=>({errors:[],assets:input.paths.map((f:string)=>({id:'asset-'+path.basename(f),sourcePath:f,duration:f.endsWith('.wav')?10:8}))}))
   mock.editorCreate.mockImplementation(input=>editor={...input,id:'editor-preview',timeline:createEmptyTimeline(),timelineVersion:1})
   mock.editorGet.mockImplementation(()=>editor)
   mock.editorList.mockReturnValue([])
-  mock.editorUpdate.mockImplementation((_id,patch)=>{editor={...editor,timeline:patch.timeline,timelineVersion:2};return editor})
-  mock.editorRecord.mockImplementation(()=>{editor.hasAiOriginalSnapshot=true})
+  mock.editorUpdate.mockImplementation((_id,patch)=>{editor={...editor,timeline:patch.timeline,timelineVersion:editor.timelineVersion+1};return editor})
+  mock.editorRecord.mockImplementation((_id,timeline)=>{editor.hasAiOriginalSnapshot=true;editor.original=timeline})
+  mock.editorOriginal.mockImplementation(()=>editor.original)
 })
 afterEach(()=>{vi.useRealTimers();fs.rmSync(mock.root,{recursive:true,force:true})})
 
@@ -105,8 +106,55 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     expect(clips.find((c:any)=>c.id==='master')).toMatchObject({start:0,outPoint:10,muted:false,volume:1})
     expect(clips.find((c:any)=>c.role==='text')).toMatchObject({start:1,outPoint:2,text:{title:'Verso'}})
     await getPreviewVideos('preview');await tick()
-    expect(mock.editorUpdate).toHaveBeenCalledTimes(1)
+    // Uma gravação por cena concluída, nenhuma depois da entrega.
+    expect(mock.editorUpdate).toHaveBeenCalledTimes(2)
+    expect(mock.editorCreate).toHaveBeenCalledTimes(1)
     expect(mock.comfyStart).toHaveBeenCalledTimes(1)
+  })
+  it('põe cada cena no Editor assim que fica pronta e respeita o que o usuário já editou ou apagou',async()=>{
+    const events:string[]=[];onPreviewDelivered(e=>events.push(e.projectId))
+    await preparePreviewVideos('preview',1)
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    expect(mock.editorCreate).not.toHaveBeenCalled()
+    comfy.jobs[0]={...comfy.jobs[0],status:'done',outputPath:sourceVideo};comfy.batch.status='done'
+    await tick()
+    const partial=await getPreviewVideos('preview')
+    expect(partial).toMatchObject({status:'running',editorProjectId:'editor-preview',editorSceneIds:['cantor'],delivered:false})
+    expect(editor.timeline.clips.map((c:any)=>c.id)).toEqual(expect.arrayContaining(['master','cantor']))
+    expect(editor.timeline.clips.some((c:any)=>c.id==='plateia')).toBe(false)
+    // O usuário apaga a cena entregue e ocupa o lugar da que ainda vai chegar.
+    const master=editor.timeline.clips.find((c:any)=>c.id==='master')
+    const mine={...master,id:'meu-clipe',trackId:'audience',start:7,inPoint:0,outPoint:2}
+    editor={...editor,hasManualEdits:true,timeline:{...editor.timeline,clips:[master,mine]}}
+    flow.scenes[0].status='completed';flow.scenes[0].selectedVideoAssetId='v';flow.scenes[0].assets=[{id:'v',kind:'animated_video',isMock:false,filePath:sourceVideo}];flow.status='completed'
+    await tick()
+    expect(await getPreviewVideos('preview')).toMatchObject({status:'complete',delivered:true})
+    const clips=editor.timeline.clips
+    expect(clips.find((c:any)=>c.id==='meu-clipe')).toEqual(mine)
+    expect(clips.some((c:any)=>c.id==='cantor')).toBe(false)
+    expect(clips.find((c:any)=>c.id==='plateia')).toMatchObject({start:6,trackId:'audience-novas'})
+    expect(mock.editorRecord).toHaveBeenLastCalledWith('editor-preview',expect.anything(),{preserveExistingOriginal:false,resetManualEdits:false})
+    expect(editor.original.clips.map((c:any)=>c.id)).toEqual(expect.arrayContaining(['cantor','plateia']))
+    // O salvamento real normaliza a timeline: nenhuma faixa nova nem clipe pode sumir nele.
+    const saved=normalizeTimeline(editor.timeline,'16:9')
+    expect(saved.clips.map(c=>[c.id,c.trackId])).toEqual(clips.map((c:any)=>[c.id,c.trackId]))
+    expect(events).toEqual(['editor-preview','editor-preview'])
+  })
+  it('uma falha no Editor não pausa a geração em andamento',async()=>{
+    mock.p.scenes[1]={...mock.p.scenes[1],track:'band',engine:'comfy'}
+    await preparePreviewVideos('preview',1)
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    mock.importMedia.mockResolvedValueOnce({errors:['disco cheio'],assets:[]})
+    comfy.jobs[0]={...comfy.jobs[0],status:'done',outputPath:sourceVideo}
+    await tick();await tick()
+    const state=await getPreviewVideos('preview')
+    expect(state).toMatchObject({status:'running',editorError:expect.stringMatching(/disco cheio/)})
+    expect(mock.importMedia).toHaveBeenCalledTimes(1)
+    expect(mock.comfyPause).not.toHaveBeenCalled()
+    comfy.jobs[1]={...comfy.jobs[1],status:'done',outputPath:sourceVideo};comfy.batch.status='done'
+    await tick()
+    const done=await getPreviewVideos('preview')
+    expect(done).toMatchObject({status:'complete',delivered:true});expect(done?.editorError).toBeUndefined()
   })
   it('routes legacy band scenes only through ComfyUI, including cuts longer than the Flow limit',async()=>{
     mock.p.scenes=[{...mock.p.scenes[1],track:'band',title:'Baterista',start:0,end:10}]

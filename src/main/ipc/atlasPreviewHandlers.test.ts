@@ -22,7 +22,7 @@ vi.mock('../services/atlasPreview/AtlasPreviewService', () => ({
 vi.mock('../services/atlasPreview/AtlasPreviewChatService', () => ({
   getPreviewChat: spies.service, sendPreviewChat: spies.service, clearPreviewChat: spies.service,
 }))
-vi.mock('../services/atlasPreview/AtlasPreviewVideoProductionService', () => ({getPreviewVideos:spies.service,preparePreviewVideos:spies.service,controlPreviewVideos:spies.service}))
+vi.mock('../services/atlasPreview/AtlasPreviewVideoProductionService', () => ({getPreviewVideos:spies.service,preparePreviewVideos:spies.service,controlPreviewVideos:spies.service,onPreviewDelivered:vi.fn()}))
 import { registerAtlasPreviewHandlers } from './atlasPreviewHandlers'
 
 describe('Atlas Preview – todos os IPCs restritos à estação autorizada', () => {

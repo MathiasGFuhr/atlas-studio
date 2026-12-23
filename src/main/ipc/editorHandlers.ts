@@ -1,5 +1,8 @@
 import { beginManualObservation, observeCommittedManualEdit } from '../services/neural/NeuralLearningService'
-import { centerShortWatermark } from '../../shared/editor/automaticShorts'
+import { centerShortWatermark, SHORT_NAME_WATERMARK_SCALE } from '../../shared/editor/automaticShorts'
+import { fitShortCaptions } from '../../shared/shortCaptions'
+import { getUserDataPath } from '../paths'
+import { ensureShortNameWatermarkAsset } from '../services/shorts/shortNameWatermark'
 import { makeWatermark } from '../../shared/editor/timelineOps'
 import { editorDeliveryChannel, watermarkFolderForChannel, setWatermarkFolderForChannel, randomWatermarkForChannel, ensureEditorWatermark, recordEditorWatermarkChoice, resolveEditorDeliveryFolder, resolveEditorExportFolder, reserveDeliveryPath } from '../services/editor/editorDeliveryStorage'
 import { cinematicDeliveryTimeline, getCinematicAttributions, writeCinematicCompanion } from '../services/editor/cinematicDelivery'
@@ -69,6 +72,7 @@ import {
 } from '../services/editor/editorComfyIngest'
 import { listEditorLipsyncGroups } from '../services/editor/editorLipsync'
 import { exportEditorClipCuts, exportEditorProject, nextShortOutputPath } from '../services/editor/editorExport'
+import { resolveEditorCutOutroContext } from '../services/editor/cutOutroGenerator'
 import {
   EditorAiDirectorService,
   upgradeProjectFrameImagesToVideos,
@@ -806,6 +810,10 @@ export function registerEditorHandlers(
       percent: 0,
       message: hasExplicitRange ? 'Preparando exportação do trecho...' : 'Preparando exportação...',
     })
+    const applyRangeOutro =
+      hasExplicitRange &&
+      format !== 'mov-alpha' &&
+      request?.includeClosingOutro !== false
     try {
       const outputPath = await exportEditorProject({
         projectId: project.id,
@@ -816,6 +824,9 @@ export function registerEditorHandlers(
         maxQuality,
         timelineOverride,
         skipSetLastExport: Boolean(variant || hasExplicitRange),
+        endingOutro: applyRangeOutro
+          ? resolveEditorCutOutroContext(project, timelineOverride ?? project.timeline)
+          : null,
         onProgress: (percent, detailMessage) =>
           send({
             stage: 'rendering',
@@ -924,16 +935,27 @@ export function registerEditorHandlers(
       )
     }
     // Shorts recebem marca central fixa. Não altere as marcas do vídeo horizontal.
-    if (shortTimeline.watermarks.length) shortTimeline = centerShortWatermark(shortTimeline)
+    // Imagem escolhida pelo usuário vence; sem ela, entra o nome do cantor.
+    const ownMark = shortTimeline.watermarks[0]
+    const generated = ownMark && editorRepository.listAssets(project.id).find((a) => a.id === ownMark.assetId)?.name.startsWith("Marca d'água ·")
+    if (ownMark && !generated) shortTimeline = centerShortWatermark(shortTimeline)
     else {
-      const markPath = randomWatermarkForChannel(editorDeliveryChannel(project))
+      const channelId = editorDeliveryChannel(project)
+      const markPath = randomWatermarkForChannel(channelId)
+      const artist = channelId ? channelRepository.get(channelId)?.name?.trim() : ''
       if (markPath) {
         const imported = await importEditorMedia({ projectId: project.id, paths: [markPath], origin: 'file' })
         const image = imported.assets.find(asset => asset.kind === 'image')
         if (!image) throw new Error('Não foi possível importar a marca d’água do Short.')
         shortTimeline = centerShortWatermark(shortTimeline, makeWatermark(image.id))
+      } else if (artist) {
+        const image = await ensureShortNameWatermarkAsset(project.id, artist, path.join(getUserDataPath(), 'shorts', 'marcas'))
+        shortTimeline = centerShortWatermark(shortTimeline, makeWatermark(image.id), SHORT_NAME_WATERMARK_SCALE)
+      } else {
+        throw new Error('Escolha o cantor deste projeto na aba Publicação para o Short sair com a marca d’água.')
       }
     }
+    shortTimeline = fitShortCaptions(shortTimeline)
     const resolution = isEditorExportResolution(request?.resolution) ? request.resolution : 1080
     const folder = path.join(resolveEditorDeliveryFolder(project), 'Shorts')
     fs.mkdirSync(folder, { recursive: true })
@@ -946,6 +968,7 @@ export function registerEditorHandlers(
       }
     }
     send({ stage: 'rendering', percent: 0, message: 'Preparando Short 9:16...' })
+    const applyShortOutro = request?.includeClosingOutro !== false
     try {
       const outputPath = await exportEditorProject({
         projectId: project.id,
@@ -953,6 +976,9 @@ export function registerEditorHandlers(
         resolution,
         timelineOverride: shortTimeline,
         skipSetLastExport: true,
+        endingOutro: applyShortOutro
+          ? resolveEditorCutOutroContext(project, shortTimeline)
+          : null,
         onProgress: (percent) => send({ stage: 'rendering', percent, message: `Gerando Short... ${percent}%` }),
       })
       send({ stage: 'done', percent: 100, message: 'Short exportado.', outputPath })

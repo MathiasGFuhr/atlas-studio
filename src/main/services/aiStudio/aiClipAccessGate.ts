@@ -115,7 +115,10 @@ export function createAiClipAccessGate(options: AiClipAccessGateOptions = {}): A
     if (!trustedCheckPromise) {
       trustedCheckPromise = resolveMachineId()
         .then((rawId) => {
-          if (!rawId || !rawId.trim()) return false
+          if (!rawId || !rawId.trim()) {
+            trustedCheckPromise = null // leitura falhou: tenta de novo na próxima consulta
+            return false
+          }
           const derived = hashTrustedMachineId(rawId, machineSalt)
           const matched = trustedHashes.some(
             (expected) =>

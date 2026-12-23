@@ -117,9 +117,17 @@ export function importProfilePhoto(sourcePath: string): string {
 
   const destDir = profileDir()
   fs.mkdirSync(destDir, { recursive: true })
+  // Copia antes de apagar: a origem pode ser a própria foto atual, e a cópia pode falhar.
+  const incoming = path.join(destDir, `.novo-${process.pid}-${Date.now()}${ext}`)
+  try {
+    fs.copyFileSync(resolved, incoming)
+  } catch (error) {
+    fs.rmSync(incoming, { force: true })
+    throw error
+  }
   clearProfilePhotoFiles()
   const dest = path.join(destDir, `avatar${ext}`)
-  fs.copyFileSync(resolved, dest)
+  fs.renameSync(incoming, dest)
   return dest
 }
 

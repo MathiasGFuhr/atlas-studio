@@ -746,7 +746,11 @@ export function repairInvoluntaryTimelineGaps(
 export function mergeProgressiveTimelineUpdate(
   localTimeline: EditorTimeline,
   incomingTimeline: EditorTimeline,
-  opts?: { localAssetKinds?: Map<string, 'video' | 'image' | 'audio'> },
+  opts?: {
+    localAssetKinds?: Map<string, 'video' | 'image' | 'audio'>
+    /** Última versão salva: distingue clipe novo do servidor de clipe apagado pelo usuário. */
+    savedTimeline?: EditorTimeline
+  },
 ): EditorTimeline {
   const localByScene = new Map<number, EditorClip[]>()
   for (const c of localTimeline.clips) {
@@ -840,6 +844,13 @@ export function mergeProgressiveTimelineUpdate(
     }
     for (const lc of localClips) replacedClipIds.add(lc.id)
     for (const ic of incomingClips) addedClips.push(ic)
+  }
+
+  if (opts?.savedTimeline) {
+    const known = new Set([...opts.savedTimeline.clips, ...localTimeline.clips].map((c) => c.id))
+    for (const c of incomingTimeline.clips) {
+      if (!c.aiSlot?.sceneNumber && !known.has(c.id)) addedClips.push(c)
+    }
   }
 
   const mergedClips = [
