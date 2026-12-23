@@ -82,20 +82,37 @@ function flowDurations(p:PreviewProject){
   const model=GOOGLE_FLOW_FALLBACK_VIDEO_MODELS.find(m=>m.id===settings?.videoModel)
   return model?.durations?.length?model.durations:[8]
 }
+/** Planos salvos antes da regra de motor: só o que ainda não foi enviado muda. Vídeo pronto ou em andamento fica como está. */
+function alignEngines(p:PreviewProject,state:PreviewVideoProduction,statuses:PreviewVideoScene['status'][]=['waiting','failed']){
+  const pending=state.scenes.filter(s=>statuses.includes(s.status))
+  if(!pending.length)return false
+  const planned=new Map(planPreviewVideos(p,state.comfyPreset).scenes.map(s=>[s.sceneId,s]))
+  let changed=false
+  for(const s of pending){
+    const next=planned.get(s.sceneId)
+    if(!next||next.engine===s.engine)continue
+    s.engine=next.engine;s.prompt=next.prompt
+    s.fingerprint=fingerprint(next,next.engine==='comfy'?state.comfySettingsKey:state.flowSettingsKey)
+    changed=true
+  }
+  return changed
+}
 function validatePlan(p:PreviewProject,state:PreviewVideoProduction){
   checkAssets(p,state)
   const max=Math.max(...flowDurations(p))
   for(const s of state.scenes){
-    if(s.track==='band'&&s.engine!=='comfy')throw new Error('Banda usa somente ComfyUI. Atualize o plano de vídeos antes de iniciar.')
     if(s.status==='skipped')continue
-    if(s.engine==='flow'&&s.track==='singer')throw new Error(`${s.title}: use ComfyUI para LipSync com áudio original.`)
-    if(s.engine==='flow'&&s.end-s.start>max+1e-6)throw new Error(`${s.title}: o modelo Flow selecionado admite até ${max}s. Divida a cena na timeline ou escolha ComfyUI.`)
+    if(s.engine==='flow'&&s.end-s.start>max+1e-6)throw new Error(`${s.title}: o modelo Flow selecionado admite até ${max}s. Divida a cena na timeline.`)
   }
 }
 export async function preparePreviewVideos(id:string,revision:number){
   return exclusive(id,async()=>{
     const p=currentApproved(id,revision),old=read(id),keys=settingsKeys(p)
-    if(old?.revision===revision&&old.comfySettingsKey===keys.comfySettingsKey&&old.flowSettingsKey===keys.flowSettingsKey&&old.scenes.every(s=>s.track!=='band'||s.engine==='comfy'))return old
+    if(old?.revision===revision&&old.comfySettingsKey===keys.comfySettingsKey&&old.flowSettingsKey===keys.flowSettingsKey){
+      const changed=alignEngines(p,old)
+      validatePlan(p,old)
+      return changed?write(old):old
+    }
     if(old?.batch||old?.status==='running'||old?.status==='uncertain')throw new Error('Resolva ou encerre o lote anterior antes de preparar outra revisão.')
     const state=Object.assign(planPreviewVideos(p,keys.comfyPreset),keys)
     if(old?.revision===revision)state.deliveryNumber=old.deliveryNumber+1
@@ -104,6 +121,8 @@ export async function preparePreviewVideos(id:string,revision:number){
       s.fingerprint=fingerprint(s,s.engine==='comfy'?keys.comfySettingsKey:keys.flowSettingsKey)
       const previous=old?.scenes.find(x=>x.sceneId===s.sceneId&&x.fingerprint===s.fingerprint&&x.status==='ready'&&x.video&&exists(x.video.path))
       if(previous&&s.status==='waiting'){s.status='ready';s.video=previous.video}
+      const otherEngine=old?.scenes.find(x=>x.sceneId===s.sceneId&&x.engine!==s.engine&&x.status==='ready'&&x.video&&exists(x.video.path)&&x.start===s.start&&x.end===s.end&&x.framePath===s.framePath&&(old.revision===revision||x.prompt===s.prompt))
+      if(otherEngine&&s.status==='waiting')Object.assign(s,{status:'ready',video:otherEngine.video,engine:otherEngine.engine,fingerprint:otherEngine.fingerprint,prompt:otherEngine.prompt})
     }
     validatePlan(p,state)
     if(old)archive(old)
@@ -246,7 +265,7 @@ async function startFlow(p:PreviewProject,state:PreviewVideoProduction,targets:P
   state.flowModel=model.id
   const durations=model.durations?.length?model.durations:flowDurations(p)
   const durationByScene=new Map(targets.map(s=>[s.sceneId,[...durations].sort((a,b)=>a-b).find(d=>d+1e-6>=s.end-s.start)]))
-  if([...durationByScene.values()].some(d=>!d))throw new Error('Há cenas mais longas que o modelo Flow ativo. Divida ou escolha ComfyUI.')
+  if([...durationByScene.values()].some(d=>!d))throw new Error('Há cenas mais longas que o modelo Flow ativo. Divida as cenas na timeline.')
   await ownerStationGate.assertAllowed();currentApproved(p.id,state.revision)
   if(!sessions.has(p.id))throw new Error('Produção pausada antes do envio.')
   const token=randomUUID(),title='Atlas Preview · Vídeos · revisão '+state.revision+' · '+token.slice(0,8)
@@ -419,6 +438,10 @@ export async function getPreviewVideos(id:string){
   return exclusive(id,async()=>{
     const state=read(id);if(!state)return null
     await refresh(state)
+    if(!sessions.has(id)&&!state.batch){
+      // Montagem mudou ou perdeu a aprovação: o plano antigo fica só para consulta.
+      try{if(alignEngines(currentApproved(id,state.revision),state))write(state)}catch{/* consulta apenas */}
+    }
     if(state.status==='running'&&!sessions.has(id)){pauseProvider(state);state.status='paused';write(state)}
     return state
   })
@@ -457,6 +480,7 @@ export async function controlPreviewVideos(id:string,revision:number,action:'sta
       attempted.delete(id)
       for(const s of targets){s.status='waiting';delete s.error}
     }else if(state.status==='complete'||state.status==='failed')throw new Error('Use regenerar para as cenas desejadas.')
+    alignEngines(p,state)
     validatePlan(p,state)
     if(state.batch?.id){
       if(state.batch.engine==='comfy')comfyQueueService.resume(state.batch.id)

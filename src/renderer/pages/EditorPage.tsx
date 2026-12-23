@@ -1,3 +1,4 @@
+import { useAutomaticShorts } from '../lib/automaticShortsStore'
 import { AutomaticShortsModal } from '../components/editor/AutomaticShortsModal'
 import { applyCinematicBookends, CinematicBookendPlanSchema } from '@shared/creativeEngine/cinematicBookends'
 import { ArtisticMetadataFields } from '../components/editor/ArtisticMetadataFields'
@@ -357,7 +358,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [rangeFormat, setRangeFormat] = useState<TimelineRangeExportFormat>('9:16')
   const rangeFormatRef = useRef<TimelineRangeExportFormat>('9:16')
   rangeFormatRef.current = rangeFormat
-  const [shortBusy, setShortBusy] = useState(false)
+  const [manualShortBusy, setShortBusy] = useState(false)
+  const autoShorts = useAutomaticShorts(project.id)
+  const shortBusy = manualShortBusy || autoShorts.running
+  const shortsToReview = autoShorts.items.filter((item) => item.status === 'review').length
   const [automaticShortsOpen,setAutomaticShortsOpen]=useState(false)
   const [shortPercent, setShortPercent] = useState<number | null>(null)
   const [captionBusy, setCaptionBusy] = useState(false)
@@ -3087,13 +3091,13 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             disabled={(duration < 0.1 && !shortRange) || shortBusy || busy}
             onClick={() => toggleRangeSelectionMode('9:16')}
           >
-            {shortBusy ? (
+            {manualShortBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Smartphone className="h-3.5 w-3.5" />
             )}
             <span className="hidden xl:inline">
-              {shortBusy
+              {manualShortBusy
                 ? shortPercent != null
                   ? `Short ${shortPercent}%`
                   : 'Gerando Short...'
@@ -3124,8 +3128,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           </button>
 
           <button type="button" title="Gerar 2 ou 3 Shorts automáticos" className={tlBtn}
-            disabled={shortBusy||busy||isExportingProject||duration<12} onClick={()=>setAutomaticShortsOpen(true)}>
-            <Sparkles className="h-3.5 w-3.5 text-accent"/><span className="hidden xl:inline">Shorts automáticos</span>
+            disabled={!autoShorts.running&&autoShorts.items.length===0&&(shortBusy||busy||isExportingProject||duration<12)} onClick={()=>setAutomaticShortsOpen(true)}>
+            {autoShorts.running?<Loader2 className="h-3.5 w-3.5 animate-spin"/>:<Sparkles className="h-3.5 w-3.5 text-accent"/>}<span className={autoShorts.running||shortsToReview?'':'hidden xl:inline'}>{autoShorts.running&&!autoShorts.items.length?'Dirigindo Shorts':autoShorts.running?`Shorts ${Math.min(autoShorts.items.filter((item)=>item.status!=='pending').length||1,autoShorts.items.length)} de ${autoShorts.items.length}`:shortsToReview?`Assistir Shorts (${shortsToReview})`:'Shorts automáticos'}</span>
           </button>
 
           </div>
@@ -3260,8 +3264,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
       <AutomaticShortsModal open={automaticShortsOpen} projectId={project.id} timeline={timeline} percent={shortPercent}
         onClose={()=>setAutomaticShortsOpen(false)}
-        onBegin={async()=>{store.pause();store.clearPlayRange();setShortBusy(true);setShortPercent(0);await flushForExport()}}
-        onEnd={()=>{setShortBusy(false);setShortPercent(null)}}/>
+        onBegin={async()=>{store.pause();store.clearPlayRange();setShortPercent(0);await flushForExport()}}/>
 
 
       <ExportModal

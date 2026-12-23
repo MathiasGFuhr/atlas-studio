@@ -138,6 +138,7 @@ import { shortsRepository } from '../repositories/shortsRepository'
 import { analyzeShortsJob, regenerateShortsClipCopy } from '../services/shorts/ShortsPipeline'
 import { getShortsPublicationDraft, scheduleShortsPublication } from '../services/shorts/shortPublicationService'
 import { resolveShortsSource } from '../../shared/shortsPublication'
+import { shortFileNames } from '../../shared/shortFileName'
 import { resolveShortsExportRoot, prepareShortsExport, commitShortsExport } from '../services/shorts/shortsExportStorage'
 import { loadShortsAnalysisPlan } from '../services/shorts/ShortsAnalysisPlanner'
 import { exportVideoClip, probeVideo } from '../services/media/ffmpegVideo'
@@ -1493,7 +1494,7 @@ export function registerIpcHandlers(deps: {
         projectId: project?.id ?? job.id,
         artistName: editorialArtist,
         songTitle: editorialSong,
-        language: editorialLanguage,
+        language: channel?.language || editorialLanguage,
       })
       await exportVideoClip({
         sourcePath: job.sourcePath,
@@ -1511,7 +1512,8 @@ export function registerIpcHandlers(deps: {
         endingOutro,
         onProgress: (percent) => emitExportProgress(percent, `Gerando Short... ${percent}%`),
       })
-      const outputPath = await commitShortsExport(renderedPath, directory, job.sourceName, clip.index)
+      const outputPath = await commitShortsExport(renderedPath, directory, job.sourceName, clip.index,
+        shortFileNames(cuesForClip(job.transcript, window.start, window.end).map((cue) => cue.text)))
       markClipExported(job.id, clip.id, outputPath)
       emitExportProgress(100, 'Short gerado.')
       return outputPath
@@ -2188,7 +2190,7 @@ export function registerIpcHandlers(deps: {
     claudeService,
     codexService,
     antigravityService,
-  })
+  }, releaseDeps)
   registerFlowStudioHandlers()
   registerAiStudioHandlers({
     claudeService,

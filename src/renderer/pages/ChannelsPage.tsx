@@ -82,6 +82,7 @@ export function ChannelsPage() {
       description: channel.description,
       nicheId: channel.nicheId ?? '',
       youtubeUrl: channel.youtubeUrl,
+      language: channel.language ?? '',
       color: channel.color || CHANNEL_COLORS[0],
       channelType: 'music',
       active: channel.active,
@@ -116,6 +117,10 @@ export function ChannelsPage() {
       push('O nome do canal é obrigatório.', 'error')
       return
     }
+    if (!form.language) {
+      push('Escolha o idioma do canal.', 'error')
+      return
+    }
     savingRef.current = true
     try {
       const payload = {
@@ -124,6 +129,7 @@ export function ChannelsPage() {
         avatarPath: editing?.avatarPath ?? '',
         nicheId: form.nicheId || null,
         youtubeUrl: form.youtubeUrl.trim(),
+        language: form.language,
         color: form.color,
         channelType: form.channelType,
         active: form.active,

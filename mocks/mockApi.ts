@@ -1187,6 +1187,9 @@ export const mockApi = {
     export: async () => null,
     exportClips: async () => null,
     makeShort: async () => ({ outputPath: '', publication: null }),
+    directShorts: async () => ({ shorts: [], source: 'local' as const, provider: null, notice: null }),
+    approveShort: async () => ({ outputPath: '', publication: null }),
+    discardShort: async () => undefined,
     ensurePublicationProject: async () => {
       throw new Error('Vínculo de publicação indisponível no modo mock. Use o Electron.')
     },

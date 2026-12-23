@@ -1,6 +1,7 @@
 import { FolderOpen, FolderSearch, ImagePlus } from 'lucide-react'
 import type { Channel, ChannelType, Niche } from '@shared/types'
 import { PROJECT_TYPE_LABEL } from '@shared/types'
+import { SHORTS_CONTENT_LANGUAGE_OPTIONS } from '@shared/shortsLanguage'
 import { getAtlasApi } from '../lib/api'
 import { Button } from './Button'
 import { Input } from './Input'
@@ -16,6 +17,7 @@ export type ChannelFormValues = {
   description: string
   nicheId: string
   youtubeUrl: string
+  language: string
   color: string
   channelType: ChannelType
   active: boolean
@@ -27,6 +29,7 @@ export const EMPTY_CHANNEL_FORM: ChannelFormValues = {
   description: '',
   nicheId: '',
   youtubeUrl: '',
+  language: '',
   color: CHANNEL_COLORS[0],
   channelType: 'music',
   active: true,
@@ -114,6 +117,18 @@ export function ChannelEditorModal({
           value={form.description}
           onChange={(e) => onChange({ description: e.target.value })}
         />
+        <div>
+          <Select
+            label="Idioma do canal"
+            value={form.language}
+            onChange={(e) => onChange({ language: e.target.value })}
+            options={[
+              { value: '', label: 'Escolha o idioma' },
+              ...SHORTS_CONTENT_LANGUAGE_OPTIONS.map((item) => ({ value: item.code, label: item.label })),
+            ]}
+          />
+          <p className="mt-1.5 text-xs text-muted">O final dos Shorts sai sempre neste idioma.</p>
+        </div>
         <Select
           label="Ambiente"
           value={types.includes(form.channelType) ? form.channelType : types[0]}

@@ -1,3 +1,4 @@
+import type { DirectShortsResult } from '../shared/editor/shortDirection'
 import type { NeuralProductionProject, NeuralProductionProjectQuery, NeuralProductionWorkspace, NeuralProductionStatusLine, NeuralProductionProposeInput, NeuralProductionConfirmInput, NeuralProductionReconcileInput, NeuralProductionPlanView } from '../shared/neural/productionActions'
 import type { NeuralCheckAllResult, NeuralMissionEndInput, NeuralMissionStartInput, NeuralMissionView, NeuralUnresolvedList } from '../shared/neural/missions'
 import type { NeuralCapabilityCatalog } from '../shared/neural/capabilityCatalog'
@@ -225,6 +226,7 @@ import type {
   EditorExportRequest,
   EditorLipsyncGroup,
   EditorTimeline,
+  EditorDirectShortsRequest,
   EditorMakeShortRequest,
   EditorMakeShortResult,
   EditorProject,
@@ -1169,6 +1171,11 @@ const api = {
       ipcRenderer.invoke(IPC.editor.exportClips, request) as Promise<EditorExportClipsResult | null>,
     makeShort: (request: EditorMakeShortRequest) =>
       ipcRenderer.invoke(IPC.editor.makeShort, request) as Promise<EditorMakeShortResult>,
+    directShorts: (request: EditorDirectShortsRequest) =>
+      ipcRenderer.invoke(IPC.editor.directShorts, request) as Promise<DirectShortsResult>,
+    approveShort: (previewId: string) =>
+      ipcRenderer.invoke(IPC.editor.approveShort, previewId) as Promise<EditorMakeShortResult>,
+    discardShort: (previewId: string) => ipcRenderer.invoke(IPC.editor.discardShort, previewId) as Promise<void>,
     ensurePublicationProject: (projectId: string, channelId?: string | null) =>
       ipcRenderer.invoke(IPC.editor.ensurePublicationProject, projectId, channelId) as Promise<{
         editorProject: EditorProject

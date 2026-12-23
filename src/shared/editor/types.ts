@@ -1,4 +1,5 @@
 import type { AtlasMotionProperties } from './atlasMotion/types'
+import type { ShortDirection, ShortReframe } from './shortDirection'
 import type {
   EditorClipAiSlotMeta,
   EditorHyperFramesSlotContract,
@@ -241,6 +242,8 @@ export type EditorClip = {
   locked?: boolean
   /** Metadados da cena na edição automática progressiva (estado, origem, fingerprint e sincronia). */
   aiSlot?: EditorClipAiSlotMeta | null
+  /** Só na montagem temporária do Short: recorte seguindo o assunto e movimento de câmera. */
+  reframe?: ShortReframe
 }
 
 export type EditorTrackKind = 'video' | 'audio' | 'effect' | 'text'
@@ -439,12 +442,24 @@ export type EditorMakeShortRequest = {
   resolution?: EditorExportResolution
   /** Aplica fade final de música/imagem + chamada única para o canal. Padrão: true. */
   includeClosingOutro?: boolean
+  /** Gera uma prévia para o usuário assistir; o arquivo só vai para a pasta Shorts em `approveShort`. */
+  preview?: boolean
+  /** Montagem do momento do pedido; sem ela, vale a salva no projeto. */
+  timeline?: EditorTimeline
+  /** Direção própria deste Short (IA ou local). */
+  direction?: ShortDirection
 }
+
+export type EditorDirectShortsRequest = { projectId: string; timeline: EditorTimeline; count: 2 | 3 }
 
 export type EditorMakeShortResult = {
   outputPath: string
   publication: { jobId: string; clipId: string; channelId: string | null } | null
   publicationError?: string
+  /** Presente quando o Short aguarda aprovação. */
+  preview?: { id: string; url: string }
+  /** Idioma usado no encerramento; `fromChannel` falso quando foi deduzido da música. */
+  outroLanguage?: { label: string; fromChannel: boolean }
 }
 
 export type EditorExportKind = 'video' | 'clips' | 'short'

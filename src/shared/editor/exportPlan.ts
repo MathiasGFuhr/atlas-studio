@@ -3,6 +3,7 @@ import { transitionMixFilters, transitionPairs, withoutOwnEntrance } from './tra
 import { clipFfmpegEffects } from './effectsCatalog'
 import { buildParametricColorGradeFfmpegFilters } from '../creativeEngine/hyperframesAndExport'
 import { resolveTextPresentation } from './textStyleResolve'
+import { reframeCropFilter, reframeMoveFilter } from './shortDirection'
 import { SHORT_CAPTION_LINE_HEIGHT } from '../shortCaptions'
 import {
   clipDuration,
@@ -225,7 +226,7 @@ function visualFilter(
   // lanczos melhora o upscale quando a fonte é menor que a resolução de export.
   const fit =
     clip.fit === 'cover'
-      ? `scale=${w}:${h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${w}:${h},format=rgba`
+      ? `scale=${w}:${h}:force_original_aspect_ratio=increase:flags=lanczos,${reframeCropFilter(clip.reframe, w, h)},format=rgba${reframeMoveFilter(clip.reframe, clipDuration(clip), fps, skipped)}`
       : `scale=${w}:${h}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black@0`
   const scale = Number.isFinite(clip.scale) ? clip.scale : 1
   const opacity = Number.isFinite(clip.opacity) ? clip.opacity : 1

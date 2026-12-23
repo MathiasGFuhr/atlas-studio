@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { beginManualObservation, observeCommittedManualEdit } from '../services/neural/NeuralLearningService'
 import { centerShortWatermark, SHORT_NAME_WATERMARK_SCALE } from '../../shared/editor/automaticShorts'
 import { fitShortCaptions } from '../../shared/shortCaptions'
@@ -14,7 +15,13 @@ import { dialog, ipcMain } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { parseMusicCaptionLanguage, resolveWhisperModelName } from '../../shared/musicAnalysis'
 import { IPC } from '../../shared/types'
-import { registerEditorShortPublication } from '../services/shorts/editorShortPublication'
+import { shortPreviewFolder, toAtlasMediaUrl } from '../services/media/localImageUrl'
+import { contentLanguageLabel } from '../../shared/shortsLanguage'
+import type { EditorDirectShortsRequest } from '../../shared/editor/types'
+import type { NeuralChatRuntimeDeps } from '../services/neural/NeuralChatService'
+import { applyShortDirection, normalizeShortDirection, type DirectShortsResult } from '../../shared/editor/shortDirection'
+import { directAutomaticShorts, extractShortOutroImage } from '../services/shorts/shortDirectorService'
+import { editorShortFileNames, registerEditorShortPublication } from '../services/shorts/editorShortPublication'
 import { ensurePublicationProjectForEditor } from '../services/editor/editorPublicationLink'
 import { transcribeLocalAudio } from '../services/shorts/transcribeLocal'
 import {
@@ -71,7 +78,7 @@ import {
   sceneNumberFromComfyPath,
 } from '../services/editor/editorComfyIngest'
 import { listEditorLipsyncGroups } from '../services/editor/editorLipsync'
-import { exportEditorClipCuts, exportEditorProject, nextShortOutputPath } from '../services/editor/editorExport'
+import { exportEditorClipCuts, exportEditorProject } from '../services/editor/editorExport'
 import { resolveEditorCutOutroContext } from '../services/editor/cutOutroGenerator'
 import {
   EditorAiDirectorService,
@@ -276,6 +283,7 @@ export function checkpointEditorDirectorSessionsOnShutdown(): number {
 export function registerEditorHandlers(
   getMainWindow: () => BrowserWindow | null,
   aiDeps: EditorAiDirectorDeps = {},
+  shortDirectorDeps: NeuralChatRuntimeDeps = {},
 ) {
   if (editorHandlersRegistered) return
   const aiDirectorService = new EditorAiDirectorService(aiDeps)
@@ -902,22 +910,81 @@ export function registerEditorHandlers(
   })
 
   const reservedShortPaths = new Set<string>()
-  const reserveNextShortPath = (folder: string): string => {
-    for (let i = 1; i < 10_000; i += 1) {
-      const candidate = path.join(folder, `short ${String(i).padStart(2, '0')}.mp4`)
+  /** Um verso do trecho dá nome ao arquivo; o número só entra quando todos os versos já foram usados. */
+  const reserveNextShortPath = (folder: string, names: string[]): string => {
+    const base = names[0] ?? 'Short'
+    for (let i = 0; i < 10_000; i += 1) {
+      const candidate = path.join(folder, `${names[i] ?? `${base} ${i - names.length + 2}`}.mp4`)
       const key = path.resolve(candidate).toLowerCase()
       if (!reservedShortPaths.has(key) && !fs.existsSync(candidate)) {
         reservedShortPaths.add(key)
         return candidate
       }
     }
-    const fallback = nextShortOutputPath(folder)
-    reservedShortPaths.add(path.resolve(fallback).toLowerCase())
-    return fallback
+    throw new Error('Não foi possível encontrar um nome disponível para o Short.')
   }
+
+  const shortPreviews = new Map<string, { projectId: string; timeline: EditorTimeline; path: string }>()
+  // Prévias de uma sessão anterior não têm mais como ser aprovadas.
+  try { fs.rmSync(shortPreviewFolder(), { recursive: true, force: true }) } catch { /* arquivo em uso: fica para a próxima abertura */ }
+
+  ipcMain.handle(IPC.editor.directShorts, async (_e, request: EditorDirectShortsRequest): Promise<DirectShortsResult> => {
+    const project = requireProject(request?.projectId)
+    const timeline = Array.isArray(request.timeline?.clips) && Array.isArray(request.timeline.tracks) ? request.timeline : project.timeline
+    return directAutomaticShorts({ project, timeline, count: request.count === 2 ? 2 : 3, deps: shortDirectorDeps })
+  })
+
+  ipcMain.handle(IPC.editor.approveShort, async (_e, previewId: string): Promise<EditorMakeShortResult> => {
+    const preview = shortPreviews.get(previewId)
+    if (!preview || !fs.existsSync(preview.path)) throw new Error('A prévia deste Short não está mais disponível. Gere de novo.')
+    const project = requireProject(preview.projectId)
+    shortPreviews.delete(previewId)
+    const folder = path.join(resolveEditorDeliveryFolder(project), 'Shorts')
+    let reservedKey: string | null = null
+    let outputPath: string
+    try {
+      fs.mkdirSync(folder, { recursive: true })
+      outputPath = reserveNextShortPath(folder, editorShortFileNames(project, preview.timeline))
+      reservedKey = path.resolve(outputPath).toLowerCase()
+      try {
+        await fs.promises.rename(preview.path, outputPath)
+      } catch {
+        // Pasta do projeto em outro disco: copia e confere antes de apagar a prévia.
+        const partial = `${outputPath}.parcial`
+        try {
+          await fs.promises.copyFile(preview.path, partial)
+          await fs.promises.rename(partial, outputPath)
+        } catch (error) {
+          await fs.promises.rm(partial, { force: true }).catch(() => undefined)
+          throw error
+        }
+        await fs.promises.rm(preview.path, { force: true }).catch(() => undefined)
+      }
+    } catch (error) {
+      shortPreviews.set(previewId, preview)
+      throw error
+    } finally {
+      if (reservedKey) reservedShortPaths.delete(reservedKey)
+    }
+    try {
+      return { outputPath, publication: await registerEditorShortPublication(project, preview.timeline, outputPath) }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      logger.error('editor.approve_short.publication_failed', { projectId: project.id, error: message })
+      return { outputPath, publication: null, publicationError: message }
+    }
+  })
+
+  ipcMain.handle(IPC.editor.discardShort, async (_e, previewId: string): Promise<void> => {
+    const preview = shortPreviews.get(previewId)
+    if (!preview) return
+    shortPreviews.delete(previewId)
+    await fs.promises.rm(preview.path, { force: true, maxRetries: 4, retryDelay: 80 }).catch(() => undefined)
+  })
 
   ipcMain.handle(IPC.editor.makeShort, async (_e, request: EditorMakeShortRequest): Promise<EditorMakeShortResult> => {
     const project = requireProject(request?.projectId)
+    const sourceTimeline = Array.isArray(request?.timeline?.clips) && Array.isArray(request.timeline.tracks) ? request.timeline : project.timeline
     const hasExplicitRange =
       typeof request?.startSec === 'number' &&
       typeof request?.endSec === 'number' &&
@@ -925,8 +992,8 @@ export function registerEditorHandlers(
       Number.isFinite(request.endSec)
     const clipIds = Array.isArray(request?.clipIds) ? request.clipIds : []
     let shortTimeline = hasExplicitRange
-      ? extractShortTimelineByRange(project.timeline, request.startSec!, request.endSec!)
-      : extractShortTimeline(project.timeline, clipIds)
+      ? extractShortTimelineByRange(sourceTimeline, request.startSec!, request.endSec!)
+      : extractShortTimeline(sourceTimeline, clipIds)
     if (!shortTimeline) {
       throw new Error(
         hasExplicitRange
@@ -955,11 +1022,14 @@ export function registerEditorHandlers(
         throw new Error('Escolha o cantor deste projeto na aba Publicação para o Short sair com a marca d’água.')
       }
     }
+    const direction = request?.direction ? normalizeShortDirection(request.direction) : null
+    if (direction) shortTimeline = applyShortDirection(shortTimeline, direction)
     shortTimeline = fitShortCaptions(shortTimeline)
     const resolution = isEditorExportResolution(request?.resolution) ? request.resolution : 1080
-    const folder = path.join(resolveEditorDeliveryFolder(project), 'Shorts')
+    const previewId = request?.preview === true ? randomUUID() : null
+    const folder = previewId ? shortPreviewFolder() : path.join(resolveEditorDeliveryFolder(project), 'Shorts')
     fs.mkdirSync(folder, { recursive: true })
-    const targetPath = reserveNextShortPath(folder)
+    const targetPath = previewId ? path.join(folder, `${previewId}.mp4`) : reserveNextShortPath(folder, editorShortFileNames(project, shortTimeline))
     const reservedKey = path.resolve(targetPath).toLowerCase()
     const win = getMainWindow()
     const send = (event: Omit<EditorExportProgress, 'projectId' | 'kind'>) => {
@@ -968,19 +1038,32 @@ export function registerEditorHandlers(
       }
     }
     send({ stage: 'rendering', percent: 0, message: 'Preparando Short 9:16...' })
-    const applyShortOutro = request?.includeClosingOutro !== false
+    const outro = request?.includeClosingOutro !== false ? resolveEditorCutOutroContext(project, shortTimeline) : null
+    const outroLanguage = outro
+      ? { label: contentLanguageLabel(outro.language), fromChannel: Boolean(outro.channelId && channelRepository.get(outro.channelId)?.language) }
+      : undefined
+    const outroImage = outro && direction?.outro ? path.join(shortPreviewFolder(), `fundo-${randomUUID()}.jpg`) : null
     try {
+      if (outro && outroImage && direction?.outro) {
+        const clip = shortTimeline.clips.find((item) => item.id === direction.outro!.clipId)
+        const asset = clip ? editorRepository.listAssets(project.id).find((item) => item.id === clip.assetId) : null
+        if (clip && asset) await extractShortOutroImage(clip, asset.sourcePath, outroImage).catch((error) => logger.warn('editor.make_short.outro_image_failed', { projectId: project.id, error: String(error) }))
+        outro.directed = { outro: direction.outro, imagePath: outroImage }
+      }
       const outputPath = await exportEditorProject({
         projectId: project.id,
         outputPath: targetPath,
         resolution,
         timelineOverride: shortTimeline,
         skipSetLastExport: true,
-        endingOutro: applyShortOutro
-          ? resolveEditorCutOutroContext(project, shortTimeline)
-          : null,
+        endingOutro: outro,
         onProgress: (percent) => send({ stage: 'rendering', percent, message: `Gerando Short... ${percent}%` }),
       })
+      if (previewId) {
+        shortPreviews.set(previewId, { projectId: project.id, timeline: shortTimeline, path: outputPath })
+        send({ stage: 'done', percent: 100, message: 'Short pronto para assistir.' })
+        return { outputPath: '', publication: null, preview: { id: previewId, url: toAtlasMediaUrl(outputPath) }, outroLanguage }
+      }
       send({ stage: 'done', percent: 100, message: 'Short exportado.', outputPath })
       try {
         const publication = await registerEditorShortPublication(project, shortTimeline, outputPath)
@@ -997,6 +1080,7 @@ export function registerEditorHandlers(
       throw error
     } finally {
       reservedShortPaths.delete(reservedKey)
+      if (outroImage) fs.rmSync(outroImage, { force: true })
     }
   })
 

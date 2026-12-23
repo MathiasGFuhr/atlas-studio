@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest'
+import { defaultStage } from '../../../shared/atlasPreview/stageGeometry'
+import type { PreviewAutomaticConfig, PreviewProject } from '../../../shared/atlasPreview/contracts'
+import type { FlowMusicPlan } from '../../../shared/flowMusic'
+import { addDetailCameras, automaticScenes } from './automaticDirection'
+
+const config: PreviewAutomaticConfig = { formation: 'solo', secondaryChannelId: null, withBand: true, presentation: 'show', audience: true, brief: '', engine: 'flow' }
+
+/** `sections`: partes da música, cada uma com quatro cortes cantados de 5 s. */
+function scenes(sections: string[], patch: Partial<PreviewAutomaticConfig> = {}) {
+  const parts = sections.flatMap((section) => Array.from({ length: 4 }, () => section))
+  const duration = parts.length * 5
+  const captions = parts.map((section, i) => ({ start: i * 5 + 0.3, end: i * 5 + 4.7, text: `${section} linha cantada número ${i}` }))
+  const plan = {
+    durationSec: duration, bpm: 100, captions,
+    cuts: parts.map((section, i) => ({ sceneNumber: i + 1, editStartSec: i * 5, editEndSec: (i + 1) * 5, intervalClass: 'lead_vocal', requiresLipSync: true, section, label: section, editorialLyricExcerpt: captions[i].text })),
+  } as unknown as FlowMusicPlan
+  let n = 0
+  const layout = defaultStage(() => `id${++n}`, ['Marcos'], [{ name: 'Zé', instrument: 'Violão' }])
+  addDetailCameras(layout, true)
+  return automaticScenes({ id: 'preview', duration, captions } as unknown as PreviewProject, plan, { ...config, ...patch }, layout).map((s) => s.draft)
+}
+
+describe('plateia cantando na direção automática', () => {
+  it('aparece uma vez por refrão, a partir do segundo, no máximo três vezes na música', () => {
+    const song = ['Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão']
+    const all = scenes(song)
+    const singing = all.filter((s) => s.singing)
+    expect(singing.length).toBeGreaterThan(0)
+    expect(singing.length).toBeLessThanOrEqual(3)
+    expect(singing.every((s) => s.track === 'audience' && s.engine === 'comfy')).toBe(true)
+    // Nunca no primeiro refrão nem duas vezes no mesmo.
+    expect(singing.every((s) => s.start >= 60)).toBe(true)
+    expect(new Set(singing.map((s) => Math.floor(s.start / 40))).size).toBe(singing.length)
+    expect(singing.every((s) => /open mouths/.test(s.imagePrompt) && !/no singing/i.test(s.imagePrompt + s.videoPrompt))).toBe(true)
+  })
+
+  it('cada tipo de cena usa o motor certo e a escolha antiga da tela não interfere', () => {
+    const all = scenes(['Verso', 'Refrão', 'Verso', 'Refrão'], { engine: 'comfy' })
+    for (const s of all) expect([s.track, Boolean(s.singing), s.engine]).toEqual([s.track, Boolean(s.singing), s.track === 'singer' || s.track === 'band' || s.singing ? 'comfy' : 'flow'])
+    expect(all.some((s) => s.engine === 'flow')).toBe(true)
+  })
+
+  it('sem refrão ou sem plateia ninguém canta junto', () => {
+    expect(scenes(['Verso', 'Verso']).filter((s) => s.singing)).toEqual([])
+    expect(scenes(['Verso', 'Refrão', 'Refrão'], { audience: false }).filter((s) => s.track === 'audience')).toEqual([])
+  })
+})

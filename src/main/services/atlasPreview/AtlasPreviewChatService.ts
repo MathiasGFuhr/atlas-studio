@@ -16,6 +16,7 @@ import {
   StageLayoutSchema,
   normalizeStageLayout,
   normalizeStageName,
+  crowdSinging,
   resolvePreviewVideoEngine,
   stageDetailCameraName,
   toSceneDraft,
@@ -445,9 +446,15 @@ function resolveReferenceIds(
   return [...new Set(picked)].slice(0, 3)
 }
 
-function enforceVocalPromptSafety(track: PreviewTrack, imagePrompt: string): string {
-  const trimmed = imagePrompt.trim()
+const CROWD_SINGING_RULE = 'AUDIENCE SINGING SHOT: the crowd sings along with open mouths; DO NOT depict the lead singer at a vocal microphone and no oversized floating props.'
+const NON_VOCAL_RULE = /\s*STRICT NON-VOCAL SHOT:.*?oversized floating props\./gis
+const CROWD_RULE = /\s*AUDIENCE SINGING SHOT:.*?oversized floating props\./gis
+
+function enforceVocalPromptSafety(track: PreviewTrack, imagePrompt: string, singing = false): string {
+  const crowd = track === 'audience' && singing
+  const trimmed = imagePrompt.replace(CROWD_RULE, '').replace(crowd ? NON_VOCAL_RULE : /$^/, '').trim()
   if (!trimmed) return ''
+  if (crowd) return `${trimmed} ${CROWD_SINGING_RULE}`.slice(0, 8000)
   if (track !== 'singer' && !/STRICT NON-VOCAL SHOT/i.test(trimmed)) {
     return `${trimmed} STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone in this frame; no singing lips and no oversized floating props.`.slice(0, 8000)
   }
@@ -646,14 +653,17 @@ export function executePreviewAiActions(params: {
           })
           continue
         }
+        const singing = action.track === 'audience' && action.singing === true
         const cameraId = resolveCameraId(layout, action.track, action.cameraId, action.cameraName)
         const referenceIds = resolveReferenceIds(project, action.track, action.referenceIds, action.referenceRoles)
-        const imagePrompt = enforceVocalPromptSafety(action.track, action.imagePrompt)
+        const imagePrompt = enforceVocalPromptSafety(action.track, action.imagePrompt, singing)
         const videoPrompt =
           action.videoPrompt?.trim() ||
           (action.track === 'singer'
             ? 'Subtle cinematic dolly-in. Sing precisely in sync with the original audio; keep mouth clearly visible.'
-            : 'Smooth cinematic camera motion. Pure non-vocal cutaway; no singing, no vocal lip movement.')
+            : singing
+              ? 'Smooth cinematic camera motion. The crowd sings along naturally with the vocals.'
+              : 'Smooth cinematic camera motion. Pure non-vocal cutaway; no singing, no vocal lip movement.')
         const draft: SceneDraft = {
           track: action.track,
           title: action.title.slice(0, 160),
@@ -661,7 +671,8 @@ export function executePreviewAiActions(params: {
           end: fitted.end,
           imagePrompt,
           videoPrompt: videoPrompt.slice(0, 8000),
-          engine: resolvePreviewVideoEngine(action.track, action.engine ?? (action.track === 'singer' ? 'comfy' : 'flow')),
+          engine: resolvePreviewVideoEngine({ track: action.track, singing }),
+          ...(action.track === 'audience' ? { singing } : {}),
           layoutId: layout.id,
           cameraId,
           referenceIds,
@@ -725,11 +736,13 @@ export function executePreviewAiActions(params: {
           action.referenceIds || action.referenceRoles || nextTrack !== target.track
             ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds)
             : target.referenceIds
+        const wasSinging = crowdSinging(target)
+        const singing = nextTrack === 'audience' && (action.singing ?? wasSinging)
         const nextImagePrompt =
           action.imagePrompt != null
-            ? enforceVocalPromptSafety(nextTrack, action.imagePrompt)
-            : nextTrack !== target.track
-              ? enforceVocalPromptSafety(nextTrack, target.imagePrompt)
+            ? enforceVocalPromptSafety(nextTrack, action.imagePrompt, singing)
+            : nextTrack !== target.track || singing !== wasSinging
+              ? enforceVocalPromptSafety(nextTrack, target.imagePrompt, singing)
               : target.imagePrompt
         const nextDraft: SceneDraft = {
           ...toSceneDraft(target),
@@ -739,7 +752,8 @@ export function executePreviewAiActions(params: {
           end: fitted.end,
           imagePrompt: nextImagePrompt,
           videoPrompt: (action.videoPrompt ?? target.videoPrompt).slice(0, 8000),
-          engine: resolvePreviewVideoEngine(nextTrack, action.engine ?? target.engine),
+          engine: resolvePreviewVideoEngine({ track: nextTrack, singing }),
+          singing: nextTrack === 'audience' ? singing : undefined,
           cameraId: nextCameraId,
           referenceIds: nextRefIds,
           motion: action.motion ?? target.motion,
@@ -813,7 +827,8 @@ export function executePreviewAiActions(params: {
               : action.appendImagePrompt
                 ? `${target.imagePrompt.trim()} ${action.appendImagePrompt.trim()}`.trim()
                 : target.imagePrompt
-          const nextImagePrompt = enforceVocalPromptSafety(nextTrack, rawImgPrompt)
+          const singing = nextTrack === 'audience' && (action.singing ?? crowdSinging(target))
+          const nextImagePrompt = enforceVocalPromptSafety(nextTrack, rawImgPrompt, singing)
           const nextVideoPrompt = (
             action.videoPrompt != null
               ? action.videoPrompt
@@ -832,7 +847,8 @@ export function executePreviewAiActions(params: {
             end: fitted.end,
             imagePrompt: nextImagePrompt,
             videoPrompt: nextVideoPrompt,
-            engine: resolvePreviewVideoEngine(nextTrack, action.engine ?? target.engine),
+            engine: resolvePreviewVideoEngine({ track: nextTrack, singing }),
+            singing: nextTrack === 'audience' ? singing : undefined,
             cameraId: nextCameraId,
             referenceIds: nextRefIds,
             locked: action.locked ?? target.locked,
@@ -902,7 +918,8 @@ export function executePreviewAiActions(params: {
         const nextDraft: SceneDraft = {
           ...toSceneDraft(target),
           track: nextTrack,
-          engine: resolvePreviewVideoEngine(nextTrack, target.engine),
+          engine: resolvePreviewVideoEngine({ track: nextTrack, singing: crowdSinging(target) }),
+          singing: nextTrack === 'audience' ? crowdSinging(target) : undefined,
           start: fitted.start,
           end: fitted.end,
           ...(trackChanged
@@ -1071,7 +1088,7 @@ export function executePreviewAiActions(params: {
             end: fitted.end,
             imagePrompt,
             videoPrompt: 'Smooth cinematic cutaway motion bridging the transition. Pure non-vocal cutaway; no singing, no vocal lip movement.',
-            engine: resolvePreviewVideoEngine(track, 'flow'),
+            engine: resolvePreviewVideoEngine({ track }),
             layoutId: layout.id,
             cameraId,
             referenceIds,
@@ -1132,7 +1149,8 @@ export function executePreviewAiActions(params: {
                 : 'Photorealistic atmospheric stage lighting and set detail shot during instrumental passage.',
           )
           s.videoPrompt = 'Smooth cinematic motion during instrumental passage. Pure non-vocal cutaway; no singing, no vocal lip movement.'
-          s.engine = resolvePreviewVideoEngine(targetTrack, 'flow')
+          s.engine = resolvePreviewVideoEngine({ track: targetTrack })
+          s.singing = targetTrack === 'audience' ? false : undefined
           s.inputRevision += 1
           regenIds.add(s.id)
           converted += 1
@@ -1486,7 +1504,6 @@ export function executePreviewAiActions(params: {
         if (action.formation !== undefined) project.automation.config.formation = action.formation
         if (action.withBand !== undefined) project.automation.config.withBand = action.withBand
         if (action.audience !== undefined) project.automation.config.audience = action.audience
-        if (action.engine !== undefined) project.automation.config.engine = action.engine
         changed = true
         applied.push({
           kind: action.kind,

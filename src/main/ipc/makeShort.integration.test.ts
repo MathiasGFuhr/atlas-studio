@@ -21,13 +21,20 @@ import { editorRepository } from '../repositories/editorRepository'
 import { registerEditorHandlers } from './editorHandlers'
 
 const ffmpeg = createRequire(import.meta.url)('ffmpeg-static') as string
+const ai = vi.hoisted(() => ({ run: vi.fn() }))
+vi.mock('../services/neural/NeuralChatService', async (load) => ({ ...(await load<object>()), listNeuralChatProviders: () => [{ id: 'codex', label: 'Codex', ready: true }] }))
+const outro = vi.hoisted(() => ({ language: '' }))
+vi.mock('../services/editor/cutOutroGenerator', async (load) => {
+  const real = await load<typeof import('../services/editor/cutOutroGenerator')>()
+  return { ...real, resolveEditorCutOutroContext: (...args: Parameters<typeof real.resolveEditorCutOutroContext>) => { const r = real.resolveEditorCutOutroContext(...args); outro.language = r.language ?? ''; return r } }
+})
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-make-short-'))
 const previous = process.env.ATLAS_WORKSPACE_ROOT
 
 beforeAll(async () => {
   process.env.ATLAS_WORKSPACE_ROOT = root
   await initDatabase(root)
-  registerEditorHandlers(() => null)
+  registerEditorHandlers(() => null, {}, { runtimeManager: { getStatus: () => ({ connected: true }) }, codexService: { runChatPrompt: ai.run } } as never)
 })
 afterAll(() => {
   if (previous === undefined) delete process.env.ATLAS_WORKSPACE_ROOT
@@ -57,6 +64,65 @@ describe('Fazer Shorts, do projeto ao arquivo', () => {
     const frame = path.join(process.env.ATLAS_SHORT_FRAMES ?? root, 'fazer-shorts.png')
     execFileSync(ffmpeg, ['-y', '-v', 'error', '-ss', '2', '-i', result.outputPath, '-frames:v', '1', frame])
     expect(fs.statSync(frame).size).toBeGreaterThan(5000)
+  }, 90_000)
+
+  it('Short automático espera aprovação: recusado não chega à pasta, aprovado é exportado no idioma do canal', async () => {
+    const folder = path.join(root, 'maggie'); fs.mkdirSync(folder)
+    const channel = channelRepository.create({ name: 'Maggie Holloway', channelType: 'music', folderPath: folder, language: 'en' } as never)
+    const project = setup(channel.id)
+    type Result = { outputPath: string; publication: { jobId: string } | null; preview?: { id: string; url: string }; outroLanguage?: { label: string; fromChannel: boolean } }
+    const request = { projectId: project.id, startSec: 1, endSec: 5, resolution: 1080, preview: true }
+    const exported = () => fs.readdirSync(root, { recursive: true }).map(String).filter((f) => f.startsWith('maggie') && f.endsWith('.mp4')).length
+    const refused = (await handlers.get(IPC.editor.makeShort)!({}, request)) as Result
+    // A letra do projeto está em português; o cadastro do canal decide o final.
+    expect(outro.language).toBe('en')
+    expect(refused).toMatchObject({ outputPath: '', publication: null, outroLanguage: { label: 'Inglês', fromChannel: true } })
+    const file = decodeURIComponent(new URL(refused.preview!.url).searchParams.get('p')!)
+    expect(fs.statSync(file).size).toBeGreaterThan(5000)
+    await handlers.get(IPC.editor.discardShort)!({}, refused.preview!.id)
+    expect(fs.existsSync(file)).toBe(false)
+    expect(exported()).toBe(0)
+    await expect(handlers.get(IPC.editor.approveShort)!({}, refused.preview!.id)).rejects.toThrow('Gere de novo')
+
+    const liked = (await handlers.get(IPC.editor.makeShort)!({}, request)) as Result
+    expect(exported()).toBe(0)
+    const done = (await handlers.get(IPC.editor.approveShort)!({}, liked.preview!.id)) as Result
+    expect(path.basename(done.outputPath)).toBe('Pois quem firmou meus passos nunca deixa de guardar.mp4')
+    expect(fs.statSync(done.outputPath).size).toBeGreaterThan(5000)
+    expect(exported()).toBe(1)
+    expect(done.publication?.jobId).toBeTruthy()
+  }, 90_000)
+
+  it('a IA dirige o Short: enquadra a cena, abre com frase própria e assina com encerramento próprio', async () => {
+    const folder = path.join(root, 'direcao'); fs.mkdirSync(folder)
+    const channel = channelRepository.create({ name: 'Maggie Holloway', channelType: 'music', folderPath: folder, language: 'en' } as never)
+    const source = path.join(root, 'lado.mp4')
+    // O assunto claro fica na direita: um recorte central não o mostraria.
+    execFileSync(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=0x203040:s=1280x720:d=20:r=24', '-vf', 'drawbox=x=960:y=160:w=200:h=400:color=0xffd9a0:t=fill', '-pix_fmt', 'yuv420p', source])
+    const project = editorRepository.createProject({ name: 'Emmanuel', channelId: channel.id })
+    const asset = editorRepository.createAsset({ projectId: project.id, kind: 'video', origin: 'file', name: 'lado', sourcePath: source, duration: 20, width: 1280, height: 720, fps: 24, hasAudio: false })
+    const timeline = insertAssetClip(createEmptyTimeline('16:9'), asset, { start: 0 }).timeline
+    editorRepository.updateProject(project.id, { timeline })
+    ai.run.mockResolvedValue(JSON.stringify({ shorts: [{ start: 1, end: 18, idea: 'Luz que chega', hook: 'Heaven came close', look: 'warm', shots: [{ scene: 1, focusX: 0.83, focusY: 0.5, move: 'push' }], outro: { scene: 1, layout: 'poster', accent: '#e8b765', font: 'serif', eyebrow: 'Emmanuel', headline: 'Let every bell answer', subline: 'The whole song is waiting on the channel', button: 'Hear it all' } }] }))
+    const plan = (await handlers.get(IPC.editor.directShorts)!({}, { projectId: project.id, timeline, count: 2 })) as { source: string; shorts: Array<{ start: number; end: number; direction: { hook: string; outro: { headline: string } } }> }
+    expect(plan.source).toBe('ai')
+    const [prompt, , , options] = ai.run.mock.calls[0]
+    expect(prompt).toContain('Inglês')
+    expect(options.imagePaths).toHaveLength(1)
+    const short = plan.shorts[0]
+    const made = (await handlers.get(IPC.editor.makeShort)!({}, { projectId: project.id, startSec: short.start, endSec: short.end, resolution: 1080, preview: true, timeline, direction: short.direction })) as { preview: { url: string } }
+    const file = decodeURIComponent(new URL(made.preview.url).searchParams.get('p')!)
+    const frames = process.env.ATLAS_SHORT_FRAMES ?? root
+    for (const at of ['1.5', '8', '16']) execFileSync(ffmpeg, ['-y', '-v', 'error', '-ss', at, '-i', file, '-frames:v', '1', '-vf', 'scale=360:-1', path.join(frames, `direcao-${at}.png`)])
+    const pixel = execFileSync(ffmpeg, ['-v', 'error', '-ss', '8', '-i', file, '-frames:v', '1', '-vf', 'crop=40:40:520:700,scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+    expect(pixel[0]).toBeGreaterThan(180)
+    // A mesma frase não volta a assinar outro Short do canal.
+    const again = (await handlers.get(IPC.editor.directShorts)!({}, { projectId: project.id, timeline, count: 2 })) as typeof plan
+    expect(again.shorts[0].direction.outro?.headline).not.toBe('Let every bell answer')
+    expect(ai.run.mock.calls[1][0]).toContain('- Let every bell answer')
+    // Sem IA, avisa e ainda entrega.
+    ai.run.mockRejectedValue(new Error('IA desconectada'))
+    expect(await handlers.get(IPC.editor.directShorts)!({}, { projectId: project.id, timeline, count: 2 })).toMatchObject({ source: 'local', notice: 'IA desconectada' })
   }, 90_000)
 
   it('sem cantor definido, avisa em vez de gerar um Short sem marca', async () => {

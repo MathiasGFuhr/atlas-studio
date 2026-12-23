@@ -162,13 +162,25 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     expect(prepared.scenes[0]).toMatchObject({track:'band',engine:'comfy',start:0,end:10,status:'waiting'})
     const stateFile=path.join(mock.root,'video-production','state.json')
     fs.writeFileSync(stateFile,JSON.stringify({...prepared,scenes:prepared.scenes.map(s=>({...s,engine:'flow'}))}))
-    await expect(controlPreviewVideos('preview',1,'start',true)).rejects.toThrow(/somente ComfyUI/)
+    expect((await getPreviewVideos('preview'))!.scenes[0].engine).toBe('comfy')
     expect((await preparePreviewVideos('preview',1)).scenes[0].engine).toBe('comfy')
     await controlPreviewVideos('preview',1,'start',true);await tick()
     expect(mock.comfyStart).toHaveBeenCalledWith(expect.objectContaining({scenes:[expect.objectContaining({refId:'plateia',duration:expect.any(Number)})]}))
     expect(mock.flowCreate).not.toHaveBeenCalled()
     expect(mock.flowStart).not.toHaveBeenCalled()
     await controlPreviewVideos('preview',1,'pause',false);await tick()
+  })
+  it('plateia cantando vai ao ComfyUI com o áudio; vídeo pronto pelo motor antigo não é refeito',async()=>{
+    mock.p.scenes=[{...mock.p.scenes[1],start:0,end:4,singing:true,videoPrompt:'Slow pan. Pure non-vocal cutaway; no singing, no vocal lip movement.'},{...mock.p.scenes[1],id:'reage',title:'Reage',start:4,end:7,singing:false},{...mock.p.scenes[1],id:'detalhe',title:'Detalhe',track:'broll',start:7,end:10,engine:'comfy'}]
+    const plan=await preparePreviewVideos('preview',1)
+    expect(plan.scenes.map(s=>s.engine)).toEqual(['comfy','flow','flow'])
+    expect(plan.scenes[0].prompt).toContain('sing along together')
+    expect(plan.scenes[0].prompt).not.toMatch(/no singing/i)
+    const stateFile=path.join(mock.root,'video-production','state.json')
+    const video={path:sourceVideo,url:'x',duration:8,width:1,height:1,fps:30}
+    fs.writeFileSync(stateFile,JSON.stringify({...plan,scenes:plan.scenes.map((s,i)=>i===2?{...s,engine:'comfy',status:'ready',video}:{...s,engine:'flow'})}))
+    const seen=(await getPreviewVideos('preview'))!
+    expect(seen.scenes.map(s=>[s.engine,s.status])).toEqual([['comfy','waiting'],['flow','waiting'],['comfy','ready']])
   })
   it('does not initiate a second engine when the approved revision changes during production',async()=>{
     await preparePreviewVideos('preview',1)

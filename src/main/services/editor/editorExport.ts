@@ -75,17 +75,6 @@ export function resolveDrawtextFontFiles(): Record<string, string> {
   return { ...prepared, ...Object.fromEntries(Object.entries(files).map(([family, file]) => [family, path.join(dir, file)]).filter(([, file]) => fs.existsSync(file))) }
 }
 
-/** Retorna o próximo caminho disponível no formato `short 01.mp4`, `short 02.mp4`, etc. */
-export function nextShortOutputPath(folderPath: string): string {
-  const dir = path.resolve(folderPath)
-  fs.mkdirSync(dir, { recursive: true })
-  for (let index = 1; index < 10_000; index += 1) {
-    const candidate = path.join(dir, `short ${String(index).padStart(2, '0')}.mp4`)
-    if (!fs.existsSync(candidate)) return candidate
-  }
-  return path.join(dir, `short ${Date.now()}.mp4`)
-}
-
 export async function exportEditorProject(input: {
   projectId: string
   outputPath: string

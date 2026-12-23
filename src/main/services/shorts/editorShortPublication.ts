@@ -3,6 +3,9 @@ import path from 'node:path'
 import type { EditorProject, EditorTimeline } from '../../../shared/editor/types'
 import type { ShortsClip } from '../../../shared/shorts'
 import { timelineDuration } from '../../../shared/editor/timelineOps'
+import { isTextClip } from '../../../shared/editor/timelineOps'
+import { shortFileNames } from '../../../shared/shortFileName'
+import { sanitizeWindowsFolderName } from '../storage/projectFolders'
 import { captionsFromShortTimeline } from '../../../shared/editor/shortPublication'
 import { editorRepository } from '../../repositories/editorRepository'
 import { musicRepository } from '../../repositories/musicRepository'
@@ -11,8 +14,8 @@ import { shortsRepository } from '../../repositories/shortsRepository'
 import { probeVideo } from '../media/ffmpegVideo'
 import { getShortsPublicationDraft } from './shortPublicationService'
 
-/** Registers the already-rendered MP4, not a second editing/rendering job. */
-export async function registerEditorShortPublication(project: EditorProject, timeline: EditorTimeline, outputPath: string) {
+/** Música, projeto e versos realmente ouvidos no trecho do Short. */
+export function editorShortSong(project: EditorProject, timeline: EditorTimeline) {
   const assets = editorRepository.listAssets(project.id)
   let track = project.musicTrackId ? musicRepository.get(project.musicTrackId) : null
   const musicProjectId = project.musicProjectId ?? track?.projectId ?? null
@@ -34,11 +37,27 @@ export async function registerEditorShortPublication(project: EditorProject, tim
   }
   const musicProject = musicProjectId ? projectRepository.get(musicProjectId) : null
   const songTitle = (track?.name || musicProject?.name || project.name).trim()
+  const transcript = captionsFromShortTimeline(timeline, assets, track)
+  return { track, musicProject, songTitle, transcript }
+}
+
+/** Nomes para o arquivo: um verso do trecho; sem letra, o nome da música. */
+export function editorShortFileNames(project: EditorProject, timeline: EditorTimeline): string[] {
+  const { transcript, songTitle } = editorShortSong(project, timeline)
+  const names = shortFileNames(transcript.map((cue) => cue.text))
+  if (names.length) return names
+  const onScreen = timeline.clips.filter(isTextClip).sort((a, b) => a.start - b.start).map((clip) => clip.text?.title ?? '')
+  const fromText = shortFileNames(onScreen)
+  return fromText.length ? fromText : [sanitizeWindowsFolderName(songTitle, 'Short')]
+}
+
+/** Registers the already-rendered MP4, not a second editing/rendering job. */
+export async function registerEditorShortPublication(project: EditorProject, timeline: EditorTimeline, outputPath: string) {
+  const { track, musicProject, songTitle, transcript } = editorShortSong(project, timeline)
   const channelId = project.channelId ?? musicProject?.channelId ?? track?.channelId ?? null
   const probe = await probeVideo(outputPath).catch(() => null)
   const duration = probe?.duration ?? timelineDuration(timeline)
   if (!Number.isFinite(duration) || duration <= 0) throw new Error('Não foi possível identificar a duração do Short exportado.')
-  const transcript = captionsFromShortTimeline(timeline, assets, track)
   const clip: ShortsClip = {
     id: randomUUID(), index: 1, start: 0, end: duration,
     score: 0, reason: '', hook: '', title: '', description: '', hashtags: [],

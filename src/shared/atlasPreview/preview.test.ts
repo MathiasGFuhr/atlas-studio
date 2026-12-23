@@ -163,7 +163,12 @@ describe('Produção de vídeo do Atlas Preview',()=>{
     const s=scene({track:'audience',engine:'flow',videoPrompt:'Audience waves, slow pan'})
     const p={...project([s]),approvedRevision:1}
     expect(planPreviewVideos(p).scenes[0].prompt).toContain('Audience waves, slow pan')
-    expect(planPreviewVideos({...p,scenes:[{...s,track:'singer'}]}).scenes[0].status).toBe('failed')
+    // Regra fixa: um cantor nunca chega ao Flow, mesmo em planos antigos.
+    expect(planPreviewVideos({...p,scenes:[{...s,track:'singer'}]}).scenes[0]).toMatchObject({engine:'comfy',status:'waiting'})
+    expect(planPreviewVideos({...p,scenes:[{...s,singing:true}]}).scenes[0].engine).toBe('comfy')
+    // Cena antiga, sem a marca, é reconhecida pelo texto criado pelo Atlas.
+    expect(planPreviewVideos({...p,scenes:[{...s,imagePrompt:'open mouths naturally singing along with the chorus'}]}).scenes[0].engine).toBe('comfy')
+    expect(planPreviewVideos({...p,scenes:[{...s,imagePrompt:'closed mouths and NO singing'}]}).scenes[0].engine).toBe('flow')
   })
   it('substitutes videos without moving or stretching clips or adding another audio track',()=>{
     const s=scene({start:1.25,end:6.75})

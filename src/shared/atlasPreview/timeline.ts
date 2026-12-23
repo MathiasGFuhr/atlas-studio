@@ -55,7 +55,7 @@ export function planShortGapRepairs(project:PreviewProject):PreviewGapRepair[]{
       const extendsEnd=Math.abs(scene.end-gap.start)<=1e-8
       const start=extendsEnd?scene.start:gap.start,end=extendsEnd?gap.end:scene.end
       // Do not enlarge Flow cuts past its usual maximum; model-specific limits are still checked when preparing video.
-      if(resolvePreviewVideoEngine(scene.track,scene.engine)==='flow'&&end-start>8+1e-8)continue
+      if(resolvePreviewVideoEngine(scene)==='flow'&&end-start>8+1e-8)continue
       if(scenes.some(s=>s.id!==scene.id&&s.track===scene.track&&s.start<end-.0001&&s.end>start+.0001))continue
       const shift=scene.start-start,draft={...toSceneDraft(scene),start,end,motion:scene.motion.map(m=>({...m,start:m.start+shift,end:m.end+shift}))}
       try{ensureSceneTiming(draft,project.duration)}catch{continue}
@@ -92,6 +92,6 @@ export function productionManifest(project:PreviewProject):PreviewProductionMani
     scenes:[...project.scenes].sort((a,b)=>a.start-b.start||a.id.localeCompare(b.id)).map(s=>{
       const layout=project.layouts.find(l=>l.id===s.layoutId)
       if(!layout||!layout.cameras.some(c=>c.id===s.cameraId))throw new Error('Mapa ou câmera ausente.')
-      return {sceneId:s.id,inputRevision:s.inputRevision,start:s.start,end:s.end,track:s.track,engine:resolvePreviewVideoEngine(s.track,s.engine),framePath:selectedImage(s)!.path,layout,cameraId:s.cameraId,videoPrompt:s.videoPrompt,motion:s.motion}
+      return {sceneId:s.id,inputRevision:s.inputRevision,start:s.start,end:s.end,track:s.track,engine:resolvePreviewVideoEngine(s),framePath:selectedImage(s)!.path,layout,cameraId:s.cameraId,videoPrompt:s.videoPrompt,motion:s.motion}
     })}
 }

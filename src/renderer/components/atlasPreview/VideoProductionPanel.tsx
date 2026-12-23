@@ -42,7 +42,7 @@ export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,
   const comfyConfig=comfyQueue.config
   const hasComfyScenes=
     p.scenes.length===0||
-    p.scenes.some(s=>resolvePreviewVideoEngine(s.track,s.engine)==='comfy')||
+    p.scenes.some(s=>resolvePreviewVideoEngine(s)==='comfy')||
     Boolean(current?.scenes.some(s=>s.engine==='comfy'&&s.status!=='skipped'))
   const hasWaitingComfy=Boolean(current?.scenes.some(s=>s.engine==='comfy'&&['waiting','failed'].includes(s.status)))
   const comfyBatchActive=state?.batch?.engine==='comfy'

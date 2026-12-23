@@ -62,6 +62,11 @@ function versionedMediaUrl(resolved: string): string | null {
   return `${toAtlasMediaUrl(resolved)}&v=${Math.trunc(stats.mtimeMs)}-${stats.size}`
 }
 
+/** Shorts gerados que aguardam o usuário assistir e aprovar; nada daqui conta como exportado. */
+export function shortPreviewFolder(): string {
+  return path.join(getUserDataPath(), 'shorts', 'previas')
+}
+
 /** URL atlas-media para ouvir áudio local (lipsync-refs / pasta do projeto). */
 export function localAudioUrl(filePath: string | null | undefined): string | null {
   if (!filePath?.trim()) return null

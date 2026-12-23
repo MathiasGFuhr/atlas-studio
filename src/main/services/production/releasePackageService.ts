@@ -59,6 +59,10 @@ async function exclusive<T>(id: string, stage: ReleaseStage, task: () => Promise
   try { return await task() } finally { busy.delete(id) }
 }
 
+function channelLanguageOf(channelId: string | null | undefined): string | null {
+  const channel = channelId ? channelRepository.get(channelId) : null
+  return channel?.language || (channel?.description ?? null)
+}
 function lyricsOf(project: Project): { lyrics: string; captionsLanguage: string | null } {
   const tracks = musicRepository.list({ projectId: project.id })
   const captioned = tracks.find(t => t.captions?.length)
@@ -76,7 +80,7 @@ async function context(project: Project): Promise<ReleaseContext & { memoriesUse
   const recentTitles = project.channelId ? channelRepository.listRecentTitles(project.channelId, { limit: 15 }) : []
   const language = resolveContentLanguage({
     transcriptLanguage: captionsLanguage, transcriptText: project.songLyrics?.trim() ? '' : lyrics, lyricsText: project.songLyrics?.trim() ?? '',
-    title: songName, channelLanguage: project.channelId ? channelRepository.get(project.channelId)?.description ?? null : null, channelHistoryText: recentTitles.join(' '),
+    title: songName, channelLanguage: channelLanguageOf(project.channelId), channelHistoryText: recentTitles.join(' '),
   })
   const memories = await neuralReleaseMemories(project.id, `títulos, thumbnails e capas para ${songName}, de ${artistName}`)
   return { songName, artistName, lyrics, recentTitles, neuralBlock: memories.block, memoriesUsed: memories.count, languageBlock: contentLanguagePromptBlock(language),

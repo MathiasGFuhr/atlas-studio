@@ -12,7 +12,7 @@ vi.mock('../../repositories/editorRepository', () => ({ editorRepository: { list
 vi.mock('../../repositories/shortsRepository', () => ({ shortsRepository: { create: mocks.create } }))
 vi.mock('../media/ffmpegVideo', () => ({ probeVideo: mocks.probe }))
 vi.mock('./shortPublicationService', () => ({ getShortsPublicationDraft: mocks.draft }))
-vi.mock('../../../shared/editor/timelineOps', () => ({ timelineDuration: () => 20 }))
+vi.mock('../../../shared/editor/timelineOps', () => ({ timelineDuration: () => 20, isTextClip: () => false }))
 
 import { registerEditorShortPublication } from './editorShortPublication'
 

@@ -31,6 +31,29 @@
   BrandingText "Atlas Studio ${VERSION} · Direção Audiovisual Musical"
 !macroend
 
+; O instalador fecha o Atlas sozinho. A verificação padrão do electron-builder não enxerga
+; um processo único restante (o FlowPilot) e parava em "Não é possível fechar o Atlas Studio".
+!macro customCheckAppRunning
+  Push $0
+  Push $1
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\close-running-app.ps1" "${BUILD_RESOURCES_DIR}\close-running-app.ps1"
+  System::Call 'kernel32::GetCurrentProcessId() i .r1'
+  System::Call 'kernel32::SetEnvironmentVariable(t "ATLAS_CLOSE_DIR", t "$INSTDIR")'
+  System::Call 'kernel32::SetEnvironmentVariable(t "ATLAS_CLOSE_SCRIPT", t "$PLUGINSDIR\close-running-app.ps1")'
+  DetailPrint "$(appClosing)"
+  nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -Command "& ([scriptblock]::Create([IO.File]::ReadAllText($$env:ATLAS_CLOSE_SCRIPT))) -InstallDir $$env:ATLAS_CLOSE_DIR -InstallerPid $1"`
+  Pop $0
+  ${if} $0 != 0
+    ; PowerShell bloqueado ou processo resistente: última tentativa pelo nome do executável.
+    nsExec::Exec `"$SYSDIR\taskkill.exe" /F /IM "${APP_EXECUTABLE_FILENAME}"`
+    Pop $0
+    Sleep 1500
+  ${endIf}
+  Pop $1
+  Pop $0
+!macroend
+
 !macro atlasApplyWindowDarkTheme
   ; Barra de título Dark Mode nativa no Windows 10/11 (DWMWA_USE_IMMERSIVE_DARK_MODE = 20, fallback 19)
   System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 20, *i 1, i 4)'

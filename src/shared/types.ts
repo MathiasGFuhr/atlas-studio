@@ -201,6 +201,8 @@ export interface Channel {
   nicheId: string | null
   nicheName?: string | null
   youtubeUrl: string
+  /** Idioma do canal (ex.: `en`, `pt-BR`). Vazio em canais antigos ainda sem escolha. */
+  language?: string
   color: string
   /** Ambiente ao qual o canal está associado. Canais antigos assumem 'history'. */
   channelType: ChannelType
@@ -1269,6 +1271,9 @@ export const IPC = {
     export: 'editor:export',
     exportClips: 'editor:exportClips',
     makeShort: 'editor:makeShort',
+    directShorts: 'editor:directShorts',
+    approveShort: 'editor:approveShort',
+    discardShort: 'editor:discardShort',
     ensurePublicationProject: 'editor:ensurePublicationProject',
     restoreAiOriginal: 'editor:restoreAiOriginal',
     upgradeFramesToVideos: 'editor:upgradeFramesToVideos',

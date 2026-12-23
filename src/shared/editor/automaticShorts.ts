@@ -27,16 +27,28 @@ function union(segments:Segment[]):Segment[] {
   return result
 }
 
+function rangeCoverage(timeline:EditorTimeline) {
+  const videoTracks=new Set(timeline.tracks.filter(t=>t.kind==='video'&&!t.hidden).map(t=>t.id))
+  const placeholder = (c: EditorTimeline['clips'][number])=>isPlaceholderClip(c)||c.assetId.startsWith(EDITOR_PLACEHOLDER_ASSET_PREFIX)
+  const unresolved=timeline.clips.filter(placeholder).map(c=>({start:c.start,end:c.start+Math.max(0,c.outPoint-c.inPoint)}))
+  const visible=union(timeline.clips.filter(c=>videoTracks.has(c.trackId)&&!placeholder(c)&&!isEffectClip(c)&&!isTextClip(c)).map(c=>({start:c.start,end:c.start+Math.max(0,c.outPoint-c.inPoint)})).filter(c=>c.end>c.start))
+  return {unresolved,visible}
+}
+/** O trecho escolhido pela IA segue a mesma exigência: imagem real em praticamente todo ele. */
+export function isAutomaticShortRangeUsable(timeline:EditorTimeline,range:Segment):boolean {
+  if(!(range.end-range.start>=11.9))return false
+  const {unresolved,visible}=rangeCoverage(timeline)
+  if(unresolved.some(u=>overlap(u,range)>0.001))return false
+  return visible.reduce((n,s)=>n+overlap(s,range),0)/(range.end-range.start)>=0.98
+}
+
 /** Seleção determinística e sem sobreposição, espalhada pela música, com preferência por imagem real.
  *  A análise de áudio/música e a timeline existente são preservadas, sem nova transcrição.
  */
 export function planAutomaticShorts(timeline:EditorTimeline,requested:2|3):AutomaticShortRange[] {
   const total=timelineDuration(timeline)
   if(!Number.isFinite(total)||total<12)return []
-  const videoTracks=new Set(timeline.tracks.filter(t=>t.kind==='video'&&!t.hidden).map(t=>t.id))
-  const placeholder = (c: EditorTimeline['clips'][number])=>isPlaceholderClip(c)||c.assetId.startsWith(EDITOR_PLACEHOLDER_ASSET_PREFIX)
-  const unresolved=timeline.clips.filter(placeholder).map(c=>({start:c.start,end:c.start+Math.max(0,c.outPoint-c.inPoint)}))
-  const visible=union(timeline.clips.filter(c=>videoTracks.has(c.trackId)&&!placeholder(c)&&!isEffectClip(c)&&!isTextClip(c)).map(c=>({start:c.start,end:c.start+Math.max(0,c.outPoint-c.inPoint)})).filter(c=>c.end>c.start))
+  const {unresolved,visible}=rangeCoverage(timeline)
   if(!visible.length)return []
   const count=Math.min(requested,Math.floor(total/12))
   if(count<1)return []

@@ -11,6 +11,7 @@ import type {
 } from '../../shared/types'
 import { isProjectType } from '../../shared/types'
 import { hydrateStoredTitleAnalysis } from '../../shared/antigravity/titleAnalysis'
+import { normalizeLanguageCode } from '../../shared/shortsLanguage'
 import { localImageUrl } from '../services/media/localImageUrl'
 import { removeChannelMedia, removeVideoThumbnailFile } from '../services/storage/channelMedia'
 import { folderExists } from '../services/storage/projectFolders'
@@ -22,6 +23,7 @@ type ChannelRow = {
   avatar_path: string | null
   niche_id: string | null
   youtube_url: string | null
+  language?: string | null
   color: string | null
   channel_type: string | null
   active: number
@@ -115,6 +117,7 @@ function mapChannel(row: ChannelRow): Channel {
     nicheId: row.niche_id ?? null,
     nicheName: row.niche_name ?? null,
     youtubeUrl: row.youtube_url ?? '',
+    language: row.language ?? '',
     color: row.color || '#35e58b',
     channelType: 'music',
     active: Number(row.active) === 1,
@@ -219,8 +222,8 @@ export const channelRepository = {
     const timestamp = new Date().toISOString()
     getDb()
       .prepare(
-        `INSERT INTO channels (id, name, description, avatar_path, niche_id, youtube_url, color, channel_type, active, folder_path, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO channels (id, name, description, avatar_path, niche_id, youtube_url, color, channel_type, active, folder_path, language, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -233,6 +236,7 @@ export const channelRepository = {
         'music',
         input.active ? 1 : 0,
         input.folderPath?.trim() || null,
+        normalizeLanguageCode(input.language) ?? '',
         timestamp,
         timestamp,
       )
@@ -252,7 +256,7 @@ export const channelRepository = {
       .prepare(
         `UPDATE channels SET
           name = ?, description = ?, avatar_path = ?, niche_id = ?, youtube_url = ?,
-          color = ?, channel_type = ?, active = ?, folder_path = ?, updated_at = ?
+          color = ?, channel_type = ?, active = ?, folder_path = ?, language = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -265,6 +269,7 @@ export const channelRepository = {
         'music',
         next.active ? 1 : 0,
         next.folderPath?.trim() || null,
+        normalizeLanguageCode(next.language) ?? '',
         next.updatedAt,
         id,
       )

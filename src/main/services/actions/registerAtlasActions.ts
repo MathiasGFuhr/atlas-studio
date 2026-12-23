@@ -481,6 +481,7 @@ export function createAtlasActionRegistry(deps: {
       avatarPath: '',
       nicheId: str(input, 'nicheId') || null,
       youtubeUrl: str(input, 'youtubeUrl'),
+      language,
       color: str(input, 'color') || '#35e58b',
       channelType,
       active: true,

@@ -49,6 +49,7 @@ export async function commitShortsExport(
   directory: string,
   sourceName: string,
   clipIndex: number,
+  names: readonly string[] = [],
 ): Promise<string> {
   if (!Number.isSafeInteger(clipIndex) || clipIndex < 1) throw new Error('Número do Short inválido.')
   // A origem pode ter vindo de outro sistema operacional; mantém o nome utilizável no Windows.
@@ -56,7 +57,9 @@ export async function commitShortsExport(
   const stem = sourceFileStem(sourceName).replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').trim().slice(0, 120).replace(/[. ]+$/g, '') || 'Video'
   for (let version = 1; version <= 9999; version++) {
     const suffix = version === 1 ? '' : `-v${version}`
-    const target = path.join(directory, `${stem}-short-${clipIndex}${suffix}.mp4`)
+    // Um verso do trecho dá nome ao arquivo; sem letra, vale o nome do vídeo de origem.
+    const name = names.length ? names[version - 1] ?? `${names[0]} ${version - names.length + 1}` : `${stem}-short-${clipIndex}${suffix}`
+    const target = path.join(directory, `${name}.mp4`)
     // Um hard link no mesmo volume torna o arquivo concluído visível sem nova cópia.
     // FAT/exFAT e alguns compartilhamentos não suportam links; a cópia exclusiva é o fallback.
     try {

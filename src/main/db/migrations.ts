@@ -392,6 +392,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyFlowReferenceConsentProvenance,
   },
+  {
+    version: 78,
+    name: 'channel-language',
+    backup: true,
+    up: applyChannelLanguage,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -1752,6 +1758,14 @@ function applyFlowVideoStudio(database: AppDatabase): SchemaStepResult {
 }
 
 /** Distingue descoberta passiva de uma decisão explícita, inclusive revogação. */
+/** Idioma escolhido no cadastro do canal; vazio até o usuário definir. */
+function applyChannelLanguage(database: AppDatabase): SchemaStepResult {
+  if (database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'channels'").get()) {
+    ensureColumn(database, 'channels', 'language', "TEXT NOT NULL DEFAULT ''")
+  }
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
 function applyFlowReferenceConsentProvenance(database: AppDatabase): SchemaStepResult {
   ensureColumn(database, 'flow_images_meta', 'rights_review', "TEXT NOT NULL DEFAULT 'legacy'")
   return { historyCreated: 0, musicCreated: 0 }

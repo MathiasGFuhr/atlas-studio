@@ -149,6 +149,10 @@ export function CreateActionsProvider({ children }: { children: ReactNode }) {
       push('O nome do canal é obrigatório.', 'error')
       return
     }
+    if (!channelForm.language) {
+      push('Escolha o idioma do canal.', 'error')
+      return
+    }
     setChannelSaving(true)
     try {
       const saved = await api.channels.create({
@@ -157,6 +161,7 @@ export function CreateActionsProvider({ children }: { children: ReactNode }) {
         avatarPath: '',
         nicheId: null,
         youtubeUrl: channelForm.youtubeUrl.trim(),
+        language: channelForm.language,
         color: channelForm.color,
         channelType: 'music',
         active: channelForm.active,

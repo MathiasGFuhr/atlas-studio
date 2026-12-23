@@ -1,6 +1,6 @@
 import { buildSpecializedLtxPerformancePrompt, inferInstrumentLtxMode, normalizeLtxVersion } from '../aiStudio/ltxPerformancePromptEngine'
 import type { ComfyBatchStatus, ComfyBatchView, ComfyJobStatus, ComfyTiming } from '../comfy'
-import { PREVIEW_TRACKS, selectedImage, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
+import { PREVIEW_TRACKS, selectedImage, crowdSinging, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
 import { productionManifest } from './timeline'
 
 export type PreviewVideoStatus = 'waiting'|'queued'|'running'|'ready'|'failed'|'uncertain'|'skipped'
@@ -50,7 +50,12 @@ export function buildPreviewVideoPrompt(p:PreviewProject,s:PreviewScene,preset?:
   const motion=s.motion.map(m=>`${m.start.toFixed(2)}–${m.end.toFixed(2)}s: ${m.camera}; ${m.action}`).join('\n')
   const direction=[s.videoPrompt.trim()||s.imagePrompt.trim()||s.title,motion].filter(Boolean).join('\n')
   const continuity='Animate the exact approved first frame. Preserve every visible identity, wardrobe, instrument, microphone, stage layout, lighting and spatial relationship. Do not relocate performers or create new people or props. Maintain a continuous shot and follow only the requested camera movement.'
-  if(resolvePreviewVideoEngine(s.track,s.engine)==='flow'||s.track==='broll'||s.track==='audience'){
+  if(crowdSinging(s)){
+    // O texto genérico de cena sem canto contradiz o coro que o áudio pede.
+    const crowd=direction.replace(/Pure non-vocal[^.]*\./gi,'').trim()
+    return [crowd,continuity,'The audience members already in the frame sing along together with the vocals heard in the provided audio: natural mouths opening and closing in time with the words, varied expressions, no exaggerated jaws. Any performer on stage stays distant or out of focus. When the vocals pause, the crowd closes their mouths and sways.',camera?`Starting camera: ${camera.name}.`:''].filter(Boolean).join('\n')
+  }
+  if(resolvePreviewVideoEngine(s)==='flow'){
     return [direction,continuity,s.track==='audience'?'Natural audience reactions timed to the musical energy; no invented dialogue.':s.track==='broll'?'Natural cinematic motion; no invented dialogue.':'',camera?`Starting camera: ${camera.name}.`:''].filter(Boolean).join('\n')
   }
   const vocals=(p.captions??[]).filter(c=>c.start<s.end&&c.end>s.start).map(c=>({startSec:Math.max(0,c.start-s.start),endSec:Math.min(duration,c.end-s.start)}))
@@ -66,14 +71,13 @@ export function buildPreviewVideoPrompt(p:PreviewProject,s:PreviewScene,preset?:
 export function planPreviewVideos(p:PreviewProject,preset?:string):PreviewVideoProduction {
   productionManifest(p)
   const scenes=[...p.scenes].sort((a,b)=>a.start-b.start||priority(a.track)-priority(b.track)||a.id.localeCompare(b.id)).map((s,i):PreviewVideoScene=>{
-    const engine=resolvePreviewVideoEngine(s.track,s.engine)
+    const engine=resolvePreviewVideoEngine(s)
     const skipped=fullyCovered(s,p.scenes)
     const prompt=buildPreviewVideoPrompt(p,s,preset)
     const framePath=selectedImage(s)!.path
-    const error=!skipped&&engine==='flow'&&s.track==='singer'?'Use ComfyUI para LipSync com o áudio original; o Flow não recebe o trecho de áudio sincronizado.':undefined
     return {sceneId:s.id,number:i+1,title:s.title,track:s.track,engine,start:s.start,end:s.end,framePath,prompt,
       fingerprint:JSON.stringify([p.masterPath,s.start,s.end,s.track,engine,selectedImage(s)!.id,s.layoutId,s.cameraId,prompt,engine==='comfy'?preset:null]),
-      status:skipped?'skipped':error?'failed':'waiting',error}
+      status:skipped?'skipped':'waiting'}
   })
   return {previewId:p.id,revision:p.revision,status:'prepared',scenes,deliveryNumber:1}
 }

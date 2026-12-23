@@ -81,7 +81,7 @@ export function collectShortsLanguageSignals(
     transcriptLanguage,
     transcriptText,
     lyricsText,
-    channelLanguage: channel?.description ?? null,
+    channelLanguage: channel?.language || (channel?.description ?? null),
     projectLanguage: project?.description ?? null,
     nicheLanguage: null,
     extraText,
@@ -131,7 +131,7 @@ export function resolveShortsEditorialContext(
     selectedChannelId: channel?.id,
     excludeClipId: options?.excludeClipId,
   })
-  const language = resolveContentLanguage({ ...signals, channelLanguage: channel?.description ?? null })
+  const language = resolveContentLanguage({ ...signals, channelLanguage: channel?.language || (channel?.description ?? null) })
   const songTitle =
     (job.clips ?? []).find((clip) => clip.publicationSongTitle)?.publicationSongTitle ||
     (tracks.length === 1 ? tracks[0]?.name?.trim() : project?.name?.trim() || job.name?.trim()) ||

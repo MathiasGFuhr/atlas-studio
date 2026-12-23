@@ -19,6 +19,8 @@ import {
 } from '../../../shared/shortsCutOutro'
 import { resolveContentLanguage } from '../../../shared/shortsLanguage'
 import type { EditorProject, EditorTimeline } from '../../../shared/editor/types'
+import type { ShortOutroDirection } from '../../../shared/editor/shortDirection'
+import { buildShortOutroHtml } from '../../../shared/editor/shortOutroCard'
 import { isTextClip } from '../../../shared/editor/timelineOps'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import { defaultMotionCompositionEngine } from '../creativeRuntime/MotionCompositionEngine'
@@ -85,6 +87,8 @@ export interface CutOutroMetadataContext {
   artistName?: string | null
   songTitle?: string | null
   language?: string | null
+  /** Encerramento escrito para um único Short; sem ele, vale a coleção de cartões. */
+  directed?: { outro: ShortOutroDirection; imagePath: string | null } | null
 }
 
 /**
@@ -164,7 +168,7 @@ export function resolveEditorCutOutroContext(
     transcriptLanguage: track?.captionsLanguage ?? null,
     transcriptText: trackCaptionsText || timelineTextSample,
     lyricsText: musicProject?.songLyrics?.trim() || '',
-    channelLanguage: channel?.description ?? null,
+    channelLanguage: channel?.language || (channel?.description ?? null),
     projectLanguage: musicProject?.description ?? null,
     title: songTitle ?? '',
     channelHistoryText,
@@ -175,7 +179,8 @@ export function resolveEditorCutOutroContext(
     projectId: musicProjectId ?? project.id,
     artistName,
     songTitle,
-    language: resolvedLang.contentLanguage || 'pt-BR',
+    // O encerramento fala com o público do canal: o idioma do cadastro vence o que a música sugere.
+    language: channel?.language || resolvedLang.contentLanguage || 'pt-BR',
   }
 }
 
@@ -422,7 +427,8 @@ export async function generateCutOutroOverlay(
   const aspect = aspectFromDimensions(width, height)
 
   const history = readCutOutroHistory()
-  const spec = selectFreshCutOutroSpec({
+  const directed = input.directed ?? null
+  const base = selectFreshCutOutroSpec({
     aspect,
     language: input.language,
     artistName: input.artistName,
@@ -432,6 +438,19 @@ export async function generateCutOutroOverlay(
     history,
     randomIndex: (max) => (max <= 1 ? 0 : randomInt(max)),
   })
+
+  // Textos que a direção deixou vazios são completados no idioma do canal.
+  const outro = directed ? { ...directed.outro, subline: directed.outro.subline || base.subscribeText, button: directed.outro.button || base.badgeText } : null
+  const spec: CutOutroSpec = outro
+    ? {
+        ...base,
+        id: `direcao-${randomUUID().slice(0, 8)}`,
+        eyebrowId: 'ia', eyebrowText: outro.eyebrow || base.eyebrowText,
+        fullSongId: `ia:${outro.headline}`, fullSongText: outro.headline,
+        subscribeText: outro.subline, badgeText: outro.button,
+        comboSignature: `${outro.layout}|${outro.headline}`,
+      }
+    : base
 
   // Registra imediatamente antes do render para que lotes consecutivos nunca repitam o mesmo card.
   writeCutOutroHistory(
@@ -447,7 +466,11 @@ export async function generateCutOutroOverlay(
     `cut-outro-${spec.templateId}-${randomUUID().slice(0, 8)}.png`,
   )
 
-  const html = buildCutOutroCardHtml(spec, { width, height })
+  const image = directed?.imagePath && fs.existsSync(directed.imagePath) ? `data:image/jpeg;base64,${fs.readFileSync(directed.imagePath).toString('base64')}` : null
+  const signature = [base.artistLabel, base.songLabel].filter(Boolean).join(' · ')
+  const html = outro
+    ? buildShortOutroHtml({ outro, imageDataUrl: image, language: spec.language, signature, width, height })
+    : buildCutOutroCardHtml(spec, { width, height })
   const useChromium = process.env.VITEST !== 'true' || input.preferChromiumInTests === true
   let renderer: GeneratedCutOutroOverlay['renderer'] = 'ffmpeg_rgba'
 
