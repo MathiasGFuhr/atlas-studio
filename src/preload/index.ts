@@ -1159,6 +1159,8 @@ const api = {
       ipcRenderer.invoke(IPC.editor.setAssetOrigin, assetId, origin) as Promise<EditorAsset | null>,
     waveform: (assetId: string) =>
       ipcRenderer.invoke(IPC.editor.waveform, assetId) as Promise<EditorWaveform | null>,
+    musicGrid: (projectId: string, timeline: Pick<import('../shared/editor/types').EditorTimeline, 'tracks' | 'clips'>) =>
+      ipcRenderer.invoke(IPC.editor.musicGrid, projectId, timeline) as Promise<import('../shared/editor/musicGrid').EditorMusicGrid | null>,
     transcribeAsset: (assetId: string, language?: MusicCaptionLanguage) =>
       ipcRenderer.invoke(IPC.editor.transcribeAsset, assetId, language) as Promise<
         Array<{ start: number; end: number; text: string }>

@@ -1345,11 +1345,17 @@ export class OpenCreativeEngineOrchestrator {
 
     // Etapa 1: Compreender a música real (Music Intelligence)
     const totalDur = Math.max(1, mediaTimelineDuration(input.timeline))
+    const masterAsset = input.assets.find((asset) => asset.kind === 'audio' && asset.sourcePath === input.audioMasterPath)
+    const activeAudioTracks = new Set(input.timeline.tracks.filter((track) => track.kind === 'audio' && !track.muted && !track.hidden).map((track) => track.id))
+    const beatWindows = input.timeline.clips
+      .filter((clip) => clip.assetId === masterAsset?.id && activeAudioTracks.has(clip.trackId) && !clip.muted && clip.volume > 0)
+      .map((clip) => ({ inPointSec: clip.inPoint, durationSec: clip.outPoint - clip.inPoint, timelineStartSec: clip.start }))
     const { map: musicalMap, acoustic } = await runSelfHealed(
       'music_intelligence',
       () =>
         this.musicIntelService.analyzeAudioForDirection({
           audioPath: input.audioMasterPath ?? null,
+          beatWindows,
           durationSec: totalDur,
           estimatedBpm: input.estimatedBpm ?? null,
           musicalCuts: input.timeline.musicalCuts,
@@ -1375,8 +1381,6 @@ export class OpenCreativeEngineOrchestrator {
 
     const availableVisualAssets = new Set(input.assets.filter((asset) => asset.kind === 'video' && asset.available !== false).map((asset) => asset.id))
     const videoTrackIds = new Set(input.timeline.tracks.filter((track) => track.kind === 'video' && !track.hidden).map((track) => track.id))
-    const masterAsset = input.assets.find((asset) => asset.kind === 'audio' && asset.sourcePath === input.audioMasterPath)
-    const activeAudioTracks = new Set(input.timeline.tracks.filter((track) => track.kind === 'audio' && !track.muted && !track.hidden).map((track) => track.id))
     const masterTrackId = masterAsset && input.timeline.clips.find((clip) => clip.assetId === masterAsset.id && activeAudioTracks.has(clip.trackId) && !clip.muted)?.trackId
     const masterTrackClips = masterTrackId ? input.timeline.clips.filter((clip) => clip.trackId === masterTrackId && !clip.muted && clip.volume > 0).sort((a, b) => a.start - b.start) : []
     const trackWindows = masterTrackClips.flatMap((clip) => {

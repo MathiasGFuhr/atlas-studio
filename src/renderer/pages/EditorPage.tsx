@@ -18,6 +18,7 @@ import { productionPath } from '@shared/productionCenter'
 import { shortPublicationPath } from '@shared/shortsPublication'
 import {
   ArrowLeft,
+  AudioLines,
   Bot,
   CalendarDays,
   Camera,
@@ -76,6 +77,8 @@ import {
   normalizeMotionProperties,
   type AtlasMotionProperties,
 } from '@shared/editor/atlasMotion'
+import { cutTimeOnBeat } from '@shared/editor/musicGrid'
+import { useEditorMusicGrid } from '../hooks/useEditorMusicGrid'
 import {
   addTrack,
   adjacentEditPoint,
@@ -188,6 +191,7 @@ import { cn } from '../lib/utils'
 
 const AUTOSAVE_DELAY_MS = 800
 const DEFAULT_ZOOM = 20
+const BEATS_STORAGE_KEY = 'atlas.editor.beats'
 const LAYOUT_STORAGE_KEY = 'atlas:editor:studio-layout:v1'
 
 type SaveState = 'saved' | 'dirty' | 'saving' | 'error'
@@ -318,6 +322,12 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [selectedLibraryVideoIds, setSelectedLibraryVideoIds] = useState<string[]>([])
   const [zoom, setZoom] = useState(DEFAULT_ZOOM)
   const [snapping, setSnapping] = useState(true)
+  const [showBeats, setShowBeats] = useState(() => window.localStorage.getItem(BEATS_STORAGE_KEY) !== 'off')
+  const toggleBeats = () => {
+    window.localStorage.setItem(BEATS_STORAGE_KEY, showBeats ? 'off' : 'on')
+    setShowBeats(!showBeats)
+  }
+  const music = useEditorMusicGrid(project.id, timeline)
   const [leftWidth, setLeftWidth] = useState(initialLayout.left)
   const [rightWidth, setRightWidth] = useState(initialLayout.right)
   const [timelineHeight, setTimelineHeight] = useState(initialLayout.bottom)
@@ -989,7 +999,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   // --- edição ---
   const split = useCallback(() => {
     const current = timelineRef.current
-    const time = store.getTime()
+    // Parado, corta exatamente no cursor; tocando, leva o corte à batida para compensar o tempo de reação.
+    const time = store.isPlaying() && snapping && showBeats ? cutTimeOnBeat(store.getTime(), music.grid) : store.getTime()
     const selectedUnderPlayhead = selectedIds.filter((id) => {
       const clip = findClip(current, id)
       return clip ? clip.start < time && time < clipEnd(clip) : false
@@ -1000,7 +1011,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       selectedUnderPlayhead.length > 0 ? selectedUnderPlayhead : undefined,
     )
     if (next !== current) commit(next)
-  }, [commit, selectedIds, store])
+  }, [commit, music.grid, selectedIds, showBeats, snapping, store])
 
   const removeSelected = useCallback(
     (ripple: boolean) => {
@@ -2992,6 +3003,18 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             <span className="hidden xl:inline">Encaixe</span>
           </button>
 
+          <button
+            type="button"
+            aria-pressed={showBeats}
+            aria-label="Batidas"
+            title={showBeats ? 'Ocultar batidas e seções da música' : 'Mostrar batidas e seções; com o Encaixe ligado, os cortes grudam na batida'}
+            className={cn(tlBtn, showBeats && 'bg-accent-subtle text-accent hover:bg-accent-subtle hover:text-accent')}
+            onClick={toggleBeats}
+          >
+            <AudioLines className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Batidas</span>
+          </button>
+
           {/* Menu + Faixa */}
           <div ref={trackMenuRef} className="relative shrink-0">
             <button
@@ -3214,6 +3237,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             selectedIds={selectedIds}
             onSelect={setSelectedIds}
             snapping={snapping}
+            music={showBeats ? music : null}
             onCommit={commitHumanTiming}
             onInteractionConflict={() => push('A timeline mudou durante o arraste. Repita a edição na revisão atual.', 'error')}
             shortSelection={

@@ -16,11 +16,13 @@ import {
 } from '../../../shared/creativeEngine/mediaAndMusicIntelligence'
 import { runAcousticAnalysis, type AcousticAnalysisSnapshot } from '../../../shared/musicIntelligence/acousticEngine'
 import type { VocalAlignmentResult } from '../../../shared/musicIntelligence/lyricAlignmentEngine'
+import { strongBeatsOnTimeline, type BeatWindow } from '../../../shared/musicIntelligence/beatGrid'
 import { runFfmpegResult } from '../audio/ffmpeg'
+import { measureMusicBeats } from '../audio/musicBeats'
 
 const ANALYSIS_SAMPLE_RATE = 16000
 
-type AudioTimelineWindow = { inPointSec: number; durationSec: number; timelineStartSec: number }
+type AudioTimelineWindow = BeatWindow
 
 async function decodeAudioToMonoFloat32(audioPath: string, window?: AudioTimelineWindow): Promise<{ mono: Float32Array; sampleRate: number }> {
   const tempRaw = path.join(os.tmpdir(), `atlas-music-intel-${randomUUID()}.f32`)
@@ -99,6 +101,8 @@ export class MusicIntelligenceDirectorService {
   async analyzeAudioForDirection(input: {
     audioPath?: string | null
     audioWindow?: AudioTimelineWindow
+    /** Onde a música está na timeline, só para posicionar as batidas; na falta, vale `audioWindow` ou o arquivo inteiro em 0 s. */
+    beatWindows?: BeatWindow[]
     existingAcoustic?: AcousticAnalysisSnapshot | null
     durationSec: number
     estimatedBpm?: number | null
@@ -136,6 +140,17 @@ export class MusicIntelligenceDirectorService {
       captions: input.captions,
       genreHint: input.genreHint,
     })
+
+    // Só os tempos fortes mudam de fonte: seções, energia, BPM e estilo continuam vindo do mapa acima. A grade do
+    // `acousticEngine` desliza ao longo da música e fica como reserva quando não há batida clara ou a medição falha.
+    if (acoustic && input.audioPath) {
+      const grid = await measureMusicBeats(input.audioPath).catch(() => null)
+      if (grid) {
+        const windows = input.beatWindows?.length ? input.beatWindows
+          : [input.audioWindow ?? { inPointSec: 0, durationSec: Number.POSITIVE_INFINITY, timelineStartSec: 0 }]
+        map.downbeatTimesSec = strongBeatsOnTimeline(grid, windows)
+      }
+    }
 
     return { acoustic, map }
   }

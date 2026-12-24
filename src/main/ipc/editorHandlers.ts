@@ -58,6 +58,7 @@ import {
 import { aiStudioRepository } from '../repositories/aiStudioRepository'
 import { channelRepository } from '../repositories/channelRepository'
 import { editorRepository } from '../repositories/editorRepository'
+import { getEditorMusicGrid } from '../services/editor/editorMusicGrid'
 import { musicRepository } from '../repositories/musicRepository'
 import { projectRepository } from '../repositories/projectRepository'
 import {
@@ -649,6 +650,9 @@ export function registerEditorHandlers(
   })
 
   ipcMain.handle(IPC.editor.waveform, (_e, assetId: string) => readEditorWaveform(String(assetId ?? '')))
+
+  ipcMain.handle(IPC.editor.musicGrid, (_e, projectId: string, timeline: Pick<EditorTimeline, 'tracks' | 'clips'>) =>
+    getEditorMusicGrid(String(projectId ?? ''), timeline))
 
   ipcMain.handle(IPC.editor.transcribeAsset, async (_e, assetId: string, language?: string) => {
     const asset = editorRepository.getAsset(String(assetId ?? ''))

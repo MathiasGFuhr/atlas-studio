@@ -1266,6 +1266,7 @@ export const IPC = {
     removeAsset: 'editor:removeAsset',
     setAssetOrigin: 'editor:setAssetOrigin',
     waveform: 'editor:waveform',
+    musicGrid: 'editor:musicGrid',
     transcribeAsset: 'editor:transcribeAsset',
     listLipsync: 'editor:listLipsync',
     alignToMusic: 'editor:alignToMusic',

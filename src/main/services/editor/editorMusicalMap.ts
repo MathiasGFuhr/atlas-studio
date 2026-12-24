@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { EditorAsset, EditorProject } from '../../../shared/editor/types'
+import type { EditorAsset, EditorClip, EditorProject, EditorTimeline } from '../../../shared/editor/types'
 import { clipDuration, mediaTimelineDuration } from '../../../shared/editor/timelineOps'
 import type { RichMusicalEditingMap } from '../../../shared/creativeEngine/mediaAndMusicIntelligence'
 import { cleanMusicalSectionLabel, type DirectorProposedExpansionScene } from '../../../shared/creativeEngine/cinematicExpansion'
@@ -35,23 +35,33 @@ export function groundEditorBrollProposals(
   })
 }
 
-export function getEditorMusicalMap(project: EditorProject, assets: EditorAsset[]): Promise<EditorMusicalMap> {
-  const track = project.musicTrackId ? musicRepository.get(project.musicTrackId) : null
-  const audioTracks = new Map(project.timeline.tracks
+/** Escolhe o áudio que é a música: a faixa vinculada ao projeto, a faixa "master" ou, na falta delas, o clipe mais longo. */
+export function pickMusicAudioClip(
+  timeline: Pick<EditorTimeline, 'tracks' | 'clips'>,
+  assets: EditorAsset[],
+  musicPath?: string | null,
+): { clip: EditorClip; asset: EditorAsset; sourcePath: string; priority: number } | undefined {
+  const originalPath = musicPath ? path.resolve(musicPath) : null
+  const audioTracks = new Map(timeline.tracks
     .filter((item) => item.kind === 'audio' && !item.muted)
     .map((item) => [item.id, item]))
   const audioAssets = new Map(assets.filter((item) => item.kind === 'audio').map((item) => [item.id, item]))
-  const originalPath = track?.originalPath ? path.resolve(track.originalPath) : null
-  const master = project.timeline.clips
+  return timeline.clips
     .flatMap((clip) => {
       const audioTrack = audioTracks.get(clip.trackId)
       const asset = audioAssets.get(clip.assetId)
       if (!audioTrack || !asset?.sourcePath || clip.muted || clip.volume === 0 || clipDuration(clip) <= 0) return []
       const sourcePath = path.resolve(asset.sourcePath)
       const priority = Number(sourcePath === originalPath) * 2 + Number(/\bmaster\b/i.test(audioTrack.name))
-      return [{ clip, sourcePath, priority }]
+      return [{ clip, asset, sourcePath, priority }]
     })
     .sort((left, right) => right.priority - left.priority || clipDuration(right.clip) - clipDuration(left.clip))[0]
+}
+
+export function getEditorMusicalMap(project: EditorProject, assets: EditorAsset[]): Promise<EditorMusicalMap> {
+  const track = project.musicTrackId ? musicRepository.get(project.musicTrackId) : null
+  const originalPath = track?.originalPath ? path.resolve(track.originalPath) : null
+  const master = pickMusicAudioClip(project.timeline, assets, originalPath)
   const audioPath = master?.sourcePath ?? originalPath
   const audioWindow = master ? {
     inPointSec: master.clip.inPoint,

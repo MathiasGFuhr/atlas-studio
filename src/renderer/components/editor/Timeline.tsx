@@ -55,12 +55,20 @@ import {
   moveTrack,
   removeTrack,
   snapCandidates,
-  snapClipStart,
   snapTime,
   timelineDuration,
   trimClip,
   updateTrack,
 } from '@shared/editor/timelineOps'
+import {
+  beatSnap,
+  projectMusicGrid,
+  snapClipStartToMusic,
+  snapTimeToMusic,
+  visibleBeats,
+  type BeatSnap,
+  type EditorMusicGrid,
+} from '@shared/editor/musicGrid'
 import type { AtlasMotionProperties } from '@shared/editor/atlasMotion'
 import type { PlaybackStore } from '../../lib/editor/playbackStore'
 import {
@@ -72,6 +80,8 @@ import {
 import { cn } from '../../lib/utils'
 import { TimelineClipView } from './TimelineClipView'
 import { TimelineNavigator } from './TimelineNavigator'
+import { DownbeatGuides, MUSIC_LANE_HEIGHT, MusicLaneMarks, musicLaneLabel } from './TimelineMusicLane'
+import type { MusicGridStatus } from '../../hooks/useEditorMusicGrid'
 import { TIMELINE_MIN_ZOOM, TIMELINE_MAX_ZOOM, TIMELINE_HEADER_WIDTH, TIMELINE_TAIL, timelineDragDelta, edgeScrollSpeed, rulerLabel, resolveTimelineWheel, isManualTimelineScroll } from '../../lib/editor/timelineNavigation'
 export { TIMELINE_MIN_ZOOM, TIMELINE_MAX_ZOOM, TIMELINE_HEADER_WIDTH } from '../../lib/editor/timelineNavigation'
 
@@ -94,6 +104,7 @@ type DragState = {
   scrollLeft: number
   targetStart: number
   candidates: number[]
+  beats: BeatSnap
   started: boolean
   newTrackAbove: boolean
 }
@@ -361,6 +372,8 @@ export type TimelineShortSelectionProps = {
   onChange: (next: ShortSelectionRange) => void
 }
 
+export type TimelineMusic = { source: EditorMusicGrid | null; status: MusicGridStatus }
+
 export function Timeline({
   timeline,
   assets,
@@ -378,6 +391,7 @@ export function Timeline({
   onDropText,
   onRemoveTransition,
   shortSelection,
+  music,
 }: {
   timeline: EditorTimeline
   assets: Map<string, EditorAsset>
@@ -399,6 +413,8 @@ export function Timeline({
   ) => void
   onRemoveTransition?: (clipId: string) => void
   shortSelection?: TimelineShortSelectionProps | null
+  /** Ausente quando as batidas estão desligadas. */
+  music?: TimelineMusic | null
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -451,6 +467,8 @@ export function Timeline({
     }
   }, [stopFollowing])
 
+  const stickyHeightRef = useRef(RULER_HEIGHT)
+  stickyHeightRef.current = RULER_HEIGHT + (music && music.status !== 'no-music' ? MUSIC_LANE_HEIGHT : 0)
   const shortSelectionRef = useRef(shortSelection ?? null)
   shortSelectionRef.current = shortSelection ?? null
 
@@ -463,7 +481,7 @@ export function Timeline({
         if (!node || !row) return
         const visible = node.getBoundingClientRect()
         const target = row.getBoundingClientRect()
-        const top = visible.top + RULER_HEIGHT
+        const top = visible.top + stickyHeightRef.current
         const bottom = visible.top + node.clientHeight
         // Reveal the vertical row without jumping to the start of a wide timeline.
         if (target.bottom > bottom) node.scrollTop += target.bottom - bottom
@@ -496,6 +514,13 @@ export function Timeline({
   onSelectRef.current = onSelect
 
   const view = draft ?? timeline
+  const musicSource = music?.source ?? null
+  const musicGrid = useMemo(() => (musicSource ? projectMusicGrid(view, musicSource) : null), [musicSource, view])
+  const musicGridRef = useRef(musicGrid)
+  musicGridRef.current = musicGrid
+  const assetsRef = useRef(assets)
+  assetsRef.current = assets
+  const showMusicLane = Boolean(music && music.status !== 'no-music')
   const duration = timelineDuration(view)
   const laneWidth = Math.max((duration + TIMELINE_TAIL) * zoom, viewWidth - TIMELINE_HEADER_WIDTH, 1)
   const selected = useMemo(() => new Set(selectedIds), [selectedIds])
@@ -832,6 +857,21 @@ export function Timeline({
     [contentPointFromClient, store, timeFromClientX],
   )
 
+  const musicSourceRef = useRef(musicSource)
+  musicSourceRef.current = musicSource
+  const sectionStarts = useCallback(() => musicGridRef.current?.sections.map((section) => section.start) ?? [], [])
+
+  /** Clicar na faixa da música leva o cursor exatamente à batida mais próxima. */
+  const seekToBeat = useCallback((event: ReactPointerEvent) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const time = timeFromClientX(event.clientX)
+    const grid = musicGridRef.current
+    store.pause()
+    store.seek(grid ? snapTime(time, visibleBeats(grid, zoomRef.current), Number.POSITIVE_INFINITY) : time)
+  }, [store, timeFromClientX])
+
   const handleClipPointerDown = useCallback(
     (event: ReactPointerEvent, clip: EditorClip, mode: DragMode) => {
       if (event.button !== 0) return
@@ -855,6 +895,9 @@ export function Timeline({
       event.preventDefault()
 
       activePointerCleanupRef.current?.()
+      // Mover a própria música leva as batidas junto, e mover um LipSync até a batida o tiraria da voz.
+      const ignoresBeats = mode === 'move' &&
+        (clip.assetId === musicSourceRef.current?.assetId || assetsRef.current.get(clip.assetId)?.origin === 'lipsync')
       dragRef.current = {
         mode,
         origin: clip,
@@ -863,7 +906,8 @@ export function Timeline({
         pointerY: event.clientY,
         scrollLeft: scrollerRef.current?.scrollLeft ?? 0,
         targetStart: clip.start,
-        candidates: snapCandidates(baseTimeline, clip.id, [store.getTime()]),
+        candidates: snapCandidates(baseTimeline, clip.id, [store.getTime(), ...sectionStarts()]),
+        beats: beatSnap(ignoresBeats ? null : musicGridRef.current, zoomRef.current),
         started: false,
         newTrackAbove: false,
       }
@@ -890,11 +934,12 @@ export function Timeline({
         if (drag.mode === 'move') {
           const rawStart = Math.max(0, drag.origin.start + dx)
           const dur = clipDuration(drag.origin)
-          const start = snap ? snapClipStart(rawStart, dur, drag.candidates, threshold) : rawStart
+          const start = snap ? snapClipStartToMusic(rawStart, dur, drag.candidates, threshold, drag.beats) : rawStart
           if (snap) {
             if (Math.abs(start - rawStart) > 1e-6) {
-              if (drag.candidates.some((c) => Math.abs(c - start) < 1e-4)) activeSnap = start
-              else if (drag.candidates.some((c) => Math.abs(c - (start + dur)) < 1e-4)) activeSnap = start + dur
+              const hits = (time: number) => [drag.candidates, drag.beats.points].some((list) => list.some((c) => Math.abs(c - time) < 1e-3))
+              if (hits(start)) activeSnap = start
+              else if (hits(start + dur)) activeSnap = start + dur
             }
           }
           const hitTrack = trackAtClientY(e.clientY)
@@ -906,13 +951,13 @@ export function Timeline({
         } else if (drag.mode === 'trim-start') {
           drag.newTrackAbove = false
           const rawTime = drag.origin.start + dx
-          const time = snap ? snapTime(rawTime, drag.candidates, threshold) : rawTime
+          const time = snap ? snapTimeToMusic(rawTime, drag.candidates, threshold, drag.beats) : rawTime
           if (snap && Math.abs(time - rawTime) > 1e-6) activeSnap = time
           next = trimClip(drag.base, drag.origin.id, 'start', time)
         } else {
           drag.newTrackAbove = false
           const rawTime = clipEnd(drag.origin) + dx
-          const time = snap ? snapTime(rawTime, drag.candidates, threshold) : rawTime
+          const time = snap ? snapTimeToMusic(rawTime, drag.candidates, threshold, drag.beats) : rawTime
           if (snap && Math.abs(time - rawTime) > 1e-6) activeSnap = time
           next = trimClip(drag.base, drag.origin.id, 'end', time)
         }
@@ -975,7 +1020,7 @@ export function Timeline({
       window.addEventListener('keydown', keydown, true)
       frame = requestAnimationFrame(tick)
     },
-    [isAboveTracks, store, trackAtClientY, edgeScroll],
+    [isAboveTracks, store, trackAtClientY, edgeScroll, sectionStarts],
   )
 
   const startShortDrag = useCallback(
@@ -1127,8 +1172,8 @@ export function Timeline({
     const raw = timeFromClientX(clientX)
     if (!snappingRef.current) return raw
     const threshold = SNAP_PX / zoomRef.current
-    const candidates = snapCandidates(timelineRef.current, null, [store.getTime()])
-    return snapTime(raw, candidates, threshold)
+    const candidates = snapCandidates(timelineRef.current, null, [store.getTime(), ...sectionStarts()])
+    return snapTimeToMusic(raw, candidates, threshold, beatSnap(musicGridRef.current, zoomRef.current))
   }
 
   const handleDragOver = (
@@ -1343,7 +1388,7 @@ export function Timeline({
                             : 'bg-info/45',
                       )}
                     />
-                    {cut.kind === 'section' && cut.label ? (
+                    {cut.kind === 'section' && cut.label && !musicGrid?.sections.length ? (
                       <span className="absolute bottom-0.5 left-1 whitespace-nowrap rounded border border-gold-line bg-night/90 px-1.5 py-px text-[10px] font-medium leading-tight text-gold-hi">
                         {cut.label}
                       </span>
@@ -1353,6 +1398,31 @@ export function Timeline({
             </div>
           </div>
         </div>
+
+        {showMusicLane && music ? (
+          <div
+            data-testid="timeline-music-lane"
+            className="sticky z-40 flex shrink-0 border-b border-border-soft bg-topbar"
+            style={{ top: RULER_HEIGHT, height: MUSIC_LANE_HEIGHT, width: TIMELINE_HEADER_WIDTH + laneWidth }}
+          >
+            <div
+              className="sticky left-0 z-50 flex shrink-0 items-center border-r border-border-soft bg-sidebar px-3 text-xs text-muted"
+              style={{ width: TIMELINE_HEADER_WIDTH }}
+              title="Batidas medidas no áudio e seções marcadas na música. Traço alto: primeiro tempo do compasso."
+              aria-live="polite"
+            >
+              <span className="truncate">{musicLaneLabel(music.status, musicGrid?.bpm ?? null)}</span>
+            </div>
+            <div
+              className="relative cursor-pointer overflow-hidden"
+              style={{ width: laneWidth }}
+              title="Clique para levar o cursor à batida mais próxima"
+              onPointerDown={seekToBeat}
+            >
+              {musicGrid ? <MusicLaneMarks grid={musicGrid} zoom={zoom} from={from - 1} to={to + 1} /> : null}
+            </div>
+          </div>
+        ) : null}
 
         {/* Faixa compacta de soltar acima das faixas */}
         <div
@@ -1672,7 +1742,7 @@ export function Timeline({
           >
             <div
               className="absolute bottom-0 bg-accent/[0.055]"
-              style={{ top: RULER_HEIGHT, left: shortBox.leftPx, width: shortBox.widthPx }}
+              style={{ top: stickyHeightRef.current, left: shortBox.leftPx, width: shortBox.widthPx }}
             />
             <div
               className="absolute bottom-0 top-0 w-[1.5px] bg-accent/95"
@@ -1690,6 +1760,12 @@ export function Timeline({
                 OUT
               </span>
             </div>
+          </div>
+        ) : null}
+
+        {musicGrid ? (
+          <div className="pointer-events-none absolute bottom-0 z-20 overflow-hidden" style={{ top: stickyHeightRef.current, left: TIMELINE_HEADER_WIDTH, right: 0 }}>
+            <DownbeatGuides grid={musicGrid} zoom={zoom} from={from - 1} to={to + 1} />
           </div>
         ) : null}
 
