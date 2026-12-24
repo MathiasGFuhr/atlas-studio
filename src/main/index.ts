@@ -21,6 +21,7 @@ import { checkpointEditorDirectorSessionsOnShutdown } from './ipc/editorHandlers
 import { killActiveFfmpegProcesses } from './services/audio/ffmpeg'
 import { killActiveTranscribeProcesses } from './services/shorts/transcribeLocal'
 import { killActiveVoiceTranscriptionWorkers } from './services/audio/VoiceTranscriptionService'
+import { killActiveVoiceSpeechWorker } from './services/audio/VoiceSpeechService'
 import { silentProcessManager } from './services/process/SilentProcessManager'
 import { teamChatService } from './services/teamChat/teamChatService'
 import { automaticBackupService } from './db/automaticBackup'
@@ -431,6 +432,7 @@ app.on('before-quit', () => {
   killActiveFfmpegProcesses()
   killActiveTranscribeProcesses()
   killActiveVoiceTranscriptionWorkers()
+  killActiveVoiceSpeechWorker()
   void getCodexService()?.disconnect()
   void getRuntimeManager()?.shutdown()
   silentProcessManager.shutdownAll()

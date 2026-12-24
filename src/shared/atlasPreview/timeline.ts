@@ -7,6 +7,19 @@ export function ensureSceneTiming(draft:SceneDraft,duration:number) {
   let prev=0
   for(const m of draft.motion){if(m.start<prev||m.end<=m.start||m.end>draft.end-draft.start+.001)throw new Error('Os movimentos devem seguir a ordem e a duração da cena.');prev=m.end}
 }
+/** Os movimentos são relativos à cena: quando a duração muda, acompanham na mesma proporção. */
+export function retimeMotion(motion:SceneDraft['motion'],oldLength:number,newLength:number):SceneDraft['motion'] {
+  if(oldLength<=0||Math.abs(newLength-oldLength)<=1e-7)return motion
+  const at=(t:number)=>Math.max(0,Math.min(newLength,t*newLength/oldLength))
+  return motion.map(m=>({...m,start:at(m.start),end:at(m.end)}))
+}
+/** Reparte os movimentos entre as duas metades de uma cena cortada em `cut` segundos do seu início. */
+export function splitMotion(motion:SceneDraft['motion'],cut:number):[SceneDraft['motion'],SceneDraft['motion']] {
+  return [
+    motion.filter(m=>m.start<cut-.01).map(m=>({...m,end:Math.min(m.end,cut)})),
+    motion.filter(m=>m.end>cut+.01).map(m=>({...m,start:Math.max(0,m.start-cut),end:m.end-cut})),
+  ]
+}
 export function sceneAt(scenes:PreviewScene[],time:number) {
   return PREVIEW_TRACKS.map(t=>scenes.filter(s=>s.track===t.id&&s.start<=time&&s.end>time).sort((a,b)=>b.start-a.start)[0]).find(Boolean)
 }

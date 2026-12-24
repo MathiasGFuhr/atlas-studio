@@ -1,4 +1,4 @@
-import { normalizeStageName, type StageLayout, type StageCamera, type StageEntity, type Vec3 } from './contracts'
+import { normalizeStageName, type PreviewReference, type PreviewScene, type StageLayout, type StageCamera, type StageEntity, type Vec3 } from './contracts'
 
 const sub = (a: Vec3, b: Vec3): Vec3 => ({x:a.x-b.x,y:a.y-b.y,z:a.z-b.z})
 const dot = (a: Vec3,b: Vec3) => a.x*b.x+a.y*b.y+a.z*b.z
@@ -85,6 +85,14 @@ export const stageColor:Record<StageEntity['kind'],string>={singer:'#62dca0',mus
 export function guideColor(layout:StageLayout,entity:StageEntity) {
   const palette=['#62dca0','#8fc0ff','#ffc247','#b394ff','#ff9479','#64d6d3','#f9a8d4','#dde58b','#b6a393','#c6cbff','#ffcb9a','#9dd4a6']
   return palette[Math.max(0,layout.entities.findIndex(e=>e.id===entity.id))%palette.length]
+}
+/** O gerador preenche com gente inventada toda silhueta sem foto: no B-roll só fica no guia quem tem referência anexada. */
+export function stageForScene(layout:StageLayout,scene:Pick<PreviewScene,'track'>,attached:Pick<PreviewReference,'id'|'role'>[]):{layout:StageLayout;note:string}{
+  if(scene.track!=='broll')return{layout,note:''}
+  const has=(e:StageLayout['entities'][number])=>attached.some(r=>e.referenceIds.includes(r.id)||r.role==='camera'||r.role===(e.kind==='singer'?'singer':'band'))
+  const entities=layout.entities.filter(e=>e.kind!=='singer'&&e.kind!=='musician'||has(e))
+  if(entities.length===layout.entities.length)return{layout,note:''}
+  return{layout:{...layout,entities},note:'\nThe singer and band members without an attached photo are NOT in this shot: do not add any singer, musician, stand-in, silhouette or back view of them.'}
 }
 export function spatialPrompt(layout:StageLayout,camera:StageCamera) {
   const positions=layout.entities.map(e=>`${e.name} at world position X=${e.position.x.toFixed(2)}, Y=${e.position.y.toFixed(2)}, height=${e.position.z.toFixed(2)}, orientation=${e.rotation} degrees`).join('; ')

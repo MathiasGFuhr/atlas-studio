@@ -3,6 +3,8 @@ import type { ComfyBatchStatus, ComfyBatchView, ComfyJobStatus, ComfyTiming } fr
 import { PREVIEW_TRACKS, selectedImage, crowdSinging, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
 import { productionManifest } from './timeline'
 
+/** `release`: o usuário conferiu no provedor e solta as cenas incertas. Nada é reenviado. */
+export type PreviewVideoAction = 'start'|'pause'|'cancel'|'retry'|'deliver'|'release'
 export type PreviewVideoStatus = 'waiting'|'queued'|'running'|'ready'|'failed'|'uncertain'|'skipped'
 export type PreviewVideoFile = { path:string; url:string; duration:number; width:number; height:number; fps:number }
 export interface PreviewComfyProgress {

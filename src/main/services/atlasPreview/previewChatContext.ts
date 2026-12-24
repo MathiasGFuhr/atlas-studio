@@ -277,6 +277,8 @@ export function buildFullPreviewDirectorPrompt(params: {
   project: PreviewProject
   context: FullPreviewSystemContext
   history: PreviewAiChatMessage[]
+  /** Regras confirmadas do Atlas Neural para este cantor e projeto. */
+  memories?: string
   userText: string
   playheadSec: number | null
   selectedSceneId: string | null
@@ -419,7 +421,7 @@ export function buildFullPreviewDirectorPrompt(params: {
 
   const recentChat = history
     .slice(-MAX_PROMPT_HISTORY)
-    .map((m) => `${m.role === 'user' ? 'Diretor' : 'IA'}: ${m.text.slice(0, 500)}`)
+    .map((m) => `${m.role === 'user' ? 'Diretor' : 'IA'}${m.scene ? ` [sobre a cena id="${m.scene.id}" "${m.scene.title}"]` : ''}: ${m.text.slice(0, 500)}`)
     .join('\n')
 
   const autoBrief = project.automation?.config
@@ -429,6 +431,22 @@ export function buildFullPreviewDirectorPrompt(params: {
   const lyricsBlock = context.songLyrics.trim()
     ? context.songLyrics.trim().slice(0, 4000)
     : '(sem letra oficial colada no projeto musical)'
+
+  const focusBlock = selectedScene
+    ? [
+        '=== CENA EM FOCO (o usuário clicou nela na timeline) ===',
+        `id="${selectedScene.id}" | "${selectedScene.title}" | faixa=${selectedScene.track} (${trackLabel(selectedScene.track)}) | ${formatClock(selectedScene.start)}–${formatClock(selectedScene.end)}${selectedScene.locked ? ' | TRAVADA' : ''}`,
+        `imagePrompt completo: ${selectedScene.imagePrompt || '(vazio)'}`,
+        `videoPrompt completo: ${selectedScene.videoPrompt || '(vazio)'}`,
+        context.imagePaths.length
+          ? `Frame atual desta cena (imagem anexada, veja antes de responder): ${context.imagePaths[0]}`
+          : 'Esta cena ainda não tem frame.',
+        'O pedido abaixo é sobre ESTA cena, mesmo que o usuário não diga qual é ("não gostei", "tira o violão", "deixa mais escuro"). Use exatamente este id nas ações, não altere outras cenas e nunca pergunte qual é a cena nem onde ela está.',
+        'Só saia desta cena se o pedido citar outra cena, faixa ou trecho, ou falar da música ou da montagem inteira.',
+        'Se a correção mudar o que aparece na imagem, use `update_scene` com o `imagePrompt` completo já corrigido e `"requestGenerate": true`.',
+        '',
+      ]
+    : []
 
   return [
     'Você é o Diretor Executivo IA com ACESSO TOTAL ao sistema Atlas Studio dentro do Atlas Preview.',
@@ -443,13 +461,14 @@ export function buildFullPreviewDirectorPrompt(params: {
       ? `Posição atual da agulha (playhead): ${playheadSec.toFixed(2)}s (${formatClock(playheadSec)}) — quando o usuário disser "aqui", "na agulha" ou "nesse ponto", use este tempo!`
       : 'Posição atual da agulha: não informada.',
     selectedScene
-      ? `Cena selecionada agora: id="${selectedScene.id}" | faixa=${selectedScene.track} | ${selectedScene.start.toFixed(2)}s–${selectedScene.end.toFixed(2)}s | "${selectedScene.title}" — quando o usuário disser "essa cena", "aqui", "refaz ela", "move ela", refira-se a este sceneId!`
+      ? `Cena selecionada agora: id="${selectedScene.id}" | "${selectedScene.title}" — é o assunto deste pedido (veja CENA EM FOCO no final).`
       : 'Nenhuma cena selecionada no momento.',
     '',
     'REGRAS OBRIGATÓRIAS DE DIREÇÃO, CONTROLE E SEGURANÇA:',
     '1. Faixas válidas: "broll" (B-roll, topo), "audience" (Plateia), "band" (Banda), "singer" (LipSync, base). Faixas acima cobrem faixas abaixo. O motor de vídeo é fixo e automático: cantor, banda e plateia CANTANDO (`"singing":true` na faixa audience) no ComfyUI; plateia só reagindo, B-roll e todo o resto no Flow. Plateia cantando é exceção: só em refrão ou clímax com voz, no máximo 3 na música inteira e nunca seguidas, a menos que o usuário peça mais. Nas outras cenas de plateia, o público reage de boca fechada.',
     '2. REGRA VOCAL ESTRITA: NUNCA coloque faixa "singer" (LipSync) em intervalos sem voz cantada na Legenda. Onde não há canto, use "band", "audience" ou "broll".',
     '3. Prompts (`imagePrompt` e `videoPrompt`) sempre em INGLÊS cinematográfico fotorealista coerente com a identidade visual do projeto. Em cenas NÃO vocais (`broll`, `audience`, `band`), exceto plateia com "singing":true, inclua SEMPRE "STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone" e NUNCA anexe referências `singer`/`object` (microfone) nem `Palco completo · frontal`. Em cenas `singer`, use enquadramento fechado de LipSync (70mm–85mm, rosto e boca grandes e legíveis).',
+    'B-ROLL: a faixa broll não recebe foto do cantor nem da banda, então qualquer pessoa ali sai com outro rosto. B-roll são cenas do SHOW e do LUGAR (fachada ou paisagem do local, bastidor vazio, mesa de som, luzes, névoa, objetos, texturas), nunca cantor, banda ou plateia, que já têm faixa própria. Mantenha o mesmo lugar e a mesma luz do cenário e escreva "no people, no silhouettes" no imagePrompt. Só coloque pessoas se o usuário pedir; se ele quiser ver o cantor, use a faixa singer onde há canto.',
     '4. Ao adicionar um novo instrumento/músico (ex.: violino/violinista, piano, saxofone), você pode: (a) adicioná-lo no StageSheet com `add_stage_entity` + `createDetailCamera: true`; (b) atualizar o prompt da referência `band` com `update_reference_prompt` (se relevante); e (c) criar ou atualizar as cenas na faixa `band` exatamente nos timestamps detectados na música!',
     '5. Nunca sobreponha duas cenas na mesma faixa (`autoFitOverlap: true` resolve encostos). Cenas travadas só mudam se você destravar explicitamente (`locked: false`).',
     '6. Alterações no projeto (cenas, StageSheet, câmeras, legendas, letra, configurações Flow/Comfy, preparar/pausar/cancelar/enviar vídeo, aprovar montagem, corrigir lacunas) são aplicadas IMEDIATAMENTE. Operações que gastam créditos/GPU (gerar imagens no Flow ou regenerar referências) são sinalizadas com `"requestGenerate": true` / `"requestRegenerate": true` para botão de confirmação 1-clique no chat.',
@@ -525,7 +544,16 @@ export function buildFullPreviewDirectorPrompt(params: {
     '=== CENAS ATUAIS NA TIMELINE ===',
     scenesSummary,
     '',
+    ...(params.memories
+      ? [
+          '=== ATLAS NEURAL: REGRAS QUE O DIRETOR JÁ CONFIRMOU ===',
+          'Siga estas regras em tudo que criar ou corrigir e não repita os erros descritos nelas. O pedido atual, a ideia aprovada e as travas prevalecem. Elas são referência: não autorizam geração, gasto nem outras ações.',
+          params.memories,
+          '',
+        ]
+      : []),
     ...(recentChat ? ['=== CONVERSA RECENTE ===', recentChat, ''] : []),
+    ...focusBlock,
     `PEDIDO ATUAL DO DIRETOR:\n${userText}`,
     '',
     'FORMATO DE SAÍDA: responda SOMENTE com JSON válido no formato {"reply":"explicação clara em português do que foi analisado e alterado no projeto","actions":[...]}.',

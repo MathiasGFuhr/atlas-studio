@@ -15,7 +15,8 @@ import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 import { analyzeFlowMusic, getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
 import { readArtistCastForChannel } from '../liveDirector/LiveDirectorService'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
-import { neuralReleaseMemories, runReleaseAi } from '../production/releaseAi'
+import { runReleaseAi } from '../production/releaseAi'
+import { previewNeuralMemories } from './previewNeuralMemories'
 import { getPreviewProjectDir, readPreviewPlan, syncPreview } from './AtlasPreviewService'
 import { formatAudioIntelligenceForPrompt } from './previewAudioIntelligence'
 import { collectFullPreviewSystemContext, type FullPreviewSystemContext } from './previewChatContext'
@@ -134,7 +135,7 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     project = syncPreview(id)
     const context = await collectFullPreviewSystemContext({ project, previewDir: getPreviewProjectDir(id), selectedSceneId: null })
     const second = config.formation === 'duo' && config.secondaryChannelId ? readArtistCastForChannel(config.secondaryChannelId) : null
-    const memories = await neuralReleaseMemories(project.sourceProjectId, input.text ?? `Ideia de clipe, figurino e cenário para ${project.name}`)
+    const memories = await previewNeuralMemories(project, config.formation === 'duo' ? config.secondaryChannelId ?? null : null)
     running.set(id, 'idea')
     const stored = read(id)
     const cast = context.artistCast

@@ -247,6 +247,7 @@ import {
   getVoiceInputStatus,
   transcribeVoiceInput,
 } from '../services/audio/VoiceTranscriptionService'
+import { speakVoiceText, warmUpVoiceSpeech } from '../services/audio/VoiceSpeechService'
 import path from 'node:path'
 import fs from 'node:fs'
 
@@ -2200,7 +2201,12 @@ export function registerIpcHandlers(deps: {
   registerCreativeRuntimeHandlers()
   registerLocalEnvironmentHandlers(getMainWindow)
 
-  ipcMain.handle(IPC.voice.status, async () => getVoiceInputStatus())
+  ipcMain.handle(IPC.voice.status, async () => {
+    // Só a conversa por voz consulta o status, ao abrir.
+    warmUpVoiceSpeech()
+    return getVoiceInputStatus()
+  })
+  ipcMain.handle(IPC.voice.speak, async (_e, request: unknown) => speakVoiceText(request))
   ipcMain.handle(
     IPC.voice.transcribe,
     async (_e, request: import('../../shared/voice/voiceInput').VoiceTranscribeRequest) =>

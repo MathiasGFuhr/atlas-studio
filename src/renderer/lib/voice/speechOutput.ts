@@ -1,4 +1,5 @@
-import { pickPortugueseVoice, splitSpeechChunks } from '@shared/voice/speakableText'
+import { splitSpeechChunks } from '@shared/voice/speakableText'
+import { DEFAULT_SPEECH_VOICE, SPEECH_VOICES, type SpeechVoiceId, type VoiceSpeakRequest } from '@shared/voice/voiceSpeech'
 
 export type SpeechOutcome = 'done' | 'cancelled' | 'failed'
 
@@ -7,59 +8,59 @@ export interface SpeechOutput {
   cancel: () => void
 }
 
-const VOICES_WAIT_MS = 1500
-const START_TIMEOUT_MS = 6000
+/** O serviço pode levar segundos por trecho: dois adiantados evitam silêncio entre as frases. */
+const AHEAD = 2
+const VOICE_KEY = 'atlas.voice.speech'
 
-async function loadVoices(synth: SpeechSynthesis): Promise<SpeechSynthesisVoice[]> {
-  const ready = synth.getVoices()
-  if (ready.length > 0) return ready
-  await new Promise<void>((resolve) => {
-    const finish = () => {
-      clearTimeout(timer)
-      synth.removeEventListener('voiceschanged', finish)
-      resolve()
-    }
-    const timer = setTimeout(finish, VOICES_WAIT_MS)
-    synth.addEventListener('voiceschanged', finish)
-  })
-  return synth.getVoices()
+export function getSpeechVoice(): SpeechVoiceId {
+  try {
+    const saved = localStorage.getItem(VOICE_KEY)
+    return SPEECH_VOICES.find((v) => v.id === saved)?.id ?? DEFAULT_SPEECH_VOICE
+  } catch {
+    return DEFAULT_SPEECH_VOICE
+  }
 }
 
-/** Leitura em voz alta com as vozes instaladas no Windows (Web Speech). Nada sai do computador com voz local. */
-export function createSpeechOutput(): SpeechOutput {
+export function setSpeechVoice(voice: SpeechVoiceId): void {
+  try {
+    localStorage.setItem(VOICE_KEY, voice)
+  } catch {
+    /* sem armazenamento, vale a voz padrão */
+  }
+}
+
+/** A primeira frase vai sozinha para a IA começar a falar logo. */
+export function speechQueue(text: string): string[] {
+  const first = /^.{1,200}?[.!?…](?=\s)/su.exec(text.trim())?.[0]
+  return first ? [first, ...splitSpeechChunks(text.trim().slice(first.length), 260)] : splitSpeechChunks(text, 260)
+}
+
+/** Lê em voz alta com a voz neural escolhida, já preparando as próximas frases enquanto a atual toca. */
+export function createSpeechOutput(synthesize: (request: VoiceSpeakRequest) => Promise<Uint8Array>): SpeechOutput {
   let run = 0
-  let finishCurrent: ((outcome: SpeechOutcome) => void) | null = null
+  let stopCurrent: (() => void) | null = null
 
   const cancel = () => {
     run += 1
-    if (typeof window !== 'undefined' && window.speechSynthesis && finishCurrent) window.speechSynthesis.cancel()
-    finishCurrent?.('cancelled')
-    finishCurrent = null
+    stopCurrent?.()
+    stopCurrent = null
   }
 
-  const speakChunk = (synth: SpeechSynthesis, text: string, voice: SpeechSynthesisVoice | null) =>
+  const play = (bytes: Uint8Array) =>
     new Promise<SpeechOutcome>((resolve) => {
-      // A referência viva evita que o Chromium descarte a fala antes do evento de término.
-      const utterance = new SpeechSynthesisUtterance(text)
-      utterance.lang = voice?.lang ?? 'pt-BR'
-      if (voice) utterance.voice = voice
-      let timer = setTimeout(() => finish('failed'), START_TIMEOUT_MS)
+      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'audio/mpeg' }))
+      const audio = new Audio(url)
       const finish = (outcome: SpeechOutcome) => {
-        clearTimeout(timer)
-        utterance.onstart = null
-        utterance.onend = null
-        utterance.onerror = null
-        if (finishCurrent === finish) finishCurrent = null
+        audio.onended = null
+        audio.onerror = null
+        audio.pause()
+        URL.revokeObjectURL(url)
         resolve(outcome)
       }
-      finishCurrent = finish
-      utterance.onstart = () => {
-        clearTimeout(timer)
-        timer = setTimeout(() => finish('failed'), 8000 + text.length * 160)
-      }
-      utterance.onend = () => finish('done')
-      utterance.onerror = () => finish('failed')
-      synth.speak(utterance)
+      stopCurrent = () => finish('cancelled')
+      audio.onended = () => finish('done')
+      audio.onerror = () => finish('failed')
+      audio.play().catch(() => finish('failed'))
     })
 
   return {
@@ -67,19 +68,33 @@ export function createSpeechOutput(): SpeechOutput {
     async speak(text) {
       cancel()
       const mine = run
-      const synth = typeof window === 'undefined' ? undefined : window.speechSynthesis
-      if (!synth) return 'failed'
-      const voices = await loadVoices(synth)
-      if (mine !== run) return 'cancelled'
-      if (voices.length === 0) return 'failed'
-      const voice = pickPortugueseVoice(voices)
-      for (const chunk of splitSpeechChunks(text)) {
-        const outcome = await speakChunk(synth, chunk, voice)
-        if (mine !== run) return 'cancelled'
-        if (outcome !== 'done') {
-          synth.cancel()
-          return outcome
+      // A interrupção também vale enquanto a primeira frase ainda está sendo gerada.
+      const cancelled = new Promise<null>((resolve) => {
+        stopCurrent = () => resolve(null)
+      })
+      const voice = getSpeechVoice()
+      const queue = speechQueue(text)
+      const ready: Array<Promise<Uint8Array>> = []
+      const prepareUpTo = (last: number) => {
+        while (ready.length <= last && ready.length < queue.length) {
+          const audio = synthesize({ text: queue[ready.length]!, voice })
+          // O erro é tratado quando chega a vez do trecho.
+          audio.catch(() => undefined)
+          ready.push(audio)
         }
+      }
+      for (let i = 0; i < queue.length; i++) {
+        prepareUpTo(i + AHEAD)
+        let bytes: Uint8Array | null
+        try {
+          bytes = await Promise.race([ready[i]!, cancelled])
+        } catch {
+          return mine === run ? 'failed' : 'cancelled'
+        }
+        if (mine !== run || !bytes) return 'cancelled'
+        const outcome = await play(bytes)
+        if (mine !== run) return 'cancelled'
+        if (outcome !== 'done') return outcome
       }
       return 'done'
     },

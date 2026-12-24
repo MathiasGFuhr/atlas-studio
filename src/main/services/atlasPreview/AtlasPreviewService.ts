@@ -17,7 +17,7 @@ import { getFlowMusicSnapshot,analyzeFlowMusic } from '../flow/FlowMusicPlanServ
 import { StageLayoutSchema,automationRunning,dependentReferenceJobs,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,type PreviewAutomaticConfig,type PreviewAutomation,type PreviewCaption,type PreviewReferenceJob,type PreviewReferenceRegenerateInput,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
-import { defaultStage,stageWithSecondSinger,spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
+import { defaultStage,stageForScene,stageWithSecondSinger,spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { ensureSceneTiming,inspectPreviewMontage,planShortGapRepairs,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
 import { automaticScenes,referencePlan,addDetailCameras } from './automaticDirection'
@@ -58,7 +58,14 @@ function read(id:string):PreviewProject {
   return p
 }
 export const readPreviewPlan=(id:string)=>read(id)
+/** Mudar a montagem invalida a aprovação e abandonaria um lote já pago no meio do caminho. */
+function assertVideosIdle(id:string){
+  let state:{status?:string;batch?:unknown}
+  try{state=JSON.parse(fs.readFileSync(path.join(projectDir(id),'video-production','state.json'),'utf8'))}catch{return}
+  if(state.status==='running'||state.batch)throw new Error('Os vídeos desta montagem estão em produção. Espere o lote terminar ou encerre-o em Produzir vídeos antes de alterar a montagem.')
+}
 function save(p:PreviewProject,bump=false):PreviewProject {
+  if(bump)assertVideosIdle(p.id)
   for(const scene of p.scenes)scene.engine=resolvePreviewVideoEngine(scene)
   if(bump){p.revision++;p.approvedRevision=null}
   p.updatedAt=now()
@@ -258,6 +265,8 @@ export function syncPreview(id:string):PreviewProject{
   for(const s of p.scenes){
     const g=s.generation;if(!g||!p.flowProjectId)continue
     const remote=flowVideoRepository.getScene(g.flowSceneId)
+    // O projeto auxiliar do Flow foi apagado: sem isto a cena ficaria "gerando" para sempre.
+    if(!remote&&['queued','running'].includes(g.status)&&!active.has(id)){g.status='uncertain';g.error='O envio não existe mais no Flow do Atlas. Confira no Flow e libere a cena para gerar de novo.';changed=true}
     if(!remote||remote.projectId!==p.flowProjectId||remote.mode!=='image_only'||remote.batchId!==p.flowBatchId)continue
     for(const a of remote.assets.filter(a=>a.kind==='generated_image'&&a.approvalStatus!=='rejected')){
       if(s.images.some(i=>i.flowAssetId===a.id)||!fs.existsSync(a.filePath))continue
@@ -270,6 +279,14 @@ export function syncPreview(id:string):PreviewProject{
   if(p.automation&&!active.has(id))syncReferenceJobs(p)
   if(automationRunning(p.automation)&&!automaticWorkers.has(id))p.automation!.interrupted=true
   return p
+}
+async function approveRemoteFrame(p:PreviewProject,image:PreviewScene['images'][number]){
+  if(!image.flowSceneId||!image.flowAssetId)return
+  const remote=flowVideoRepository.getScene(image.flowSceneId)
+  // Projeto auxiliar apagado: o frame já está guardado no Preview e continua válido.
+  if(!remote&&fs.existsSync(image.path))return
+  if(remote?.projectId!==p.flowProjectId||remote.mode!=='image_only'||remote.batchId!==p.flowBatchId||!remote.assets.some(a=>a.id===image.flowAssetId&&a.kind==='generated_image'&&a.approvalStatus!=='rejected'))throw new Error('Imagem indisponível no lote isolado.')
+  await flowVideoQueueService.approveSceneImage(image.flowSceneId,image.flowAssetId)
 }
 export async function patchPreview(id:string,expected:number,op:PreviewEdit):Promise<PreviewProject>{
   if(active.has(id))throw new Error('Aguarde a preparação da geração terminar.')
@@ -287,6 +304,8 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     return save(p,false)
   }
   if(p.automation&&p.automation.status!=='review')throw new Error('Conclua ou encerre a produção automática para editar a montagem.')
+  if(op.kind==='mode'){if(p.mode===op.mode)return p;p.mode=op.mode;return save(p)}
+  assertVideosIdle(id)
   if(op.kind==='secondSinger'){
     if(p.automation)throw new Error('A formação já foi definida nesta produção.')
     const old=stage(p,p.layoutId)
@@ -338,12 +357,11 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
   }else if(op.kind==='selectImage'){
     const s=p.scenes.find(s=>s.id===op.sceneId),image=s?.images.find(i=>i.id===op.imageId)
     if(!s||!image||s.locked||image.inputRevision!==s.inputRevision)throw new Error('Escolha uma imagem da revisão atual e destrave a cena.')
-    if(image.flowSceneId&&image.flowAssetId){const remote=flowVideoRepository.getScene(image.flowSceneId);if(remote?.projectId!==p.flowProjectId||remote.mode!=='image_only'||remote.batchId!==p.flowBatchId||!remote.assets.some(a=>a.id===image.flowAssetId&&a.kind==='generated_image'&&a.approvalStatus!=='rejected'))throw new Error('Imagem indisponível no lote isolado.');await flowVideoQueueService.approveSceneImage(image.flowSceneId,image.flowAssetId)}
+    await approveRemoteFrame(p,image)
     const latest=read(id);checkRevision(latest,expected)
     const target=latest.scenes.find(x=>x.id===s.id);if(!target)throw new Error('Cena removida.')
     target.chosenImageId=image.id;return save(latest,true)
-  }else if(op.kind==='mode'){p.mode=op.mode}
-  else if(op.kind==='approveDisplayed'){
+  }else if(op.kind==='approveDisplayed'){
     if(p.scenes.some(s=>!displayImage(s)||displayImage(s)?.inputRevision!==s.inputRevision||['queued','running','uncertain'].includes(s.generation?.status??'')))throw new Error('Aguarde todos os frames da revisão atual.')
     if(p.scenes.every(s=>s.chosenImageId===displayImage(s)?.id))return p
     // An explicit user decision approves the displayed stills, never video.
@@ -352,11 +370,7 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
       for(const s of p.scenes){
         const image=displayImage(s)!
         if(s.chosenImageId===image.id)continue
-        if(image.flowSceneId&&image.flowAssetId){
-          const remote=flowVideoRepository.getScene(image.flowSceneId)
-          if(remote?.projectId!==p.flowProjectId||remote.mode!=='image_only'||remote.batchId!==p.flowBatchId||!remote.assets.some(a=>a.id===image.flowAssetId&&a.kind==='generated_image'&&a.approvalStatus!=='rejected'))throw new Error('Imagem indisponível no lote isolado.')
-          await flowVideoQueueService.approveSceneImage(image.flowSceneId,image.flowAssetId)
-        }
+        await approveRemoteFrame(p,image)
         s.chosenImageId=image.id
       }
       return save(p,true)
@@ -391,7 +405,7 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
 export function applyPreviewBatchMutation<T>(
   id:string,
   expected:number,
-  mutator:(p:PreviewProject,helpers:{validateScene:(d:SceneDraft,excludeId?:string)=>void;validateLayout:(l:StageLayout)=>void;makeScene:(d:SceneDraft)=>PreviewScene;stage:(layoutId:string)=>StageLayout})=>{changed:boolean;result:T},
+  mutator:(p:PreviewProject,helpers:{validateScene:(d:SceneDraft,excludeId?:string)=>void;validateLayout:(l:StageLayout)=>void;makeScene:(d:SceneDraft)=>PreviewScene;stage:(layoutId:string)=>StageLayout})=>{changed:boolean;/** false: nome, modo ou texto de direção, que não derrubam a aprovação. */montageChanged?:boolean;result:T},
 ):{project:PreviewProject;result:T}{
   if(active.has(id))throw new Error('Aguarde a preparação da geração terminar.')
   const current=syncPreview(id);checkRevision(current,expected)
@@ -403,7 +417,7 @@ export function applyPreviewBatchMutation<T>(
     makeScene,
     stage:(layoutId)=>stage(working,layoutId),
   })
-  const project=out.changed?save(working,true):current
+  const project=out.changed?save(working,out.montageChanged??true):current
   return {project,result:out.result}
 }
 export function importPreviewReference(id:string,expected:number,file:string,role:PreviewReference['role']):PreviewProject{
@@ -444,6 +458,8 @@ export function previewGuide(id:string,layoutId:string,cameraId:string):string{
   return toAtlasMediaUrl(guideFile(p,l,cam))
 }
 function ensureFlow(p:PreviewProject){
+  if(p.flowProjectId&&!projectRepository.get(p.flowProjectId)){p.flowProjectId=null;p.flowBatchId=null}
+  if(p.flowBatchId&&!flowVideoRepository.getBatch(p.flowBatchId))p.flowBatchId=null
   if(!p.flowProjectId){
     const dir=path.join(projectDir(p.id),'flow-output');fs.mkdirSync(dir,{recursive:true})
     p.flowProjectId=projectRepository.create({name:'Atlas Preview · '+p.name,projectType:'music',workspace:'flow',projectFolderPath:dir}).id
@@ -477,17 +493,21 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
     for(const s of targets as PreviewScene[]){
       const layout=stage(p,s.layoutId),camera=layout.cameras.find(c=>c.id===s.cameraId)
       if(!camera)throw new Error('Câmera não encontrada.')
-      const guide=guideFile(p,layout,camera)
-      const registeredGuide=flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:guide,name:'Guia espacial · '+camera.name,type:'cenario',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true})
-      const ids=[registeredGuide.id]
-      const explicitRefs=new Set(s.exactReferences?s.referenceIds:[...s.referenceIds,...(camera.photoRefId?[camera.photoRefId]:[]),...(layout.backdropRefId?[layout.backdropRefId]:[]),...projectEntities(layout,camera).flatMap(e=>e.entity.referenceIds)])
+      const broll=s.track==='broll'
+      // B-roll nunca puxa sozinho o cantor, a banda ou a foto da câmera (que mostra os dois): só o que foi escolhido, ou o cenário.
+      const explicitRefs=new Set(s.exactReferences||broll&&s.referenceIds.length?s.referenceIds:broll?[...(layout.backdropRefId?[layout.backdropRefId]:[])]:[...s.referenceIds,...(camera.photoRefId?[camera.photoRefId]:[]),...(layout.backdropRefId?[layout.backdropRefId]:[]),...projectEntities(layout,camera).flatMap(e=>e.entity.referenceIds)])
+      const shown=stageForScene(layout,s,p.references.filter(r=>explicitRefs.has(r.id)))
+      // B-roll automático mostra o lugar, não o palco marcado: a foto do cenário basta, e o guia puxaria de volta o plano aberto.
+      const useGuide=!(broll&&shown.note&&explicitRefs.size)
+      const registeredGuide=useGuide?flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:guideFile(p,shown.layout,camera),name:'Guia espacial · '+camera.name,type:'cenario',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true}):null
+      const ids:string[]=registeredGuide?[registeredGuide.id]:[]
       for(const rid of explicitRefs){
         const r=p.references.find(r=>r.id===rid);if(!r)throw new Error('Referência ausente no Preview.')
         const ref=flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:r.path,name:r.name,type:r.role==='singer'?'cantor':r.role==='band'?'banda':r.role==='stage'||r.role==='camera'?'cenario':'objeto',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true})
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+'\n'+spatialPrompt(layout,camera),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):''),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}
@@ -655,6 +675,10 @@ async function queueReferenceWave(p:PreviewProject,jobs:PreviewReferenceJob[]){
     save(latest);throw err
   }
 }
+/** Troca cada versão antiga de uma referência gerada pela versão em uso; as demais referências não mudam. */
+function currentReferenceVersions(a:PreviewAutomation,ids:string[]):string[]{
+  return [...new Set(ids.map(id=>a.references.find(j=>j.referenceId&&j.historyReferenceIds?.includes(id))?.referenceId??id))]
+}
 function bindGeneratedReferences(p:PreviewProject,forceTarget?:PreviewAutomation['afterReferences']){
   const a=p.automation!,layout=structuredClone(stage(p,p.layoutId))
   layout.id=randomUUID()
@@ -665,13 +689,16 @@ function bindGeneratedReferences(p:PreviewProject,forceTarget?:PreviewAutomation
   layout.backdropRefId=lookup('stage')??null
   layout.cameras.slice(0,4).forEach((c,i)=>c.photoRefId=lookup(['front','left','right','rear'][i])??null)
   p.layouts.push(layout);p.layoutId=layout.id
+  const first=forceTarget===undefined&&a.afterReferences===undefined
   for(const s of p.scenes){
     if(s.locked)continue
-    const nextRefs=(a.sceneReferences[s.id]??[]).map(lookup).filter((r):r is string=>!!r)
+    const planned=(a.sceneReferences[s.id]??[]).map(lookup).filter((r):r is string=>!!r)
+    // Depois da primeira montagem, só a versão trocada é substituída: o que foi escolhido à mão em cada cena fica.
+    const nextRefs=planned.length&&(first||!s.referenceIds.length)?planned:currentReferenceVersions(a,s.referenceIds)
     const refsChanged=!same(s.referenceIds,nextRefs)
-    s.layoutId=layout.id
+    if(layout.cameras.some(c=>c.id===s.cameraId))s.layoutId=layout.id
     s.referenceIds=nextRefs
-    s.exactReferences=true
+    if(planned.length)s.exactReferences=true
     if(refsChanged&&s.images.length>0)s.inputRevision++
   }
   const target=forceTarget??a.afterReferences??'frames'
@@ -763,8 +790,18 @@ export function finishAutomaticPreview(id:string,expected:number):PreviewProject
   if(p.automation.references.some(r=>['queued','running','uncertain'].includes(r.status))||p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??'')))throw new Error('Aguarde as gerações enviadas ou reconcilie-as no Flow antes de encerrar.')
   p.automation.status='review';p.automation.interrupted=false;p.automation.error=undefined;p.automation.afterReferences=undefined
   if(p.automation.phase==='references'){
-    // Keep available generated references, without creating new requests.
-    for(const s of p.scenes)s.referenceIds=(p.automation.sceneReferences[s.id]??[]).flatMap(k=>p.automation!.references.find(r=>r.key===k)?.referenceId??[])
+    // Sem novos envios: cada referência volta à última versão pronta e, se nunca ficou pronta, à foto oficial de origem.
+    const a=p.automation,known=(id:string|undefined)=>!!id&&p.references.some(r=>r.id===id)
+    for(const j of a.references)if(!j.referenceId){
+      const last=[...(j.historyReferenceIds??[])].reverse().find(known)
+      if(last){j.referenceId=last;j.status='ready';j.error=undefined}
+    }
+    for(const s of p.scenes){
+      const keys=a.sceneReferences[s.id]
+      if(s.locked||!keys)continue
+      s.referenceIds=s.referenceIds.length?currentReferenceVersions(a,s.referenceIds):[...new Set(keys.flatMap(k=>{const j=a.references.find(r=>r.key===k);return j?.referenceId?[j.referenceId]:j?.sourceIds.filter(known)??[]}))].slice(0,3)
+      if(!s.referenceIds.length)s.exactReferences=false
+    }
   }
   return save(p,true)
 }

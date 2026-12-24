@@ -30,7 +30,7 @@ export function useVoiceConversation(options: UseVoiceConversationOptions) {
         send: (text, audio) => latest.current.send(text, audio),
         approvalPending: () => latest.current.approvalPending === true,
         openMic: openMicCapture,
-        speech: createSpeechOutput(),
+        speech: createSpeechOutput((request) => getAtlasApi().voice.speak(request)),
       }),
   )
   const state = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState)

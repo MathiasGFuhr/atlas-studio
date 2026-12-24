@@ -285,6 +285,15 @@ export interface PreviewAiAppliedAction {
   error?: string
 }
 
+/** Cena que estava selecionada na timeline quando a mensagem foi enviada. */
+export interface PreviewAiChatSceneRef {
+  id: string
+  title: string
+  track: PreviewTrack
+  start: number
+  end: number
+}
+
 export interface PreviewAiChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -292,9 +301,12 @@ export interface PreviewAiChatMessage {
   createdAt: string
   provider?: PreviewAiProvider
   voiceAudio?: VoiceAudioMeta
+  scene?: PreviewAiChatSceneRef
   actions?: PreviewAiAppliedAction[]
   recommendedGenerateSceneIds?: string[]
   recommendedRegenerateRefKeys?: string[]
+  /** Regras do Atlas Neural entregues à IA nesta resposta. */
+  usedMemories?: number
 }
 
 export interface PreviewAiChatSnapshot {

@@ -378,6 +378,16 @@
   min-height: 20px;
 }
 
+.atlas-voice-talk-voice {
+  margin-left: auto;
+  max-width: 110px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+}
+
 .atlas-voice-talk-icon {
   display: inline-flex;
   color: var(--color-accent);

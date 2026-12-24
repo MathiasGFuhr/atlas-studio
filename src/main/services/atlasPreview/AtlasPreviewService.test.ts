@@ -21,7 +21,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { getPreviewProjectDir, catalogPreview, createPreview, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow } from './AtlasPreviewService'
+import { getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
 
 let remoteScenes:any[]
 beforeEach(()=>{
@@ -125,6 +125,48 @@ describe('isolated Preview integration with mocked Flow',()=>{
   expect(mocks.created).toBe(1)
   expect(fs.readFileSync(mocks.audio,'utf8')).toBe('test audio')
   expect(mocks.startBatch).toHaveBeenCalledTimes(2)
+ })
+ it('sends automatic B-roll with the set photo only, never the cast silhouettes',async()=>{
+  let p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
+  const file=path.join(mocks.root,'set.png');fs.writeFileSync(file,'png')
+  p=importPreviewReference(p.id,p.revision,file,'stage')
+  const layout=p.layouts[0]
+  p=await patchPreview(p.id,p.revision,{kind:'addScene',scene:{title:'O lugar do show',track:'broll',start:0,end:3,imagePrompt:'Venue facade.',videoPrompt:'',engine:'flow',layoutId:layout.id,cameraId:layout.cameras[0].id,referenceIds:[p.references[0].id],motion:[],locked:false}})
+  const plan=path.join(mocks.root,'atlas-preview',p.id,'plan.json'),raw=JSON.parse(fs.readFileSync(plan,'utf8'))
+  ;(raw.project??raw).scenes[0].exactReferences=true;fs.writeFileSync(plan,JSON.stringify(raw))
+  await generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)
+  const sent=mocks.addScene.mock.calls.at(-1)![1]
+  expect(sent.refOverrides.includeIds).toHaveLength(1)
+  expect(sent.imagePrompt).toContain('do not add any singer')
+  expect(sent.imagePrompt).not.toContain('Spatial layout reference')
+ })
+ it('B-roll criado à mão não recebe sozinho a foto do cantor, da banda ou da câmera',async()=>{
+  let p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
+  for(const [name,role] of [['set','stage'],['face','singer'],['cam','camera']] as const){const file=path.join(mocks.root,name+'.png');fs.writeFileSync(file,'png');p=importPreviewReference(p.id,p.revision,file,role)}
+  const [set,face,cam]=p.references,layout=structuredClone(p.layouts.at(-1)!)
+  layout.backdropRefId=set.id;layout.entities.find(e=>e.kind==='singer')!.referenceIds=[face.id];layout.cameras[0].photoRefId=cam.id
+  p=await patchPreview(p.id,p.revision,{kind:'layout',layout,applyToUnlocked:true})
+  p=await patchPreview(p.id,p.revision,{kind:'addScene',scene:{title:'Luzes',track:'broll',start:0,end:3,imagePrompt:'Lights.',videoPrompt:'',engine:'flow',layoutId:p.layoutId,cameraId:layout.cameras[0].id,referenceIds:[],motion:[],locked:false}})
+  await generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)
+  const sent=mocks.addScene.mock.calls.at(-1)![1]
+  expect(sent.refOverrides.includeIds).toEqual([set.path])
+  expect(sent.imagePrompt).toContain('do not add any singer')
+ })
+ it('projeto auxiliar do Flow apagado: a cena não fica gerando para sempre e o frame pronto ainda pode ser aprovado',async()=>{
+  let p=await newScene()
+  p=await generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)
+  finish(0);p=syncPreview(p.id)
+  p=await generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)
+  remoteScenes=[];p=syncPreview(p.id)
+  expect(p.scenes[0].generation?.status).toBe('uncertain')
+  mocks.reconcileSceneImage.mockResolvedValue('blocked_transient')
+  p=await reconcilePreviewFlow(p.id,p.revision,true)
+  expect(p.scenes[0].generation).toBeNull()
+  p=await patchPreview(p.id,p.revision,{kind:'approveDisplayed'})
+  expect(p.scenes[0].chosenImageId).toBe(p.scenes[0].images[0].id)
+  mocks.source.mockImplementation(id=>id==='isolated-flow'?null:{id:'source',workspace:'music',name:'Show'})
+  await generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)
+  expect(mocks.created).toBe(2)
  })
  it('does not repeatedly approve already approved frames when coverage is incomplete; repairs short gaps without image generation',async()=>{
   let p=await newScene()
@@ -550,6 +592,29 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=selectAutomaticReferenceVersion(p.id,p.revision,'band',v1BandId)
    expect(p.automation!.references.find(r=>r.key==='band')!.referenceId).toBe(v1BandId)
    expect(mocks.startBatch.mock.calls.length).toBe(callsBeforeRollback)
+ })
+ it('trocar uma referência mantém o que foi escolhido à mão nas cenas',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+   for(let i=0;i<30&&p.automation?.status!=='review';i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);p=syncPreview(p.id)}
+   const ref=(key:string)=>p.automation!.references.find(r=>r.key===key)!.referenceId!
+   const target=p.scenes[0],oldBand=ref('band'),mic=ref('microphone')
+   p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:target.id,scene:{...toSceneDraft(target),referenceIds:[mic,oldBand]}})
+   const file=path.join(mocks.root,'nova-banda.png');fs.writeFileSync(file,'png')
+   p=importAutomaticReference(p.id,p.revision,'band',file)
+   expect(ref('band')).not.toBe(oldBand)
+   expect(p.scenes.find(s=>s.id===target.id)!.referenceIds).toEqual([mic,ref('band')])
+ })
+ it('encerrar durante as referências usa a foto oficial de quem ainda não ficou pronto',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+   await vi.advanceTimersByTimeAsync(1)
+   p=pauseAutomaticPreview(p.id,syncPreview(p.id).revision);await vi.advanceTimersByTimeAsync(4000)
+   p=syncPreview(p.id);p=finishAutomaticPreview(p.id,p.revision)
+   const sung=p.scenes.find(s=>s.track==='singer')!,source=p.automation!.references.find(r=>r.key==='singer')!.sourceIds
+   expect(sung.referenceIds).toEqual(expect.arrayContaining(source))
  })
  it('regenerates a single reference after review without auto-regenerating timeline frames, bumping only affected scenes',async()=>{
    vi.useFakeTimers();castFixture()

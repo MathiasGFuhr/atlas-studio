@@ -81,7 +81,7 @@ export function toSpeakableText(raw: string | null | undefined, maxChars = SPEAK
   return `${head} ${REMAINDER_NOTICE}`
 }
 
-/** Divide em trechos curtos: o motor de voz do navegador trava em falas longas e assim a interrupção é imediata. */
+/** Divide em trechos curtos: cada um é gerado e tocado em separado, e a interrupção é imediata. */
 export function splitSpeechChunks(text: string, maxLen = 200): string[] {
   const chunks: string[] = []
   let current = ''
@@ -103,16 +103,4 @@ export function splitSpeechChunks(text: string, maxLen = 200): string[] {
   }
   if (current) chunks.push(current)
   return chunks
-}
-
-/** Voz local em pt-BR; depois qualquer pt-BR; depois outro português. Sem português, `null` (voz padrão do sistema). */
-export function pickPortugueseVoice<T extends { lang: string; localService: boolean }>(voices: readonly T[]): T | null {
-  const lang = (v: T) => v.lang.toLowerCase().replace('_', '-')
-  return (
-    voices.find((v) => lang(v) === 'pt-br' && v.localService) ??
-    voices.find((v) => lang(v) === 'pt-br') ??
-    voices.find((v) => lang(v).startsWith('pt') && v.localService) ??
-    voices.find((v) => lang(v).startsWith('pt')) ??
-    null
-  )
 }

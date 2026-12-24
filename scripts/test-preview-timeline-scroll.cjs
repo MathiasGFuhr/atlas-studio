@@ -51,7 +51,7 @@ async function verify(){
   }
   const mouse=(type,args)=>wc.debugger.sendCommand('Input.dispatchMouseEvent',{type,pointerType:'mouse',...args})
   const wheel=(x,y,deltaX,deltaY,modifiers=0)=>mouse('mouseWheel',{x:Math.round(x),y:Math.round(y),deltaX,deltaY,modifiers})
-  const click=async(x,y)=>{x=Math.round(x);y=Math.round(y);await mouse('mousePressed',{x,y,button:'left',buttons:1,clickCount:1});await mouse('mouseReleased',{x,y,button:'left',buttons:0,clickCount:1})}
+  const click=async(x,y,times=1)=>{x=Math.round(x);y=Math.round(y);for(let clickCount=1;clickCount<=times;clickCount++){await mouse('mousePressed',{x,y,button:'left',buttons:1,clickCount});await mouse('mouseReleased',{x,y,button:'left',buttons:0,clickCount})}}
   const drag=async(x,y,dx,button='left')=>{
     x=Math.round(x);y=Math.round(y)
     const buttons=button==='middle'?4:1
@@ -91,7 +91,9 @@ async function verify(){
   await click(s.clipX,s.clipY)
   s=await check(s=>s.picks===before.picks+1&&s.time===1,'ordinary clip click still picks and seeks')
   await click(s.blankX,s.blankY)
-  s=await check(s=>s.creates===before.creates+1,'ordinary empty track click creates a scene')
+  s=await check(s=>s.time!==1&&s.creates===before.creates,'single empty track click only moves the playhead')
+  await click(s.blankX,s.blankY,2)
+  s=await check(s=>s.creates===before.creates+1,'double click on an empty track creates a scene')
   const initialLength=s.end-s.start,initialStart=s.start,initialEnd=s.end,edits=s.edits
   await drag(s.clipX,s.clipY,48)
   s=await check(s=>s.edits===edits+1&&s.start>initialStart&&s.left===0,'left-drag moves scene rather than viewport')

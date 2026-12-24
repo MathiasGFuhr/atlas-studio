@@ -31,6 +31,7 @@ import {
   type StageEntity,
   type StageLayout,
 } from '../../../shared/atlasPreview/contracts'
+import { retimeMotion, splitMotion } from '../../../shared/atlasPreview/timeline'
 import { captionsInRange, filterHallucinatedPreviewCaptions } from '../../../shared/atlasPreview/captions'
 import { projectRepository } from '../../repositories/projectRepository'
 import type { AntigravityService } from '../antigravity/AntigravityService'
@@ -52,6 +53,7 @@ import {
   getPreviewVideos,
   preparePreviewVideos,
 } from './AtlasPreviewVideoProductionService'
+import { previewNeuralMemories } from './previewNeuralMemories'
 import { analyzePreviewAudioForAi } from './previewAudioIntelligence'
 import {
   buildFullPreviewDirectorPrompt,
@@ -248,10 +250,24 @@ const PREVIEW_AI_RESPONSE_SCHEMA = {
   },
 } as const
 
+/** Nestes campos `null` é um valor de verdade ("voltar ao padrão"). Nos demais a IA só quis dizer "sem mudança". */
+const NULLABLE_FIELDS = new Set(['imageModel', 'backdropRefId'])
+
+function withoutNulls(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutNulls)
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key, item]) => item !== null || NULLABLE_FIELDS.has(key))
+      .map(([key, item]) => [key, withoutNulls(item)]),
+  )
+}
+
 export function parsePreviewAiReply(raw: string | Record<string, unknown>): {
   reply: string
   actions: PreviewAiAction[]
-  parseErrors: string[]
+  /** Pedidos que a IA montou errado e por isso não foram executados. */
+  rejected: Array<{ kind: PreviewAiAction['kind']; field: string }>
 } {
   let obj: Record<string, unknown> | null = null
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
@@ -292,20 +308,26 @@ export function parsePreviewAiReply(raw: string | Record<string, unknown>): {
       : typeof obj?.message === 'string'
         ? obj.message.trim()
         : ''
-  const reply = (replyCandidate || rawText || 'Não recebi resposta da IA nesta tentativa.').slice(0, 6000)
+  // JSON cortado no meio: mostrar o código cru pareceria uma edição feita.
+  const brokenJson = !obj && /^(?:```(?:json)?\s*)?\{/i.test(rawText)
+  const reply = (brokenJson ? 'A resposta da IA chegou incompleta e nada foi alterado. Envie o pedido de novo.' : replyCandidate || rawText || 'Não recebi resposta da IA nesta tentativa.').slice(0, 6000)
 
   const rawActions = Array.isArray(obj?.actions) ? obj.actions.slice(0, MAX_ACTIONS_PER_TURN) : []
   const actions: PreviewAiAction[] = []
-  const parseErrors: string[] = []
+  const rejected: Array<{ kind: PreviewAiAction['kind']; field: string }> = []
   for (const item of rawActions) {
-    const parsed = PreviewAiActionSchema.safeParse(item)
+    const parsed = PreviewAiActionSchema.safeParse(withoutNulls(item))
     if (parsed.success) {
       actions.push(parsed.data)
     } else {
-      parseErrors.push(parsed.error.issues[0]?.message ?? 'Ação inválida ignorada.')
+      const kind = (item as { kind?: unknown } | null)?.kind
+      rejected.push({
+        kind: PREVIEW_AI_ACTION_KINDS.find((known) => known === kind) ?? 'update_scene',
+        field: parsed.error.issues[0]?.path.join('.') || 'tipo',
+      })
     }
   }
-  return { reply, actions, parseErrors }
+  return { reply, actions, rejected }
 }
 
 async function runPreviewAiProvider(
@@ -380,6 +402,41 @@ function resolveCameraId(
   return layout.cameras[0]!.id
 }
 
+const CAMERA_REFERENCE_KEYS = ['front', 'left', 'right', 'rear'] as const
+
+/** Referências de um papel. Dupla e foto de câmera têm chaves próprias na produção automática. */
+function findReferences(
+  project: PreviewProject,
+  want: 'singer' | 'band' | 'stage' | 'object' | 'camera' | 'audience',
+  cameraId?: string,
+): PreviewReference[] {
+  const byId = (id: string | null | undefined) => (id ? project.references.find((r) => r.id === id) : undefined)
+  const byKey = (key: string) => byId(project.automation?.references.find((r) => r.key === key)?.referenceId)
+  const present = (list: Array<PreviewReference | undefined>) => list.filter((r): r is PreviewReference => Boolean(r))
+  const layout = project.layouts.find((l) => l.id === project.layoutId) ?? project.layouts[0]
+  if (want === 'singer') {
+    const duo = byKey('duo')
+    if (duo) return [duo]
+    const generated = present([byKey('singer'), byKey('singer2')])
+    if (generated.length) return generated
+    const singers = layout?.entities.filter((e) => e.kind === 'singer') ?? []
+    if (singers.length > 1) {
+      const each = present(singers.map((e) => present(e.referenceIds.map(byId)).find((r) => r.role === 'singer')))
+      if (each.length > 1) return each
+    }
+  }
+  if (want === 'object') {
+    const microphone = byKey('microphone')
+    if (microphone) return [microphone]
+  }
+  if (want === 'camera') {
+    const index = layout?.cameras.findIndex((c) => c.id === cameraId) ?? -1
+    const photo = byId(layout?.cameras[index]?.photoRefId) ?? byKey(CAMERA_REFERENCE_KEYS[index] ?? 'front') ?? byKey('front')
+    if (photo) return [photo]
+  }
+  return present([findReferenceByRoleOrName(project, want)])
+}
+
 function findReferenceByRoleOrName(
   project: PreviewProject,
   want: 'singer' | 'band' | 'stage' | 'object' | 'camera' | 'audience',
@@ -408,6 +465,7 @@ function resolveReferenceIds(
   explicitIds?: string[],
   roles?: Array<'singer' | 'band' | 'stage' | 'object' | 'camera' | 'audience'>,
   fallbackIds?: string[],
+  cameraId?: string,
 ): string[] {
   const validSet = new Set(project.references.map((r) => r.id))
   const isForbiddenForNonVocal = (refId: string) => {
@@ -423,8 +481,8 @@ function resolveReferenceIds(
     picked = explicitIds.filter((id) => validSet.has(id) && !isForbiddenForNonVocal(id))
   } else if (roles && roles.length > 0) {
     picked = roles
-      .map((r) => findReferenceByRoleOrName(project, r)?.id)
-      .filter((id): id is string => typeof id === 'string' && !isForbiddenForNonVocal(id))
+      .flatMap((r) => findReferences(project, r, cameraId).map((ref) => ref.id))
+      .filter((id) => !isForbiddenForNonVocal(id))
   } else if (fallbackIds && fallbackIds.length > 0) {
     picked = fallbackIds.filter((id) => validSet.has(id) && !isForbiddenForNonVocal(id))
   }
@@ -439,8 +497,8 @@ function resolveReferenceIds(
             ? ['band', 'stage']
             : ['stage']
     picked = defaultRoles
-      .map((r) => findReferenceByRoleOrName(project, r)?.id)
-      .filter((id): id is string => typeof id === 'string' && !isForbiddenForNonVocal(id))
+      .flatMap((r) => findReferences(project, r, cameraId).map((ref) => ref.id))
+      .filter((id) => !isForbiddenForNonVocal(id))
   }
 
   return [...new Set(picked)].slice(0, 3)
@@ -470,14 +528,21 @@ function fitNonOverlappingInterval(
   excludeId?: string,
   autoFit = true,
 ): { start: number; end: number } | null {
-  const clampedStart = ROUND2(Math.max(0, Math.min(duration - 0.1, rawStart)))
-  const clampedEnd = ROUND2(Math.max(clampedStart + 0.1, Math.min(duration, rawEnd)))
+  // Os cortes musicais têm milésimos: arredondar criava lacunas e falsas sobreposições entre cenas vizinhas.
+  const edges = [0, duration, ...scenes.flatMap((s) => [s.start, s.end])]
+  const snap = (v: number) => {
+    const near = edges.reduce((best, e) => (Math.abs(e - v) < Math.abs(best - v) ? e : best))
+    return Math.abs(near - v) <= 0.02 ? near : ROUND2(v)
+  }
+  const clampedStart = snap(Math.max(0, Math.min(duration - 0.1, rawStart)))
+  const snappedEnd = snap(Math.min(duration, rawEnd))
+  const clampedEnd = snappedEnd - clampedStart >= 0.05 ? snappedEnd : Math.min(duration, clampedStart + 0.1)
   const sameTrack = scenes
     .filter((s) => s.track === track && s.id !== excludeId)
     .sort((a, b) => a.start - b.start)
 
   const overlaps = (a: number, b: number) =>
-    sameTrack.some((s) => s.start < b - 0.001 && s.end > a + 0.001)
+    sameTrack.some((s) => s.start < b - 0.0001 && s.end > a + 0.0001)
 
   if (!overlaps(clampedStart, clampedEnd)) {
     return { start: clampedStart, end: clampedEnd }
@@ -491,9 +556,9 @@ function fitNonOverlappingInterval(
     if (s.end <= start + 0.001) continue
     if (s.start >= end - 0.001) break
     if (s.start <= start && s.end > start) {
-      start = ROUND2(s.end)
+      start = s.end
     } else if (s.start > start && s.start < end) {
-      end = ROUND2(s.start)
+      end = s.start
     }
   }
   if (end - start >= 0.4 && !overlaps(start, end)) {
@@ -503,23 +568,49 @@ function fitNonOverlappingInterval(
   const gaps: Array<{ start: number; end: number }> = []
   let cursor = 0
   for (const s of sameTrack) {
-    if (s.start - cursor >= 0.5) gaps.push({ start: ROUND2(cursor), end: ROUND2(s.start) })
+    if (s.start - cursor >= 0.5) gaps.push({ start: cursor, end: s.start })
     cursor = Math.max(cursor, s.end)
   }
-  if (duration - cursor >= 0.5) gaps.push({ start: ROUND2(cursor), end: ROUND2(duration) })
+  if (duration - cursor >= 0.5) gaps.push({ start: cursor, end: duration })
 
   let best: { start: number; end: number; dist: number } | null = null
   for (const g of gaps) {
     const len = Math.min(wantDur, g.end - g.start)
     if (len < 0.5) continue
-    const candidateStart = ROUND2(Math.max(g.start, Math.min(g.end - len, clampedStart)))
-    const candidateEnd = ROUND2(candidateStart + len)
+    const candidateStart = Math.max(g.start, Math.min(g.end - len, clampedStart))
+    const candidateEnd = Math.min(g.end, candidateStart + len)
     const dist = Math.abs(candidateStart - clampedStart)
     if (dist <= 6 && (!best || dist < best.dist)) {
       best = { start: candidateStart, end: candidateEnd, dist }
     }
   }
   return best ? { start: best.start, end: best.end } : null
+}
+
+/** Faixas de cobertura coerentes com a apresentação aprovada: sem plateia num estúdio, sem banda num voz e violão. */
+function allowedCoverTracks(project: PreviewProject, tracks: readonly PreviewTrack[]): PreviewTrack[] {
+  const config = project.automation?.config
+  const allowed = tracks.filter((t) => !(config && ((t === 'audience' && !config.audience) || (t === 'band' && !config.withBand))))
+  return allowed.length ? allowed : ['broll']
+}
+
+const COVER_SETTING = { show: 'live concert', studio: 'studio session', acoustic: 'intimate acoustic session', clip: 'music video set' } as const
+const coverSetting = (project: PreviewProject) => COVER_SETTING[project.automation?.config.presentation ?? 'show']
+const EMPTY_COVER = 'Photorealistic atmospheric detail of the light beams, haze and set architecture of this same location, matching its light and materials. No people, no silhouettes.'
+
+const sameDraft = (a: SceneDraft, b: SceneDraft) => JSON.stringify(a) === JSON.stringify(b)
+
+/** A IA às vezes manda os movimentos no tempo da música, fora de ordem ou maiores que a cena. Isso não pode recusar a edição inteira. */
+function fitAiMotion(motion: SceneDraft['motion'], sceneStart: number, length: number): SceneDraft['motion'] {
+  const inSongTime = motion.length > 0 && sceneStart > 0 && motion.every((m) => m.start >= sceneStart - 0.05) && motion.some((m) => m.end > length + 0.05)
+  const offset = inSongTime ? sceneStart : 0
+  const fitted: SceneDraft['motion'] = []
+  for (const m of [...motion].sort((a, b) => a.start - b.start)) {
+    const start = Math.max(fitted.at(-1)?.end ?? 0, m.start - offset)
+    const end = Math.min(length, m.end - offset)
+    if (end - start > 0.01) fitted.push({ ...m, start, end })
+  }
+  return fitted
 }
 
 function isSceneBusy(scene: PreviewScene): boolean {
@@ -542,6 +633,9 @@ function resolveTargetScene(
     return sorted[Number(indexMatch[1]) - 1]
   }
   const q = norm(rawId)
+  // Títulos se repetem entre cenas: se a selecionada tem esse título, é dela que o usuário está falando.
+  const selected = selectedSceneId ? project.scenes.find((s) => s.id === selectedSceneId) : undefined
+  if (selected && norm(selected.title) === q) return selected
   return project.scenes.find((s) => norm(s.title) === q || norm(s.title).includes(q))
 }
 
@@ -616,6 +710,8 @@ export function executePreviewAiActions(params: {
   }
 }): {
   changed: boolean
+  /** false quando só mudaram nome, modo ou textos de direção: a aprovação da montagem continua valendo. */
+  montageChanged: boolean
   applied: PreviewAiAppliedAction[]
   recommendedGenerateSceneIds: string[]
   recommendedRegenerateRefKeys: string[]
@@ -628,6 +724,7 @@ export function executePreviewAiActions(params: {
   const regenIds = new Set<string>()
   const regenRefKeys = new Set<string>()
   let changed = false
+  let detailsChanged = false
   let focusSceneId: string | null = null
   let seekSec: number | null = null
 
@@ -655,7 +752,7 @@ export function executePreviewAiActions(params: {
         }
         const singing = action.track === 'audience' && action.singing === true
         const cameraId = resolveCameraId(layout, action.track, action.cameraId, action.cameraName)
-        const referenceIds = resolveReferenceIds(project, action.track, action.referenceIds, action.referenceRoles)
+        const referenceIds = resolveReferenceIds(project, action.track, action.referenceIds, action.referenceRoles, undefined, cameraId)
         const imagePrompt = enforceVocalPromptSafety(action.track, action.imagePrompt, singing)
         const videoPrompt =
           action.videoPrompt?.trim() ||
@@ -676,7 +773,7 @@ export function executePreviewAiActions(params: {
           layoutId: layout.id,
           cameraId,
           referenceIds,
-          motion: action.motion ?? [],
+          motion: retimeMotion(fitAiMotion(action.motion ?? [], action.start, action.end - action.start), action.end - action.start, fitted.end - fitted.start),
           locked: false,
         }
         helpers.validateScene(draft)
@@ -714,15 +811,20 @@ export function executePreviewAiActions(params: {
           continue
         }
         const nextTrack = action.track ?? target.track
-        const fitted = fitNonOverlappingInterval(
-          project.scenes,
-          nextTrack,
-          action.start ?? target.start,
-          action.end ?? target.end,
-          project.duration,
-          target.id,
-          action.autoFitOverlap ?? true,
-        )
+        const wantStart = action.start ?? target.start
+        const wantEnd = action.end ?? target.end
+        const fitted =
+          nextTrack === target.track && wantStart === target.start && wantEnd === target.end
+            ? { start: target.start, end: target.end }
+            : fitNonOverlappingInterval(
+                project.scenes,
+                nextTrack,
+                wantStart,
+                wantEnd,
+                project.duration,
+                target.id,
+                action.autoFitOverlap ?? true,
+              )
         if (!fitted) {
           applied.push({ kind: action.kind, status: 'skipped', sceneId: target.id, summary: `Sem espaço livre para "${target.title}" em ${trackLabel(nextTrack)}.`, error: 'Conflito de intervalo.' })
           continue
@@ -734,7 +836,7 @@ export function executePreviewAiActions(params: {
             : target.cameraId
         const nextRefIds =
           action.referenceIds || action.referenceRoles || nextTrack !== target.track
-            ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds)
+            ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId)
             : target.referenceIds
         const wasSinging = crowdSinging(target)
         const singing = nextTrack === 'audience' && (action.singing ?? wasSinging)
@@ -756,10 +858,24 @@ export function executePreviewAiActions(params: {
           singing: nextTrack === 'audience' ? singing : undefined,
           cameraId: nextCameraId,
           referenceIds: nextRefIds,
-          motion: action.motion ?? target.motion,
+          motion: action.motion
+            ? retimeMotion(fitAiMotion(action.motion, wantStart, wantEnd - wantStart), wantEnd - wantStart, fitted.end - fitted.start)
+            : retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start),
           locked: action.locked ?? target.locked,
         }
         helpers.validateScene(nextDraft, target.id)
+        const before = toSceneDraft(target)
+        if (sameDraft(before, toSceneDraft({ ...target, ...nextDraft }))) {
+          const wantsImage = action.requestGenerate === true && Boolean(target.imagePrompt.trim())
+          if (wantsImage) regenIds.add(target.id)
+          applied.push({
+            kind: action.kind,
+            status: wantsImage ? 'applied' : 'skipped',
+            sceneId: target.id,
+            summary: wantsImage ? `"${target.title}" pronta para gerar uma nova imagem` : `"${target.title}" já estava assim; nada mudou.`,
+          })
+          continue
+        }
         const visualChanged =
           nextDraft.track !== target.track ||
           nextDraft.imagePrompt !== target.imagePrompt ||
@@ -803,7 +919,7 @@ export function executePreviewAiActions(params: {
           return true
         })
         let updatedCount = 0
-        for (const target of candidates) {
+        for (const target of candidates) try {
           if (isSceneBusy(target)) continue
           if (target.locked && action.locked !== false) continue
           const nextTrack = action.track ?? target.track
@@ -819,7 +935,7 @@ export function executePreviewAiActions(params: {
               : target.cameraId
           const nextRefIds =
             action.referenceIds || action.referenceRoles || nextTrack !== target.track
-              ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds)
+              ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId)
               : target.referenceIds
           const rawImgPrompt =
             action.imagePrompt != null
@@ -828,7 +944,10 @@ export function executePreviewAiActions(params: {
                 ? `${target.imagePrompt.trim()} ${action.appendImagePrompt.trim()}`.trim()
                 : target.imagePrompt
           const singing = nextTrack === 'audience' && (action.singing ?? crowdSinging(target))
-          const nextImagePrompt = enforceVocalPromptSafety(nextTrack, rawImgPrompt, singing)
+          const nextImagePrompt =
+            rawImgPrompt === target.imagePrompt && nextTrack === target.track && singing === crowdSinging(target)
+              ? target.imagePrompt
+              : enforceVocalPromptSafety(nextTrack, rawImgPrompt, singing)
           const nextVideoPrompt = (
             action.videoPrompt != null
               ? action.videoPrompt
@@ -851,9 +970,17 @@ export function executePreviewAiActions(params: {
             singing: nextTrack === 'audience' ? singing : undefined,
             cameraId: nextCameraId,
             referenceIds: nextRefIds,
+            motion: retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start),
             locked: action.locked ?? target.locked,
           }
           helpers.validateScene(nextDraft, target.id)
+          if (sameDraft(toSceneDraft(target), toSceneDraft({ ...target, ...nextDraft }))) {
+            if (action.requestGenerate === true && target.imagePrompt.trim()) {
+              regenIds.add(target.id)
+              updatedCount += 1
+            }
+            continue
+          }
           const visualChanged =
             nextDraft.track !== target.track ||
             nextDraft.imagePrompt !== target.imagePrompt ||
@@ -871,6 +998,8 @@ export function executePreviewAiActions(params: {
           changed = true
           focusSceneId = target.id
           seekSec = target.start
+        } catch {
+          /* uma cena incompatível não impede as outras; a contagem mostra só as que mudaram */
         }
         applied.push({
           kind: action.kind,
@@ -922,6 +1051,7 @@ export function executePreviewAiActions(params: {
           singing: nextTrack === 'audience' ? crowdSinging(target) : undefined,
           start: fitted.start,
           end: fitted.end,
+          motion: retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start),
           ...(trackChanged
             ? {
                 referenceIds: resolveReferenceIds(project, nextTrack, undefined, undefined, target.referenceIds),
@@ -930,8 +1060,15 @@ export function executePreviewAiActions(params: {
             : {}),
         }
         helpers.validateScene(nextDraft, target.id)
+        if (sameDraft(toSceneDraft(target), toSceneDraft({ ...target, ...nextDraft }))) {
+          applied.push({ kind: action.kind, status: 'skipped', sceneId: target.id, summary: `"${target.title}" já estava nesse ponto.` })
+          continue
+        }
         Object.assign(target, nextDraft)
-        if (trackChanged) target.inputRevision += 1
+        if (trackChanged) {
+          target.inputRevision += 1
+          target.exactReferences = target.referenceIds.length > 0
+        }
         changed = true
         focusSceneId = target.id
         seekSec = target.start
@@ -982,20 +1119,23 @@ export function executePreviewAiActions(params: {
           continue
         }
         const origEnd = target.end
-        target.end = splitAt
+        const [firstMotion, secondMotion] = splitMotion(target.motion, splitAt - target.start)
+        const firstDraft: SceneDraft = { ...toSceneDraft(target), end: splitAt, motion: firstMotion }
+        helpers.validateScene(firstDraft, target.id)
         const secondDraft: SceneDraft = {
-          ...toSceneDraft(target),
+          ...firstDraft,
           title: (action.secondTitle ?? `${target.title} (parte 2)`).slice(0, 160),
           start: splitAt,
           end: origEnd,
           imagePrompt: action.secondImagePrompt
-            ? enforceVocalPromptSafety(target.track, action.secondImagePrompt)
+            ? enforceVocalPromptSafety(target.track, action.secondImagePrompt, crowdSinging(target))
             : target.imagePrompt,
           videoPrompt: action.secondVideoPrompt ?? target.videoPrompt,
-          motion: [],
+          motion: secondMotion,
           locked: false,
         }
-        helpers.validateScene(secondDraft)
+        helpers.validateScene(secondDraft, target.id)
+        Object.assign(target, firstDraft)
         const second = helpers.makeScene(secondDraft)
         second.exactReferences = target.exactReferences
         project.scenes.push(second)
@@ -1045,7 +1185,8 @@ export function executePreviewAiActions(params: {
             const targetStart = ROUND2(Math.max(0, nearest.item.seam - half))
             const targetEnd = ROUND2(Math.min(project.duration, nearest.item.seam + half))
             const fitted = fitNonOverlappingInterval(project.scenes, ov.track, targetStart, targetEnd, project.duration, ov.id, false)
-            if (fitted && fitted.start < nearest.item.seam - 0.2 && fitted.end > nearest.item.seam + 0.2) {
+            if (fitted && (fitted.start !== ov.start || fitted.end !== ov.end) && fitted.start < nearest.item.seam - 0.2 && fitted.end > nearest.item.seam + 0.2) {
+              ov.motion = retimeMotion(ov.motion, ov.end - ov.start, fitted.end - fitted.start)
               ov.start = fitted.start
               ov.end = fitted.end
               changed = true
@@ -1056,7 +1197,7 @@ export function executePreviewAiActions(params: {
           }
         }
 
-        const preferred = action.preferredTracks?.length ? action.preferredTracks : (['audience', 'band', 'broll'] as const)
+        const preferred = allowedCoverTracks(project, action.preferredTracks?.length ? action.preferredTracks : ['audience', 'band', 'broll'])
         let createdIdx = 0
         for (const item of seams) {
           const alreadyBridged = project.scenes.some(
@@ -1076,10 +1217,10 @@ export function executePreviewAiActions(params: {
           const imagePrompt = enforceVocalPromptSafety(
             track,
             track === 'audience'
-              ? 'Photorealistic cinematic live concert audience cutaway facing the stage, emotionally engaged and applauding under warm stage spill lights.'
+              ? `Photorealistic cinematic ${coverSetting(project)} audience cutaway facing the stage, emotionally engaged and applauding under warm stage spill lights.`
               : track === 'band'
-                ? 'Photorealistic cinematic live concert band performance close-up on musician and instrument under warm stage lights, excluding the lead singer.'
-                : 'Photorealistic atmospheric stage lighting beam and architectural set detail cutaway, no singer singing.',
+                ? `Photorealistic cinematic ${coverSetting(project)} band performance close-up on musician and instrument in the same light, excluding the lead singer.`
+                : EMPTY_COVER,
           )
           const draft: SceneDraft = {
             track,
@@ -1125,7 +1266,7 @@ export function executePreviewAiActions(params: {
           })
           continue
         }
-        const replacement = action.replacementTrack ?? 'band'
+        const replacement = allowedCoverTracks(project, [action.replacementTrack ?? 'band'])[0]!
         let converted = 0
         for (const s of project.scenes) {
           if (s.track !== 'singer' || s.locked || isSceneBusy(s)) continue
@@ -1143,10 +1284,10 @@ export function executePreviewAiActions(params: {
           s.imagePrompt = enforceVocalPromptSafety(
             targetTrack,
             targetTrack === 'band'
-              ? 'Photorealistic cinematic live concert band performance shot focused on musicians playing instruments on stage, excluding the lead singer.'
+              ? `Photorealistic cinematic ${coverSetting(project)} band performance shot focused on musicians playing instruments, excluding the lead singer.`
               : targetTrack === 'audience'
-                ? 'Photorealistic cinematic live concert audience reacting emotionally to instrumental music, closed mouths and NO singing, facing the stage.'
-                : 'Photorealistic atmospheric stage lighting and set detail shot during instrumental passage.',
+                ? `Photorealistic cinematic ${coverSetting(project)} audience reacting emotionally to instrumental music, closed mouths and NO singing, facing the stage.`
+                : EMPTY_COVER,
           )
           s.videoPrompt = 'Smooth cinematic motion during instrumental passage. Pure non-vocal cutaway; no singing, no vocal lip movement.'
           s.engine = resolvePreviewVideoEngine({ track: targetTrack })
@@ -1188,8 +1329,7 @@ export function executePreviewAiActions(params: {
         const refIds = (
           action.referenceIds?.filter((id) => validRefIds.has(id)) ??
           (action.referenceRoles
-            ?.map((r) => findReferenceByRoleOrName(project, r)?.id)
-            .filter((id): id is string => Boolean(id)) ??
+            ?.flatMap((r) => findReferences(project, r).map((ref) => ref.id)) ??
             (action.entityKind === 'musician'
               ? [findReferenceByRoleOrName(project, 'band')?.id].filter((id): id is string => Boolean(id))
               : []))
@@ -1487,7 +1627,7 @@ export function executePreviewAiActions(params: {
           applied.push({ kind: action.kind, status: 'skipped', summary: `Nenhum texto informado para "${job.title}".`, error: 'Prompt vazio.' })
           continue
         }
-        changed = true
+        detailsChanged = true
         if (action.requestRegenerate !== false) regenRefKeys.add(job.key)
         applied.push({
           kind: action.kind,
@@ -1504,7 +1644,7 @@ export function executePreviewAiActions(params: {
         if (action.formation !== undefined) project.automation.config.formation = action.formation
         if (action.withBand !== undefined) project.automation.config.withBand = action.withBand
         if (action.audience !== undefined) project.automation.config.audience = action.audience
-        changed = true
+        detailsChanged = true
         applied.push({
           kind: action.kind,
           status: 'applied',
@@ -1525,7 +1665,7 @@ export function executePreviewAiActions(params: {
           parts.push(`modelo Flow=${action.imageModel ?? 'padrão'}`)
         }
         if (parts.length > 0) {
-          changed = true
+          detailsChanged = true
           applied.push({
             kind: action.kind,
             status: 'applied',
@@ -1546,7 +1686,8 @@ export function executePreviewAiActions(params: {
   }
 
   return {
-    changed,
+    changed: changed || detailsChanged,
+    montageChanged: changed,
     applied,
     recommendedGenerateSceneIds: [...regenIds],
     recommendedRegenerateRefKeys: [...regenRefKeys],
@@ -1603,12 +1744,26 @@ export async function sendPreviewChat(
 
   const history = readMessages(input.previewId)
   const voiceAudio = sanitizeVoiceAudioMeta(input.voiceAudio, isVoiceNotePath)
+  const targetScene = input.selectedSceneId
+    ? currentProject.scenes.find((s) => s.id === input.selectedSceneId)
+    : undefined
   const userMessage: PreviewAiChatMessage = {
     id: randomUUID(),
     role: 'user',
     text: input.text.trim(),
     createdAt: new Date().toISOString(),
     ...(voiceAudio ? { voiceAudio } : {}),
+    ...(targetScene
+      ? {
+          scene: {
+            id: targetScene.id,
+            title: targetScene.title,
+            track: targetScene.track,
+            start: targetScene.start,
+            end: targetScene.end,
+          },
+        }
+      : {}),
   }
 
   const context = await collectFullPreviewSystemContext({
@@ -1617,9 +1772,12 @@ export async function sendPreviewChat(
     selectedSceneId: input.selectedSceneId ?? null,
   })
 
+  const memories = await previewNeuralMemories(currentProject)
+
   const prompt = buildFullPreviewDirectorPrompt({
     project: currentProject,
     context,
+    memories: memories.block,
     history,
     userText: userMessage.text,
     playheadSec: input.playheadSec ?? null,
@@ -1630,7 +1788,12 @@ export async function sendPreviewChat(
   const parsed = parsePreviewAiReply(raw)
 
   let updatedProject = syncPreview(input.previewId)
-  const appliedActions: PreviewAiAppliedAction[] = []
+  const appliedActions: PreviewAiAppliedAction[] = parsed.rejected.map(({ kind, field }) => ({
+    kind,
+    status: 'skipped',
+    summary: 'A IA montou um dos pedidos com dados inválidos; ele não foi aplicado.',
+    error: `campo ${field}`,
+  }))
   const regenSceneIds = new Set<string>()
   const regenRefKeys = new Set<string>()
   let focusSceneId: string | null = null
@@ -1648,19 +1811,31 @@ export async function sendPreviewChat(
         batch.push(parsed.actions[idx]!)
         idx += 1
       }
-      const mutated = applyPreviewBatchMutation(
-        input.previewId,
-        updatedProject.revision,
-        (working, helpers) => {
-          const res = executePreviewAiActions({
-            project: working,
-            actions: batch,
-            selectedSceneId: input.selectedSceneId ?? null,
-            helpers,
-          })
-          return { changed: res.changed, result: res }
-        },
-      )
+      let mutated
+      try {
+        mutated = applyPreviewBatchMutation(
+          input.previewId,
+          syncPreview(input.previewId).revision,
+          (working, helpers) => {
+            const res = executePreviewAiActions({
+              project: working,
+              actions: batch,
+              selectedSceneId: input.selectedSceneId ?? null,
+              helpers,
+            })
+            return { changed: res.changed, montageChanged: res.montageChanged, result: res }
+          },
+        )
+      } catch (err) {
+        // A resposta da IA não pode se perder porque a montagem está bloqueada agora.
+        appliedActions.push({
+          kind: batch[0]!.kind,
+          status: 'skipped',
+          summary: batch.length === 1 ? 'A alteração não foi aplicada.' : `${batch.length} alterações não foram aplicadas.`,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        continue
+      }
       updatedProject = mutated.project
       appliedActions.push(...mutated.result.applied)
       for (const id of mutated.result.recommendedGenerateSceneIds) regenSceneIds.add(id)
@@ -1683,6 +1858,7 @@ export async function sendPreviewChat(
       continue
     }
     try {
+      updatedProject = syncPreview(input.previewId)
       if (action.kind === 'update_project_settings' && action.imageModel !== undefined) {
         updatedProject = await patchPreview(input.previewId, updatedProject.revision, {
           kind: 'imageModel',
@@ -1857,20 +2033,26 @@ export async function sendPreviewChat(
   const recommendedGenerateSceneIds = [...regenSceneIds]
   const recommendedRegenerateRefKeys = [...regenRefKeys]
 
+  // A IA escreve a resposta antes de o Atlas executar: se tudo falhou, "Ajustei a cena" seria mentira.
+  const allFailed = appliedActions.length > 0 && appliedActions.every((a) => a.status === 'skipped' && a.error)
+
   const assistantMessage: PreviewAiChatMessage = {
     id: randomUUID(),
     role: 'assistant',
     text: blockedByVoice
       ? 'Por segurança, eu não aprovo nem cancelo por voz. Faça isso com um clique no botão da tela.'
-      : parsed.reply,
+      : allFailed
+        ? 'Não consegui aplicar esse pedido e nada foi alterado. O motivo está logo abaixo.'
+        : parsed.reply,
     createdAt: new Date().toISOString(),
     provider: chosenProvider,
+    ...(memories.count > 0 ? { usedMemories: memories.count } : {}),
     ...(appliedActions.length > 0 ? { actions: appliedActions } : {}),
     ...(recommendedGenerateSceneIds.length > 0 ? { recommendedGenerateSceneIds } : {}),
     ...(recommendedRegenerateRefKeys.length > 0 ? { recommendedRegenerateRefKeys } : {}),
   }
 
-  const nextMessages = [...history, userMessage, assistantMessage].slice(-MAX_MESSAGES)
+  const nextMessages = [...readMessages(input.previewId), userMessage, assistantMessage].slice(-MAX_MESSAGES)
   writeMessages(input.previewId, nextMessages)
 
   return {

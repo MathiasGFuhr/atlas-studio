@@ -1497,5 +1497,6 @@ export const IPC = {
     transcribe: 'voice:transcribe',
     status: 'voice:status',
     deleteClip: 'voice:deleteClip',
+    speak: 'voice:speak',
   },
 } as const

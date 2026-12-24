@@ -3,6 +3,7 @@ import { Check, History, Image, Loader2, Pause, Play, RefreshCw, Sparkles, Uploa
 import type { Channel } from '../../../shared/types'
 import { automationRunning, dependentReferenceJobs, displayImage, type PreviewAutomaticConfig, type PreviewProject, type PreviewReference, type PreviewReferenceJob, type PreviewReferenceRegenerateInput } from '../../../shared/atlasPreview/contracts'
 import { getAtlasApi } from '../../lib/api'
+import { Modal } from '../Modal'
 import { ApprovedConcept, ConceptPanel, conceptStageText } from './ConceptPanel'
 import { Button, Field } from './controls'
 import { conceptErrorText, usePreviewConcept } from './usePreviewConcept'
@@ -46,16 +47,10 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
   const [modalKey,setModalKey]=useState<string|null>(null)
   const [previewRefId,setPreviewRefId]=useState<string|null>(null)
   const [regenMode,setRegenMode]=useState(false)
-  const [adjustment,setAdjustment]=useState('')
-  const [customPrompt,setCustomPrompt]=useState('')
+  // O texto fica guardado por referência: fechar a janela ou uma recusa do Flow não apaga o que foi escrito.
+  const [regenTexts,setRegenTexts]=useState<Record<string,{adjustment:string;prompt:string|null}>>({})
   const [includeDependents,setIncludeDependents]=useState(true)
   useEffect(()=>{let alive=true;getAtlasApi().channels.list({channelType:'music'}).then(v=>{if(alive)setChannels(v)}).catch(e=>{if(alive)setChannelsError(String(e))});return()=>{alive=false}},[])
-  useEffect(()=>{
-    if(!modalKey)return
-    const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')setModalKey(null)}
-    window.addEventListener('keydown',onKey)
-    return()=>window.removeEventListener('keydown',onKey)
-  },[modalKey])
   const idea=concept.idea
   const singer=layout.entities.find(e=>e.kind==='singer')?.name??p.channelName??'cantor'
   const locked=busy||concept.loading||concept.stage!==null
@@ -81,6 +76,9 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
   ]
   const allRefsReady=Boolean(a&&a.references.every(r=>r.status==='ready'))
   const activeJob=modalKey&&a?a.references.find(j=>j.key===modalKey)??null:null
+  const regenText=activeJob?regenTexts[activeJob.key]:undefined
+  const adjustment=regenText?.adjustment??'',customPrompt=regenText?.prompt??activeJob?.prompt??''
+  const setRegenText=(patch:Partial<{adjustment:string;prompt:string|null}>)=>{if(modalKey)setRegenTexts(all=>({...all,[modalKey]:{...(all[modalKey]??{adjustment:'',prompt:null}),...patch}}))}
   const activeVersions=activeJob?jobVersions(activeJob,p.references):[]
   const viewedRef=activeVersions.find(r=>r.id===previewRefId)??activeVersions.find(r=>r.id===activeJob?.referenceId)??activeVersions.at(-1)??null
   const affectedDependents=activeJob&&a?dependentReferenceJobs(a.references,activeJob.key).filter(d=>d.status!=='waiting'||d.referenceId||d.flowSceneId):[]
@@ -91,8 +89,6 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
     setModalKey(job.key)
     setPreviewRefId(job.referenceId??versions.at(-1)?.id??null)
     setRegenMode(openRegenerate)
-    setAdjustment('')
-    setCustomPrompt(job.prompt)
     setIncludeDependents(true)
   }
 
@@ -115,7 +111,7 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
       uploadConsent:true,
     }
     setModalKey(null)
-    await onRegenerateReference(payload)
+    if(await onRegenerateReference(payload))setRegenTexts(all=>{const next={...all};delete next[payload.key];return next})
   }
 
   return <div className="ap-auto">
@@ -198,14 +194,13 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
       </section>
       {a.config.concept&&<ApprovedConcept idea={a.config.concept} singer={singer} config={a.config}/>}
       {stage}
-      {activeJob&&<div className="ap-ref-overlay" role="dialog" aria-modal="true" aria-label={activeJob.title} onClick={()=>setModalKey(null)}>
-        <div className="ap-ref-dialog" onClick={e=>e.stopPropagation()}>
+      {activeJob&&<Modal open size="xl" title={activeJob.title} onClose={()=>setModalKey(null)}>
+        <div className="ap-shell ap-ref-dialog">
           <div className="ap-panel-head">
-            <div><h3>{activeJob.title}</h3><p>{activeJob.pendingRegenerate?'Regenerando ao concluir…':statuses[activeJob.status]}</p></div>
+            <p>{activeJob.pendingRegenerate?'Regenerando ao concluir…':statuses[activeJob.status]}</p>
             <div className="ap-stage-toolbar">
               <Button secondary disabled={busy||activeInFlight||scenesBusy||a.phase==='analyzing'} onClick={()=>void handleImportFromPc(activeJob.key,true)}><Upload size={14}/> Importar do PC</Button>
               {!regenMode&&<Button secondary disabled={busy||activeInFlight||scenesBusy||a.phase==='analyzing'} onClick={()=>setRegenMode(true)}><RefreshCw size={14}/> Regenerar</Button>}
-              <Button secondary onClick={()=>setModalKey(null)}>Fechar</Button>
             </div>
           </div>
           {viewedRef&&<div className="ap-ref-dialog-stage"><img src={viewedRef.url} alt={activeJob.title}/></div>}
@@ -222,11 +217,11 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
           </div>}
           {regenMode&&<div className="ap-ref-regen-form">
             <Field label="O que ajustar na nova imagem (opcional)">
-              <textarea rows={2} maxLength={1500} disabled={busy} placeholder="Ex.: sem chapéu, jaqueta escura, iluminação mais quente, manter violão visível…" value={adjustment} onChange={e=>setAdjustment(e.target.value)}/>
+              <textarea rows={2} maxLength={1500} disabled={busy} placeholder="Ex.: sem chapéu, jaqueta escura, iluminação mais quente, manter violão visível…" value={adjustment} onChange={e=>setRegenText({adjustment:e.target.value})}/>
             </Field>
             <details className="ap-ref-prompt-details">
               <summary>Editar prompt completo (avançado)</summary>
-              <textarea rows={4} maxLength={8000} disabled={busy} value={customPrompt} onChange={e=>setCustomPrompt(e.target.value)}/>
+              <textarea rows={4} maxLength={8000} disabled={busy} value={customPrompt} aria-label="Prompt completo" onChange={e=>setRegenText({prompt:e.target.value})}/>
             </details>
             {affectedDependents.length>0&&<label className="ap-check">
               <input type="checkbox" checked={includeDependents} disabled={busy} onChange={e=>setIncludeDependents(e.target.checked)}/>
@@ -239,7 +234,7 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
             </div>
           </div>}
         </div>
-      </div>}
+      </Modal>}
     </>}
   </div>
 }

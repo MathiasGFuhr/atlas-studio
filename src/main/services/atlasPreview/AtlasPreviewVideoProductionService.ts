@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
-import { planPreviewVideos, type PreviewComfyProgress, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
+import { planPreviewVideos, type PreviewComfyProgress, type PreviewVideoAction, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
 import { countComfyJobs, type ComfyBatchView } from '../../../shared/comfy'
 import { projectTimeline } from '../../../shared/atlasPreview/timeline'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
@@ -446,7 +446,7 @@ export async function getPreviewVideos(id:string){
     return state
   })
 }
-export async function controlPreviewVideos(id:string,revision:number,action:'start'|'pause'|'cancel'|'retry'|'deliver',confirmed:boolean,sceneId?:string){
+export async function controlPreviewVideos(id:string,revision:number,action:PreviewVideoAction,confirmed:boolean,sceneId?:string){
   if(action==='pause'||action==='cancel'){
     const current=read(id)
     if(current?.revision===revision){stopSession(id);await locks.get(id)?.catch(()=>undefined)}
@@ -457,13 +457,30 @@ export async function controlPreviewVideos(id:string,revision:number,action:'sta
     if(action==='pause'){stopSession(id);if(state.status==='complete')return state;pauseProvider(state);state.status='paused';return write(state)}
     if(action==='cancel'){
       stopSession(id)
-      if(state.batch&&!state.batch.id)throw new Error('Envio incerto: confira a fila do provedor antes de qualquer novo envio.')
+      if(state.batch&&!state.batch.id)throw new Error('Envio sem confirmação: confira a fila do provedor e use "Já conferi — liberar".')
       if(state.batch?.id){
         if(state.batch.engine==='comfy')await comfyQueueService.cancel(state.batch.id)
         else await flowVideoQueueService.cancelPendingOrActive(state.batch.id)
       }
       state.status='paused';await refresh(state)
       if(!state.batch)for(const s of state.scenes.filter(x=>x.status==='waiting')){s.status='failed';s.error='Produção interrompida.'}
+      return write(state)
+    }
+    if(action==='release'){
+      if(!confirmed)throw new Error('Confirme que você já conferiu estes vídeos no provedor.')
+      stopSession(id)
+      await refresh(state)
+      const batch=state.batch
+      const known=batch?.id&&(batch.engine==='comfy'?comfyQueueService.view(batch.id):flowVideoRepository.getBatch(batch.id))
+      const note='Liberada após a sua conferência no provedor. Regenere quando quiser.'
+      for(const s of state.scenes.filter(x=>x.status==='uncertain'||!known&&batch?.sceneIds.includes(x.sceneId)&&x.status!=='ready')){
+        const flowScene=batch?.flowSceneIds?.[s.sceneId]
+        if(flowScene)flowVideoQueueService.acknowledgeSceneReconciliation(flowScene)
+        delete s.comfyJobStatus;s.status='failed';s.error=note
+      }
+      if(!known){delete state.batch;delete state.comfyProgress}
+      state.status='paused';delete state.error
+      await refresh(state)
       return write(state)
     }
     const p=currentApproved(id,revision)

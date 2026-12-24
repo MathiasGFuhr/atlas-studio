@@ -10,7 +10,7 @@ const mock=vi.hoisted(()=>({
   root:'',p:null as unknown as PreviewProject,
   comfyConfig:{workflowPreset:'ltx-2.3-hq-a',durationPadding:1,queueSize:7,workflowMapping:{},baseUrl:'http://comfy',lipsyncRunpodAutomatic:false,hasRunpodApiKey:false} as Record<string,unknown>,
   comfyStart:vi.fn(),comfyView:vi.fn(),comfyPause:vi.fn(),comfyResume:vi.fn(),comfyCancel:vi.fn(),comfyList:vi.fn(),
-  flowCreate:vi.fn(),flowAdd:vi.fn(),flowStart:vi.fn(),flowPause:vi.fn(),flowResume:vi.fn(),flowCancel:vi.fn(),flowGet:vi.fn(),register:vi.fn(),
+  flowCreate:vi.fn(),flowAdd:vi.fn(),flowStart:vi.fn(),flowPause:vi.fn(),flowResume:vi.fn(),flowCancel:vi.fn(),flowGet:vi.fn(),flowAck:vi.fn(),register:vi.fn(),
   checkOwner:vi.fn(),ffmpeg:vi.fn(),probe:vi.fn(),importMedia:vi.fn(),editorCreate:vi.fn(),editorGet:vi.fn(),editorList:vi.fn(),editorUpdate:vi.fn(),editorRecord:vi.fn(),editorOriginal:vi.fn(),
   capabilities:vi.fn(),ensureFlow:vi.fn(),
 }))
@@ -20,7 +20,7 @@ vi.mock('../comfy',()=>({comfyQueueService:{startBatch:mock.comfyStart,view:mock
 vi.mock('../comfy/comfyStore',()=>({sqliteComfyStore:{getConfig:()=>({...mock.comfyConfig}),getWorkflow:()=>({})}}))
 vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{
   getActiveProviderId:()=> 'flowpilot',getActiveProvider:()=>({isMock:false,capabilitiesForDispatch:mock.capabilities}),
-  createBatch:mock.flowCreate,addScene:mock.flowAdd,startBatch:mock.flowStart,pauseBatch:mock.flowPause,resumeBatch:mock.flowResume,cancelPendingOrActive:mock.flowCancel,
+  createBatch:mock.flowCreate,addScene:mock.flowAdd,startBatch:mock.flowStart,pauseBatch:mock.flowPause,resumeBatch:mock.flowResume,cancelPendingOrActive:mock.flowCancel,acknowledgeSceneReconciliation:mock.flowAck,
 }}))
 vi.mock('../../repositories/flowVideoRepository',()=>({flowVideoRepository:{getBatch:mock.flowGet}}))
 vi.mock('../../repositories/flowImagesRegistry',()=>({flowImagesRegistry:{registerImage:mock.register}}))
@@ -139,6 +139,30 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     const saved=normalizeTimeline(editor.timeline,'16:9')
     expect(saved.clips.map(c=>[c.id,c.trackId])).toEqual(clips.map((c:any)=>[c.id,c.trackId]))
     expect(events).toEqual(['editor-preview','editor-preview'])
+  })
+  it('libera um vídeo incerto só com clique confirmado e sem reenviar nada',async()=>{
+    mock.p.scenes=[mock.p.scenes[1]];Object.assign(mock.p.scenes[0],{start:0,end:4});mock.p.duration=4
+    await preparePreviewVideos('preview',1);await controlPreviewVideos('preview',1,'start',true);await tick()
+    flow.scenes[0].jobs=[{reconciliationRequired:true,status:'reconciliation_required'}];flow.scenes[0].status='paused';flow.status='paused'
+    await tick()
+    expect(await getPreviewVideos('preview')).toMatchObject({status:'uncertain'})
+    await expect(controlPreviewVideos('preview',1,'release',false)).rejects.toThrow(/conferiu/)
+    const sent=mock.flowStart.mock.calls.length
+    const state=await controlPreviewVideos('preview',1,'release',true)
+    expect(mock.flowAck).toHaveBeenCalledWith('flow-scene-0')
+    expect(state).toMatchObject({status:'paused',scenes:[{status:'failed'}]});expect(state.batch).toBeUndefined()
+    expect(mock.flowStart).toHaveBeenCalledTimes(sent)
+    await controlPreviewVideos('preview',1,'retry',true);await tick()
+    expect(mock.flowStart).toHaveBeenCalledTimes(sent+1)
+  })
+  it('libera também o lote que nunca chegou a confirmar o ID',async()=>{
+    await preparePreviewVideos('preview',1)
+    const file=path.join(mock.root,'video-production','state.json'),raw=JSON.parse(fs.readFileSync(file,'utf8'))
+    fs.writeFileSync(file,JSON.stringify({...raw,status:'uncertain',batch:{engine:'comfy',token:'t',sceneIds:['cantor'],location:'perdido'}}))
+    const state=await controlPreviewVideos('preview',1,'release',true)
+    expect(state.batch).toBeUndefined();expect(state.status).toBe('paused')
+    expect(state.scenes.map(s=>s.status)).toEqual(['failed','waiting'])
+    expect(mock.comfyStart).not.toHaveBeenCalled()
   })
   it('uma falha no Editor não pausa a geração em andamento',async()=>{
     mock.p.scenes[1]={...mock.p.scenes[1],track:'band',engine:'comfy'}

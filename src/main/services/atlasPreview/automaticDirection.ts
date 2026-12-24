@@ -53,8 +53,22 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   }
   const audienceCam=layout.cameras.find(c=>c.name==='Plateia · contra-plano')?.id??camera(3).id
   // Planos de abertura e detalhe sem cantor cantando (evita microfone gigante flutuante e evita cantor no microfone durante instrumental).
-  const opening=['Luzes de palco acendendo sobre o cenário','Perspectiva baixa pela borda do palco e refletores','Feixes de luz atravessando a atmosfera do ambiente','Detalhe arquitetônico do cenário e iluminação quente','Plano atmosférico dos equipamentos e piso do palco']
-  const details=['Reflexo da iluminação no piso e nas estruturas do cenário','Feixe de contra-luz cruzando o palco em profundidade','Plano baixo de monitores, cabos e piso do palco','Textura de iluminação quente sobre a cenografia','Profundidade de campo pelas estruturas e luzes do cenário']
+  // B-roll é o show e o lugar. Cantor, banda e plateia já têm faixa própria e aqui sairiam com outro rosto.
+  type Insert={title:string;shot:string;motion:string}
+  const place:Insert={title:'O lugar do show',shot:'Wide establishing view of the place where this performance happens, seen from outside and far away at the same time of day as the set photo: if it is an indoor venue, its facade with light spilling from the doors; if it is outdoors, the surrounding landscape and sky with the lit structure small in the distance',motion:'Slow aerial-style drift toward the place'}
+  const lights:Insert={title:'Luzes na névoa',shot:'Low upward view of the light sources of this set glowing through thin haze, only fixtures and beams in frame',motion:'Lights swell gradually while haze drifts slowly through the beams'}
+  const floor:Insert={title:'Luz rasante no piso',shot:'Extreme low-angle macro along the floor of this set, warm light raking across the surface texture, background dissolved into soft bokeh',motion:'Slow lateral slider move at floor height with a gentle light change'}
+  const dust:Insert={title:'Partículas na contraluz',shot:'Close view of dust and haze particles floating through one hard backlight beam against a dark background',motion:'Particles drift slowly through the beam, camera locked'}
+  const material:Insert={title:'Textura do cenário',shot:'Tight 85mm detail of the scenery material of this set, light grazing its surface and slowly revealing relief and color',motion:'Light slides slowly across the material, camera drifting sideways'}
+  const desk:Insert={title:'Mesa de som acesa',shot:'Tight macro of an unattended mixing console in the dark, faders in soft focus and level meters glowing in the color palette of the set',motion:'Meters pulse with the music, slow push-in'}
+  const backstage:Insert={title:'Bastidor vazio',shot:'Deserted backstage passage with flight cases and coiled cables, colored light from the set leaking in through a gap at the end',motion:'Slow forward dolly toward the light'}
+  const surroundings:Insert={title:'Entorno do cenário',shot:'Quiet detail of the surroundings of this set: architecture, window, foliage or sky, whichever truly belongs to the location in the set photo, in the same light',motion:'Gentle drift with natural movement of air and light'}
+  const inserts:Insert[]={show:[place,lights,backstage,floor,desk,dust],studio:[desk,lights,material,dust,surroundings],acoustic:[surroundings,dust,material,place,lights],clip:[place,surroundings,lights,material,dust,floor]}[config.presentation]
+  let insertCount=0
+  const addInsert=(prefix:string,start:number,end:number,camId:string,section:string)=>{
+    const v=inserts[insertCount++%inserts.length]
+    add('broll',prefix+v.title,start,end,v.shot,camId,['stage'],v.motion,section,'')
+  }
   let cursor=0
   const add=(track:SceneDraft['track'],title:string,start:number,end:number,shot:string,camId:string,keys:string[],motion:string,section:string,lyric:string,singing=false)=>{
     if(end-start<.05)return
@@ -62,12 +76,14 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
       ? 'Close-up LipSync framing (chest/shoulders up, face and mouth large and sharply readable at the microphone; never a distant wide shot).'
       : singing
       ? 'AUDIENCE SINGING SHOT: the crowd sings along with open mouths; DO NOT depict the lead singer at a vocal microphone and no oversized floating props.'
+      : track==='broll'
+      ? 'STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone in this frame; no singing lips and no oversized floating props. EMPTY FRAME: absolutely no people, no musicians, no hands, no silhouettes, no figures seen from behind.'
       : 'STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone in this frame; no singing lips and no oversized floating props.'
     const mid=(start+end)/2
     const moment=config.concept?.moments.find(m=>mid>=m.start&&mid<m.end)
     const direction=config.concept?`${conceptWorld(config)}${line('Camera language',config.concept.camera)}${line('Direction for this moment, only where compatible with the framing rule above',moment?[moment.title,moment.idea].filter(Boolean).join(' - '):'')}`:''
-    const imagePrompt=`Photorealistic cinematic single music-video frame, ${setting[config.presentation]}. ${shot}. ${vocalRule} Musical section: ${section}. ${lyric&&track==='singer'?'Emotional context of the exact sung lyric: '+lyric.slice(0,260)+'. ':''} ${config.brief}.${direction} Match the attached generated project-specific visual references exactly: identities, wardrobe, equipment, light, set geometry, fixed world positions. ${config.audience?'Audience only where the camera can physically see it; all audience faces orient toward the stage.':'No audience anywhere.'} Do not include captions, sheet panels, logos, diagrams or invented musicians.`.slice(0,8000)
-    result.push({draft:{track,title:short(title),start,end,imagePrompt,videoPrompt:`${motion}.${track==='singer'?'':line('Camera language',config.concept?.camera)} Preserve the exact position, identity and appearance in the frame. ${track==='singer'?'Sing or speak precisely in sync with the original audio; keep mouth clearly visible.':singing?'The crowd sings along naturally with the vocals.':'Pure non-vocal instrumental or reaction cutaway; no singing, no vocal lip movement.'}`,engine:resolvePreviewVideoEngine({track,singing}),...(track==='audience'?{singing}:{}),layoutId:layout.id,cameraId:camId,referenceIds:[],motion:[{start:0,end:end-start,camera:motion.slice(0,200),action:shot.slice(0,1000)}],locked:false},keys:[...new Set(keys)].slice(0,3)})
+    const imagePrompt=`Photorealistic cinematic single music-video frame, ${setting[config.presentation]}. ${shot}. ${vocalRule} Musical section: ${section}. ${lyric&&track==='singer'?'Emotional context of the exact sung lyric: '+lyric.slice(0,260)+'. ':''} ${config.brief}.${direction} ${track==='broll'?'Match the attached set photo in materials, colors, light and design; it is a style reference only: do not repeat its framing and do not show the full stage.':'Match the attached generated project-specific visual references exactly: identities, wardrobe, equipment, light, set geometry, fixed world positions.'} ${config.audience&&track==='broll'?'No audience in frame.':config.audience?'Audience only where the camera can physically see it; all audience faces orient toward the stage.':'No audience anywhere.'} Do not include captions, sheet panels, logos, diagrams or invented musicians.`.slice(0,8000)
+    result.push({draft:{track,title:short(title),start,end,imagePrompt,videoPrompt:`${motion}.${track==='singer'?'':line('Camera language',config.concept?.camera)} ${track==='broll'?'Nobody enters the frame at any moment. Keep the composition of the frame.':'Preserve the exact position, identity and appearance in the frame.'} ${track==='singer'?'Sing or speak precisely in sync with the original audio; keep mouth clearly visible.':singing?'The crowd sings along naturally with the vocals.':'Pure non-vocal instrumental or reaction cutaway; no singing, no vocal lip movement.'}`,engine:resolvePreviewVideoEngine({track,singing}),...(track==='audience'?{singing}:{}),layoutId:layout.id,cameraId:camId,referenceIds:[],motion:[{start:0,end:end-start,camera:motion.slice(0,200),action:shot.slice(0,1000)}],locked:false},keys:[...new Set(keys)].slice(0,3)})
   }
   const baseMeta:{track:SceneDraft['track'];start:number;end:number;vocal:boolean;section:string;lyric:string;seg:typeof segments[number];cutIndex:number}[]=[]
   for(let i=0;i<cuts.length;i++){
@@ -92,9 +108,8 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
       add('singer',section+' · '+(duo?'Dupla':'Voz'),start,end,shot,duo?camera(n).id:closeCam(singers[0].id)??camera(n).id,[group,photo(n),'microphone'],['Slow dolly-in','Subtle lateral slide','Gentle camera hold'][n],section,lyric)
     }else if(i===0||!config.withBand||!musicians.length){
       baseTrack='broll'
-      const shot=i===0?opening[seed%opening.length]:details[(seed+i)%details.length]
       // Nunca anexar photo(n) (com cantor no microfone) nem prancha solta de microfone em B-roll instrumental.
-      add('broll',i===0?'Abertura · '+shot:section+' · '+shot,start,end,`${shot}, a pure atmospheric set and lighting frame with no singer singing`,camera(n).id,config.audience?['stage','audience']:['stage'],'Controlled cinematic reveal',section,'')
+      addInsert(i===0?'Abertura · ':section+' · ',start,end,camera(n).id,section)
     }else{
       baseTrack='band'
       // Select only registered performers, with section-specific prioritization.
@@ -162,8 +177,7 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
       const m=musicians[(seed+vocalBridgeCount+left.cutIndex)%musicians.length]
       add('band','Acompanhamento · '+m.name,a,b,`Cinematic instrument detail and face of ${m.name}, playing naturally in their marked position, excluding the lead singer from the frame`,closeCam(m.id)??camera(n).id,['band','stage'],'Short tracking move bridging the vocal transition',section,'')
     }else{
-      const shot=details[(seed+left.cutIndex+vocalBridgeCount)%details.length]
-      add('broll',shot,a,b,`${shot}, a pure atmospheric set and lighting cutaway with no singer singing`,camera(n).id,['stage'],'Brief expressive detail cutaway bridging the scene transition',section,'')
+      addInsert('',a,b,camera(n).id,section)
     }
     lastOverlayEnd=b
     lastOverlayTrack=track

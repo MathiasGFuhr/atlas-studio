@@ -3442,5 +3442,8 @@ export const mockApi = {
       throw new Error('Transcrição de voz disponível no aplicativo desktop.')
     },
     deleteClip: async () => false,
+    speak: async () => {
+      throw new Error('Voz disponível no aplicativo desktop.')
+    },
   },
 }

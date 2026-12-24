@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { defaultStage } from '../../../shared/atlasPreview/stageGeometry'
+import { defaultStage, spatialPrompt, stageForScene } from '../../../shared/atlasPreview/stageGeometry'
 import type { PreviewAutomaticConfig, PreviewProject } from '../../../shared/atlasPreview/contracts'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { addDetailCameras, automaticScenes } from './automaticDirection'
@@ -39,6 +39,29 @@ describe('plateia cantando na direção automática', () => {
     const all = scenes(['Verso', 'Refrão', 'Verso', 'Refrão'], { engine: 'comfy' })
     for (const s of all) expect([s.track, Boolean(s.singing), s.engine]).toEqual([s.track, Boolean(s.singing), s.track === 'singer' || s.track === 'band' || s.singing ? 'comfy' : 'flow'])
     expect(all.some((s) => s.engine === 'flow')).toBe(true)
+  })
+
+  it('B-roll mostra o show e o lugar, sem ninguém e sem repetir o plano seguido', () => {
+    const broll = scenes(['Verso', 'Refrão', 'Verso', 'Refrão', 'Verso']).filter((s) => s.track === 'broll')
+    expect(broll.length).toBeGreaterThan(2)
+    for (const s of broll) {
+      expect(s.imagePrompt).toMatch(/EMPTY FRAME: absolutely no people/)
+      expect(s.imagePrompt).not.toMatch(/identities|audience faces/)
+      expect(s.videoPrompt).toContain('Nobody enters the frame')
+    }
+    broll.slice(1).forEach((s, i) => expect(s.title).not.toBe(broll[i]!.title))
+  })
+
+  it('o guia do B-roll não leva silhueta de quem não tem foto anexada', () => {
+    let n = 0
+    const layout = defaultStage(() => `id${++n}`, ['Marcos'], [{ name: 'Zé', instrument: 'Violão' }])
+    const people = (l: typeof layout) => l.entities.filter((e) => e.kind === 'singer' || e.kind === 'musician').map((e) => e.kind)
+    const empty = stageForScene(layout, { track: 'broll' }, [{ id: 'r', role: 'stage' }])
+    expect(people(empty.layout)).toEqual([])
+    expect(empty.note).toContain('do not add any singer')
+    expect(spatialPrompt(empty.layout, layout.cameras[0]!)).not.toContain('Marcos')
+    expect(people(stageForScene(layout, { track: 'broll' }, [{ id: 'r', role: 'singer' }]).layout)).toEqual(['singer'])
+    expect(stageForScene(layout, { track: 'band' }, []).layout).toBe(layout)
   })
 
   it('sem refrão ou sem plateia ninguém canta junto', () => {

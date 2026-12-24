@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Captions, Check, Clapperboard, Loader2, MessageSquare, Minus, Maximize2, Pause, Play, Plus, RefreshCw, Trash2, Sparkles } from 'lucide-react'
+import { ArrowLeft, Captions, Check, Clapperboard, Loader2, Minus, Maximize2, Pause, Play, Plus, RefreshCw, Trash2, Sparkles } from 'lucide-react'
 import { getAtlasApi } from '../lib/api'
 import { useComfyQueue } from '../hooks/useComfyQueue'
 import { useConfirm } from '../hooks/useConfirm'
@@ -11,10 +11,13 @@ import type { Channel } from '../../shared/types'
 import { PageShell } from '../components/PageShell'
 import { PreviewPlayer } from '../components/editor/PreviewPlayer'
 import { createPlaybackStore, type PlaybackStore } from '../lib/editor/playbackStore'
-import { Button, Field, ReferencePicker } from '../components/atlasPreview/controls'
+import { Button, Field, NumberInput, ReferencePicker } from '../components/atlasPreview/controls'
 import { AtlasPreviewCatalog } from '../components/atlasPreview/AtlasPreviewCatalog'
 import { AutomaticProduction } from '../components/atlasPreview/AutomaticProduction'
 import { PreviewAiChatPanel } from '../components/atlasPreview/PreviewAiChatPanel'
+import { usePreviewAiChat } from '../components/atlasPreview/usePreviewAiChat'
+import { useSessionState } from '../components/atlasPreview/useSessionState'
+import { draftWithEdits, dropSceneEdits, setSceneEdits, type SceneEdits } from '../components/atlasPreview/sceneEdits'
 import { VideoProductionPanel } from '../components/atlasPreview/VideoProductionPanel'
 import { MontageReadinessPanel, formatApprovalTime } from '../components/atlasPreview/MontageReadinessPanel'
 import { previewVideoLabel, type PreviewVideoProduction } from '../../shared/atlasPreview/videoProduction'
@@ -23,7 +26,7 @@ import { usePreviewTimelineNavigation } from '../components/atlasPreview/usePrev
 import { PREVIEW_TIMELINE_HEADER } from '../components/atlasPreview/timelineNavigation'
 import { canEditPreviewClip,usePreviewClipEditing,type ClipEditCommit } from '../components/atlasPreview/usePreviewClipEditing'
 import { sceneWithClipTiming } from '../components/atlasPreview/timelineClipEditing'
-import { automationRunning, displayImage, formatPreviewError, PREVIEW_TRACKS, sceneLabel, trackLabel, toSceneDraft, crowdSinging, resolvePreviewVideoEngine, type PreviewAutomaticConfig, type PreviewCaption, type PreviewCatalog, type PreviewEdit, type PreviewProject, type PreviewScene, type PreviewTrack, type SceneDraft } from '../../shared/atlasPreview/contracts'
+import { automationRunning, displayImage, formatPreviewError, PREVIEW_TRACKS, sceneLabel, trackLabel, toSceneDraft, crowdSinging, resolvePreviewVideoEngine, type PreviewAutomaticConfig, type PreviewCaption, type PreviewCatalog, type PreviewEdit, type PreviewProject, type PreviewScene, type PreviewTrack, type SceneDraft, type StageLayout } from '../../shared/atlasPreview/contracts'
 import { captionAtTime, captionsInRange } from '../../shared/atlasPreview/captions'
 import { GOOGLE_FLOW_FALLBACK_IMAGE_MODELS, type FlowProviderModelOption } from '../../shared/flowVideo'
 import type { EditorWaveform } from '../../shared/editor/types'
@@ -37,14 +40,13 @@ const timelineLabel=(p:PreviewProject,s:PreviewScene)=>!s.generation&&!displayIm
   ?p.automation.phase==='references'?'Preparando referências':p.automation.status==='paused'||p.automation.status==='failed'?'Aguardando retomada':'Aguardando geração'
   :sceneLabel(s)
 const pending=(s:PreviewScene)=>['queued','running','uncertain'].includes(s.generation?.status??'')
-const modes=[['manual','Manual'],['assisted','Assistido'],['automatic','Planejamento automático']] as const
 const sceneDraft=toSceneDraft
-export function PreviewTimeline({p,store,selected,onPick,onCreate,editBusy,onRetime,videoProduction,focusRequest}:{p:PreviewProject;store:PlaybackStore;selected:string|null;onPick:(s:PreviewScene)=>void;onCreate:(track:PreviewTrack,t:number)=>void;editBusy:boolean;onRetime:ClipEditCommit;videoProduction?:PreviewVideoProduction|null;focusRequest?:{time:number}}){
+export function PreviewTimeline({p,store,selected,onPick,onCreate,editBusy,onRetime,videoProduction,focusRequest,unsaved}:{p:PreviewProject;store:PlaybackStore;selected:string|null;onPick:(s:PreviewScene)=>void;onCreate:(track:PreviewTrack,t:number)=>void;editBusy:boolean;onRetime:ClipEditCommit;videoProduction?:PreviewVideoProduction|null;focusRequest?:{time:number};unsaved?:SceneEdits}){
   const {scrollerRef,zoom,limits,width:w,changeZoom,fit}=usePreviewTimelineNavigation(p.duration)
   const clipEdit=usePreviewClipEditing(scrollerRef,p,editBusy,()=>store.pause(),onRetime)
   const gaps=useMemo(()=>previewMontageGaps(p),[p])
   const lastFocus=useRef<typeof focusRequest>(undefined)
-  useEffect(()=>{if(!focusRequest||lastFocus.current===focusRequest||!scrollerRef.current)return;lastFocus.current=focusRequest;const scroller=scrollerRef.current;scroller.scrollLeft=Math.max(0,focusRequest.time/p.duration*w-(scroller.clientWidth-PREVIEW_TIMELINE_HEADER)/2);scroller.closest('section')?.scrollIntoView({block:'nearest'})},[focusRequest,scrollerRef,w,p.duration])
+  useEffect(()=>{if(!focusRequest||lastFocus.current===focusRequest||!scrollerRef.current)return;lastFocus.current=focusRequest;const scroller=scrollerRef.current;scroller.scrollLeft=Math.max(0,focusRequest.time/p.duration*w-(scroller.clientWidth-PREVIEW_TIMELINE_HEADER)/2);const panel=scroller.closest('section');(panel?.parentElement?.querySelector('.ap-edit-grid')??panel)?.scrollIntoView({block:'start'})},[focusRequest,scrollerRef,w,p.duration])
   const [waveform,setWaveform]=useState<EditorWaveform|null>(null)
   useEffect(()=>{let current=true;api().waveform(p.id).then(w=>{if(current)setWaveform(w)}).catch(()=>{/* Audio playback remains independent of waveform cache. */});return()=>{current=false}},[p.id])
   const wavePath=useMemo(()=>{
@@ -62,18 +64,19 @@ export function PreviewTimeline({p,store,selected,onPick,onCreate,editBusy,onRet
   const playing=useSyncExternalStore(store.subscribe,store.isPlaying,store.isPlaying)
   const captions=p.captions??[]
   const step=[1,2,5,10,15,30,60,120,300,600,1800,3600].find(s=>s*zoom>=82)??3600
+  const freeTrack=PREVIEW_TRACKS.find(t=>!p.scenes.some(s=>s.track===t.id&&s.start<=time+.05&&s.end>time))
   const cursor=(e:React.MouseEvent<HTMLElement>)=>Math.min(p.duration-.05,Math.max(0,(e.clientX-e.currentTarget.getBoundingClientRect().left)/w*p.duration))
   return <section className="ap-panel ap-timeline">
-    <div className="ap-panel-head"><div className="ap-stage-toolbar"><Button secondary onClick={()=>store.toggle()}>{playing?<Pause size={16}/>:<Play size={16}/>} {playing?'Pausar':'Reproduzir'}</Button><span className="ap-time">{clipEdit?`${clock(clipEdit.timing.start)} – ${clock(clipEdit.timing.end)} · ${(clipEdit.timing.end-clipEdit.timing.start).toFixed(2)} s`:`${clock(time)} / ${clock(p.duration)}`}</span></div><div className="ap-zoom"><Button secondary aria-label="Diminuir zoom" title="Diminuir zoom" disabled={zoom<=limits.min} onClick={()=>changeZoom(z=>z/1.25)}><Minus size={15}/></Button><label>Zoom <input aria-label="Zoom da timeline" type="range" min={limits.min} max={limits.max} step="any" value={zoom} onChange={e=>changeZoom(Number(e.target.value))}/></label><Button secondary aria-label="Aumentar zoom" title="Aumentar zoom" disabled={zoom>=limits.max} onClick={()=>changeZoom(z=>z*1.25)}><Plus size={15}/></Button><Button secondary title="Mostrar a música inteira" onClick={fit}><Maximize2 size={15}/> Ajustar</Button></div></div>
+    <div className="ap-panel-head"><div className="ap-stage-toolbar"><Button secondary onClick={()=>store.toggle()}>{playing?<Pause size={16}/>:<Play size={16}/>} {playing?'Pausar':'Reproduzir'}</Button><span className="ap-time">{clipEdit?`${clock(clipEdit.timing.start)} – ${clock(clipEdit.timing.end)} · ${(clipEdit.timing.end-clipEdit.timing.start).toFixed(2)} s`:`${clock(time)} / ${clock(p.duration)}`}</span><Button secondary disabled={editBusy||!freeTrack} title={freeTrack?'Criar uma cena na agulha':'Todas as faixas já têm cena na agulha'} onClick={()=>freeTrack&&onCreate(freeTrack.id,time)}><Plus size={15}/> Nova cena</Button></div><div className="ap-zoom"><Button secondary aria-label="Diminuir zoom" title="Diminuir zoom" disabled={zoom<=limits.min} onClick={()=>changeZoom(z=>z/1.25)}><Minus size={15}/></Button><label>Zoom <input aria-label="Zoom da timeline" type="range" min={limits.min} max={limits.max} step="any" value={zoom} onChange={e=>changeZoom(Number(e.target.value))}/></label><Button secondary aria-label="Aumentar zoom" title="Aumentar zoom" disabled={zoom>=limits.max} onClick={()=>changeZoom(z=>z*1.25)}><Plus size={15}/></Button><Button secondary title="Mostrar a música inteira" onClick={fit}><Maximize2 size={15}/> Ajustar</Button></div></div>
     <div className="ap-timeline-scroll" ref={scrollerRef}><div className="ap-timeline-grid" style={{gridTemplateColumns:`${PREVIEW_TIMELINE_HEADER}px ${w}px`}}>
-      <div className="ap-track-label ap-ruler-label">TEMPO</div><div className="ap-ruler" onClick={e=>store.seek(cursor(e))} title="Clique para navegar">{Array.from({length:Math.floor(p.duration/step)+1},(_,i)=><span key={i} style={{left:i*step/p.duration*100+'%'}}>{clock(i*step).slice(0,5)}</span>)}{gaps.map(g=><i aria-hidden="true" key={`${g.start}-${g.end}`} className="ap-gap-marker" title={`Lacuna ${formatApprovalTime(g.start)} – ${formatApprovalTime(g.end)}`} style={{left:g.start/p.duration*100+'%',width:Math.max(3,(g.end-g.start)/p.duration*w)}}/>)}</div>
-      {PREVIEW_TRACKS.map(t=><div key={t.id} className="ap-track-row"><div className="ap-track-label">{t.name}</div><div className={'ap-track ap-track-'+t.id} onClick={e=>{const start=cursor(e);store.seek(start);onCreate(t.id,start)}} aria-label={'Adicionar cena em '+t.name}>
+      <div className="ap-track-label ap-ruler-label">Tempo</div><div className="ap-ruler" onClick={e=>store.seek(cursor(e))} title="Clique para navegar">{Array.from({length:Math.floor(p.duration/step)+1},(_,i)=><span key={i} style={{left:i*step/p.duration*100+'%'}}>{clock(i*step).slice(0,5)}</span>)}{gaps.map(g=><i aria-hidden="true" key={`${g.start}-${g.end}`} className="ap-gap-marker" title={`Lacuna ${formatApprovalTime(g.start)} – ${formatApprovalTime(g.end)}`} style={{left:g.start/p.duration*100+'%',width:Math.max(3,(g.end-g.start)/p.duration*w)}}/>)}</div>
+      {PREVIEW_TRACKS.map(t=><div key={t.id} className="ap-track-row"><div className="ap-track-label">{t.name}</div><div className={'ap-track ap-track-'+t.id} onClick={e=>store.seek(cursor(e))} onDoubleClick={e=>{if((e.target as Element).closest('[data-preview-clip-id]'))return;onCreate(t.id,cursor(e))}} title={'Dê dois cliques num espaço vazio para criar uma cena em '+t.name}>
         {p.scenes.filter(s=>s.track===t.id).map(s=>{
           const image=displayImage(s),editing=clipEdit?.id===s.id,timing=editing?clipEdit.timing:s,editable=canEditPreviewClip(s,editBusy)
           const generated=videoProduction?.revision===p.revision?videoProduction.scenes.find(x=>x.sceneId===s.id):undefined
-          const status=generated?previewVideoLabel(generated):timelineLabel(p,s)
+          const status=unsaved?.[s.id]?'Edição não salva':generated?previewVideoLabel(generated):timelineLabel(p,s)
           const roomy=(timing.end-timing.start)/p.duration*w>=45
-          return <button type="button" key={s.id} data-preview-clip-id={s.id} className={'ap-clip '+(s.id===selected||editing?' ap-clip-selected':'')+(editable?' ap-clip-editable':'')+(roomy?' ap-clip-roomy':'')+(editing?' ap-clip-dragging ap-clip-gesture-'+clipEdit.kind:'')} style={{left:timing.start/p.duration*100+'%',width:(timing.end-timing.start)/p.duration*100+'%',backgroundImage:image?`linear-gradient(0deg,#111a,#1113),url("${image.url}")`:undefined}} title={`${s.title} · ${status} · ${clock(timing.start)}–${clock(timing.end)}${editable?' · Arraste para mover; bordas para ajustar a duração':''}`} onClick={e=>{e.stopPropagation();store.seek(s.start);onPick(s)}}>
+          return <button type="button" key={s.id} aria-pressed={s.id===selected} data-preview-clip-id={s.id} className={'ap-clip '+(s.id===selected||editing?' ap-clip-selected':'')+(editable?' ap-clip-editable':'')+(roomy?' ap-clip-roomy':'')+(editing?' ap-clip-dragging ap-clip-gesture-'+clipEdit.kind:'')} style={{left:timing.start/p.duration*100+'%',width:(timing.end-timing.start)/p.duration*100+'%',backgroundImage:image?`linear-gradient(0deg,#111a,#1113),url("${image.url}")`:undefined}} title={`${s.title} · ${status} · ${clock(timing.start)}–${clock(timing.end)}${editable?' · Arraste para mover; bordas para ajustar a duração':''}`} onClick={e=>{e.stopPropagation();store.seek(s.start);onPick(s)}}>
             {editable&&<span className="ap-clip-trim ap-clip-trim-start" data-clip-edge="start" aria-hidden="true" title="Ajustar início"/>}
             <span className="ap-clip-title">{s.title}</span><small>{(generated?['queued','running'].includes(generated.status):pending(s)&&s.generation?.status!=='uncertain')&&<Loader2 size={11} className="ap-spin"/>}{editing?`${(timing.end-timing.start).toFixed(2)} s`:status}</small>
             {editable&&<span className="ap-clip-trim ap-clip-trim-end" data-clip-edge="end" aria-hidden="true" title="Ajustar fim"/>}
@@ -87,7 +90,7 @@ export function PreviewTimeline({p,store,selected,onPick,onCreate,editBusy,onRet
       <div className="ap-track-label">Música</div><div className="ap-master" onClick={e=>store.seek(cursor(e))}>{wavePath&&<svg className="ap-waveform" viewBox="0 0 1000 34" preserveAspectRatio="none" aria-hidden="true"><path d={wavePath} stroke="currentColor" strokeWidth=".5" fill="none"/></svg>}<span>{p.name}</span></div>
       <div className="ap-playhead" style={{left:PREVIEW_TIMELINE_HEADER+time/p.duration*w}}/>
     </div></div>
-    <p className="ap-caption">Arraste a cena para mover; puxe as bordas para ajustar a duração. Arraste o espaço vazio (ou Alt + arraste) para navegar. Ctrl + roda: zoom; Shift + roda: lados. Esc cancela a edição.</p>
+    <p className="ap-caption">Arraste a cena para mover e as bordas para ajustar a duração. Dois cliques num espaço vazio criam uma cena. Ctrl + roda: zoom. Shift + roda: lados.</p>
   </section>
 }
 
@@ -99,7 +102,7 @@ function PreviewCaptionOverlay({captions,store,enabled}:{captions:PreviewCaption
   return <div className="ap-player-subtitle" aria-live="polite"><span>{cue.text}</span></div>
 }
 
-function SceneInspector({p,draft,scene,busy,onChange,onSave,onCancel,onGenerate,onChoose,onDelete,onPlay}:{p:PreviewProject;draft:SceneDraft;scene:PreviewScene|undefined;busy:boolean;onChange:(d:SceneDraft)=>void;onSave:()=>Promise<PreviewProject|undefined>;onCancel:()=>void;onGenerate:()=>void;onChoose:(id:string)=>void;onDelete:()=>void;onPlay:()=>void}){
+function SceneInspector({p,draft,scene,busy,onChange,onSave,onDiscard,onCancel,onGenerate,onChoose,onDelete,onPlay}:{p:PreviewProject;draft:SceneDraft;scene:PreviewScene|undefined;busy:boolean;onChange:(d:SceneDraft)=>void;onSave:()=>Promise<PreviewProject|undefined>;onDiscard:()=>void;onCancel:()=>void;onGenerate:()=>void;onChoose:(id:string)=>void;onDelete:()=>void;onPlay:()=>void}){
   const layout=p.layouts.find(l=>l.id===draft.layoutId)??p.layouts[0]
   const upd=(patch:Partial<SceneDraft>)=>{const next={...draft,...patch};onChange({...next,engine:resolvePreviewVideoEngine(next)})}
   const dirty=scene?JSON.stringify(sceneDraft(scene))!==JSON.stringify(draft):true
@@ -116,18 +119,18 @@ function SceneInspector({p,draft,scene,busy,onChange,onSave,onCancel,onGenerate,
     <label className="ap-check"><input type="checkbox" checked={draft.locked} disabled={busy} onChange={e=>upd({locked:e.target.checked})}/> Travar cena</label>
     <fieldset disabled={draft.locked||!!scene?.locked||busy} className="ap-fieldset">
       <Field label="Título"><input maxLength={160} value={draft.title} onChange={e=>upd({title:e.target.value})}/></Field>
-      <div className="ap-coordinates"><Field label="Início (s)"><input type="number" min="0" step=".01" value={draft.start} onChange={e=>upd({start:Number(e.target.value)})}/></Field><Field label="Fim (s)"><input type="number" max={p.duration} step=".01" value={draft.end} onChange={e=>upd({end:Number(e.target.value)})}/></Field></div>
+      <div className="ap-coordinates"><Field label="Início (s)"><NumberInput min="0" step=".01" value={draft.start} onCommit={n=>upd({start:n})}/></Field><Field label="Fim (s)"><NumberInput max={p.duration} step=".01" value={draft.end} onCommit={n=>upd({end:n})}/></Field></div>
       <Field label="Faixa"><select value={draft.track} onChange={e=>upd({track:e.target.value as PreviewTrack})}>{PREVIEW_TRACKS.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
       <Field label="Mapa espacial"><select value={layout.id} onChange={e=>{const l=p.layouts.find(l=>l.id===e.target.value)!;upd({layoutId:l.id,cameraId:l.cameras.find(c=>c.id===draft.cameraId)?.id??l.cameras[0].id})}}>{p.layouts.map((l,i)=><option key={l.id} value={l.id}>{l.name} · rev. {i+1}</option>)}</select></Field>
       <Field label="Câmera"><select value={draft.cameraId} onChange={e=>upd({cameraId:e.target.value})}>{layout.cameras.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
       <Field label="Prompt da imagem (Flow)"><textarea rows={4} maxLength={8000} placeholder="Baterista em plano lateral, luz quente…" value={draft.imagePrompt} onChange={e=>upd({imagePrompt:e.target.value})}/></Field>
       {draft.track==='audience'&&<label className="ap-check"><input type="checkbox" checked={crowdSinging(draft)} onChange={e=>upd({singing:e.target.checked})}/> Plateia cantando junto</label>}<p className="ap-caption">Vídeo no {resolvePreviewVideoEngine(draft)==='comfy'?'ComfyUI, com o áudio da música':'Flow'}</p>
       <Field label="Direção do movimento / vídeo"><textarea rows={3} maxLength={8000} value={draft.videoPrompt} onChange={e=>upd({videoPrompt:e.target.value})} placeholder="Dolly in, mão toca cordas, corte no refrão…"/></Field>
-      <div className="ap-panel-head"><h3>Movimentos por segundos</h3><Button secondary onClick={()=>{const start=draft.motion.at(-1)?.end??0,end=Math.min(draft.end-draft.start,start+2);if(end>start)upd({motion:[...draft.motion,{start,end,camera:'',action:''}]})}}><Plus size={13}/></Button></div>
-      {draft.motion.map((m,i)=><div className="ap-motion" key={i}><div className="ap-coordinates"><Field label="De (s)"><input type="number" min="0" step=".1" value={m.start} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,start:Number(e.target.value)}:a)})}/></Field><Field label="Até (s)"><input type="number" step=".1" value={m.end} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,end:Number(e.target.value)}:a)})}/></Field><Button secondary aria-label="Excluir movimento" onClick={()=>upd({motion:draft.motion.filter((_,j)=>j!==i)})}><Trash2 size={14}/></Button></div><Field label="Câmera / movimento"><input maxLength={200} value={m.camera} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,camera:e.target.value}:a)})}/></Field><Field label="Ação"><textarea rows={2} maxLength={1000} value={m.action} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,action:e.target.value}:a)})}/></Field></div>)}
+      <div className="ap-panel-head"><h3>Movimentos por segundos</h3><Button secondary onClick={()=>{const start=draft.motion.at(-1)?.end??0,end=Math.min(draft.end-draft.start,start+2);if(end>start)upd({motion:[...draft.motion,{start,end,camera:'',action:''}]})}} aria-label="Adicionar movimento" title="Adicionar movimento"><Plus size={13}/></Button></div>
+      {draft.motion.map((m,i)=><div className="ap-motion" key={i}><div className="ap-coordinates"><Field label="De (s)"><NumberInput min="0" step=".1" value={m.start} onCommit={n=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,start:n}:a)})}/></Field><Field label="Até (s)"><NumberInput step=".1" value={m.end} onCommit={n=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,end:n}:a)})}/></Field><Button secondary aria-label="Excluir movimento" onClick={()=>upd({motion:draft.motion.filter((_,j)=>j!==i)})}><Trash2 size={14}/></Button></div><Field label="Câmera / movimento"><input maxLength={200} value={m.camera} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,camera:e.target.value}:a)})}/></Field><Field label="Ação"><textarea rows={2} maxLength={1000} value={m.action} onChange={e=>upd({motion:draft.motion.map((a,j)=>j===i?{...a,action:e.target.value}:a)})}/></Field></div>)}
       <ReferencePicker references={p.references} selected={draft.referenceIds} onChange={referenceIds=>upd({referenceIds})}/>
     </fieldset>
-    <div className="ap-stage-toolbar"><Button disabled={busy||!dirty} onClick={()=>void onSave()}>{scene?'Salvar cena':'Adicionar cena'}</Button><Button secondary disabled={busy} onClick={onPlay}><Play size={14}/> Testar trecho</Button></div>
+    <div className="ap-stage-toolbar ap-inspector-actions"><Button disabled={busy||!dirty} onClick={()=>void onSave()}>{scene?'Salvar cena':'Adicionar cena'}</Button>{dirty&&<Button secondary disabled={busy} onClick={onDiscard}>Descartar</Button>}<Button secondary disabled={busy} onClick={onPlay}><Play size={14}/> Testar trecho</Button></div>
     {scene&&<><div className="ap-panel-head"><h3>Frames</h3><Button secondary disabled={busy||dirty||scene.locked||pending(scene)||!scene.imagePrompt.trim()} onClick={onGenerate}><RefreshCw size={13}/>{scene.images.length?'Regenerar':'Gerar imagem'}</Button></div>
     <div className="ap-variants">{[...scene.images].reverse().map(i=><div key={i.id} className={'ap-variant '+(i.id===scene.chosenImageId?'ap-chosen':'')}><img src={i.url} alt={scene.title}/><div className="ap-stage-toolbar"><span className="ap-caption">{i.id===scene.chosenImageId?'Em uso':i.inputRevision===scene.inputRevision?'Nova opção':'Versão anterior'}</span><Button secondary disabled={busy||dirty||scene.locked||i.inputRevision!==scene.inputRevision||i.id===scene.chosenImageId} onClick={()=>onChoose(i.id)}><Check size={13}/> Aprovar</Button></div></div>)}</div>
     <Button secondary disabled={busy||scene.locked||pending(scene)} onClick={onDelete}><Trash2 size={14}/> Excluir cena</Button></>}
@@ -136,10 +139,17 @@ function SceneInspector({p,draft,scene,busy,onChange,onSave,onCancel,onGenerate,
 function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   const comfyQueue=useComfyQueue()
   const {ask,dialog}=useConfirm()
-  const [p,setP]=useState(initial),[stageDirty,setStageDirty]=useState(false)
-  const [tab,setTab]=useState<'production'|'edit'>('production')
-  const [draft,setDraft]=useState<SceneDraft|null>(null),[selected,setSelected]=useState<string|null>(null)
-  const [sideMode,setSideMode]=useState<'inspector'|'chat'>('inspector')
+  const [p,setP]=useState(initial)
+  const stored='atlas.preview.'+initial.id+'.'
+  const [tab,setTab]=useSessionState<'production'|'edit'>(stored+'tab','production')
+  // Rascunhos por cena: trocar de cena, de painel ou de aba não descarta o que foi digitado.
+  const [edits,setEdits]=useSessionState<SceneEdits>(stored+'edits',{}),[newDraft,setNewDraft]=useSessionState<SceneDraft|null>(stored+'new',null)
+  const [selected,setSelected]=useSessionState<string|null>(stored+'scene',null)
+  const [storedStage,setStoredStage]=useSessionState<{layoutId:string;draft:StageLayout}|null>(stored+'stage',null)
+  const stageDraft=storedStage?.layoutId===p.layoutId?storedStage.draft:null,stageDirty=stageDraft!==null
+  const keepStageDraft=useCallback((draft:StageLayout|null)=>setStoredStage(draft?{layoutId:p.layoutId,draft}:null),[p.layoutId,setStoredStage])
+  const [sideMode,setSideMode]=useSessionState<'inspector'|'chat'>(stored+'side','inspector')
+  const videoPanel=useRef<HTMLDivElement>(null)
   const [showCaptions,setShowCaptions]=useState(true)
   const [focusRequest,setFocusRequest]=useState<{time:number}>()
   const [busy,setBusy]=useState(false),[error,setError]=useState('')
@@ -167,17 +177,25 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   const montageCheck=useMemo(()=>inspectPreviewMontage(p),[p])
   const gapRepairs=useMemo(()=>planShortGapRepairs(p),[p])
   const productionLocked=!!p.automation&&p.automation.status!=='review'
-  const editBusy=busy||productionLocked||videoBusy||videoProduction?.status==='running'||!!videoProduction?.batch
-  useEffect(()=>{if(productionLocked&&selected){const current=p.scenes.find(s=>s.id===selected);if(current)setDraft(sceneDraft(current))}},[p.revision,productionLocked,selected])
+  const videoRunning=videoProduction?.status==='running'||!!videoProduction?.batch
+  const editBusy=busy||productionLocked||videoBusy||videoRunning
+  const scene=p.scenes.find(s=>s.id===selected)
+  const draft=scene?draftWithEdits(scene,edits[scene.id]):newDraft
+  const unsavedScenes=p.scenes.filter(s=>edits[s.id]).length
   const patch=(edit:PreviewEdit)=>run(()=>api().patch(p.id,p.revision,edit))
-  function pick(s:PreviewScene){setSelected(s.id);setDraft(sceneDraft(s))}
+  const chat=usePreviewAiChat({project:p,store,selectedSceneId:scene?.id??null,disabled:busy,
+    onProjectUpdate:(next,focusSceneId,seekSec)=>{setP(next);if(focusSceneId&&next.scenes.some(s=>s.id===focusSceneId))setSelected(focusSceneId);if(typeof seekSec==='number')store.seek(seekSec)},
+    onExternalSync:flags=>{if(flags.videoProductionUpdated)void api().videoGet(p.id).then(v=>setVideoProduction(v)).catch(()=>{});if(flags.comfyConfigUpdated)void comfyQueue.refresh().catch(()=>{})}})
+  function pick(s:PreviewScene){setSelected(s.id)}
+  function changeDraft(next:SceneDraft){if(scene)setEdits(all=>setSceneEdits(all,scene,next));else setNewDraft(next)}
+  function closeScene(){setSelected(null);setNewDraft(null)}
   function focusTime(time:number){store.pause();store.seek(time);setFocusRequest({time})}
   function askRepairGaps(){
     if(editBusy||!gapRepairs.length)return
     ask({title:gapRepairs.length===1?'Ajustar 1 lacuna?':`Ajustar ${gapRepairs.length} lacunas?`,message:'As cenas vizinhas serão estendidas para cobrir espaços de até 250 ms. Os frames aprovados, a música e os demais cortes não mudam. Nada será gerado.',confirmLabel:'Ajustar',onConfirm:()=>void repairGaps()})
   }
   async function repairGaps(){
-    const next=await patch({kind:'repairShortGaps'});if(next&&selected){const s=next.scenes.find(s=>s.id===selected);if(s)pick(s)}
+    await patch({kind:'repairShortGaps'})
   }
   function create(track:PreviewTrack,t:number){
     if(editBusy)return
@@ -185,12 +203,13 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
     if(p.scenes.some(s=>s.track===track&&s.start<=start&&s.end>start))return
     const end=Math.min(p.duration,start+5,...p.scenes.filter(s=>s.track===track&&s.start>start).map(s=>s.start))
     if(end-start<.05)return
-    setSelected(null);setDraft({title:start===0?'Abertura · '+trackLabel(track):trackLabel(track),track,start,end,imagePrompt:'',videoPrompt:'',engine:'comfy',layoutId:layout.id,cameraId:layout.cameras[track==='audience'?Math.min(3,layout.cameras.length-1):0].id,referenceIds:[],motion:[],locked:false});setSideMode('inspector')
+    setSelected(null);setNewDraft({title:start===0?'Abertura · '+trackLabel(track):trackLabel(track),track,start,end,imagePrompt:newDraft?.imagePrompt??'',videoPrompt:newDraft?.videoPrompt??'',engine:'comfy',layoutId:layout.id,cameraId:layout.cameras[track==='audience'?Math.min(3,layout.cameras.length-1):0].id,referenceIds:[],motion:[],locked:false});setSideMode('inspector')
   }
   async function saveScene(){
     if(!draft)return
-    const oldIds=new Set(p.scenes.map(s=>s.id));const next=await patch(selected?{kind:'updateScene',sceneId:selected,scene:draft}:{kind:'addScene',scene:draft})
-    const s=next?.scenes.find(s=>selected?s.id===selected:!oldIds.has(s.id));if(s)pick(s)
+    const oldIds=new Set(p.scenes.map(s=>s.id));const next=await patch(scene?{kind:'updateScene',sceneId:scene.id,scene:draft}:{kind:'addScene',scene:draft})
+    const s=next?.scenes.find(s=>scene?s.id===scene.id:!oldIds.has(s.id))
+    if(s){setEdits(all=>dropSceneEdits(all,s.id));if(!scene)setNewDraft(null);pick(s)}
     return next
   }
   const retime:ClipEditCommit=async(id,timing,revision,kind)=>{
@@ -200,6 +219,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
     const next=await patch({kind:'updateScene',sceneId:id,scene:sceneWithClipTiming(target,timing)})
     const saved=next?.scenes.find(s=>s.id===id)
     if(!saved)return false
+    setEdits(all=>dropSceneEdits(all,id,['start','end','motion']))
     pick(saved)
     store.seek(kind==='trim-end'?Math.max(saved.start,saved.end-.01):saved.start)
     return true
@@ -216,42 +236,48 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
     void run(()=>api().generate(old.id,old.revision,ids,true,true))
   }
   const candidates=p.scenes.filter(s=>!s.locked&&!pending(s)&&s.imagePrompt.trim()&&!s.images.some(i=>i.inputRevision===s.inputRevision))
-  const scene=p.scenes.find(s=>s.id===selected)
   const startAuto=(c:PreviewAutomaticConfig)=>{
     const autoModel=c.imageModel!==undefined?c.imageModel:p.imageModel
     ask({title:'Gerar referências e frames no Flow?',details:[modelDetail(autoModel)],message:'A quantidade de imagens depende da duração da música e pode consumir créditos do Flow. Nenhum vídeo será gerado.\n\nAo continuar, você confirma que tem direito de usar as imagens de referência.',confirmLabel:'Gerar imagens',
-      onConfirm:()=>{setDraft(null);setSelected(null);void run(()=>api().startAutomatic(p.id,p.revision,{...c,imageModel:autoModel??null},true,true))}})
+      onConfirm:()=>{closeScene();setEdits({});void run(()=>api().startAutomatic(p.id,p.revision,{...c,imageModel:autoModel??null},true,true))}})
   }
   const resumeAuto=()=>ask({title:'Retomar a geração de imagens?',details:[modelDetail(p.imageModel)],message:'Pode consumir créditos do Flow. As imagens prontas são mantidas.\n\nAo continuar, você confirma que tem direito de usar as imagens de referência.',confirmLabel:'Retomar',onConfirm:()=>void run(()=>api().resumeAutomatic(p.id,p.revision,true,true))})
   const reconcileFlow=(confirmResetUnverified:boolean)=>run(()=>api().reconcileFlow(p.id,p.revision,confirmResetUnverified))
   const askRelease=()=>ask({title:'Liberar para reenviar?',message:'Libere somente se você já conferiu no Google Flow que estas imagens não foram geradas. Se já existirem lá, reenviar cria duplicatas e pode consumir créditos de novo.',confirmLabel:'Já conferi, liberar',tone:'warning',onConfirm:()=>void reconcileFlow(true)})
+  const approveMontage=()=>{
+    if(!unsavedScenes)return void patch({kind:'approve'})
+    ask({title:'Aprovar sem as edições não salvas?',message:`${unsavedScenes===1?'1 cena tem mudanças que você ainda não salvou':`${unsavedScenes} cenas têm mudanças que você ainda não salvou`}. A aprovação vale só para o que está salvo.`,confirmLabel:'Aprovar assim mesmo',cancelLabel:'Voltar e revisar',tone:'warning',onConfirm:()=>void patch({kind:'approve'})})
+  }
   const uncertainSceneCount=p.scenes.filter(s=>s.generation?.status==='uncertain').length
   return <div className="ap-workspace">{dialog}
-    <div className="ap-header"><div className="ap-stage-toolbar"><Button secondary onClick={()=>{if(!busy)onBack()}}><ArrowLeft size={16}/> Projetos</Button><div><h1>{p.name}</h1><p>Atlas Preview · {p.scenes.length} cenas · {clock(p.duration)}</p></div></div><div className="ap-stage-toolbar"><Field label="Modelo de imagem (Flow)"><select aria-label="Modelo de imagem do Flow" value={p.imageModel??''} disabled={busy} title="Modelo usado nas próximas gerações de referências e frames no Flow" onChange={e=>void patch({kind:'imageModel',imageModel:e.target.value||null})}><option value="">Padrão do Flow</option>{imageModelOptions.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select></Field><Field label="Modo"><select value={p.mode} disabled={editBusy} onChange={e=>void patch({kind:'mode',mode:e.target.value as PreviewProject['mode']})}>{modes.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></Field><Button disabled={editBusy||!montageCheck.ready||p.approvedRevision===p.revision} title={editBusy?'Aguarde ou encerre a produção ativa':!montageCheck.ready?'Confira as pendências da montagem':undefined} onClick={()=>void patch({kind:'approve'})}><Check size={15}/>{p.approvedRevision===p.revision?'Montagem aprovada':'Aprovar montagem'}</Button></div></div>
-    <div className="ap-tabs"><button className={tab==='production'?'active':''} onClick={()=>{setDraft(null);setSelected(null);store.pause();setTab('production')}}><Sparkles size={17}/> Produção automática</button><button className={tab==='edit'?'active':''} onClick={()=>setTab('edit')}><Clapperboard size={17}/> Montagem</button></div>
-    {error&&<div role="alert" className="ap-error">{error} <button onClick={()=>setError('')}>Fechar</button></div>}
-    {tab==='production'?<AutomaticProduction p={p} busy={busy} imageModelOptions={imageModelOptions} onChangeImageModel={model=>void patch({kind:'imageModel',imageModel:model})} onSecondSinger={channelId=>void patch({kind:'secondSinger',channelId})} onStart={startAuto} onPause={()=>void run(()=>api().pauseAutomatic(p.id,p.revision))} onResume={resumeAuto} onFinish={()=>ask({title:'Encerrar a produção automática?',message:'As imagens prontas ficam no projeto para você editar manualmente.',confirmLabel:'Encerrar e editar',onConfirm:()=>void run(()=>api().finishAutomatic(p.id,p.revision))})} onReconcile={release=>release?askRelease():void reconcileFlow(false)} onTimeline={()=>setTab('edit')} onRegenerateReference={input=>run(()=>api().regenerateReference(p.id,p.revision,input))} onSelectReferenceVersion={(key,refId)=>run(()=>api().selectReferenceVersion(p.id,p.revision,key,refId))} onImportReference={key=>run(()=>api().importAutomaticReference(p.id,p.revision,key))} stageDirty={stageDirty} stage={<StageLayoutEditor key={p.layoutId} layout={p.layouts.find(l=>l.id===p.layoutId)!} references={p.references} busy={editBusy} onDirty={setStageDirty} onSave={async(layout,applyToUnlocked)=>{await patch({kind:'layout',layout,applyToUnlocked})}} onImport={role=>void run(()=>api().importReference(p.id,p.revision,role))}/>}/>:<>
-      <VideoProductionPanel p={p} state={videoProduction} selected={selected} busy={busy||videoBusy||productionLocked} onPrepare={()=>void runVideo(()=>api().videoPrepare(p.id,p.revision))} onControl={(action,sceneId)=>void runVideo(()=>api().videoControl(p.id,videoProduction?.revision??p.revision,action,action==='start'||action==='retry',sceneId))} onPick={id=>{const target=p.scenes.find(s=>s.id===id);if(target){pick(target);store.seek(target.start)}}}/>
+    <div className="ap-header"><div className="ap-stage-toolbar"><Button secondary onClick={()=>{if(!busy)onBack()}}><ArrowLeft size={16}/> Projetos</Button><div><h1>{p.name}</h1><p>Atlas Preview · {p.scenes.length} cenas · {clock(p.duration)}</p></div></div><div className="ap-stage-toolbar"><Field label="Modelo de imagem (Flow)"><select aria-label="Modelo de imagem do Flow" value={p.imageModel??''} disabled={busy} title="Modelo usado nas próximas gerações de referências e frames no Flow" onChange={e=>void patch({kind:'imageModel',imageModel:e.target.value||null})}><option value="">Padrão do Flow</option>{imageModelOptions.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select></Field>{p.approvedRevision===p.revision?<Button onClick={()=>{setTab('edit');requestAnimationFrame(()=>videoPanel.current?.scrollIntoView({block:'start'}))}}><Clapperboard size={15}/> Produzir vídeos</Button>:<Button disabled={editBusy||!montageCheck.ready} title={editBusy?'Aguarde ou encerre a produção ativa':!montageCheck.ready?'Confira as pendências da montagem':undefined} onClick={approveMontage}><Check size={15}/>Aprovar montagem</Button>}</div></div>
+    <div className="ap-tabs" role="tablist" aria-label="Etapas do Preview"><button type="button" role="tab" aria-selected={tab==='production'} className={tab==='production'?'active':''} onClick={()=>{store.pause();setTab('production')}}><Sparkles size={17}/> Produção automática</button><button type="button" role="tab" aria-selected={tab==='edit'} className={tab==='edit'?'active':''} onClick={()=>setTab('edit')}><Clapperboard size={17}/> Montagem</button></div>
+    {error&&<div role="alert" className="ap-error ap-error-sticky">{error} <button type="button" onClick={()=>setError('')}>Fechar</button></div>}
+    {tab==='production'?<AutomaticProduction p={p} busy={busy} imageModelOptions={imageModelOptions} onChangeImageModel={model=>void patch({kind:'imageModel',imageModel:model})} onSecondSinger={channelId=>void patch({kind:'secondSinger',channelId})} onStart={startAuto} onPause={()=>void run(()=>api().pauseAutomatic(p.id,p.revision))} onResume={resumeAuto} onFinish={()=>ask({title:'Encerrar a produção automática?',message:'As imagens prontas ficam no projeto para você editar manualmente.',confirmLabel:'Encerrar e editar',onConfirm:()=>void run(()=>api().finishAutomatic(p.id,p.revision))})} onReconcile={release=>release?askRelease():void reconcileFlow(false)} onTimeline={()=>setTab('edit')} onRegenerateReference={input=>run(()=>api().regenerateReference(p.id,p.revision,input))} onSelectReferenceVersion={(key,refId)=>run(()=>api().selectReferenceVersion(p.id,p.revision,key,refId))} onImportReference={key=>run(()=>api().importAutomaticReference(p.id,p.revision,key))} stageDirty={stageDirty} stage={<StageLayoutEditor key={p.layoutId} layout={p.layouts.find(l=>l.id===p.layoutId)!} references={p.references} busy={editBusy} unsaved={stageDraft} onDraft={keepStageDraft} onSave={async(layout,applyToUnlocked)=>{await patch({kind:'layout',layout,applyToUnlocked})}} onImport={role=>void run(()=>api().importReference(p.id,p.revision,role))}/>}/>:<>
       {uncertainSceneCount>0&&<div className="ap-reconcile-box" role="region" aria-label="Reconciliação no Flow"><div><strong>{uncertainSceneCount} cena(s) sem confirmação no Flow</strong><p>Verifique no Flow para recuperar imagens concluídas ou libere para reenviar com o modelo escolhido.</p></div><div className="ap-stage-toolbar"><Button disabled={busy} onClick={()=>void reconcileFlow(false)}><RefreshCw size={14}/> Reconciliar no Flow</Button><Button secondary disabled={busy} onClick={askRelease}>Já conferi no Flow — liberar</Button></div></div>}
-      <MontageReadinessPanel p={p} busy={editBusy} check={montageCheck} repairs={gapRepairs} onApproveFrames={()=>ask({title:'Aprovar os frames exibidos?',message:'Todos os frames que estão na montagem agora serão aprovados. Nenhum vídeo será gerado.',confirmLabel:'Aprovar frames',onConfirm:()=>void patch({kind:'approveDisplayed'})})} onRepair={askRepairGaps} onFocusScene={s=>{pick(s);setSideMode('inspector');focusTime(s.start)}} onFocusGap={g=>{const neighbor=p.scenes.find(s=>Math.abs(s.end-g.start)<1e-8)??p.scenes.find(s=>Math.abs(s.start-g.end)<1e-8);if(neighbor){pick(neighbor);setSideMode('inspector')}focusTime((g.start+g.end)/2)}}/>
-      <div className="ap-edit-grid"><section className="ap-panel ap-monitor"><div className="ap-panel-head"><h2>Pré-visualização</h2><div className="ap-stage-toolbar">{(p.captions?.length??0)>0&&<Button secondary aria-pressed={showCaptions} title="Mostrar ou ocultar legenda da música sobre o vídeo" onClick={()=>setShowCaptions(v=>!v)}><Captions size={14}/> {showCaptions?'Legenda ativa':'Legenda oculta'}</Button>}<Button secondary aria-pressed={sideMode==='chat'} title="Abrir ou fechar o Chat IA para editar a timeline" onClick={()=>setSideMode(m=>m==='chat'?'inspector':'chat')}><MessageSquare size={14}/> Chat IA</Button><span className="ap-tag">{videoProduction?.revision===p.revision&&videoProduction.scenes.some(s=>s.video)?'Montagem de vídeos · 16:9':'Montagem de imagens · 16:9'}</span></div></div><div className="ap-player"><PreviewPlayer timeline={data.timeline} assets={data.assets} store={store}/><PreviewCaptionOverlay captions={p.captions??[]} store={store} enabled={showCaptions}/></div><div className="ap-stage-toolbar"><Button secondary disabled={editBusy||p.scenes.length>0} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,false))}>Importar cortes musicais</Button><Button secondary disabled={editBusy||p.scenes.length>0} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,true))}>Analisar música e criar cortes</Button><Button disabled={editBusy||!candidates.length} onClick={()=>generate(candidates.map(s=>s.id))}><RefreshCw size={14}/> Gerar frames pendentes ({candidates.length})</Button></div>{productionLocked&&<p className="ap-caption">{automationRunning(p.automation)?'Produção automática em andamento. Os frames serão incorporados à timeline.':'Produção pausada ou interrompida. Retome ou encerre pela aba Produção automática.'}</p>}</section>
+      <div className="ap-edit-grid"><section className="ap-panel ap-monitor"><div className="ap-panel-head"><h2>Pré-visualização</h2><div className="ap-stage-toolbar">{(p.captions?.length??0)>0&&<Button secondary aria-pressed={showCaptions} title="Mostrar ou ocultar legenda da música sobre o vídeo" onClick={()=>setShowCaptions(v=>!v)}><Captions size={14}/> {showCaptions?'Legenda ativa':'Legenda oculta'}</Button>}<span className="ap-tag">{videoProduction?.revision===p.revision&&videoProduction.scenes.some(s=>s.video)?'Montagem de vídeos · 16:9':'Montagem de imagens · 16:9'}</span></div></div><div className="ap-player"><PreviewPlayer timeline={data.timeline} assets={data.assets} store={store}/><PreviewCaptionOverlay captions={p.captions??[]} store={store} enabled={showCaptions}/></div><div className="ap-stage-toolbar">{p.scenes.length===0&&<><Button secondary disabled={editBusy} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,false))}>Importar cortes musicais</Button><Button secondary disabled={editBusy} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,true))}>Analisar música e criar cortes</Button></>}{candidates.length>0&&<Button disabled={editBusy} onClick={()=>generate(candidates.map(s=>s.id))}><RefreshCw size={14}/> Gerar frames pendentes ({candidates.length})</Button>}</div>{productionLocked&&<p className="ap-caption">{automationRunning(p.automation)?'Produção automática em andamento. Os frames serão incorporados à timeline.':'Produção pausada ou interrompida. Retome ou encerre pela aba Produção automática.'}</p>}</section>
       <div className="ap-side-stack">
         <div className="ap-side-tabs" role="tablist" aria-label="Painel lateral da montagem">
           <button type="button" role="tab" aria-selected={sideMode==='inspector'} className={sideMode==='inspector'?'active':''} onClick={()=>setSideMode('inspector')}><Clapperboard size={14}/> Direção da cena</button>
           <button type="button" role="tab" aria-selected={sideMode==='chat'} className={sideMode==='chat'?'active':''} onClick={()=>setSideMode('chat')}><Sparkles size={14}/> Chat IA</button>
         </div>
-        {sideMode==='chat'?<aside className="ap-panel ap-chat-panel"><PreviewAiChatPanel project={p} store={store} selectedScene={scene} disabled={busy} generateDisabled={editBusy} onProjectUpdate={(next,focusSceneId,seekSec)=>{setP(next);if(focusSceneId){const target=next.scenes.find(s=>s.id===focusSceneId);if(target)pick(target)}else if(selected&&!next.scenes.some(s=>s.id===selected)){setSelected(null);setDraft(null)};if(typeof seekSec==='number')store.seek(seekSec)}} onFocusScene={(sceneId,startSec)=>{if(sceneId){const target=p.scenes.find(s=>s.id===sceneId);if(target){pick(target);store.seek(target.start);return}};if(typeof startSec==='number')store.seek(startSec)}} onGenerateScenes={generate} onRegenerateReference={key=>{const job=p.automation?.references.find(r=>r.key===key);if(!job)return;ask({title:'Regenerar referência no Flow?',details:[{label:'Referência',value:job.title},modelDetail(p.imageModel)],message:'As referências que dependem desta também serão refeitas. Pode consumir créditos do Flow.\n\nAo continuar, você confirma que tem direito de usar as imagens de referência.',confirmLabel:'Regenerar',onConfirm:()=>void run(()=>api().regenerateReference(p.id,p.revision,{key,includeDependents:true,confirmedPaidRun:true,uploadConsent:true}))})}} onExternalSync={flags=>{if(flags.videoProductionUpdated)void api().videoGet(p.id).then(v=>setVideoProduction(v)).catch(()=>{});if(flags.comfyConfigUpdated)void comfyQueue.refresh().catch(()=>{})}}/></aside>:draft?<SceneInspector key={selected??'new'} p={p} draft={draft} scene={scene} busy={editBusy} onChange={setDraft} onSave={saveScene} onCancel={()=>{setSelected(null);setDraft(null)}} onGenerate={()=>selected&&generate([selected])} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onDelete={()=>{if(selected)ask({title:'Excluir esta cena?',details:scene?[{label:'Cena',value:scene.title}]:undefined,message:'A cena sai da montagem.',confirmLabel:'Excluir cena',tone:'danger',onConfirm:()=>void patch({kind:'deleteScene',sceneId:selected}).then(next=>{if(next){setDraft(null);setSelected(null)}})})}} onPlay={()=>store.playRange(draft.start,draft.end)}/>:<aside className="ap-panel ap-empty"><Clapperboard size={28}/><h2>Direção da cena</h2><p>Selecione um clipe ou clique numa faixa da timeline para editar, ou abra o Chat IA para pedir mudanças por conversa.</p></aside>}
+        {sideMode==='chat'?<aside className="ap-panel ap-chat-panel"><PreviewAiChatPanel chat={chat} project={p} store={store} selectedScene={scene} disabled={busy} generateDisabled={editBusy} unsavedScene={!!scene&&!!edits[scene.id]} readOnlyReason={productionLocked?'A produção automática ainda está aberta. A IA responde, mas só altera cenas depois de você encerrá-la na aba Produção automática.':videoRunning?'Os vídeos estão sendo gerados. A IA responde, mas só altera cenas depois que o lote terminar ou for encerrado.':undefined} onFocusScene={(sceneId,startSec)=>{if(sceneId){const target=p.scenes.find(s=>s.id===sceneId);if(target){pick(target);store.seek(target.start);return}};if(typeof startSec==='number')store.seek(startSec)}} onClearScene={closeScene} onGenerateScenes={generate} onRegenerateReference={key=>{const job=p.automation?.references.find(r=>r.key===key);if(!job)return;ask({title:'Regenerar referência no Flow?',details:[{label:'Referência',value:job.title},modelDetail(p.imageModel)],message:'As referências que dependem desta também serão refeitas. Pode consumir créditos do Flow.\n\nAo continuar, você confirma que tem direito de usar as imagens de referência.',confirmLabel:'Regenerar',onConfirm:()=>void run(()=>api().regenerateReference(p.id,p.revision,{key,includeDependents:true,confirmedPaidRun:true,uploadConsent:true}))})}}/></aside>:draft?<SceneInspector key={selected??'new'} p={p} draft={draft} scene={scene} busy={editBusy} onChange={changeDraft} onSave={saveScene} onDiscard={()=>scene?setEdits(all=>dropSceneEdits(all,scene.id)):setNewDraft(null)} onCancel={closeScene} onGenerate={()=>selected&&generate([selected])} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onDelete={()=>{if(selected)ask({title:'Excluir esta cena?',details:scene?[{label:'Cena',value:scene.title}]:undefined,message:'A cena sai da montagem.',confirmLabel:'Excluir cena',tone:'danger',onConfirm:()=>void patch({kind:'deleteScene',sceneId:selected}).then(next=>{if(next){setEdits(all=>dropSceneEdits(all,selected));closeScene()}})})}} onPlay={()=>store.playRange(draft.start,draft.end)}/>:<aside className="ap-panel ap-empty"><Clapperboard size={28}/><h2>Direção da cena</h2><p>Clique numa cena da timeline para editar, use Nova cena para criar, ou peça mudanças no Chat IA.</p></aside>}
       </div></div>
-      <PreviewTimeline p={p} videoProduction={videoProduction} focusRequest={focusRequest} store={store} selected={selected} editBusy={editBusy} onRetime={retime} onPick={pick} onCreate={create}/>
+      <PreviewTimeline p={p} unsaved={edits} videoProduction={videoProduction} focusRequest={focusRequest} store={store} selected={selected} editBusy={editBusy} onRetime={retime} onPick={pick} onCreate={create}/>
+      <MontageReadinessPanel p={p} busy={editBusy} check={montageCheck} repairs={gapRepairs} onApproveFrames={()=>ask({title:'Aprovar os frames exibidos?',message:'Todos os frames que estão na montagem agora serão aprovados. Nenhum vídeo será gerado.',confirmLabel:'Aprovar frames',onConfirm:()=>void patch({kind:'approveDisplayed'})})} onRepair={askRepairGaps} onFocusScene={s=>{pick(s);setSideMode('inspector');focusTime(s.start)}} onFocusGap={g=>{const neighbor=p.scenes.find(s=>Math.abs(s.end-g.start)<1e-8)??p.scenes.find(s=>Math.abs(s.start-g.end)<1e-8);if(neighbor){pick(neighbor);setSideMode('inspector')}focusTime((g.start+g.end)/2)}}/>
+      <div ref={videoPanel} className="ap-video-anchor">
+        <VideoProductionPanel p={p} state={videoProduction} selected={selected} busy={busy||videoBusy||productionLocked} onPrepare={()=>void runVideo(()=>api().videoPrepare(p.id,p.revision))} onControl={(action,sceneId)=>void runVideo(()=>api().videoControl(p.id,videoProduction?.revision??p.revision,action,action==='start'||action==='retry'||action==='release',sceneId))} onPick={id=>{const target=p.scenes.find(s=>s.id===id);if(target){pick(target);focusTime(target.start)}}}/>
+      </div>
     </>}
   </div>
 }
 export function AtlasPreviewPage(){
   const navigate=useNavigate()
   const [searchParams,setSearchParams]=useSearchParams()
-  const selectedGroupKey=searchParams.get('cantor')
+  const selectedGroupKey=searchParams.get('cantor'),previewId=searchParams.get('preview')
   const [catalog,setCatalog]=useState<PreviewCatalog|null>(null),[channels,setChannels]=useState<Channel[]>([]),[loading,setLoading]=useState(true)
   const [p,setP]=useState<PreviewProject|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false)
+  const [loadFailed,setLoadFailed]=useState('')
   const [creatorOpen,setCreatorOpen]=useState(false)
   const [source,setSource]=useState(''),[track,setTrack]=useState(''),[mode,setMode]=useState<PreviewProject['mode']>('automatic'),[importLive,setImportLive]=useState(false)
   const [creating,setCreating]=useState(false),[newName,setNewName]=useState(''),[newChannel,setNewChannel]=useState('')
@@ -276,9 +302,10 @@ export function AtlasPreviewPage(){
       if(seq!==loadSeq.current)return
       setCatalog(nextCatalog)
       setChannels(nextChannels)
+      setLoadFailed('')
     }catch(e){
       if(seq!==loadSeq.current)return
-      setError(errorText(e))
+      setLoadFailed(errorText(e))
     }finally{
       if(seq===loadSeq.current)setLoading(false)
     }
@@ -300,7 +327,21 @@ export function AtlasPreviewPage(){
     setCreatorOpen(false)
     setCreating(false)
     setP(loaded)
+    setSearchParams(old=>{const next=new URLSearchParams(old);next.set('preview',loaded.id);return next})
   })
+  const openRef=useRef(p);openRef.current=p
+  // O projeto aberto fica no endereço: ir ao Editor ou às Configurações e voltar reabre a mesma montagem.
+  useEffect(()=>{
+    if(!previewId){if(openRef.current)setP(null);return}
+    if(openRef.current?.id===previewId)return
+    let current=true
+    api().get(previewId).then(loaded=>{if(current)setP(loaded)}).catch(e=>{
+      if(!current)return
+      setError(errorText(e))
+      setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next},{replace:true})
+    })
+    return()=>{current=false}
+  },[previewId,setSearchParams])
   function resetCreatorState(){
     setCreatorOpen(false);setCreating(false);setSource('');setTrack('');setImportLive(false);setNewName('');setNewChannel('')
   }
@@ -367,15 +408,15 @@ export function AtlasPreviewPage(){
     void run(async()=>{
       const created=await api().create({projectId:source,trackId:track,mode,importLive})
       const targetKey=previewCatalogGroupKey(created.sourceChannelId??currentSource.channelId??null)
-      setSearchParams({cantor:targetKey})
       resetCreatorState()
       setP(created)
+      setSearchParams({cantor:targetKey,preview:created.id})
     })
   }
 
   if(p){
     return <PageShell className="ap-shell">
-      <Workspace key={p.id} initial={p} onBack={()=>{setP(null);void load()}}/>
+      <Workspace key={p.id} initial={p} onBack={()=>{setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
     </PageShell>
   }
 
@@ -383,7 +424,9 @@ export function AtlasPreviewPage(){
     <AtlasPreviewCatalog
       groups={groups}
       selectedGroupKey={selectedGroupKey}
-      loading={loading}
+      loading={loading||!!previewId}
+      loadFailed={catalog?'':loadFailed}
+      onRetry={()=>{setLoading(true);void load()}}
       busy={busy}
       error={error}
       notice={notice}

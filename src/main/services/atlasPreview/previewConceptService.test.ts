@@ -14,7 +14,8 @@ vi.mock('./previewChatContext', () => ({
 vi.mock('./previewAudioIntelligence', () => ({ formatAudioIntelligenceForPrompt: () => 'violino aos 40s' }))
 vi.mock('../flow/FlowMusicPlanService', () => ({ getFlowMusicSnapshot: () => ({ plan: m.plan }), analyzeFlowMusic: m.analyze }))
 vi.mock('../liveDirector/LiveDirectorService', () => ({ readArtistCastForChannel: () => null }))
-vi.mock('../production/releaseAi', () => ({ neuralReleaseMemories: async () => ({ block: 'prefere luz quente', count: 1 }), runReleaseAi: m.ai }))
+vi.mock('../production/releaseAi', () => ({ runReleaseAi: m.ai }))
+vi.mock('./previewNeuralMemories', () => ({ previewNeuralMemories: async () => ({ block: 'prefere luz quente', count: 1 }) }))
 vi.mock('../audio/VoiceTranscriptionService', () => ({ isVoiceNotePath: () => true }))
 
 import { referencePlan } from './automaticDirection'

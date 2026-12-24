@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pickPortugueseVoice, splitSpeechChunks, toSpeakableText } from './speakableText'
+import { splitSpeechChunks, toSpeakableText } from './speakableText'
 
 describe('toSpeakableText', () => {
   it('tira a marcação e mantém as palavras', () => {
@@ -38,22 +38,12 @@ describe('toSpeakableText', () => {
   })
 })
 
-describe('fala em trechos e escolha da voz', () => {
+describe('fala em trechos', () => {
   it('divide sem perder palavras', () => {
     const text = `Primeira frase. ${'palavra '.repeat(80).trim()}. Última!`
     const chunks = splitSpeechChunks(text, 120)
     expect(chunks.every((chunk) => chunk.length <= 120)).toBe(true)
     expect(chunks.join(' ')).toBe(text)
     expect(splitSpeechChunks('')).toEqual([])
-  })
-
-  it('prefere a voz local em pt-BR', () => {
-    const online = { lang: 'pt-BR', localService: false }
-    const local = { lang: 'pt_BR', localService: true }
-    const portugal = { lang: 'pt-PT', localService: true }
-    const english = { lang: 'en-US', localService: true }
-    expect(pickPortugueseVoice([english, portugal, online, local])).toBe(local)
-    expect(pickPortugueseVoice([english, portugal])).toBe(portugal)
-    expect(pickPortugueseVoice([english])).toBeNull()
   })
 })

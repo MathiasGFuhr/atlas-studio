@@ -1,13 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { AlertCircle, Check, Loader2, RefreshCw, Send, Sparkles, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { AlertCircle, Brain, Check, Loader2, RefreshCw, Send, Sparkles, Trash2, X } from 'lucide-react'
 import { getAtlasApi } from '../../lib/api'
 import type { PlaybackStore } from '../../lib/editor/playbackStore'
-import type {
-  PreviewAiChatMessage,
-  PreviewAiProvider,
-  PreviewAiProviderStatus,
-} from '../../../shared/atlasPreview/chat'
-import { trackLabel, type PreviewProject, type PreviewScene } from '../../../shared/atlasPreview/contracts'
+import type { PreviewAiProvider } from '../../../shared/atlasPreview/chat'
+import { useConfirm } from '../../hooks/useConfirm'
+import { displayImage, trackLabel, type PreviewProject, type PreviewScene } from '../../../shared/atlasPreview/contracts'
 import { composeVoiceAndText, type VoiceAudioMeta } from '../../../shared/voice/voiceInput'
 import { useVoiceConversation } from '../../hooks/useVoiceConversation'
 import { useVoiceRecorder } from '../../hooks/useVoiceRecorder'
@@ -15,132 +12,58 @@ import { VoiceConversationButton, VoiceConversationPanel } from '../voice/VoiceC
 import { VoiceAudioPlayer } from '../voice/VoiceAudioPlayer'
 import { VoiceErrorNotice, VoiceRecordButton, VoiceRecordingBar } from '../voice/VoiceComposerControls'
 import { Button } from './controls'
+import { RememberRule } from './RememberRule'
+import type { PreviewAiChatSession } from './usePreviewAiChat'
 
 const clock = (t: number) =>
   `${Math.floor(Math.max(0, t) / 60).toString().padStart(2, '0')}:${(Math.max(0, t) % 60).toFixed(2).padStart(5, '0')}`
 
-const errorText = (e: unknown) =>
-  String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '')
-
 interface PreviewAiChatPanelProps {
+  chat: PreviewAiChatSession
   project: PreviewProject
   store: PlaybackStore
   selectedScene: PreviewScene | undefined
   disabled: boolean
   generateDisabled?: boolean
-  onProjectUpdate: (next: PreviewProject, focusSceneId: string | null, seekSec: number | null) => void
+  /** Por que a IA só pode responder agora, sem alterar cenas. */
+  readOnlyReason?: string
+  /** A cena selecionada tem mudanças na Direção da cena que a IA ainda não vê. */
+  unsavedScene?: boolean
   onFocusScene: (sceneId: string | undefined, startSec: number | undefined) => void
+  /** Solta a cena para conversar sobre a música inteira. */
+  onClearScene: () => void
   onGenerateScenes: (sceneIds: string[]) => void
   onRegenerateReference?: (key: string) => void
-  onExternalSync?: (flags: { videoProductionUpdated?: boolean; comfyConfigUpdated?: boolean }) => void
 }
 
 export function PreviewAiChatPanel({
+  chat,
   project,
   store,
   selectedScene,
   disabled,
   generateDisabled,
-  onProjectUpdate,
+  readOnlyReason,
+  unsavedScene,
   onFocusScene,
+  onClearScene,
   onGenerateScenes,
   onRegenerateReference,
-  onExternalSync,
 }: PreviewAiChatPanelProps) {
-  const [messages, setMessages] = useState<PreviewAiChatMessage[]>([])
-  const [providers, setProviders] = useState<PreviewAiProviderStatus[]>([])
-  const [provider, setProvider] = useState<PreviewAiProvider | ''>('')
-  const [input, setInput] = useState('')
-  const [voiceDraft, setVoiceDraft] = useState<VoiceAudioMeta | null>(null)
-  const [sending, setSending] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const { messages, providers, readyProviders, effectiveProvider, setProvider, input, setInput, voiceDraft, setVoiceDraft, pending, sending, loading, error, submit: submitText } = chat
+  const { ask, dialog } = useConfirm()
   const voice = useVoiceRecorder()
   const threadRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const sceneImage = selectedScene ? displayImage(selectedScene) : undefined
   const time = useSyncExternalStore(store.subscribe, store.getTime, store.getTime)
-
-  useEffect(() => {
-    let alive = true
-    setLoading(true)
-    setError('')
-    getAtlasApi()
-      .atlasPreview.chatGet(project.id)
-      .then((snap) => {
-        if (!alive) return
-        setMessages(snap.messages)
-        setProviders(snap.providers)
-        const ready = snap.providers.find((item) => item.ready)
-        setProvider((prev) =>
-          prev && snap.providers.some((item) => item.id === prev && item.ready) ? prev : ready?.id ?? '',
-        )
-      })
-      .catch((err) => {
-        if (alive) setError(errorText(err))
-      })
-      .finally(() => {
-        if (alive) setLoading(false)
-      })
-    return () => {
-      alive = false
-    }
-  }, [project.id])
 
   useEffect(() => {
     const el = threadRef.current
     if (el) el.scrollTop = el.scrollHeight
   }, [messages.length, sending])
 
-  const readyProviders = providers.filter((item) => item.ready)
-  const effectiveProvider = provider || readyProviders[0]?.id || ''
   const canSend = !disabled && !sending && !loading && !voice.isActive && Boolean(effectiveProvider) && input.trim().length > 0
-
-  /** `spoken`: conversa por voz. O rascunho digitado fica intacto e a falha aparece no painel de voz. */
-  async function submitText(rawText: string, overrideVoiceAudio?: VoiceAudioMeta | null, spoken = false) {
-    const text = rawText.trim()
-    if (spoken && (disabled || sending)) throw new Error('Aguarde a operação atual terminar e tente de novo.')
-    if (!text || disabled || sending) return
-    if (!effectiveProvider) {
-      if (spoken) throw new Error('Conecte Codex, Claude ou Antigravity em Configurações para usar o Chat IA.')
-      setError('Conecte Codex, Claude ou Antigravity em Configurações para usar o Chat IA.')
-      return
-    }
-    const effectiveVoice = overrideVoiceAudio !== undefined ? overrideVoiceAudio : voiceDraft
-    setSending(true)
-    setError('')
-    if (!spoken) {
-      setInput('')
-      setVoiceDraft(null)
-    }
-    try {
-      const res = await getAtlasApi().atlasPreview.chatSend({
-        previewId: project.id,
-        revision: project.revision,
-        text,
-        provider: effectiveProvider as PreviewAiProvider,
-        playheadSec: store.getTime(),
-        selectedSceneId: selectedScene?.id ?? null,
-        ...(effectiveVoice ? { voiceAudio: effectiveVoice } : {}),
-      })
-      setMessages(res.snapshot.messages)
-      setProviders(res.snapshot.providers)
-      onProjectUpdate(res.project, res.focusSceneId, res.seekSec)
-      if (res.videoProductionUpdated || res.comfyConfigUpdated) {
-        onExternalSync?.({
-          videoProductionUpdated: res.videoProductionUpdated,
-          comfyConfigUpdated: res.comfyConfigUpdated,
-        })
-      }
-      return res.snapshot.messages.filter((item) => item.role === 'assistant').at(-1)
-    } catch (err) {
-      if (spoken) throw err
-      setInput(text)
-      if (effectiveVoice) setVoiceDraft(effectiveVoice)
-      setError(errorText(err))
-    } finally {
-      setSending(false)
-    }
-  }
 
   // A transcrição demora alguns segundos: o envio usa a revisão e o texto do momento em que ela termina.
   const submitTextRef = useRef(submitText)
@@ -202,16 +125,15 @@ export function PreviewAiChatPanel({
     void getAtlasApi().voice.deleteClip(p).catch(() => undefined)
   }
 
-  async function handleClear() {
+  function handleClear() {
     if (sending || !messages.length) return
-    setError('')
-    try {
-      const snap = await getAtlasApi().atlasPreview.chatClear(project.id)
-      setMessages(snap.messages)
-      setProviders(snap.providers)
-    } catch (err) {
-      setError(errorText(err))
-    }
+    ask({
+      title: 'Apagar esta conversa?',
+      message: 'O histórico do Chat IA deste projeto será apagado e não pode ser recuperado. As cenas e imagens não mudam.',
+      confirmLabel: 'Apagar conversa',
+      tone: 'danger',
+      onConfirm: () => chat.clear(),
+    })
   }
 
   const quickPrompts = [
@@ -264,6 +186,7 @@ export function PreviewAiChatPanel({
 
   return (
     <div className="ap-chat">
+      {dialog}
       <div className="ap-chat-bar">
         <label className="ap-chat-provider">
           <span className="sr-only">Provedor de IA</span>
@@ -288,21 +211,21 @@ export function PreviewAiChatPanel({
             disabled={sending}
             aria-label="Limpar conversa"
             title="Limpar conversa"
-            onClick={() => void handleClear()}
+            onClick={handleClear}
           >
             <Trash2 size={14} />
           </Button>
         )}
       </div>
 
-      <div className="ap-chat-context" aria-label="Contexto atual da timeline">
-        <span className="ap-chat-context-time">Agulha {clock(time)}</span>
-        <span className="ap-chat-context-scene">
-          {selectedScene
-            ? `${trackLabel(selectedScene.track)} · ${selectedScene.title}`
-            : 'Nenhuma cena selecionada'}
-        </span>
-      </div>
+      {!selectedScene && (
+        <div className="ap-chat-context" aria-label="Contexto atual da timeline">
+          <span className="ap-chat-context-time">Agulha {clock(time)}</span>
+          <span className="ap-chat-context-scene">Clique numa cena para falar sobre ela</span>
+        </div>
+      )}
+
+      {readOnlyReason && <p className="ap-chat-note" role="status">{readOnlyReason}</p>}
 
       {error && (
         <div role="alert" className="ap-chat-error">
@@ -322,7 +245,7 @@ export function PreviewAiChatPanel({
           <p className="ap-chat-empty">
             <Loader2 size={14} className="ap-spin" /> Carregando conversa…
           </p>
-        ) : messages.length === 0 ? (
+        ) : messages.length === 0 && !pending ? (
           <div className="ap-chat-welcome">
             <p>
               Acesso total ao projeto: áudio e análise espectral, legenda, letra, StageSheet/câmeras, cenas,
@@ -353,8 +276,23 @@ export function PreviewAiChatPanel({
                 <div className="ap-chat-msg-head">
                   <span>{msg.role === 'user' ? 'Você' : `Diretor IA${msg.provider ? ` · ${msg.provider}` : ''}`}</span>
                 </div>
+                {msg.scene ? (
+                  <button
+                    type="button"
+                    className="ap-chat-msg-scene"
+                    title="Ir para esta cena"
+                    disabled={!project.scenes.some((s) => s.id === msg.scene!.id)}
+                    onClick={() => onFocusScene(msg.scene!.id, msg.scene!.start)}
+                  >
+                    {msg.scene.title} · {clock(msg.scene.start)}
+                  </button>
+                ) : null}
                 {msg.voiceAudio ? <VoiceAudioPlayer audio={msg.voiceAudio} variant="bubble" /> : null}
                 <p className="ap-chat-msg-text">{msg.text}</p>
+                {msg.role === 'user' && <RememberRule text={msg.text} project={project} />}
+                {msg.usedMemories ? (
+                  <p className="ap-chat-memory"><Brain size={12} /> {msg.usedMemories === 1 ? '1 regra do Atlas Neural considerada' : `${msg.usedMemories} regras do Atlas Neural consideradas`}</p>
+                ) : null}
                 {msg.actions && msg.actions.length > 0 && (
                   <div className="ap-chat-actions">
                     {msg.actions.map((act, idx) => (
@@ -398,10 +336,16 @@ export function PreviewAiChatPanel({
             )
           })
         )}
+        {pending && (
+          <div className="ap-chat-msg ap-chat-msg-user">
+            <div className="ap-chat-msg-head"><span>Você</span></div>
+            <p className="ap-chat-msg-text">{pending.text}</p>
+          </div>
+        )}
         {sending && (
           <div className="ap-chat-msg ap-chat-msg-assistant">
-            <p className="ap-chat-empty">
-              <Loader2 size={14} className="ap-spin" /> Analisando áudio e projeto…
+            <p className="ap-chat-empty" role="status">
+              <Loader2 size={14} className="ap-spin" /> Analisando a música, o projeto e a memória…
             </p>
           </div>
         )}
@@ -414,6 +358,26 @@ export function PreviewAiChatPanel({
           void submitText(input)
         }}
       >
+        {selectedScene && (
+          <div className="ap-chat-target" role="group" aria-label="Cena desta conversa">
+            {sceneImage && <img src={sceneImage.url} alt="" />}
+            <div className="ap-chat-target-text">
+              <span title={selectedScene.title}>Falando de <strong>{selectedScene.title}</strong></span>
+              <span>
+                {trackLabel(selectedScene.track)} · {clock(selectedScene.start)}–{clock(selectedScene.end)}
+              </span>
+              {unsavedScene && <span className="ap-chat-target-unsaved">Salve a edição para a IA ver</span>}
+            </div>
+            <button
+              type="button"
+              aria-label="Falar da música inteira"
+              title="Soltar a cena e falar da música inteira"
+              onClick={onClearScene}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
         <VoiceErrorNotice message={voice.error} onDismiss={voice.clearError} />
         {voiceDraft ? (
           <VoiceAudioPlayer
@@ -443,7 +407,9 @@ export function PreviewAiChatPanel({
           placeholder={
             disabled
               ? 'Aguarde a operação atual terminar…'
-              : 'Escreva ou grave um áudio: violino na música, câmera no StageSheet, legenda, vídeo…'
+              : selectedScene
+                ? 'O que mudar nesta cena? Ex.: tira o violão, deixa mais escuro…'
+                : 'Escreva ou grave um áudio: violino na música, câmera no StageSheet, legenda, vídeo…'
           }
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {

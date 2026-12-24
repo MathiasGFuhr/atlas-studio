@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   getBatch: vi.fn(),
   getScene: vi.fn(),
   saveComfy: vi.fn(),
+  memories: vi.fn(),
 }))
 
 vi.mock('../../paths', () => ({ getUserDataPath: () => mocks.root }))
@@ -37,7 +38,7 @@ vi.mock('../comfy', () => ({
   saveComfyConfig: mocks.saveComfy,
   comfyQueueService: { startBatch: vi.fn(), view: vi.fn(), pause: vi.fn(), resume: vi.fn(), cancel: vi.fn(), listViews: () => [] },
 }))
-vi.mock('../liveDirector/LiveDirectorService', () => ({ readArtistCastForChannel: mocks.cast }))
+vi.mock('../liveDirector/LiveDirectorService', () => ({ readArtistCastForChannel: mocks.cast, readNeuralMemoriesForShow: mocks.memories }))
 vi.mock('../media/localImageUrl', () => ({ toAtlasMediaUrl: (f: string) => f }))
 vi.mock('../editor/editorMedia', () => ({ buildWaveform: vi.fn() }))
 vi.mock('../audio/audioProbe', () => ({ probeAudioDuration: async () => mocks.duration }))
@@ -64,6 +65,7 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
       ],
     })
     mocks.cast.mockReturnValue(null)
+    mocks.memories.mockResolvedValue({ block: '', count: 0 })
   })
 
   afterEach(() => {
@@ -394,6 +396,43 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
     expect(res.appliedCount).toBe(6)
   })
 
+  it('pedido sem citar a cena vale para a cena clicada, mesmo com títulos repetidos', async () => {
+    let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+    const base = {
+      track: 'broll' as const, title: 'Estrada', videoPrompt: '', engine: 'flow' as const,
+      layoutId: p.layoutId, cameraId: p.layouts[0]!.cameras[0]!.id, referenceIds: [], motion: [], locked: false,
+    }
+    p = await patchPreview(p.id, p.revision, { kind: 'addScene', scene: { ...base, start: 1, end: 4, imagePrompt: 'First road.' } })
+    p = await patchPreview(p.id, p.revision, { kind: 'addScene', scene: { ...base, start: 6, end: 9, imagePrompt: 'Second road with a guitar.' } })
+    const [first, second] = [...p.scenes].sort((a, b) => a.start - b.start)
+
+    let prompt = ''
+    const send = (text: string, selectedSceneId: string | null, revision: number) =>
+      sendPreviewChat({ previewId: p.id, revision, text, provider: 'codex', selectedSceneId }, makeDeps((value) => {
+        prompt = value
+        return JSON.stringify({
+          reply: 'Tirei o violão.',
+          actions: selectedSceneId
+            ? [{ kind: 'update_scene', sceneId: 'Estrada', imagePrompt: 'Second road, empty.', requestGenerate: true }]
+            : [],
+        })
+      }))
+
+    const res = await send('não gostei, tira o violão', second!.id, p.revision)
+    expect(prompt).toContain('CENA EM FOCO')
+    expect(prompt.slice(prompt.indexOf('CENA EM FOCO'))).toContain(second!.id)
+    expect(prompt.slice(prompt.indexOf('CENA EM FOCO'))).toContain('Second road with a guitar.')
+    expect(res.project.scenes.find((s) => s.id === second!.id)!.imagePrompt).toContain('Second road, empty.')
+    expect(res.project.scenes.find((s) => s.id === first!.id)!.imagePrompt).toBe(first!.imagePrompt)
+    expect(res.snapshot.messages.at(-2)!.scene).toMatchObject({ id: second!.id, title: 'Estrada', start: 6, end: 9 })
+
+    // Sem cena clicada, a conversa volta a ser sobre a música inteira e o histórico diz de qual cena se falava.
+    const next = await send('como está a música?', null, res.project.revision)
+    expect(prompt).not.toContain('CENA EM FOCO')
+    expect(prompt).toContain(`[sobre a cena id="${second!.id}"`)
+    expect(next.snapshot.messages.at(-2)!.scene).toBeUndefined()
+  })
+
   it('mensagem de voz não aprova frames nem montagem; as outras edições seguem', async () => {
     const p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
     const res = await sendPreviewChat(
@@ -421,5 +460,123 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
     expect(answer.text).toContain('não aprovo nem cancelo por voz')
     expect(res.project.name).toBe('Show de voz')
     expect(res.snapshot.messages.at(-2)!.voiceAudio?.durationSec).toBe(2)
+  })
+})
+
+describe('Atlas Preview Chat IA — precisão e respostas que não mentem', () => {
+  let p: Awaited<ReturnType<typeof createPreview>>
+  let prompt = ''
+  beforeEach(async () => {
+    vi.resetAllMocks()
+    mocks.root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-preview-chat-'))
+    mocks.audio = path.join(mocks.root, 'master.wav')
+    fs.writeFileSync(mocks.audio, 'fake-audio')
+    mocks.source.mockReturnValue({ id: 'src-1', workspace: 'music', channelId: 'ch-1', channelName: 'Daniel', name: 'Sem Palavras' })
+    mocks.track.mockReturnValue({ id: 'trk-1', projectId: 'src-1', name: 'Sem Palavras', originalPath: mocks.audio, captions: [] })
+    mocks.cast.mockReturnValue(null)
+    mocks.memories.mockResolvedValue({ block: '', count: 0 })
+    p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+  })
+  afterEach(() => fs.rmSync(mocks.root, { recursive: true, force: true }))
+
+  async function add(start: number, end: number, extra: Record<string, unknown> = {}) {
+    p = await patchPreview(p.id, p.revision, {
+      kind: 'addScene',
+      scene: {
+        track: 'broll', title: `Cena ${start}`, start, end, imagePrompt: 'Road.', videoPrompt: '', engine: 'flow',
+        layoutId: p.layoutId, cameraId: p.layouts[0]!.cameras[0]!.id, referenceIds: [], motion: [], locked: false, ...extra,
+      },
+    })
+    return p.scenes.at(-1)!.id
+  }
+  async function send(actions: unknown[] | string) {
+    const res = await sendPreviewChat({ previewId: p.id, revision: p.revision, text: 'mude', provider: 'codex' }, {
+      runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: '' }) as never },
+      codexService: {
+        runChatPrompt: async (value: string) => {
+          prompt = value
+          return typeof actions === 'string' ? actions : JSON.stringify({ reply: 'Feito.', actions })
+        },
+      },
+    })
+    p = res.project
+    return res.snapshot.messages.at(-1)!
+  }
+  const scene = (id: string) => p.scenes.find((s) => s.id === id)!
+
+  it('mudar só o texto não mexe nos milésimos do corte nem cria falsa sobreposição', async () => {
+    const a = await add(1, 4.6666)
+    const b = await add(4.6666, 8.3333)
+    await add(8.3333, 12)
+    const answer = await send([{ kind: 'update_scene', sceneId: b, imagePrompt: 'Empty road.' }])
+    expect(answer.actions![0]!.status).toBe('applied')
+    expect(scene(b)).toMatchObject({ start: 4.6666, end: 8.3333 })
+    await send([{ kind: 'delete_scene', sceneId: b }, { kind: 'add_scene', track: 'broll', title: 'Nova', start: 4.67, end: 8.33, imagePrompt: 'Sky.' }])
+    expect(p.scenes.at(-1)).toMatchObject({ start: scene(a).end, end: 8.3333 })
+  })
+
+  it('os movimentos acompanham a nova duração e o corte da cena', async () => {
+    const id = await add(0, 8, { motion: [{ start: 0, end: 4, camera: 'dolly', action: 'a' }, { start: 4, end: 8, camera: 'pan', action: 'b' }] })
+    await send([{ kind: 'update_scene', sceneId: id, end: 4 }])
+    expect(scene(id).motion.map((m) => [m.start, m.end])).toEqual([[0, 2], [2, 4]])
+    await send([{ kind: 'split_scene', sceneId: id, atSec: 3 }])
+    expect(scene(id).motion.map((m) => [m.start, m.end])).toEqual([[0, 2], [2, 3]])
+    expect(p.scenes.at(-1)!.motion.map((m) => [m.start, m.end, m.camera])).toEqual([[0, 1, 'pan']])
+  })
+
+  it('movimentos no tempo da música, fora de ordem ou longos demais não recusam a correção pedida', async () => {
+    const id = await add(29.5777, 33.6041, { track: 'singer', engine: 'comfy', motion: [{ start: 0, end: 33.6041 - 29.5777, camera: 'dolly', action: 'a' }] })
+    const onlyText = await send([{ kind: 'update_scene', sceneId: id, imagePrompt: 'Singer at center stage.', requestGenerate: true }])
+    expect(onlyText.actions![0]!.status).toBe('applied')
+    expect(onlyText.recommendedGenerateSceneIds).toEqual([id])
+    const answer = await send([{ kind: 'update_scene', sceneId: id, start: 29.58, end: 33.6, imagePrompt: 'Singer on stage, band behind.', requestGenerate: true,
+      motion: [{ start: 31.5, end: 33.6, camera: 'hold', action: 'b' }, { start: 29.58, end: 31.8, camera: 'dolly', action: 'a' }] }])
+    expect(answer.actions![0]!.status).toBe('applied')
+    expect(answer.recommendedGenerateSceneIds).toEqual([id])
+    expect(scene(id).motion.map((m) => m.camera)).toEqual(['dolly', 'hold'])
+    expect(scene(id).motion.at(-1)!.end).toBeLessThanOrEqual(scene(id).end - scene(id).start + 0.001)
+  })
+
+  it('não anuncia mudança que não houve, nem derruba a revisão por nome', async () => {
+    const id = await add(0, 4)
+    const revision = p.revision
+    expect((await send([{ kind: 'update_scene', sceneId: id, title: 'Cena 0' }])).actions![0]!.status).toBe('skipped')
+    await send([{ kind: 'update_project_settings', name: 'Outro nome' }])
+    expect(p).toMatchObject({ name: 'Outro nome', revision })
+  })
+
+  it('aceita campos nulos e mostra os pedidos inválidos e as respostas cortadas', async () => {
+    const id = await add(0, 4)
+    const answer = await send([
+      { kind: 'update_scene', sceneId: id, title: 'Céu', start: null, cameraId: null, motion: null },
+      { kind: 'move_scene' },
+    ])
+    expect(scene(id).title).toBe('Céu')
+    expect(answer.actions!.map((a) => [a.kind, a.status])).toEqual([['move_scene', 'skipped'], ['update_scene', 'applied']])
+    const revision = p.revision
+    const broken = await send('{"reply":"Apaguei tudo","actions":[{"kind":"delete_sc')
+    expect(broken.text).toContain('nada foi alterado')
+    expect(p.revision).toBe(revision)
+  })
+
+  it('com vídeos em produção a resposta é guardada, mas a montagem não muda', async () => {
+    const id = await add(0, 4)
+    const dir = path.join(mocks.root, 'atlas-preview', p.id, 'video-production')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ previewId: p.id, revision: p.revision, status: 'running', scenes: [], batch: { engine: 'comfy', token: 't', id: 'lote', sceneIds: [] } }))
+    const answer = await send([{ kind: 'delete_scene', sceneId: id }])
+    expect(answer.actions![0]).toMatchObject({ status: 'skipped', error: expect.stringContaining('em produção') })
+    expect(p.scenes).toHaveLength(1)
+    expect(getPreviewChat(p.id).messages.at(-1)!.text).toContain('nada foi alterado')
+    await expect(patchPreview(p.id, p.revision, { kind: 'deleteScene', sceneId: id })).rejects.toThrow(/em produção/)
+  })
+
+  it('leva as regras do Atlas Neural do cantor e do projeto à IA e diz quantas usou', async () => {
+    mocks.memories.mockResolvedValue({ block: '- [cantor] Sempre pedestal fixo', count: 1 })
+    const answer = await send([])
+    expect(mocks.memories).toHaveBeenCalledWith('src-1', 'ch-1', {}, null)
+    expect(prompt).toContain('Sempre pedestal fixo')
+    expect(prompt).toContain('não autorizam geração')
+    expect(answer.usedMemories).toBe(1)
   })
 })

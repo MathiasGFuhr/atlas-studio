@@ -412,6 +412,9 @@ export interface AtlasPreviewCatalogProps {
   groups: PreviewCatalogArtistGroup[]
   selectedGroupKey: string | null
   loading: boolean
+  /** A lista nem chegou a carregar: mostra só o erro, nunca "nenhum cantor". */
+  loadFailed: string
+  onRetry: () => void
   busy: boolean
   error: string
   notice: string
@@ -431,6 +434,8 @@ export function AtlasPreviewCatalog({
   groups,
   selectedGroupKey,
   loading,
+  loadFailed,
+  onRetry,
   busy,
   error,
   notice,
@@ -520,6 +525,12 @@ export function AtlasPreviewCatalog({
           <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
           Carregando cantores…
         </p>
+      ) : loadFailed ? (
+        <Card className="flex flex-col items-center gap-3 py-12 text-center" role="alert">
+          <p className="text-sm font-medium text-text">Não foi possível carregar suas montagens</p>
+          <p className="text-sm text-muted">{loadFailed}</p>
+          <Button variant="secondary" onClick={onRetry}>Tentar de novo</Button>
+        </Card>
       ) : selectedGroupKey !== null && !selected ? (
         <Card className="space-y-2">
           <h1 ref={titleRef} tabIndex={-1} className="font-display text-xl text-text">

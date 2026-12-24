@@ -13,6 +13,8 @@ import {
 } from 'lucide-react'
 import type { VoiceConversationPhase, VoiceConversationState } from '@shared/voice/voiceConversation'
 import type { useVoiceConversation } from '../../hooks/useVoiceConversation'
+import { SPEECH_VOICES, type SpeechVoiceId } from '@shared/voice/voiceSpeech'
+import { getSpeechVoice, setSpeechVoice } from '../../lib/voice/speechOutput'
 import './voiceComposer.css'
 
 type VoiceConversationHandle = ReturnType<typeof useVoiceConversation>
@@ -98,6 +100,7 @@ export function VoiceConversationButton({
 export function VoiceConversationPanel({ conversation }: { conversation: VoiceConversationHandle }) {
   const { controller, state, isActive, returnFocusRef } = conversation
   const endRef = useRef<HTMLButtonElement>(null)
+  const [voice, setVoice] = useState(getSpeechVoice)
 
   useEffect(() => {
     if (!isActive) return
@@ -137,6 +140,23 @@ export function VoiceConversationPanel({ conversation }: { conversation: VoiceCo
           {mutedListening ? 'Microfone silenciado' : PHASE_LABEL[state.phase]}
         </span>
         {state.phase === 'listening' && !state.muted ? <LevelMeter controller={controller} /> : null}
+        <select
+          className="atlas-voice-talk-voice"
+          aria-label="Voz da IA"
+          title="Voz da IA. O texto da resposta é enviado à Microsoft para virar fala."
+          value={voice}
+          onChange={(e) => {
+            const next = e.target.value as SpeechVoiceId
+            setVoice(next)
+            setSpeechVoice(next)
+          }}
+        >
+          {SPEECH_VOICES.map((v) => (
+            <option key={v.id} value={v.id}>
+              {v.name}
+            </option>
+          ))}
+        </select>
       </div>
       {state.heard ? (
         <p className="atlas-voice-talk-heard" title={state.heard}>

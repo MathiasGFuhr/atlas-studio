@@ -976,7 +976,7 @@ function formatNeuralPromptSection(neural: ShowNeuralMemoriesResult): string[] {
 }
 
 /** Lê memórias confirmadas (e conta candidatas) do Atlas Neural com prioridade para regras anti-erro. */
-async function readNeuralMemoriesForShow(
+export async function readNeuralMemoriesForShow(
   projectId: string,
   channelId: string | null,
   deps: LiveDirectorRuntimeDeps,

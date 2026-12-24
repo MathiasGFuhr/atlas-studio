@@ -1,5 +1,6 @@
 import type { PreviewScene, SceneDraft } from '../../../shared/atlasPreview/contracts'
 import { toSceneDraft } from '../../../shared/atlasPreview/contracts'
+import { retimeMotion } from '../../../shared/atlasPreview/timeline'
 
 export type ClipEditKind='move'|'trim-start'|'trim-end'
 export type ClipTiming={start:number;end:number}
@@ -40,10 +41,6 @@ export function clipTimingChanged(a:ClipTiming,b:ClipTiming){return Math.abs(a.s
 /** Images do not have a source-media trim. Preserve every movement instruction and
  * retime its relative seconds proportionally when the still's duration changes. */
 export function sceneWithClipTiming(scene:PreviewScene,timing:ClipTiming):SceneDraft {
-  const draft=toSceneDraft(scene),oldLength=scene.end-scene.start,newLength=timing.end-timing.start
-  if(Math.abs(newLength-oldLength)>1e-7&&oldLength>0){
-    const scale=newLength/oldLength
-    draft.motion=draft.motion.map(m=>({...m,start:clamp(m.start*scale,0,newLength),end:clamp(m.end*scale,0,newLength)}))
-  }
-  return {...draft,...timing}
+  const draft=toSceneDraft(scene)
+  return {...draft,...timing,motion:retimeMotion(draft.motion,scene.end-scene.start,timing.end-timing.start)}
 }

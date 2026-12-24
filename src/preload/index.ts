@@ -739,7 +739,7 @@ const api = {
     reconcileFlow: (id:string,revision:number,confirmResetUnverified=false) => ipcRenderer.invoke(IPC.atlasPreview.reconcileFlow,id,revision,confirmResetUnverified) as Promise<PreviewProject>,
     videoGet: (id:string) => ipcRenderer.invoke(IPC.atlasPreview.videoGet,id) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction|null>,
     videoPrepare: (id:string,revision:number) => ipcRenderer.invoke(IPC.atlasPreview.videoPrepare,id,revision) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction>,
-    videoControl: (id:string,revision:number,action:'start'|'pause'|'cancel'|'retry'|'deliver',confirmed:boolean,sceneId?:string) => ipcRenderer.invoke(IPC.atlasPreview.videoControl,id,revision,action,confirmed,sceneId) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction>,
+    videoControl: (id:string,revision:number,action:import('../shared/atlasPreview/videoProduction').PreviewVideoAction,confirmed:boolean,sceneId?:string) => ipcRenderer.invoke(IPC.atlasPreview.videoControl,id,revision,action,confirmed,sceneId) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction>,
     chatGet: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.chatGet, id) as Promise<PreviewAiChatSnapshot>,
     chatSend: (input: PreviewAiSendInput) => ipcRenderer.invoke(IPC.atlasPreview.chatSend, input) as Promise<PreviewAiSendResult>,
     chatClear: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.chatClear, id) as Promise<PreviewAiChatSnapshot>,
@@ -2340,6 +2340,8 @@ const api = {
       >,
     deleteClip: (filePath: string) =>
       ipcRenderer.invoke(IPC.voice.deleteClip, filePath) as Promise<boolean>,
+    speak: (request: import('../shared/voice/voiceSpeech').VoiceSpeakRequest) =>
+      ipcRenderer.invoke(IPC.voice.speak, request) as Promise<Uint8Array>,
   },
 }
 
