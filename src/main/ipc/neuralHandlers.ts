@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { IPC } from '../../shared/types'
 import { VoiceAudioMetaSchema } from '../../shared/voice/voiceInput'
 import { parseNeuralProductionAction, type NeuralProductionAction } from '../../shared/neural/productionActions'
-import { parseNeuralEditorAction, type NeuralEditorAction } from '../../shared/neural/editorActions'
+import { MAX_NEURAL_EDITOR_OPERATIONS, parseNeuralEditorAction, type NeuralEditorAction } from '../../shared/neural/editorActions'
 import {
   NEURAL_FRAMING_TYPES,
   NEURAL_KNOWLEDGE_FORMATS,
@@ -134,6 +134,19 @@ export function registerNeuralHandlers(deps?: NeuralChatRuntimeDeps): void {
       action: z.custom<NeuralEditorAction>(value => parseNeuralEditorAction(value) !== null),
     }).strict().parse(input)
     return (await import('../services/neural/NeuralActionRuntime')).proposeNeuralEditorAction(parsed)
+  })
+  ipcMain.handle(IPC.neural.proposeEditorPackage, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = actionProject.extend({
+      expectedVersion: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+      actions: z.array(z.custom<NeuralEditorAction>(value => parseNeuralEditorAction(value) !== null)).min(1).max(MAX_NEURAL_EDITOR_OPERATIONS),
+    }).strict().parse(input)
+    return (await import('../services/neural/NeuralActionRuntime')).proposeNeuralEditorPackage(parsed)
+  })
+  ipcMain.handle(IPC.neural.undoEditorAction, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = actionPlan.parse(input)
+    return (await import('../services/neural/NeuralActionRuntime')).undoNeuralEditorAction(parsed)
   })
   ipcMain.handle(IPC.neural.getCapabilityCatalog, async (_e, input: unknown) => {
     await ownerStationGate.assertAllowed()

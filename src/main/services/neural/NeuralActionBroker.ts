@@ -1,4 +1,4 @@
-import { actionCanApplyToTimeline } from '../../../shared/neural/editorActions'
+import { simulateNeuralEditorOperations } from '../../../shared/neural/editorPackage'
 /** Main-only bridge to the existing in-process canonical broker. Never expose a grant,
  * generic tool dispatch, DB adapter, or consent generation over renderer/provider IPC. */
 import { getDb } from '../../db/database'
@@ -69,12 +69,12 @@ function readEvidence(scope: NeuralActionScope, requestId: string): ToolResultEn
 function onTimeline(scope: NeuralActionScope, input: NeuralTimelineLockInput): boolean {
   const state = aiStudioRepository.getEditorTimelineWithVersion(scope.editorProjectId)
   if (!state || state.musicProjectId !== scope.projectId || state.version !== input.expectedVersion) return false
-  return actionCanApplyToTimeline(input.operations[0], state.timeline)
+  return simulateNeuralEditorOperations(input.operations, state.timeline) !== null
 }
 
 /**
  * These ports bind the existing action-plan host to actual broker IPC and canonical SQLite
- * evidence. The only writable route is one allowlisted local edit on a specific clip,
+ * evidence. The only writable route is one atomic list of allowlisted local edits,
  * before the plan expires. No raw executor or database mutation is invoked here.
  */
 export function createNeuralActionBrokerPorts(consent: NeuralActionConsentPorts): NeuralActionMainPorts {

@@ -26,7 +26,7 @@ describe('Neural timeline lock broker binding', () => {
     expect(bound.matches(request, 1500)).toBe(true)
     expect(bound.matches(initial.request, 1500)).toBe(false)
   })
-  it('rejects metadata, changed scope/version, multiple operations, owner field, wrong lock value', () => {
+  it('rejects metadata, changed scope/version, an operation added after approval, owner field, wrong lock value', () => {
     const orig = admission()
     const bound = bindNeuralTimelineLock(orig, 1000)
     for (const mutate of [
@@ -87,4 +87,21 @@ it('binds each generalized exact parameter and fixed reason; no partial payload 
     forged.params.arguments.reason = 'unbound reason'
     expect(bound.matches(forged, 1500)).toBe(false)
   }
+})
+
+it('binds a whole package: same operations in the same order, nothing added or removed', () => {
+  const a = { op: 'set_fades', clipId: 'clip', fadeIn: 0.5, fadeOut: 0.4 }, b = { op: 'split_clip', clipId: 'clip', atTimeSec: 2 }
+  const initial = admission()
+  initial.request.params.arguments.reason = 'Atlas Neural: pacote de 2 ajustes'
+  initial.request.params.arguments.operations = [a, b]
+  const bound = bindNeuralTimelineLock(initial, 1000)
+  expect(bound.matches(initial.request, 1500)).toBe(true)
+  for (const operations of [[b, a], [a], [a, b, b], [a, { ...b, atTimeSec: 2.5 }], [a, { op: 'delete_clip', clipId: 'clip' }]]) {
+    const forged = structuredClone(initial.request)
+    forged.params.arguments.operations = operations
+    expect(bound.matches(forged, 1500)).toBe(false)
+  }
+  initial.request.params.arguments.operations = Array(49).fill(a)
+  initial.request.params.arguments.reason = 'Atlas Neural: pacote de 49 ajustes'
+  expect(() => bindNeuralTimelineLock(initial, 1000)).toThrow()
 })

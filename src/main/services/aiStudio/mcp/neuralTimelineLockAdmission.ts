@@ -1,4 +1,4 @@
-import { parseNeuralEditorAction, neuralEditorActionReason } from '../../../../shared/neural/editorActions'
+import { parseNeuralEditorOperations, neuralEditorOperationsReason } from '../../../../shared/neural/editorActions'
 /**
  * Main-process-only, single-use admission envelope. No generic tool or callback
  * is exposed over JSON-RPC. The broker stores a private binding per issued token.
@@ -30,12 +30,11 @@ function requestKey(value: unknown): { key: string; editorProjectId: string } | 
       typeof args.requestId !== 'string' ||
       !/^neural-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(args.requestId) ||
       req.id !== args.requestId || !Number.isSafeInteger(args.expectedVersion) ||
-      (args.expectedVersion as number) < 1 ||
-      !Array.isArray(args.operations) || args.operations.length !== 1) return null
-  const op = parseNeuralEditorAction(args.operations[0])
-  if (!op || !isNeuralLockId(op.clipId) || args.reason !== neuralEditorActionReason(op)) return null
+      (args.expectedVersion as number) < 1) return null
+  const operations = parseNeuralEditorOperations(args.operations)
+  if (!operations || !operations.every(op => isNeuralLockId(op.clipId)) || args.reason !== neuralEditorOperationsReason(operations)) return null
   return { key: JSON.stringify([args.projectId, args.editorProjectId, args.requestId, args.expectedVersion,
-    args.reason, op]), editorProjectId: args.editorProjectId }
+    args.reason, operations]), editorProjectId: args.editorProjectId }
 }
 
 export interface NeuralTimelineLockAdmission {

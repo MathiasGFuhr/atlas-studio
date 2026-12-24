@@ -224,6 +224,23 @@ export function NeuralActionPanel({ accountId }: { accountId: string }) {
     }, 'Não foi possível provar o resultado. Nenhuma nova execução foi solicitada.')
   }
 
+  function undo(item: NeuralLockActionView) {
+    if (!enabled || !project || item.undo !== 'available' || !actionMatchesProject(item, project)) return
+    const query = { expectedAccountId: accountId, projectId: project.projectId, editorProjectId: project.editorProjectId }
+    run(async isCurrent => {
+      setProposal(null); setClips(null); setClipId('')
+      const result = await api.neural.undoEditorAction({ ...query, planId: item.planId })
+      if (!isCurrent()) return
+      if (!actionMatchesProject(result, project) || result.planId !== item.planId) throw Error('wrong_result')
+      const items = await api.neural.listLockActions(query)
+      if (!isCurrent()) return
+      if (!items.every(plan => actionMatchesProject(plan, project))) throw Error('wrong_scope')
+      setHistory(items)
+      setNotice(result.undo === 'done' ? 'Alteração desfeita. A timeline voltou como estava.'
+        : 'Nada foi desfeito: a timeline foi editada depois, e voltar apagaria essas edições.')
+    }, 'Não foi possível desfazer. Atualize o histórico e confira se a IA não está usando este editor.')
+  }
+
   return (
     <section aria-label="Ações locais do Atlas Neural" className="mt-4 rounded-2xl bg-card p-5 sm:p-7" aria-busy={busy}>
       <div className="flex flex-wrap items-start gap-3">
@@ -344,7 +361,7 @@ export function NeuralActionPanel({ accountId }: { accountId: string }) {
                   {history.map(item => (
                     <li key={item.planId} className="rounded-lg border border-border p-3">
                       <p className="font-medium text-text">{describeLockAction(item)}</p>
-                      <p className="mt-1 break-all text-body-sm text-muted">{item.action ? describeEditorActionChange(item.action, {}).title + ' · ' : ''}Clipe {item.clipId} · versão {item.expectedVersion} · {formatDate(item.createdAt)}</p>
+                      <p className="mt-1 break-all text-body-sm text-muted">{(item.actions?.length ?? 0) > 1 ? `Pacote de ${item.actions!.length} ajustes` : <>{item.action ? describeEditorActionChange(item.action, {}).title + ' · ' : ''}Clipe {item.clipId}</>} · versão {item.expectedVersion} · {formatDate(item.createdAt)}</p>
                       <p className="break-all text-body-sm text-muted">Plano {item.planId}</p>
                       {hasVerifiedActionReceipt(item) && item.receipt && (
                         <dl className="mt-2 space-y-1 text-body-sm text-text">
@@ -355,6 +372,8 @@ export function NeuralActionPanel({ accountId }: { accountId: string }) {
                         </dl>
                       )}
                       {hasVerifiedActionReceipt(item) && <p className="mt-2 text-body-sm text-muted">A evidência confirma o resultado observado, não a persistência do projeto; confira a timeline no Editor após reiniciar.</p>}
+                      {item.undo === 'available' && <button type="button" className={controlClass + ' mt-2'} disabled={busy || !enabled} onClick={() => undo(item)}>Desfazer</button>}
+                      {item.undo === 'done' && <p className="mt-2 text-body-sm text-text">Desfeita. A timeline voltou para a versão anterior a esta ação.</p>}
                       {(item.state === 'started' || item.state === 'uncertain') && (
                         <button type="button" className={controlClass + ' mt-2'} disabled={busy || !enabled} onClick={() => reconcile(item)}>Reconciliar evidência (não executar)</button>
                       )}

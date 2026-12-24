@@ -42,7 +42,7 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
 
   it('registra os canais uma vez e não consulta conta legada se deslogado', async () => {
     registerNeuralHandlers()
-    expect(mocks.handlers.size).toBe(52)
+    expect(mocks.handlers.size).toBe(54)
     expect(await get()).toEqual({ accountId: null, enabled: false, personalMemoryCounts: null })
     await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
   })
@@ -68,6 +68,13 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
     await expect(generic({}, { ...req, expectedVersion: 1, action: { op: 'delete_clip', clipId: 'c' } })).rejects.toThrow()
     await expect(generic({}, { ...req, expectedVersion: 1, action: { op: 'set_clip_lock', clipId: 'c', locked: false } })).rejects.toThrow()
     await expect(generic({}, { ...req, expectedVersion: 1, action: { op: 'set_fades', clipId: 'c', fadeIn: 1, fadeOut: 0, rawTool: 'x' } })).rejects.toThrow()
+    const pack = mocks.handlers.get(IPC.neural.proposeEditorPackage)!
+    const undo = mocks.handlers.get(IPC.neural.undoEditorAction)!
+    const fade = { op: 'set_fades', clipId: 'c', fadeIn: 1, fadeOut: 0 }
+    await expect(pack({}, { ...req, expectedVersion: 1, actions: [] })).rejects.toThrow()
+    await expect(pack({}, { ...req, expectedVersion: 1, actions: [fade, { op: 'delete_clip', clipId: 'c' }] })).rejects.toThrow()
+    await expect(pack({}, { ...req, expectedVersion: 1, actions: Array(49).fill(fade) })).rejects.toThrow()
+    await expect(undo({}, { ...req, planId: plan.planId, snapshotId: 'other' })).rejects.toThrow()
     await expect(confirm({}, { ...plan, confirmationId: 'forged' })).rejects.toThrow()
     await expect(confirm({}, { ...plan, operation: { op: 'delete' } })).rejects.toThrow()
     await expect(revoke({}, { expectedAccountId: 'owner-a', enabled: true, ownerUserId: 'owner-b' })).rejects.toThrow()

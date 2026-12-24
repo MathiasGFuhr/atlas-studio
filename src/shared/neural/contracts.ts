@@ -1,5 +1,6 @@
 import type { NeuralProductionAction } from './productionActions'
 import type { NeuralEditorAction } from './editorActions'
+import type { NeuralEditorPackagePreview } from './editorPackage'
 import type { NeuralCinematographyKnowledge } from './cinematography'
 import type { VoiceAudioMeta } from '../voice/voiceInput'
 export * from './cinematography'
@@ -63,6 +64,14 @@ export interface NeuralProposeEditorActionInput extends NeuralActionProjectQuery
   expectedVersion: number
   action: NeuralEditorAction
 }
+/** Vários ajustes em um plano só: uma confirmação, uma versão salva, um desfazer. */
+export interface NeuralProposeEditorPackageInput extends NeuralActionProjectQuery {
+  expectedVersion: number
+  actions: NeuralEditorAction[]
+}
+export interface NeuralUndoEditorActionInput extends NeuralActionProjectQuery {
+  planId: string
+}
 export interface NeuralConfirmLockActionInput extends NeuralActionProjectQuery {
   planId: string
   planHash: string
@@ -80,6 +89,10 @@ export interface NeuralLockActionView {
   createdAt: number
   expiresAt: number
   action?: NeuralEditorAction
+  /** Lista completa do plano; `action` é a primeira. */
+  actions?: NeuralEditorAction[]
+  /** Só em ações concluídas. `changed`: a timeline recebeu outras edições depois, e voltar as apagaria. */
+  undo?: 'available' | 'done' | 'changed'
   state: 'proposed' | 'approved' | 'started' | 'uncertain' | 'succeeded'
   receipt?: {
     previousVersion: number
@@ -395,8 +408,11 @@ export interface NeuralChatEditorActionSuggestion {
   projectId: string
   editorProjectId: string
   expectedVersion: number
-  clipLabel: string
-  action: NeuralEditorAction
+  /** Pacote inteiro, aplicado de uma vez. */
+  actions: NeuralEditorAction[]
+  preview: NeuralEditorPackagePreview
+  /** Ajustes da IA deixados de fora por não caberem na timeline. */
+  skipped: number
 }
 export interface NeuralChatProductionSuggestion {
   id: string

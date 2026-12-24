@@ -1,4 +1,5 @@
-import { actionCanApplyToTimeline, parseNeuralEditorAction, neuralEditorActionReason } from '../../../shared/neural/editorActions'
+import { parseNeuralEditorOperations, neuralEditorOperationsReason } from '../../../shared/neural/editorActions'
+import { simulateNeuralEditorOperations } from '../../../shared/neural/editorPackage'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import type { ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
 import { classifyKnownOperation } from '../../../shared/costPolicy'
@@ -44,14 +45,11 @@ export function createNeuralActionPlanHost(ports: NeuralActionMainPorts): Neural
   return {
     assertAllowed,
     classify: operation => classifyKnownOperation(operation).classification,
-    async inspectClip(scope, clipId, action) {
+    async inspectOperations(scope, operations) {
       await assertAllowed(scope)
       const state = aiStudioRepository.getEditorTimelineWithVersion(scope.editorProjectId)
       if (!state || state.musicProjectId !== scope.projectId) return null
-      const matches = state.timeline.clips.filter(clip => clip.id === clipId)
-      if (matches.length !== 1) return null
-      return { version: state.version, locked: matches[0].locked === true,
-        ...(action ? { applicable: action.clipId === clipId && actionCanApplyToTimeline(action, state.timeline) } : {}) }
+      return { version: state.version, applicable: simulateNeuralEditorOperations(operations, state.timeline) !== null }
     },
     async assertExplicitConsent(scope, planHash, confirmationId) {
       await assertAllowed(scope)
@@ -59,9 +57,9 @@ export function createNeuralActionPlanHost(ports: NeuralActionMainPorts): Neural
     },
     async dispatch(scope, input, expectedConsentId, expiresAt) {
       if (await assertAllowed(scope) !== expectedConsentId) throw new Error('action_consent_changed')
-      const action = parseNeuralEditorAction(input.operations?.[0])
+      const operations = parseNeuralEditorOperations(input.operations)
       if (input.projectId !== scope.projectId || input.editorProjectId !== scope.editorProjectId ||
-        !Array.isArray(input.operations) || input.operations.length !== 1 || !action || input.reason !== neuralEditorActionReason(action) ||
+        !operations || input.reason !== neuralEditorOperationsReason(operations) ||
         classifyKnownOperation('timeline_apply_patch').classification !== 'local_free') {
         throw new Error('neural_action_admission_denied')
       }

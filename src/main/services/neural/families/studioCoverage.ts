@@ -29,7 +29,7 @@ export const MCP_COVERAGE: Readonly<Record<string, CoverageRow>> = {
   get_full_lyrics_and_captions: read('Contagem de legendas; o texto pode ser exportado. A ferramenta original devolve letra completa e caminhos.'),
   timeline_list_snapshots: read('Contagem de versões salvas; as três mais recentes aparecem como opção de retorno.'),
   timeline_validate: read('Resumo de espaços sem mídia e prontidão. Não confere os arquivos no disco, como a ferramenta original.'),
-  timeline_apply_patch: { review: true, why: 'Trava, fades, visual, movimento na mesma faixa e trim, um por vez. Patch livre não é aceito.', pre: 'Editor único do projeto e confirmação nativa' },
+  timeline_apply_patch: { review: true, why: 'Trava, fades, visual, cor, corte na batida, movimento na mesma faixa e trim. No Chat Neural, até 48 em um pacote só, com antes/depois, uma confirmação e um desfazer. Patch livre não é aceito.', pre: 'Editor único do projeto e confirmação nativa' },
   timeline_rollback: act('rollback_editor_timeline', 'Volta para uma versão salva e guarda a atual.', IDLE),
   prepare_editor_placeholder_timeline: act('assemble_editor_timeline', 'Monta a timeline com as mídias já prontas; cenas sem mídia ficam por preencher.', IDLE + ', com storyboard e pasta vinculada'),
   render_timeline_proxy: act('export_local_preview', 'Prévia MP4 local pela exportação oficial do Atlas.', IDLE + ', com Editor e pasta vinculados'),

@@ -29,7 +29,7 @@ async function fixture() {
   const host: NeuralLocalActionHost = {
     async assertAllowed() { return 'opt-in-1' },
     classify: () => 'local_free',
-    async inspectClip() { return { version: 7, locked: false, applicable: true } },
+    async inspectOperations() { return { version: 7, applicable: true } },
     async assertExplicitConsent(_scope, _hash, confirmationId) { assert.equal(confirmationId, 'human-confirmed') },
     async dispatch(_scope, input) {
       calls++

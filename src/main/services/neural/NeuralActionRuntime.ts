@@ -16,13 +16,18 @@ import { NeuralActionPlanService, type NeuralActionRecord, type NeuralActionPlan
 import type {
   NeuralActionAccess, NeuralActionProject, NeuralActionProjectQuery, NeuralActionClips,
   NeuralProposeLockActionInput, NeuralConfirmLockActionInput, NeuralReconcileLockActionInput,
-  NeuralLockActionView, NeuralProposeEditorActionInput,
+  NeuralLockActionView, NeuralProposeEditorActionInput, NeuralProposeEditorPackageInput, NeuralUndoEditorActionInput,
 } from '../../../shared/neural/contracts'
-import { actionCanApplyToTimeline, parseNeuralEditorAction } from '../../../shared/neural/editorActions'
-import { describeEditorActionChange } from '../../../shared/neural/editorActionPresentation'
+import { actionCanApplyToTimeline, parseNeuralEditorOperations, type NeuralEditorAction } from '../../../shared/neural/editorActions'
+import { describeEditorActionChange, formatPackageTime } from '../../../shared/neural/editorActionPresentation'
+import { buildNeuralEditorPackagePreview, simulateNeuralEditorOperations } from '../../../shared/neural/editorPackage'
+import { handleTimelineRollback } from '../aiStudio/agentWorkspaceTools'
+import type { ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
+import { countEditorExecutions } from '../editor/EditorExecutionFence'
 
 const MAX_PROJECTS = 100
 const MAX_CLIPS = 200
+const MAX_DIALOG_CLIPS = 10
 let journal: NeuralDurableActionJournal | null = null
 let journalUnavailable = false
 let showingConfirmation = false
@@ -174,6 +179,7 @@ function clipDisplay(state: ReturnType<typeof getTimeline>, clipId: string) {
   return { clipId, label: `Clipe ${index + 1} · ${clip.role === 'text' ? 'texto' : clip.role === 'effect' ? 'efeito' : 'mídia'}`, startSec, endSec, locked: clip.locked === true,
     inPoint: clip.inPoint, outPoint: clip.outPoint, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut,
     scale: clip.scale, opacity: clip.opacity, fit: clip.fit,
+    contrast: clip.colorGrade?.contrast, saturation: clip.colorGrade?.saturation,
   }
 }
 
@@ -188,19 +194,30 @@ export async function listNeuralActionClips(input: NeuralActionProjectQuery): Pr
     if (counts.get(clip.id) !== 1 || !actionCanApplyToTimeline({ op: 'set_clip_lock', clipId: clip.id, locked: true }, state.timeline)) continue
     const item = clipDisplay(state, clip.id)
     if (item) {
-      const { locked: _locked, ...view } = item
+      const { locked: _locked, contrast: _contrast, saturation: _saturation, ...view } = item
       clips.push(view)
     }
   }
   return { version: state.version, clips }
 }
 
+const undoRequestId = (planId: string) => `neural-undo-${planId}`
+function undoState(record: NeuralActionRecord): NeuralLockActionView['undo'] {
+  const { scope, id } = record.plan
+  if (!record.receipt) return undefined
+  const done = aiStudioRepository.getIdempotentResponse<ToolResultEnvelope>(undoRequestId(id), { ownerUserId: scope.ownerUserId, projectId: scope.projectId })
+  if (done?.status === 'ok') return 'done'
+  return aiStudioRepository.getEditorTimelineWithVersion(scope.editorProjectId)?.version === record.receipt.newVersion ? 'available' : 'changed'
+}
+
 function view(plan: NeuralActionPlan, record?: NeuralActionRecord): NeuralLockActionView {
   const receipt = record?.receipt
+  const undo = record && undoState(record)
   return {
     planId: plan.id, planHash: plan.hash, projectId: plan.scope.projectId, editorProjectId: plan.scope.editorProjectId,
     clipId: plan.input.operations[0].clipId, expectedVersion: plan.input.expectedVersion,
-    action: plan.input.operations[0],
+    action: plan.input.operations[0], actions: plan.input.operations,
+    ...(undo ? { undo } : {}),
     createdAt: plan.createdAt, expiresAt: plan.expiresAt, state: record?.state ?? 'proposed',
     ...(receipt ? { receipt: {
       previousVersion: receipt.previousVersion, newVersion: receipt.newVersion, snapshotId: receipt.snapshotId,
@@ -216,16 +233,26 @@ export async function proposeNeuralLockAction(input: NeuralProposeLockActionInpu
 }
 
 export async function proposeNeuralEditorAction(input: NeuralProposeEditorActionInput): Promise<NeuralLockActionView> {
+  const { action, ...query } = input
+  return proposeOperations(query, [action])
+}
+
+export async function proposeNeuralEditorPackage(input: NeuralProposeEditorPackageInput): Promise<NeuralLockActionView> {
+  const { actions, ...query } = input
+  return proposeOperations(query, actions)
+}
+
+async function proposeOperations(input: NeuralActionProjectQuery & { expectedVersion: number }, requested: NeuralEditorAction[]): Promise<NeuralLockActionView> {
   const { scope, generation } = await authorizedScope(input)
   requireLockBroker()
-  const action = parseNeuralEditorAction(input.action)
+  const operations = parseNeuralEditorOperations(requested)
   const state = getTimeline(scope)
-  if (!action || state.version !== input.expectedVersion || !actionCanApplyToTimeline(action, state.timeline)) {
+  if (!operations || state.version !== input.expectedVersion || !simulateNeuralEditorOperations(operations, state.timeline)) {
     throw new Error('Proposta indisponível ou timeline alterada. Revise o clipe e a operação.')
   }
   const service = await actionService()
   if (grant.current(scope.ownerUserId) !== generation) throw new Error('Autorização alterada.')
-  const plan = await service.proposeAction(scope, action, input.expectedVersion)
+  const plan = await service.proposeOperations(scope, operations, input.expectedVersion)
   const current = await authorizedScope(input)
   if (plan.actionConsentId !== generation || current.generation !== generation) throw new Error('Autorização alterada.')
   return view(plan)
@@ -237,6 +264,26 @@ export async function listNeuralLockActions(input: NeuralActionProjectQuery): Pr
   const checked = await authorizedScope(input)
   if (checked.generation !== generation) throw new Error('Autorização alterada.')
   return records.map(record => view(record.plan, record))
+}
+
+/** Texto da confirmação, calculado agora sobre a timeline real e as operações gravadas no plano. */
+function confirmationText(operations: NeuralActionPlan['input']['operations'], state: ReturnType<typeof getTimeline>): { message: string; lines: string[] } | null {
+  if (operations.length === 1) {
+    const clip = clipDisplay(state, operations[0].clipId)
+    if (!clip) return null
+    const change = describeEditorActionChange(operations[0], clip)
+    return { message: change.title + '?', lines: [
+      `${clip.label} — ${boundedLabel(clip.clipId)}`, `Intervalo: ${clip.startSec.toFixed(2)} a ${clip.endSec.toFixed(2)} s`,
+      `Antes: ${change.before}. Depois: ${change.after}.`,
+    ] }
+  }
+  const preview = buildNeuralEditorPackagePreview(operations, state.timeline)
+  if (!preview?.clips.length) return null
+  const lines = preview.clips.slice(0, MAX_DIALOG_CLIPS).map(clip =>
+    `${clip.label} (${formatPackageTime(clip.startSec)}): ${clip.changes.map(change => `${change.label.toLowerCase()}, de ${change.before} para ${change.after}`).join('; ')}`)
+  const hidden = preview.clips.length - lines.length
+  if (hidden > 0) lines.push(`E mais ${hidden} ${hidden === 1 ? 'clipe' : 'clipes'}, como mostrado no antes e depois.`)
+  return { message: `Aplicar o pacote em ${preview.clips.length} ${preview.clips.length === 1 ? 'clipe' : 'clipes'}?`, lines }
 }
 
 export async function confirmNeuralLockAction(event: IpcMainInvokeEvent, input: NeuralConfirmLockActionInput): Promise<NeuralLockActionView> {
@@ -252,12 +299,10 @@ export async function confirmNeuralLockAction(event: IpcMainInvokeEvent, input: 
       throw new Error('Plano não disponível para confirmação.')
     }
     const state = getTimeline(scope)
-    const action = parseNeuralEditorAction(plan.input.operations[0])
-    const clip = action && clipDisplay(state, action.clipId)
-    if (!action || !clip || state.version !== plan.input.expectedVersion || !actionCanApplyToTimeline(action, state.timeline)) {
+    const text = simulateNeuralEditorOperations(plan.input.operations, state.timeline) && confirmationText(plan.input.operations, state)
+    if (!text || state.version !== plan.input.expectedVersion) {
       throw new Error('A timeline mudou ou a operação não é mais elegível. Atualize a seleção.')
     }
-    const change = describeEditorActionChange(action, clip)
     if (!event.senderFrame || event.senderFrame.parent !== null || event.sender.isDestroyed()) throw new Error('Confirmação requer janela principal.')
     const parent = BrowserWindow.fromWebContents(event.sender)
     if (!parent || parent.isDestroyed()) throw new Error('Janela de confirmação indisponível.')
@@ -265,14 +310,13 @@ export async function confirmNeuralLockAction(event: IpcMainInvokeEvent, input: 
     if (!editor) throw new Error('Projeto de edição não autorizado.')
     const result = await dialog.showMessageBox(parent, {
       type: 'question', title: 'Atlas Neural — confirmar ação local',
-      message: change.title + '?',
+      message: text.message,
       detail: [
         `Projeto: ${boundedLabel(editor.name)}`, `Editor: ${boundedLabel(scope.editorProjectId)}`,
-        `${clip.label} — ${boundedLabel(clip.clipId)}`, `Intervalo: ${clip.startSec.toFixed(2)} a ${clip.endSec.toFixed(2)} s`,
-        `Revisão: ${state.version}`, `Antes: ${change.before}. Depois: ${change.after}.`,
-        'Apenas esta operação local, sem novas gerações ou custo. O clipe não será apagado.',
+        `Revisão: ${state.version}`, ...text.lines,
+        'Alteração local, sem novas gerações ou custo. Nenhum clipe é apagado, e você pode desfazer depois.',
       ].join('\n'),
-      buttons: ['Cancelar', 'Aplicar alteração'], defaultId: 0, cancelId: 0, noLink: true,
+      buttons: ['Cancelar', plan.input.operations.length > 1 ? 'Aplicar pacote' : 'Aplicar alteração'], defaultId: 0, cancelId: 0, noLink: true,
     })
     const current = await authorizedScope(input)
     if (current.generation !== generation || parent.isDestroyed()) throw new Error('Autorização alterada.')
@@ -296,5 +340,24 @@ export async function reconcileNeuralLockAction(input: NeuralReconcileLockAction
   const record = await (await actionService()).reconcile(scope, input.planId)
   const latest = await authorizedScope(input)
   if (latest.generation !== generation) throw new Error('Autorização alterada; consulte o histórico.')
+  return view(record.plan, record)
+}
+
+/** Volta para a versão salva antes da ação. O clique é a autorização: só vale para um plano concluído desta conta,
+ * e só enquanto nada foi editado depois dele. A versão atual também é salva. */
+export async function undoNeuralEditorAction(input: NeuralUndoEditorActionInput): Promise<NeuralLockActionView> {
+  const { scope, generation } = await authorizedScope(input)
+  const record = await (await durableJournal()).read(input.planId)
+  if (!record?.receipt || record.state !== 'succeeded' || !sameScope(record.plan.scope, scope)) throw new Error('Alteração não disponível para desfazer.')
+  if ((await authorizedScope(input)).generation !== generation) throw new Error('Autorização alterada.')
+  // Daqui até a gravação não há espera: nada pode mudar a timeline entre a conferência e a volta.
+  if (undoState(record) !== 'available') return view(record.plan, record)
+  if (countEditorExecutions(scope.editorProjectId) !== 0) throw new Error('A IA está trabalhando neste editor. Espere terminar para desfazer.')
+  const result = handleTimelineRollback({
+    projectId: scope.projectId, ownerUserId: scope.ownerUserId, requestId: undoRequestId(record.plan.id),
+    editorProjectId: scope.editorProjectId, expectedVersion: record.receipt.newVersion,
+    targetSnapshotId: record.receipt.snapshotId, reason: 'Atlas Neural: desfazer alteração',
+  })
+  if (result.status !== 'ok') throw new Error('Não foi possível desfazer. A timeline continua como estava.')
   return view(record.plan, record)
 }

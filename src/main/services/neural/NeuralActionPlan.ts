@@ -1,11 +1,11 @@
-import { parseNeuralEditorAction, neuralEditorActionReason, type NeuralEditorAction } from '../../../shared/neural/editorActions'
+import { parseNeuralEditorAction, parseNeuralEditorOperations, neuralEditorOperationsReason, type NeuralEditorAction } from '../../../shared/neural/editorActions'
 import { createHash, randomUUID } from 'node:crypto'
 import type { ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
 import type { CostClassification } from '../../../shared/costPolicy'
 import type { NeuralExternalEvidence } from './NeuralContinuityExternalEvidence'
 
 // Internal main-process boundary. Never expose these host dependencies to the renderer or LLM.
-// One exact allowlisted local operation from the real MCP contract.
+// One atomic list of exact allowlisted local operations from the real MCP contract.
 export interface NeuralActionScope {
   ownerUserId: string
   projectId: string
@@ -18,7 +18,7 @@ export interface NeuralTimelineLockInput {
   requestId: string
   expectedVersion: number
   reason: string
-  operations: [NeuralEditorAction]
+  operations: [NeuralEditorAction, ...NeuralEditorAction[]]
 }
 
 export interface NeuralActionPlan {
@@ -67,7 +67,8 @@ export interface NeuralLocalActionHost {
   /** Returns generation of the separate explicit actions opt-in; rotated on each re-enable. */
   assertAllowed(scope: NeuralActionScope): Promise<string>
   classify(operation: string): CostClassification
-  inspectClip(scope: NeuralActionScope, clipId: string, action?: NeuralEditorAction): Promise<{ version: number; locked: boolean; applicable?: boolean } | null>
+  /** Reads the authoritative timeline and tests the operations in order, each one over the result of the previous. */
+  inspectOperations(scope: NeuralActionScope, operations: readonly NeuralEditorAction[]): Promise<{ version: number; applicable: boolean } | null>
   assertExplicitConsent(scope: NeuralActionScope, planHash: string, confirmationId: string): Promise<void>
   dispatch(scope: NeuralActionScope, input: NeuralTimelineLockInput, expectedConsentId: string, expiresAt: number): Promise<ToolResultEnvelope>
   /** Read-only, owner/project-scoped, exact requestId AND operation lookup.
@@ -91,8 +92,9 @@ function canonicalScope(scope: NeuralActionScope): NeuralActionScope {
   return { ownerUserId: scope.ownerUserId, projectId: scope.projectId, editorProjectId: scope.editorProjectId }
 }
 function normalizedPayload(input: NeuralTimelineLockInput) {
-  const { projectId, editorProjectId, expectedVersion, operations, reason } = input
-  return { projectId, editorProjectId, expectedVersion, operations: operations.map(action => { const parsed = parseNeuralEditorAction(action); if (!parsed) fail('invalid_action'); return parsed }), reason }
+  const { projectId, editorProjectId, expectedVersion, reason } = input
+  const operations = parseNeuralEditorOperations(input.operations) ?? fail('invalid_action')
+  return { projectId, editorProjectId, expectedVersion, operations, reason }
 }
 // Mirrors AtlasToolsExecutor.handleTimelineApplyPatch payloadHash (v2.0.117).
 // A future schema change must result in uncertain, never a false success receipt.
@@ -115,15 +117,14 @@ function exactKeys(value: object, keys: string[]): boolean {
 }
 function assertPlan(plan: NeuralActionPlan): void {
   const input = plan.input
-  const op = parseNeuralEditorAction(input.operations?.[0])
+  const operations = parseNeuralEditorOperations(input.operations)
   if (!validScope(plan.scope) || plan.operation !== 'timeline_apply_patch' ||
     !exactKeys(plan, ['id', 'scope', 'operation', 'actionConsentId', 'input', 'createdAt', 'expiresAt', 'hash']) ||
     !exactKeys(plan.scope, ['ownerUserId', 'projectId', 'editorProjectId']) ||
     !validId(plan.id) || !validId(plan.actionConsentId) || input.projectId !== plan.scope.projectId || input.editorProjectId !== plan.scope.editorProjectId ||
-    input.requestId !== `neural-${plan.id}` || !op || input.reason !== neuralEditorActionReason(op) ||
+    input.requestId !== `neural-${plan.id}` || !operations || input.reason !== neuralEditorOperationsReason(operations) ||
     !Number.isSafeInteger(input.expectedVersion) || input.expectedVersion <= 0 ||
     !exactKeys(input, ['projectId', 'editorProjectId', 'requestId', 'expectedVersion', 'reason', 'operations']) ||
-    !Array.isArray(input.operations) || input.operations.length !== 1 ||
     !Number.isSafeInteger(plan.createdAt) || plan.expiresAt !== plan.createdAt + TTL_MS ||
     plan.hash !== planHash(plan)) fail('invalid_plan')
 }
@@ -195,21 +196,23 @@ export class NeuralActionPlanService {
   }
 
   async proposeAction(scope: NeuralActionScope, requestedAction: NeuralEditorAction, expectedVersion?: number): Promise<NeuralActionPlan> {
+    return this.proposeOperations(scope, [parseNeuralEditorAction(requestedAction) ?? fail('invalid_action')], expectedVersion)
+  }
+
+  /** Several operations are still one plan: one hash, one confirmation, one dispatch and one snapshot to undo. */
+  async proposeOperations(scope: NeuralActionScope, requested: readonly NeuralEditorAction[], expectedVersion?: number): Promise<NeuralActionPlan> {
     const bound = canonicalScope(scope)
-    const action = parseNeuralEditorAction(requestedAction)
-    if (!action) fail('invalid_action')
+    const operations = parseNeuralEditorOperations(requested) ?? fail('invalid_action')
     const actionConsentId = await this.assertLocal(bound)
-    const clip = await this.host.inspectClip(bound, action.clipId, action)
-    if (!clip || clip.locked !== false || clip.applicable === false ||
-      (action.op !== 'set_clip_lock' && clip.applicable !== true) ||
-      !Number.isSafeInteger(clip.version) || clip.version <= 0) fail('clip_unavailable_or_already_locked')
-    if (expectedVersion !== undefined && clip.version !== expectedVersion) fail('stale_plan')
+    const current = await this.host.inspectOperations(bound, operations)
+    if (!current || current.applicable !== true ||
+      !Number.isSafeInteger(current.version) || current.version <= 0) fail('clip_unavailable_or_already_locked')
+    if (expectedVersion !== undefined && current.version !== expectedVersion) fail('stale_plan')
     const id = randomUUID()
     const createdAt = this.now()
     const input: NeuralTimelineLockInput = {
       projectId: bound.projectId, editorProjectId: bound.editorProjectId, requestId: `neural-${id}`,
-      expectedVersion: clip.version, reason: neuralEditorActionReason(action),
-      operations: [action],
+      expectedVersion: current.version, reason: neuralEditorOperationsReason(operations), operations,
     }
     await this.assertLocal(bound, actionConsentId)
     const body: Omit<NeuralActionPlan, 'hash'> = { id, scope: bound, operation: 'timeline_apply_patch', actionConsentId, input, createdAt, expiresAt: createdAt + TTL_MS }
@@ -244,10 +247,8 @@ export class NeuralActionPlanService {
     const { plan } = record
     await this.assertLocal(plan.scope, plan.actionConsentId)
     if (this.now() >= plan.expiresAt) fail('expired')
-    const action = plan.input.operations[0]
-    const clip = await this.host.inspectClip(plan.scope, action.clipId, action)
-    if (!clip || clip.version !== plan.input.expectedVersion || clip.locked !== false || clip.applicable === false ||
-      (action.op !== 'set_clip_lock' && clip.applicable !== true)) fail('stale_plan')
+    const current = await this.host.inspectOperations(plan.scope, plan.input.operations)
+    if (!current || current.version !== plan.input.expectedVersion || current.applicable !== true) fail('stale_plan')
     if (this.now() >= plan.expiresAt) fail('expired')
     const started = await this.transition(record, 'started') // durable BEFORE dispatch
     let receipt: NeuralActionReceipt | null = null

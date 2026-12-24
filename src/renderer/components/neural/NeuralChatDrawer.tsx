@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { BookmarkPlus, BrainCircuit, Check, CheckCheck, Clapperboard, ImagePlus, Send, Sparkles, Trash2, X } from 'lucide-react'
+import { BookmarkPlus, BrainCircuit, Check, CheckCheck, Clapperboard, ImagePlus, Send, Sparkles, Trash2, Undo2, X } from 'lucide-react'
 import {
   NEURAL_CHAT_CATEGORIES,
   type NeuralChatEditorActionSuggestion,
@@ -17,7 +17,8 @@ import { getAtlasApi } from '../../lib/api'
 import { neuralActionSpec, parseNeuralProductionAction, type NeuralProductionPlanView } from '../../../shared/neural/productionActions'
 import { NeuralActionFields } from './NeuralActionFields'
 import { hasVerifiedActionReceipt } from './neuralActionView'
-import { describeNeuralEditorAction, parseNeuralEditorAction } from '../../../shared/neural/editorActions'
+import { parseNeuralEditorOperations } from '../../../shared/neural/editorActions'
+import { NeuralEditorPackageCard } from './NeuralEditorPackageCard'
 import { composeVoiceAndText, type VoiceAudioMeta } from '../../../shared/voice/voiceInput'
 import { useVoiceConversation } from '../../hooks/useVoiceConversation'
 import { useVoiceRecorder } from '../../hooks/useVoiceRecorder'
@@ -96,7 +97,7 @@ export function NeuralChatDrawer({
   const [productionEdits, setProductionEdits] = useState<Record<string, Record<string, unknown>>>({})
   const [reviewedProduction, setReviewedProduction] = useState<{ suggestionId: string; key: string; plan: NeuralProductionPlanView } | null>(null)
   const [actionConsentKey, setActionConsentKey] = useState<string | null>(null)
-  const [reviewedAction, setReviewedAction] = useState<{ suggestionId: string; key: string; plan: NeuralLockActionView } | null>(null)
+  const [appliedPackage, setAppliedPackage] = useState<NeuralLockActionView | null>(null)
   const [actionNotice, setActionNotice] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
   const actionBusyRef = useRef(false)
@@ -107,7 +108,7 @@ export function NeuralChatDrawer({
     setActionConsentKey(null)
     setProductionConsent(null)
     setReviewedProduction(null)
-    setReviewedAction(null)
+    setAppliedPackage(null)
     setActionNotice('')
     setSnapshot(prev => prev ? { ...prev, messages: prev.messages.map(({ editorActionSuggestions: _surplus, productionActionSuggestions: _surplusProduction, ...message }) => message) } : prev)
   }, [accountId, target, provider, mode, contextEnabled])
@@ -222,7 +223,6 @@ export function NeuralChatDrawer({
       setActionConsentKey(null)
       setProductionConsent(null)
       setReviewedProduction(null)
-      setReviewedAction(null)
       setAttachedImages((prev) => [...prev, ...loaded].slice(0, MAX_ATTACHED_IMAGES))
       setMode('ai')
       inputRef.current?.focus()
@@ -328,7 +328,6 @@ export function NeuralChatDrawer({
       setActionConsentKey(null)
       setProductionConsent(null)
       setReviewedProduction(null)
-      setReviewedAction(null)
       setActionNotice('')
       const result = await api.neural.sendChat({
         expectedAccountId: accountId,
@@ -496,7 +495,6 @@ export function NeuralChatDrawer({
         setSnapshot(next)
         setDrafts({})
         setDismissedProposals({})
-        setReviewedAction(null)
         setReviewedProduction(null)
         setProductionConsent(null)
         setActionNotice('')
@@ -507,10 +505,9 @@ export function NeuralChatDrawer({
   }
 
   function actionMatchesSuggestion(plan: NeuralLockActionView, suggestion: NeuralChatEditorActionSuggestion) {
-    const typed = parseNeuralEditorAction(plan.action ?? { op: 'set_clip_lock', clipId: plan.clipId, locked: true })
     return plan.projectId === suggestion.projectId && plan.editorProjectId === suggestion.editorProjectId &&
-      plan.clipId === suggestion.action.clipId && plan.expectedVersion === suggestion.expectedVersion &&
-      typed !== null && JSON.stringify(typed) === JSON.stringify(suggestion.action)
+      plan.expectedVersion === suggestion.expectedVersion &&
+      JSON.stringify(parseNeuralEditorOperations(plan.actions)) === JSON.stringify(suggestion.actions)
   }
 
   function suggestionIsCurrent(suggestion: NeuralChatEditorActionSuggestion) {
@@ -519,63 +516,70 @@ export function NeuralChatDrawer({
         message.editorActionSuggestions?.some(item => item.id === suggestion.id))
   }
 
-  async function reviewEditorSuggestion(suggestion: NeuralChatEditorActionSuggestion) {
-    if (sending || loading || actionBusyRef.current || !suggestionIsCurrent(suggestion) || reviewedAction || reviewedProduction) return
+  /** Com um pacote aberto, as opções de envio saem da frente: a decisão agora é o antes e depois. */
+  const packageOpen = Boolean(snapshot?.messages.some(message => message.editorActionSuggestions?.length))
+
+  function discardEditorPackage() {
+    setSnapshot(prev => prev ? { ...prev, messages: prev.messages.map(({ editorActionSuggestions: _discard, productionActionSuggestions: _discardProduction, ...message }) => message) } : prev)
+  }
+
+  /** Um clique: cria o plano exato do que está na tela e abre a confirmação do sistema, que é a única aprovação. */
+  async function applyEditorPackage(suggestion: NeuralChatEditorActionSuggestion) {
+    if (sending || loading || actionBusyRef.current || !suggestionIsCurrent(suggestion) || reviewedProduction) return
     const key = currentContextKey
+    const scope = { expectedAccountId: accountId, projectId: suggestion.projectId, editorProjectId: suggestion.editorProjectId }
     actionBusyRef.current = true
     setActionBusy(true)
     setError('')
     setActionNotice('')
+    setAppliedPackage(null)
+    let sent = false
     try {
-      const plan = await api.neural.proposeEditorAction({
-        expectedAccountId: accountId,
-        projectId: suggestion.projectId, editorProjectId: suggestion.editorProjectId,
-        expectedVersion: suggestion.expectedVersion, action: suggestion.action,
-      })
+      const plan = await api.neural.proposeEditorPackage({ ...scope, expectedVersion: suggestion.expectedVersion, actions: suggestion.actions })
       if (!alive.current || liveContextKey.current !== key) return
       if (plan.state !== 'proposed' || !actionMatchesSuggestion(plan, suggestion) || !plan.planId || !plan.planHash ||
-          !Number.isFinite(plan.expiresAt) || plan.expiresAt <= Date.now()) {
-        throw new Error('O plano retornado não corresponde à proposta. Consulte o histórico de ações.')
+          !Number.isFinite(plan.expiresAt) || plan.expiresAt <= Date.now()) throw new Error()
+      sent = true
+      const result = await api.neural.confirmLockAction({ ...scope, planId: plan.planId, planHash: plan.planHash })
+      if (!alive.current || liveContextKey.current !== key) return
+      if (result.planId !== plan.planId || result.planHash !== plan.planHash || !actionMatchesSuggestion(result, suggestion)) throw new Error()
+      if (result.state === 'proposed') {
+        setActionNotice('Cancelado. A timeline continua como estava.')
+        return
       }
-      setReviewedAction({ suggestionId: suggestion.id, key, plan })
-    } catch (err) {
-      if (alive.current && liveContextKey.current === key) setError(err instanceof Error ? err.message : 'Não foi possível revisar a proposta.')
+      discardEditorPackage()
+      if (result.state === 'succeeded' && hasVerifiedActionReceipt(result)) {
+        setAppliedPackage(result)
+        setActionNotice('Pacote aplicado. Abra o Editor para assistir.')
+      } else {
+        setError('Não deu para confirmar se o pacote entrou. Consulte o histórico de Ações locais antes de tentar de novo.')
+      }
+    } catch {
+      if (!alive.current || liveContextKey.current !== key) return
+      if (sent) discardEditorPackage()
+      setError(sent
+        ? 'Não deu para confirmar se o pacote entrou. Consulte o histórico de Ações locais antes de tentar de novo.'
+        : 'Não foi possível preparar o pacote. Se a timeline mudou ou as Ações expiraram, reative e peça de novo.')
     } finally {
       actionBusyRef.current = false
       if (alive.current) setActionBusy(false)
     }
   }
 
-  async function confirmEditorSuggestion(suggestion: NeuralChatEditorActionSuggestion) {
-    if (sending || loading || actionBusyRef.current || !suggestionIsCurrent(suggestion) ||
-      !reviewedAction || reviewedAction.suggestionId !== suggestion.id || reviewedAction.key !== currentContextKey ||
-      !actionMatchesSuggestion(reviewedAction.plan, suggestion)) return
-    const { plan, key } = reviewedAction
-    setReviewedAction(null)
-    // Consume the temporary affordance before dispatch. No automatic retry on cancellation/uncertainty.
-    setSnapshot(prev => prev ? { ...prev, messages: prev.messages.map(({ editorActionSuggestions: _discard, productionActionSuggestions: _discardProduction, ...message }) => message) } : prev)
-    if (plan.expiresAt <= Date.now()) {
-      setError('A proposta expirou. Consulte o histórico antes de solicitar outra.')
-      return
-    }
+  async function undoEditorPackage(plan: NeuralLockActionView) {
+    if (sending || actionBusyRef.current) return
     actionBusyRef.current = true
     setActionBusy(true)
     setError('')
-    setActionNotice('')
     try {
-      const result = await api.neural.confirmLockAction({
-        expectedAccountId: accountId, projectId: plan.projectId, editorProjectId: plan.editorProjectId,
-        planId: plan.planId, planHash: plan.planHash,
-      })
-      if (!alive.current || liveContextKey.current !== key) return
-      if (result.planId !== plan.planId || result.planHash !== plan.planHash || !actionMatchesSuggestion(result, suggestion)) {
-        throw new Error('Resultado não corresponde ao plano revisado.')
-      }
-      setActionNotice(result.state === 'succeeded' && hasVerifiedActionReceipt(result)
-        ? 'Alteração confirmada no histórico. Atualize a timeline para conferir.'
-        : 'Execução não comprovada. Consulte o histórico de Ações locais antes de tentar novamente.')
+      const result = await api.neural.undoEditorAction({ expectedAccountId: accountId, projectId: plan.projectId, editorProjectId: plan.editorProjectId, planId: plan.planId })
+      if (!alive.current) return
+      setAppliedPackage(null)
+      setActionNotice(result.undo === 'done'
+        ? 'Pacote desfeito. A timeline voltou como estava.'
+        : 'Nada foi desfeito: a timeline foi editada depois do pacote, e voltar apagaria essas edições.')
     } catch {
-      if (alive.current && liveContextKey.current === key) setError('Resultado não confirmado. Consulte o histórico de Ações locais; não reenvie a alteração.')
+      if (alive.current) setError('Não foi possível desfazer agora. Confira se as Ações estão ativas e se a IA não está usando este editor.')
     } finally {
       actionBusyRef.current = false
       if (alive.current) setActionBusy(false)
@@ -587,7 +591,7 @@ export function NeuralChatDrawer({
       snapshot?.messages.some(message=>message.productionActionSuggestions?.some(item=>item.id===suggestion.id))
   }
   async function reviewProduction(suggestion: NeuralChatProductionSuggestion) {
-    if(sending||loading||actionBusyRef.current||reviewedAction||reviewedProduction||!currentProduction(suggestion))return
+    if(sending||loading||actionBusyRef.current||reviewedProduction||!currentProduction(suggestion))return
     const action=parseNeuralProductionAction(productionEdits[suggestion.id]??suggestion.action)
     if(!action)return
     const key=currentContextKey
@@ -861,40 +865,18 @@ export function NeuralChatDrawer({
                   </div>
                 </div>:<>
                   {(neuralActionSpec(suggestion.action.kind)?.fields.length??0)>0&&<NeuralActionFields spec={neuralActionSpec(suggestion.action.kind)!}
-                    action={productionEdits[suggestion.id]??suggestion.action} disabled={actionBusy||sending||!!reviewedProduction||!!reviewedAction}
+                    action={productionEdits[suggestion.id]??suggestion.action} disabled={actionBusy||sending||!!reviewedProduction}
                     onChange={next=>setProductionEdits(prev=>({...prev,[suggestion.id]:next}))}/>}
-                  <button type="button" className="neural-btn-confirm" disabled={actionBusy||sending||!!reviewedProduction||!!reviewedAction||!currentProduction(suggestion)||!parseNeuralProductionAction(productionEdits[suggestion.id]??suggestion.action)} onClick={()=>void reviewProduction(suggestion)}>Revisar proposta</button>
+                  <button type="button" className="neural-btn-confirm" disabled={actionBusy||sending||!!reviewedProduction||!currentProduction(suggestion)||!parseNeuralProductionAction(productionEdits[suggestion.id]??suggestion.action)} onClick={()=>void reviewProduction(suggestion)}>Revisar proposta</button>
                 </>}
               </div>
             ))}
 
             {message.editorActionSuggestions?.map(suggestion => (
-              <div key={suggestion.id} className="neural-proposal-card">
-                <div className="neural-proposal-head">
-                  <strong>{suggestion.clipLabel}</strong>
-                  <span>Proposta de edição</span>
-                </div>
-                <p>{describeNeuralEditorAction(suggestion.action)}</p>
-                <p className="neural-msg-foot">Timeline · revisão {suggestion.expectedVersion}. Sem execução automática.</p>
-                {reviewedAction?.suggestionId === suggestion.id && reviewedAction.key === currentContextKey ? (
-                  <div className="neural-proposal-actions">
-                    <button type="button" className="neural-btn-confirm"
-                      disabled={actionBusy || sending || !suggestionIsCurrent(suggestion)}
-                      onClick={() => void confirmEditorSuggestion(suggestion)}>
-                      Confirmar no sistema
-                    </button>
-                    <button type="button" className="neural-btn-candidate" disabled={actionBusy}
-                      onClick={() => {
-                        setReviewedAction(null)
-                        setActionNotice('Revisão encerrada sem executar. O plano fica no histórico.')
-                      }}>Encerrar revisão</button>
-                  </div>
-                ) : (
-                  <button type="button" className="neural-btn-confirm"
-                    disabled={actionBusy || sending || !!reviewedAction || !!reviewedProduction || !suggestionIsCurrent(suggestion)}
-                    onClick={() => void reviewEditorSuggestion(suggestion)}>Revisar proposta</button>
-                )}
-              </div>
+              <NeuralEditorPackageCard key={suggestion.id} preview={suggestion.preview} skipped={suggestion.skipped}
+                busy={actionBusy} disabled={actionBusy || sending || !!reviewedProduction || !suggestionIsCurrent(suggestion)}
+                onApply={() => void applyEditorPackage(suggestion)}
+                onDiscard={() => { discardEditorPackage(); setActionNotice('Pacote descartado. Nada mudou na timeline.') }} />
             ))}
 
             {message.savedMemory && (
@@ -1048,7 +1030,17 @@ export function NeuralChatDrawer({
         <div ref={listEndRef} />
       </div>
 
-      {actionNotice && <p role="status" className="neural-msg-foot">{actionNotice}</p>}
+      {(actionNotice || appliedPackage) && (
+        <div className="neural-package-notice">
+          <p role="status">{actionNotice}</p>
+          {appliedPackage && (
+            <button type="button" className="neural-btn-candidate" disabled={actionBusy || sending} onClick={() => void undoEditorPackage(appliedPackage)}>
+              <Undo2 size={13} aria-hidden="true" />
+              <span>Desfazer pacote</span>
+            </button>
+          )}
+        </div>
+      )}
       {error && (
         <p role="alert" className="neural-chat-error">
           {error}
@@ -1062,7 +1054,7 @@ export function NeuralChatDrawer({
           void submit('chat')
         }}
       >
-        {mode === 'ai' && parseScopeKey(target).scope === 'project' && attachedImages.length === 0 && (
+        {!packageOpen && mode === 'ai' && parseScopeKey(target).scope === 'project' && attachedImages.length === 0 && (
           <label className="neural-chat-field">
             <span>
               <input
@@ -1075,18 +1067,18 @@ export function NeuralChatDrawer({
             <small>Envia um resumo do projeto à IA escolhida. Precisa do Contexto ativo. Não altera nada.</small>
           </label>
         )}
-        {mode === 'ai' && parseScopeKey(target).scope === 'project' && attachedImages.length === 0 && (
+        {!packageOpen && mode === 'ai' && parseScopeKey(target).scope === 'project' && attachedImages.length === 0 && (
           <label className="neural-chat-field">
             <span>
               <input type="checkbox" checked={actionConsentKey === currentContextKey}
                 disabled={sending || loading || actionBusy || !contextEnabled || !selectedProvider?.editorProposalsReady}
                 onChange={event => { setActionConsentKey(event.target.checked ? currentContextKey : null); setContextConsentKey(null); setProductionConsent(null) }}
-              /> Sugerir alterações de edição neste envio
+              /> Montar um pacote de edições neste envio
             </span>
-            <small>Envia à IA uma lista limitada de clipes e consome tokens. Precisa de Contexto e Ações ativos, com Codex ou Claude via API. Você revisa antes de aplicar.</small>
+            <small>Peça o resultado, como “deixa o refrão mais intenso”. Você vê o antes e o depois e aplica tudo de uma vez. Envia à IA uma lista de clipes e consome tokens. Precisa de Contexto e Ações ativos, com Codex ou Claude via API.</small>
           </label>
         )}
-        {mode==='ai'&&parseScopeKey(target).scope==='project'&&attachedImages.length===0&&(
+        {!packageOpen&&mode==='ai'&&parseScopeKey(target).scope==='project'&&attachedImages.length===0&&(
           <div className="neural-chat-field">
             <label><input type="checkbox" checked={productionConsent?.key===currentContextKey&&productionConsent.kind==='read'}
               disabled={sending||loading||actionBusy||!contextEnabled||!selectedProvider?.ready}
@@ -1098,7 +1090,7 @@ export function NeuralChatDrawer({
             <small>Envia um resumo à IA e exige sua confirmação. Precisa de Contexto e Ações ativos, com Codex ou Claude via API. Não aluga GPU sozinha.</small>
           </div>
         )}
-        {mode === 'ai' && attachedImages.length === 0 && (
+        {!packageOpen && mode === 'ai' && attachedImages.length === 0 && (
           <label className="neural-chat-field">
             <span>
               <input type="checkbox" checked={webResearch} disabled={sending || loading}

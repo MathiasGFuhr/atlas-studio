@@ -1,4 +1,4 @@
-import { parseNeuralEditorAction, neuralEditorActionReason } from '../../../shared/neural/editorActions'
+import { parseNeuralEditorOperations, neuralEditorOperationsReason } from '../../../shared/neural/editorActions'
 import { createHash } from 'node:crypto'
 import { lstatSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
@@ -78,10 +78,9 @@ function validRecord(x: unknown): x is NeuralActionRecord {
     !object(input) || !exactKeys(input, ['projectId','editorProjectId','requestId','expectedVersion','reason','operations']) ||
     input.projectId !== p.scope.projectId || input.editorProjectId !== p.scope.editorProjectId ||
     input.requestId !== `neural-${p.id}` ||
-    !Number.isSafeInteger(input.expectedVersion) || typeof input.expectedVersion !== 'number' || input.expectedVersion <= 0 ||
-    !Array.isArray(input.operations) || input.operations.length !== 1 || !object(input.operations[0])) return false
-  const op = parseNeuralEditorAction(input.operations[0])
-  if (!op || !validIdentifier(op.clipId) || input.reason !== neuralEditorActionReason(op)) return false
+    !Number.isSafeInteger(input.expectedVersion) || typeof input.expectedVersion !== 'number' || input.expectedVersion <= 0) return false
+  const operations = parseNeuralEditorOperations(input.operations)
+  if (!operations || !operations.every(op => validIdentifier(op.clipId)) || input.reason !== neuralEditorOperationsReason(operations)) return false
   // The hash format is shared with NeuralActionPlan, including normalized key order;
   // the service independently revalidates the canonical hashes before admission.
   const { ownerUserId, projectId, editorProjectId } = p.scope
@@ -89,7 +88,7 @@ function validRecord(x: unknown): x is NeuralActionRecord {
     schemaVersion: 1, id: p.id, scope: { ownerUserId, projectId, editorProjectId },
     operation: p.operation, actionConsentId: p.actionConsentId, requestId: input.requestId,
     payload: { projectId: input.projectId, editorProjectId: input.editorProjectId, expectedVersion: input.expectedVersion,
-      operations: [op], reason: input.reason },
+      operations, reason: input.reason },
     createdAt: p.createdAt, expiresAt: p.expiresAt,
   })
   if (p.hash !== expectedHash) return false

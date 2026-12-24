@@ -61,6 +61,6 @@ export function describeLockAction(plan: NeuralLockActionView): string {
     case 'approved': return 'Aprovada — sem despacho comprovado'
     case 'started': return 'Iniciada — resultado não confirmado'
     case 'uncertain': return 'Resultado incerto — não reenviar'
-    case 'succeeded': return hasVerifiedActionReceipt(plan) ? (plan.action && plan.action.op !== 'set_clip_lock' ? 'Alteração observada' : 'Bloqueio observado') : 'Resultado sem recibo válido'
+    case 'succeeded': return hasVerifiedActionReceipt(plan) ? ((plan.actions?.length ?? 0) > 1 || plan.action && plan.action.op !== 'set_clip_lock' ? 'Alteração observada' : 'Bloqueio observado') : 'Resultado sem recibo válido'
   }
 }

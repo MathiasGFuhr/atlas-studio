@@ -1060,6 +1060,8 @@ export const IPC = {
     listActionClips: 'neural:listActionClips',
     proposeLockAction: 'neural:proposeLockAction',
     proposeEditorAction: 'neural:proposeEditorAction',
+    proposeEditorPackage: 'neural:proposeEditorPackage',
+    undoEditorAction: 'neural:undoEditorAction',
     getCapabilityCatalog: 'neural:getCapabilityCatalog',
     listProductionProjects: 'neural:listProductionProjects',
     getProductionWorkspace: 'neural:getProductionWorkspace',

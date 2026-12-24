@@ -7,7 +7,7 @@ import type {
   NeuralActionJournal, NeuralActionPlan, NeuralActionRecord, NeuralLocalActionHost, NeuralTimelineLockInput,
 } from './NeuralActionPlan'
 import type { CostClassification } from '../../../shared/costPolicy'
-import type { ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
+import { TimelineApplyPatchInputSchema, type ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
 
 const scope = { ownerUserId: 'owner-1', projectId: 'music-1', editorProjectId: 'editor-1' }
 function environment() {
@@ -36,7 +36,7 @@ function environment() {
       return consentId
     },
     classify: () => cost,
-    async inspectClip(_s, clipId) { return clipId === 'clip-1' ? { version: revision, locked: calls > 0, applicable } : null },
+    async inspectOperations(_s, operations) { return operations.every(o => o.clipId === 'clip-1') ? { version: revision, applicable: applicable && calls === 0 } : null },
     async assertExplicitConsent(_s, hash, confirmationId) {
       if (confirmationId !== 'UI-confirmed' || hash !== consentHash) throw new Error('untrusted_consent')
     },
@@ -241,4 +241,25 @@ test('generalized plan denies stale revision, unsafe payload and changed timelin
   env.invalidateAction()
   await assert.rejects(env.service.execute(scope, plan.id, plan.hash), /stale_plan/)
   assert.equal(env.calls(), 0)
+})
+
+test('package: several operations are one plan, one confirmation and one dispatch; hash matches the canonical schema', async () => {
+  const env = environment()
+  const operations: NeuralEditorAction[] = [
+    { op: 'set_color_grade', clipId: 'clip-1', colorGrade: { contrast: 1.1, saturation: 1.2 } },
+    { op: 'split_clip', clipId: 'clip-1', atTimeSec: 2.5 },
+  ]
+  const plan = await env.service.proposeOperations(scope, operations, 7)
+  assert.equal(plan.input.reason, 'Atlas Neural: pacote de 2 ajustes')
+  const parsed = TimelineApplyPatchInputSchema.parse(plan.input)
+  assert.equal(canonicalTimelinePayloadHash(plan.input), createHash('sha256').update(JSON.stringify({
+    projectId: parsed.projectId, editorProjectId: parsed.editorProjectId, expectedVersion: parsed.expectedVersion,
+    operations: parsed.operations, reason: parsed.reason,
+  })).digest('hex'))
+  await assert.rejects(env.service.execute(scope, plan.id, plan.hash), /approval_required/)
+  env.records.get(plan.id)!.plan.input.operations.pop()
+  await assert.rejects(env.service.execute(scope, plan.id, plan.hash), /invalid_plan/)
+  assert.equal(env.calls(), 0)
+  await assert.rejects(env.service.proposeOperations(scope, []), /invalid_action/)
+  await assert.rejects(env.service.proposeOperations(scope, [operations[0]!, { ...operations[1]!, clipId: 'other' } as NeuralEditorAction]), /clip_unavailable/)
 })

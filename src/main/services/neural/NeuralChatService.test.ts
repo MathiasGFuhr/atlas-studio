@@ -562,7 +562,8 @@ describe('NeuralChatService — propostas tipadas com autorização por envio', 
       const message = result.chat.messages.at(-1)!
       expect(message.editorActionSuggestions?.[0]).toMatchObject({
         projectId: 'private-project', editorProjectId: 'private-editor', expectedVersion: 7,
-        action: { op: 'set_clip_lock', clipId: 'private-clip', locked: true },
+        actions: [{ op: 'set_clip_lock', clipId: 'private-clip', locked: true }],
+        preview: { clips: [{ label: 'Clipe 1', changes: [{ label: 'Trava', before: 'livre', after: 'travado' }] }] },
       })
       for (const secret of ['private-project','private-editor','private-track','private-clip','GRANT_SECRETO']) {
         expect(prompt.mock.calls[0]?.[0]).not.toContain(secret)

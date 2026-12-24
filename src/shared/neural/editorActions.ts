@@ -1,5 +1,6 @@
 /** A deliberately small subset of the existing timeline_apply_patch contract.
  * No unlock, delete, track change, provider action, script, or arbitrary patch.
+ * One plan carries 1 to MAX_NEURAL_EDITOR_OPERATIONS of them, applied atomically.
  * Property order in the parser mirrors the canonical Zod patch schema for hashes. */
 export type NeuralEditorAction =
   | { op: 'set_clip_lock'; clipId: string; locked: true }
@@ -7,6 +8,12 @@ export type NeuralEditorAction =
   | { op: 'set_clip_visual'; clipId: string; scale: number; opacity: number; fit: 'cover' | 'contain' }
   | { op: 'move_clip'; clipId: string; start: number }
   | { op: 'trim_clip'; clipId: string; inPoint: number; outPoint: number }
+  | { op: 'split_clip'; clipId: string; atTimeSec: number }
+  | { op: 'set_color_grade'; clipId: string; colorGrade: { contrast: number; saturation: number } }
+
+export const MAX_NEURAL_EDITOR_OPERATIONS = 48
+/** Menor trecho que um corte do Neural pode deixar de cada lado. */
+export const MIN_NEURAL_CUT_SEC = 0.25
 
 type Rec = Record<string, unknown>
 function object(value: unknown): Rec | null {
@@ -51,8 +58,24 @@ export function parseNeuralEditorAction(value: unknown): NeuralEditorAction | nu
         decimal(v.outPoint, 0, MAX_SECONDS) && v.outPoint > v.inPoint + 0.05 &&
         Math.round(v.outPoint * 1000) - Math.round(v.inPoint * 1000) > 50
         ? { op: 'trim_clip', clipId, inPoint: v.inPoint, outPoint: v.outPoint } : null
+    case 'split_clip':
+      return exact(v, ['op', 'clipId', 'atTimeSec']) && decimal(v.atTimeSec, 0, MAX_SECONDS)
+        ? { op: 'split_clip', clipId, atTimeSec: v.atTimeSec } : null
+    case 'set_color_grade': {
+      const grade = object(v.colorGrade)
+      return exact(v, ['op', 'clipId', 'colorGrade']) && grade && exact(grade, ['contrast', 'saturation']) &&
+        decimal(grade.contrast, 0.5, 1.8) && decimal(grade.saturation, 0, 2.2)
+        ? { op: 'set_color_grade', clipId, colorGrade: { contrast: grade.contrast, saturation: grade.saturation } } : null
+    }
     default: return null
   }
+}
+
+/** Todas as operações de um plano, ou nada: uma inválida invalida o pacote. */
+export function parseNeuralEditorOperations(value: unknown): [NeuralEditorAction, ...NeuralEditorAction[]] | null {
+  if (!Array.isArray(value) || value.length > MAX_NEURAL_EDITOR_OPERATIONS) return null
+  const actions = value.map(parseNeuralEditorAction)
+  return actions.length && actions.every(a => a !== null) ? actions as [NeuralEditorAction, ...NeuralEditorAction[]] : null
 }
 
 /** Do not include caller or model text. The original lock reason remains
@@ -64,7 +87,13 @@ export function neuralEditorActionReason(action: NeuralEditorAction): string {
     case 'set_clip_visual': return 'Atlas Neural: ajustar visual'
     case 'move_clip': return 'Atlas Neural: mover clipe'
     case 'trim_clip': return 'Atlas Neural: aparar clipe'
+    case 'split_clip': return 'Atlas Neural: cortar clipe'
+    case 'set_color_grade': return 'Atlas Neural: ajustar cor'
   }
+}
+/** Uma operação mantém o motivo de sempre, para os planos antigos continuarem válidos. */
+export function neuralEditorOperationsReason(actions: readonly [NeuralEditorAction, ...NeuralEditorAction[]]): string {
+  return actions.length === 1 ? neuralEditorActionReason(actions[0]) : `Atlas Neural: pacote de ${actions.length} ajustes`
 }
 export function describeNeuralEditorAction(action: NeuralEditorAction): string {
   switch (action.op) {
@@ -73,6 +102,8 @@ export function describeNeuralEditorAction(action: NeuralEditorAction): string {
     case 'set_clip_visual': return `Escala: ${action.scale}x; opacidade: ${Math.round(action.opacity * 1000) / 10}%; encaixe: ${action.fit === 'cover' ? 'preencher' : 'conter'}`
     case 'move_clip': return `Mover para ${action.start} s na mesma faixa`
     case 'trim_clip': return `Aparar fonte de ${action.inPoint} s a ${action.outPoint} s (posição mantida)`
+    case 'split_clip': return `Cortar em ${action.atTimeSec} s`
+    case 'set_color_grade': return `Contraste: ${action.colorGrade.contrast}; saturação: ${action.colorGrade.saturation}`
   }
 }
 
@@ -119,6 +150,23 @@ export function actionCanApplyToTimeline(value: NeuralEditorAction, rawTimeline:
   }
   if (action.op === 'set_clip_visual') {
     return clip.scale !== action.scale || clip.opacity !== action.opacity || clip.fit !== action.fit
+  }
+  if (action.op === 'set_color_grade') {
+    const grade = object(clip.colorGrade)
+    return (grade?.contrast ?? 1) !== action.colorGrade.contrast || (grade?.saturation ?? 1) !== action.colorGrade.saturation
+  }
+  if (action.op === 'split_clip') {
+    // Dividir não muda o que toca em cada instante, então o LipSync fica no lugar. Um espaço
+    // ainda sem vídeo não pode ser dividido: ele precisa receber a mídia inteira da cena.
+    const slot = object(clip.aiSlot)
+    const animation = object(clip.animation)
+    if (slot?.mediaOrigin === 'placeholder' || slot?.mediaOrigin === 'frame_provisional' ||
+        (typeof clip.assetId === 'string' && clip.assetId.startsWith('placeholder:'))) return false
+    if (animation && (animation.inId != null || animation.outId != null || animation.comboId != null)) return false
+    const left = action.atTimeSec - range.start
+    const right = range.end - action.atTimeSec
+    return left >= MIN_NEURAL_CUT_SEC && right >= MIN_NEURAL_CUT_SEC &&
+      numeric(clip.fadeIn, 0, 4) && numeric(clip.fadeOut, 0, 4) && clip.fadeIn <= left && clip.fadeOut <= right
   }
   // Structural edits cannot alter AI-managed scenes (including vocal/lipsync
   // anchors), active transitions, or unsupported/malformed fade metadata.

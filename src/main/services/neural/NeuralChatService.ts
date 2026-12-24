@@ -37,6 +37,12 @@ import { retrieveChatNeuralContext } from './NeuralRetrievalService'
 import {
   buildEditorProposalInventory, buildEditorProposalPrompt, NEURAL_EDITOR_PROPOSAL_SCHEMA, parseEditorProposalReply,
 } from './NeuralEditorProposal'
+import { projectMusicGrid, type EditorMusicGrid } from '../../../shared/editor/musicGrid'
+import type { EditorTimeline } from '../../../shared/editor/types'
+import { buildNeuralEditorPackagePreview, type NeuralEditorPackagePreview } from '../../../shared/neural/editorPackage'
+import { editorRepository } from '../../repositories/editorRepository'
+import { getEditorMusicGrid } from '../editor/editorMusicGrid'
+import { toAtlasMediaUrl } from '../media/localImageUrl'
 import { sanitizeVoiceAudioMeta } from '../../../shared/voice/voiceInput'
 import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 
@@ -49,6 +55,8 @@ export interface NeuralChatRuntimeDeps {
   resolveOwner?: () => Promise<string | null>
   /** Geração interna da autorização local; nunca enviada ao provedor ou ao renderer. */
   resolveActionConsent?: (owner: string) => Promise<string>
+  /** Batidas e seções medidas da música do editor; injetável em testes. */
+  readMusicGrid?: (editorProjectId: string, timeline: EditorTimeline) => Promise<EditorMusicGrid | null>
 }
 
 const CHAT_PREFIX = 'atlas_neural:v1:chat:'
@@ -742,6 +750,21 @@ function getOwnedProposalTimeline(owner: string, projectId: string) {
   return state
 }
 
+/** Quadro do meio de cada clipe, tirado das miniaturas que o Editor já tem em disco. */
+function withPackageFrames(preview: NeuralEditorPackagePreview, state: { editorProjectId: string; timeline: EditorTimeline }): NeuralEditorPackagePreview {
+  const assets = new Map(editorRepository.listAssets(state.editorProjectId).map(asset => [asset.id, asset]))
+  return { ...preview, clips: preview.clips.map(item => {
+    const clip = state.timeline.clips.find(value => value.id === item.clipId)
+    const asset = clip && assets.get(clip.assetId)
+    if (!clip || !asset?.thumbsPath || asset.thumbsCount < 1 || !fs.existsSync(asset.thumbsPath)) return item
+    const middle = (clip.inPoint + clip.outPoint) / 2
+    const index = asset.kind === 'image' || asset.duration <= 0 ? 0
+      : Math.max(0, Math.min(asset.thumbsCount - 1, Math.floor((middle / asset.duration) * asset.thumbsCount)))
+    return { ...item, frame: { url: toAtlasMediaUrl(asset.thumbsPath), index, count: asset.thumbsCount,
+      aspect: asset.width > 0 && asset.height > 0 ? asset.width / asset.height : 16 / 9 } }
+  }) }
+}
+
 async function sendNeuralEditorProposalChat(
   owner: string, target: NeuralScopeTarget, input: NeuralChatSendInput, deps: NeuralChatRuntimeDeps, text: string,
 ): Promise<NeuralChatSendResult> {
@@ -769,21 +792,25 @@ async function sendNeuralEditorProposalChat(
   }
   const generation = await assertSession()
   const initial = getOwnedProposalTimeline(owner, projectId)
-  const inventory = buildEditorProposalInventory(initial.timeline)
+  // Sem batidas (música ausente ou ilegível) o pacote continua possível, só sem cortes na batida.
+  const grid = await (deps.readMusicGrid ?? getEditorMusicGrid)(initial.editorProjectId, initial.timeline).catch(() => null)
+  const music = grid && projectMusicGrid(initial.timeline, grid)
+  const inventory = buildEditorProposalInventory(initial.timeline, music)
   if (!inventory.length) throw new Error('Não há clipes elegíveis para propostas neste editor.')
-  const { raw, tokenUsage } = await runNeuralAiProvider(provider, buildEditorProposalPrompt(text, inventory), deps, [], true)
+  const { raw, tokenUsage } = await runNeuralAiProvider(provider, buildEditorProposalPrompt(text, inventory, music), deps, [], true)
   if (await assertSession() !== generation) throw new Error('A autorização de ações foi alterada durante a resposta.')
   const current = getOwnedProposalTimeline(owner, projectId)
   if (current.editorProjectId !== initial.editorProjectId || current.version !== initial.version ||
-      JSON.stringify(buildEditorProposalInventory(current.timeline)) !== JSON.stringify(inventory)) {
+      JSON.stringify(buildEditorProposalInventory(current.timeline, music)) !== JSON.stringify(inventory)) {
     throw new Error('A timeline mudou durante a resposta. Solicite novas propostas.')
   }
   const parsed = parseEditorProposalReply(raw, inventory, current.timeline)
   if (!parsed) throw new Error('A IA não devolveu propostas válidas. Nenhuma ação foi criada.')
-  const editorActionSuggestions: NeuralChatEditorActionSuggestion[] = parsed.actions.map(({ action, label }) => ({
-    id: randomUUID(), projectId, editorProjectId: current.editorProjectId,
-    expectedVersion: current.version, clipLabel: label, action,
-  }))
+  const preview = parsed.actions.length ? buildNeuralEditorPackagePreview(parsed.actions, current.timeline, music?.sections) : null
+  const editorActionSuggestions: NeuralChatEditorActionSuggestion[] = preview ? [{
+    id: randomUUID(), projectId, editorProjectId: current.editorProjectId, expectedVersion: current.version,
+    actions: parsed.actions, preview: withPackageFrames(preview, current), skipped: parsed.skipped,
+  }] : []
   const common = { mode: 'ai' as const, provider, scope: 'project' as const, targetId: projectId,
     scopeLabel: scopeLabelOf(target), editorActionTurn: true as const }
   // Guardar apenas metadados locais de conversa, jamais resposta/inventário/proposta ou pedido reutilizável.
@@ -794,7 +821,7 @@ async function sendNeuralEditorProposalChat(
   writeStoredMessages(owner, [...readStoredMessages(owner), userMsg, assistantMsg])
   const chat = buildSnapshot(owner, deps)
   chat.messages = chat.messages.map(message => message.id === userMsg.id ? { ...message, text } :
-    message.id === assistantMsg.id ? { ...message, text: parsed.reply + '\n\nNenhuma alteração foi executada. As propostas abaixo exigem revisão e confirmação.', editorActionSuggestions } : message)
+    message.id === assistantMsg.id ? { ...message, text: parsed.reply + '\n\nNenhuma alteração foi executada. Confira o antes e o depois; o pacote só entra na timeline quando você aplicar.', editorActionSuggestions } : message)
   return { chat, memoryChanged: false }
 }
 
