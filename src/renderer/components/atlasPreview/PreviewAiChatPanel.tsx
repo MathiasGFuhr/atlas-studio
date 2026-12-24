@@ -366,7 +366,7 @@ export function PreviewAiChatPanel({
               <span>
                 {trackLabel(selectedScene.track)} · {clock(selectedScene.start)}–{clock(selectedScene.end)}
               </span>
-              {unsavedScene && <span className="ap-chat-target-unsaved">Salve a edição para a IA ver</span>}
+              {unsavedScene && <span className="ap-chat-target-unsaved">Texto editado ainda não usado</span>}
             </div>
             <button
               type="button"

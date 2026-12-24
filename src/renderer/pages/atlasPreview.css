@@ -43,6 +43,7 @@
 .ap-video-anchor:empty{display:none}
 .ap-inspector{max-height:650px;overflow:auto}
 .ap-inspector-actions{position:sticky;bottom:-16px;z-index:2;margin:0 -16px;padding:10px 16px;background:var(--ap-panel);border-top:1px solid var(--ap-line)}
+.ap-inspector>.ap-panel-head{flex-wrap:nowrap;align-items:flex-start}.ap-inspector>.ap-panel-head h2{min-width:0;overflow-wrap:anywhere}.ap-inspector>.ap-panel-head button{flex:none}
 .ap-player{flex:1;min-height:200px;background:#080d12;border-radius:8px;overflow:hidden;position:relative}
 .ap-empty{justify-content:center;align-items:center;text-align:center;opacity:.7}
 .ap-empty p{max-width:230px;font-size:12px}
