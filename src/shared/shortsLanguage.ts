@@ -729,6 +729,24 @@ export function detectLanguageFromText(text: string | null | undefined): {
   return { code: bestCode, confidence }
 }
 
+/** Idioma lido na própria letra. Só responde com texto suficiente; marcações como [Intro - Mandolin] não contam. */
+export function detectSongLanguage(text: string | null | undefined): string | null {
+  const sung = String(text ?? '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+  if (sung.split(/\s+/).filter(Boolean).length < 12) return null
+  const { code, confidence } = detectLanguageFromText(sung)
+  return confidence >= 0.7 ? code : null
+}
+
+const DETECTABLE_LANGUAGES = new Set(DETECTOR_PROFILES.map((profile) => profile.code))
+/** A etiqueta da legenda pode vir de um padrão do app ("pt") e não do que é cantado: a letra vence quando discorda. */
+export function trustedTranscriptLanguage(label: string | null | undefined, ...texts: Array<string | null | undefined>): string | null {
+  const code = normalizeLanguageCode(label)
+  if (code && !DETECTABLE_LANGUAGES.has(code) && code !== 'pt-PT') return code
+  const sung = texts.map(detectSongLanguage).find(Boolean) ?? null
+  if (!sung) return code
+  return code?.split('-')[0] === sung.split('-')[0] ? code : sung
+}
+
 function configuredLanguage(
   value: string | null | undefined,
   opts?: { allowPortuguese?: boolean },
@@ -746,6 +764,8 @@ function pickDetected(input: ContentLanguageSignals): {
   channelLanguage: string | null
 } {
   const transcriptCode = normalizeLanguageCode(input.transcriptLanguage)
+    ? trustedTranscriptLanguage(input.transcriptLanguage, input.transcriptText, input.lyricsText)
+    : null
   const channelLanguage = configuredLanguage(input.channelLanguage, { allowPortuguese: true })
   const projectLanguage = configuredLanguage(input.projectLanguage, { allowPortuguese: true })
   const nicheLanguage = configuredLanguage(input.nicheLanguage, { allowPortuguese: false })

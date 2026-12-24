@@ -17,8 +17,8 @@ import {
   type CutOutroSpec,
   type CutOutroTiming,
 } from '../../../shared/shortsCutOutro'
-import { resolveContentLanguage } from '../../../shared/shortsLanguage'
-import type { EditorProject, EditorTimeline } from '../../../shared/editor/types'
+import { contentLanguageLabel, detectSongLanguage, normalizeLanguageCode, resolveContentLanguage, trustedTranscriptLanguage } from '../../../shared/shortsLanguage'
+import type { EditorProject, EditorSongLanguage, EditorTimeline } from '../../../shared/editor/types'
 import type { ShortOutroDirection } from '../../../shared/editor/shortDirection'
 import { buildShortOutroHtml } from '../../../shared/editor/shortOutroCard'
 import { isTextClip } from '../../../shared/editor/timelineOps'
@@ -87,8 +87,34 @@ export interface CutOutroMetadataContext {
   artistName?: string | null
   songTitle?: string | null
   language?: string | null
+  /** De onde veio o idioma; `null` quando é só um palpite e o usuário precisa escolher. */
+  languageSource?: EditorSongLanguage['source']
   /** Encerramento escrito para um único Short; sem ele, vale a coleção de cartões. */
   directed?: { outro: ShortOutroDirection; imagePath: string | null } | null
+}
+
+const songLanguageKey = (projectId: string) => `editor_song_language:${projectId}`
+function readChosenLanguage(projectId: string): string | null {
+  try {
+    const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(songLanguageKey(projectId)) as { value?: string } | undefined
+    return normalizeLanguageCode(row?.value)
+  } catch {
+    return null
+  }
+}
+/** Idioma dos textos dos Shorts escolhido pelo usuário para esta montagem. */
+export function chooseEditorSongLanguage(projectId: string, language: string): void {
+  const code = normalizeLanguageCode(language)
+  if (!code) throw new Error('Idioma inválido.')
+  getDb().prepare('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(songLanguageKey(projectId), code)
+  if (!requestDatabasePersistSoon()) getDb().persist()
+}
+export function editorSongLanguage(project: EditorProject): EditorSongLanguage {
+  const { language, languageSource } = resolveEditorCutOutroContext(project, project.timeline)
+  return languageSource && language ? { code: language, label: contentLanguageLabel(language), source: languageSource } : { code: null, label: '', source: null }
+}
+export function assertSongLanguageKnown(context: CutOutroMetadataContext): void {
+  if (!context.languageSource) throw new Error('O Atlas não achou a letra desta música para saber o idioma. Escolha o idioma antes de fazer o Short.')
 }
 
 /**
@@ -139,15 +165,16 @@ export function resolveEditorCutOutroContext(
     channel = null
   }
 
-  const timelineTextSample = (timeline?.clips ?? [])
+  // A letra inteira da montagem salva: o trecho de um Short tem poucos versos e já pode levar textos da IA.
+  const timelineTextSample = (project.timeline?.clips?.some(isTextClip) ? project.timeline.clips : timeline?.clips ?? [])
     .filter((clip) => isTextClip(clip) && clip.text)
     .map((clip) => [clip.text?.title, clip.text?.subtitle].filter(Boolean).join(' '))
     .filter(Boolean)
-    .slice(0, 12)
+    .slice(0, 60)
     .join(' ')
 
   const trackCaptionsText = (track?.captions ?? [])
-    .slice(0, 30)
+    .slice(0, 60)
     .map((cue) => cue.text.trim())
     .filter(Boolean)
     .join(' ')
@@ -174,13 +201,22 @@ export function resolveEditorCutOutroContext(
     channelHistoryText,
   })
 
+  const chosen = readChosenLanguage(project.id)
+  const registered = normalizeLanguageCode(channel?.language)
+  const lyrics = [musicProject?.songLyrics, trackCaptionsText, timelineTextSample]
+  const sung = lyrics.map(detectSongLanguage).find(Boolean) ?? null
+  // Etiqueta sem letra que a confirme não basta: "pt" é o padrão de vários fluxos.
+  const labeled = trustedTranscriptLanguage(track?.captionsLanguage, ...lyrics)
+  const known = chosen ?? registered ?? (sung && labeled ? labeled : sung)
+
   return {
     channelId,
     projectId: musicProjectId ?? project.id,
     artistName,
     songTitle,
-    // O encerramento fala com o público do canal: o idioma do cadastro vence o que a música sugere.
-    language: channel?.language || resolvedLang.contentLanguage || 'pt-BR',
+    // Escolha do usuário, depois o cadastro do canal, depois a letra. O resto é palpite e não vale para Shorts.
+    language: known || resolvedLang.contentLanguage || 'pt-BR',
+    languageSource: chosen ? 'chosen' : registered ? 'channel' : known ? 'lyrics' : null,
   }
 }
 

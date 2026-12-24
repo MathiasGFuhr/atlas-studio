@@ -8,20 +8,22 @@ const mocks=vi.hoisted(()=>({
   root:'',audio:'',created:0,duration:10,
   createBatch:vi.fn(),getBatch:vi.fn(),getScene:vi.fn(),addScene:vi.fn(),startBatch:vi.fn(),approve:vi.fn(),register:vi.fn(),
   reconcileSceneImage:vi.fn(),acknowledgeSceneReconciliation:vi.fn(),
+  removeProject:vi.fn(),editors:vi.fn(),editorAssets:vi.fn(),listBatches:vi.fn(),
   musicPlan:vi.fn(),cast:vi.fn(),source:vi.fn(),track:vi.fn(),projects:vi.fn(),tracks:vi.fn()
 }))
 vi.mock('../../paths',()=>({getUserDataPath:()=>mocks.root}))
-vi.mock('../../repositories/projectRepository',()=>({projectRepository:{get:mocks.source,list:mocks.projects,create:()=>{mocks.created++;return{id:'isolated-flow'}}}}))
+vi.mock('../../repositories/projectRepository',()=>({projectRepository:{get:mocks.source,list:mocks.projects,remove:mocks.removeProject,create:()=>{mocks.created++;return{id:'isolated-flow'}}}}))
+vi.mock('../../repositories/editorRepository',()=>({editorRepository:{listProjects:mocks.editors,listAssets:mocks.editorAssets}}))
 vi.mock('../../repositories/musicRepository',()=>({musicRepository:{get:mocks.track,list:mocks.tracks}}))
 vi.mock('../../repositories/flowImagesRegistry',()=>({flowImagesRegistry:{registerImage:mocks.register}}))
-vi.mock('../../repositories/flowVideoRepository',()=>({flowVideoRepository:{getBatch:mocks.getBatch,getScene:mocks.getScene}}))
+vi.mock('../../repositories/flowVideoRepository',()=>({flowVideoRepository:{listBatches:mocks.listBatches,getBatch:mocks.getBatch,getScene:mocks.getScene}}))
 vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{createBatch:mocks.createBatch,addScene:mocks.addScene,startBatch:mocks.startBatch,approveSceneImage:mocks.approve,reconcileSceneImage:mocks.reconcileSceneImage,acknowledgeSceneReconciliation:mocks.acknowledgeSceneReconciliation}}))
 vi.mock('../liveDirector/LiveDirectorService',()=>({readArtistCastForChannel:mocks.cast}))
 vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
 
 let remoteScenes:any[]
 beforeEach(()=>{
@@ -193,6 +195,26 @@ describe('isolated Preview integration with mocked Flow',()=>{
   p=await patchPreview(p.id,p.revision,{kind:'approve'})
   expect(p.approvedRevision).toBe(p.revision)
   await expect(patchPreview(p.id,p.revision,{kind:'repairShortGaps'})).rejects.toThrow(/Não há lacunas/)
+ })
+ it('exclui só a montagem: pasta e projeto Flow interno saem, a música do projeto fica',async()=>{
+  let p=await newScene()
+  mocks.editors.mockReturnValue([]);mocks.listBatches.mockImplementation(()=>[{scenes:remoteScenes}])
+  p=await generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)
+  const dir=getPreviewProjectDir(p.id),trash=vi.fn(async(d:string)=>fs.rmSync(d,{recursive:true}))
+  await expect(deletePreview(p.id,trash)).rejects.toThrow(/sendo gerados no Flow/)
+  finish(0);p=syncPreview(p.id)
+  mocks.editors.mockReturnValue([{id:'e',name:'Clipe final'}]);mocks.editorAssets.mockReturnValue([{sourcePath:path.join(dir,'video-production','a.mp4')}])
+  await expect(deletePreview(p.id,trash)).rejects.toThrow(/Clipe final/)
+  mocks.editorAssets.mockReturnValue([{sourcePath:mocks.audio}])
+  await expect(deletePreview(p.id,async()=>{})).rejects.toThrow(/Nada foi excluído/)
+  expect(trash).not.toHaveBeenCalled();expect(mocks.removeProject).not.toHaveBeenCalled()
+  mocks.source.mockImplementation((id:string)=>({id,workspace:id==='isolated-flow'?'flow':'music'}))
+  await deletePreview(p.id,trash)
+  expect(trash).toHaveBeenCalledExactlyOnceWith(dir)
+  expect(fs.existsSync(dir)).toBe(false)
+  expect(mocks.removeProject).toHaveBeenCalledExactlyOnceWith('isolated-flow')
+  expect(fs.existsSync(mocks.audio)).toBe(true)
+  expect(catalogPreview().previews).toEqual([])
  })
  it('tira o LipSync escondido sem mexer nos frames, nas cenas travadas nem nas que já têm vídeo',async()=>{
   let p=await newScene()

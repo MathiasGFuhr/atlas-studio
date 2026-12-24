@@ -14,7 +14,7 @@ import type { TranscriptCue } from '../../../shared/shorts'
 import { contentLanguageLabel } from '../../../shared/shortsLanguage'
 import { editorRepository } from '../../repositories/editorRepository'
 import { runFfmpegResult } from '../audio/ffmpeg'
-import { readCutOutroHistory, resolveEditorCutOutroContext } from '../editor/cutOutroGenerator'
+import { assertSongLanguageKnown, readCutOutroHistory, resolveEditorCutOutroContext } from '../editor/cutOutroGenerator'
 import { resolveDefaultDrawtextFontFile } from '../editor/editorExport'
 import { logger } from '../logging/logger'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
@@ -34,7 +34,7 @@ const SCHEMA = object({
     items: object({
       start: { type: 'number' }, end: { type: 'number' },
       idea: text('O que torna este Short diferente dos outros, uma frase em português'),
-      hook: text('Frase de abertura na tela, no idioma do canal, até 42 caracteres'),
+      hook: text('Frase de abertura na tela, no idioma pedido, até 42 caracteres'),
       look: { type: 'string', enum: [...SHORT_LOOKS] },
       shots: { type: 'array', items: object({ scene: { type: 'integer' }, focusX: { type: 'number' }, focusY: { type: 'number' }, move: { type: 'string', enum: [...SHORT_MOVES] } }) },
       outro: object({
@@ -187,7 +187,7 @@ export function buildShortDirectorPrompt(input: {
   const { title, artist, language, total, count, scenes, cues } = input
   return [
     `Você é o diretor e montador de Shorts do YouTube de um artista. Dirija ${count} Shorts verticais (9:16) a partir de um clipe horizontal já montado. Cada um precisa parecer uma peça própria: outro momento da música, outra emoção, outra abertura e outro encerramento. Você só escreve a direção; não usa ferramentas de edição.`,
-    `MÚSICA: "${title}"${artist ? `, de ${artist}` : ''}. Duração ${seconds(total)} s. IDIOMA DO CANAL: ${contentLanguageLabel(language)} (${language}). Tudo que aparece na tela (hook, eyebrow, headline, subline, button) vai nesse idioma, escrito por um nativo. Só "idea" é em português do Brasil.`,
+    `MÚSICA: "${title}"${artist ? `, de ${artist}` : ''}. Duração ${seconds(total)} s. IDIOMA DOS TEXTOS: ${contentLanguageLabel(language)} (${language}). Tudo que aparece na tela (hook, eyebrow, headline, subline, button) vai nesse idioma, escrito por um nativo, mesmo que as instruções e preferências abaixo estejam em português. Só "idea" é em português do Brasil.`,
     `CENAS (o número é o mesmo das imagens; são ${PER_SHEET} por folha, da esquerda para a direita e de cima para baixo):\n${scenes.map((clip, i) => `${i + 1}: ${seconds(clip.start)}-${seconds(clipEnd(clip))}s`).join('\n')}`,
     cues.length ? `LETRA COM TEMPOS:\n${cues.map((cue) => `${seconds(cue.start)}-${seconds(cue.end)}s ${cue.text}`).join('\n').slice(0, 12_000)}` : input.lyrics ? `LETRA (sem tempos):\n${input.lyrics.slice(0, 6000)}` : '',
     input.markers.length ? `PARTES DA MÚSICA:\n${input.markers.join('\n')}` : '',
@@ -207,6 +207,7 @@ export async function directAutomaticShorts(input: { project: EditorProject; tim
   const { project, timeline, count, deps } = input
   const { musicProject, songTitle, transcript: cues } = editorShortSong(project, timeline)
   const context = resolveEditorCutOutroContext(project, timeline)
+  assertSongLanguageKnown(context)
   const visual = shortVisualClips(timeline)
   const step = Math.max(1, visual.length / MAX_SCENES)
   const scenes = visual.length <= MAX_SCENES ? visual : Array.from({ length: MAX_SCENES }, (_, i) => visual[Math.floor(i * step)]!)

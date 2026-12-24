@@ -450,6 +450,9 @@ export type EditorMakeShortRequest = {
   direction?: ShortDirection
 }
 
+/** Idioma dos textos dos Shorts. `source` nulo: não deu para saber e o usuário precisa escolher. */
+export type EditorSongLanguage = { code: string | null; label: string; source: 'chosen' | 'channel' | 'lyrics' | null }
+
 export type EditorDirectShortsRequest = { projectId: string; timeline: EditorTimeline; count: 2 | 3 }
 
 export type EditorMakeShortResult = {
@@ -458,8 +461,8 @@ export type EditorMakeShortResult = {
   publicationError?: string
   /** Presente quando o Short aguarda aprovação. */
   preview?: { id: string; url: string }
-  /** Idioma usado no encerramento; `fromChannel` falso quando foi deduzido da música. */
-  outroLanguage?: { label: string; fromChannel: boolean }
+  /** Idioma dos textos deste Short. */
+  outroLanguage?: { label: string }
 }
 
 export type EditorExportKind = 'video' | 'clips' | 'short'

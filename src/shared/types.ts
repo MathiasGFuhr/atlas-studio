@@ -1115,6 +1115,7 @@ export const IPC = {
   atlasPreview: {
     catalog: 'atlasPreview:catalog',
     create: 'atlasPreview:create',
+    remove: 'atlasPreview:remove',
     get: 'atlasPreview:get',
     patch: 'atlasPreview:patch',
     importReference: 'atlasPreview:importReference',
@@ -1272,6 +1273,7 @@ export const IPC = {
     exportClips: 'editor:exportClips',
     makeShort: 'editor:makeShort',
     directShorts: 'editor:directShorts',
+    songLanguage: 'editor:songLanguage',
     approveShort: 'editor:approveShort',
     discardShort: 'editor:discardShort',
     ensurePublicationProject: 'editor:ensurePublicationProject',

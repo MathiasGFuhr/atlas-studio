@@ -12,6 +12,7 @@ import { musicRepository } from '../../repositories/musicRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { shortsRepository } from '../../repositories/shortsRepository'
 import { probeVideo } from '../media/ffmpegVideo'
+import { resolveEditorCutOutroContext } from '../editor/cutOutroGenerator'
 import { getShortsPublicationDraft } from './shortPublicationService'
 
 /** Música, projeto e versos realmente ouvidos no trecho do Short. */
@@ -65,10 +66,12 @@ export async function registerEditorShortPublication(project: EditorProject, tim
     ...(channelId ? { publicationChannelId: channelId } : {}),
     publicationSongTitle: songTitle,
   }
+  // Título e descrição no mesmo idioma dos textos do vídeo; a etiqueta da legenda pode estar errada.
+  const { language, languageSource } = resolveEditorCutOutroContext(project, timeline)
   const job = shortsRepository.create({
     name: `${songTitle} · ${path.parse(outputPath).name}`, sourcePath: outputPath, sourceName: path.basename(outputPath),
     projectId: musicProject?.id ?? null, probe, clips: [clip], transcript,
-    transcriptLanguage: track?.captionsLanguage ?? null, status: 'ready',
+    transcriptLanguage: (languageSource && language) || (track?.captionsLanguage ?? null), status: 'ready',
   })
   const draft = getShortsPublicationDraft(job.id, clip.id)
   return { jobId: job.id, clipId: clip.id, channelId: draft.channelId }

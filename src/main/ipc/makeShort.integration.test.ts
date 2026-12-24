@@ -15,9 +15,12 @@ vi.mock('electron', async (load) => ({
 
 import { IPC } from '../../shared/types'
 import { insertAssetClip, insertTextClip, createEmptyTimeline } from '../../shared/editor/timelineOps'
-import { initDatabase } from '../db/database'
+import { getDb, initDatabase } from '../db/database'
 import { channelRepository } from '../repositories/channelRepository'
 import { editorRepository } from '../repositories/editorRepository'
+import { musicRepository } from '../repositories/musicRepository'
+import { projectRepository } from '../repositories/projectRepository'
+import { shortsRepository } from '../repositories/shortsRepository'
 import { registerEditorHandlers } from './editorHandlers'
 
 const ffmpeg = createRequire(import.meta.url)('ffmpeg-static') as string
@@ -70,13 +73,13 @@ describe('Fazer Shorts, do projeto ao arquivo', () => {
     const folder = path.join(root, 'maggie'); fs.mkdirSync(folder)
     const channel = channelRepository.create({ name: 'Maggie Holloway', channelType: 'music', folderPath: folder, language: 'en' } as never)
     const project = setup(channel.id)
-    type Result = { outputPath: string; publication: { jobId: string } | null; preview?: { id: string; url: string }; outroLanguage?: { label: string; fromChannel: boolean } }
+    type Result = { outputPath: string; publication: { jobId: string } | null; preview?: { id: string; url: string }; outroLanguage?: { label: string } }
     const request = { projectId: project.id, startSec: 1, endSec: 5, resolution: 1080, preview: true }
     const exported = () => fs.readdirSync(root, { recursive: true }).map(String).filter((f) => f.startsWith('maggie') && f.endsWith('.mp4')).length
     const refused = (await handlers.get(IPC.editor.makeShort)!({}, request)) as Result
     // A letra do projeto está em português; o cadastro do canal decide o final.
     expect(outro.language).toBe('en')
-    expect(refused).toMatchObject({ outputPath: '', publication: null, outroLanguage: { label: 'Inglês', fromChannel: true } })
+    expect(refused).toMatchObject({ outputPath: '', publication: null, outroLanguage: { label: 'Inglês' } })
     const file = decodeURIComponent(new URL(refused.preview!.url).searchParams.get('p')!)
     expect(fs.statSync(file).size).toBeGreaterThan(5000)
     await handlers.get(IPC.editor.discardShort)!({}, refused.preview!.id)
@@ -123,6 +126,31 @@ describe('Fazer Shorts, do projeto ao arquivo', () => {
     // Sem IA, avisa e ainda entrega.
     ai.run.mockRejectedValue(new Error('IA desconectada'))
     expect(await handlers.get(IPC.editor.directShorts)!({}, { projectId: project.id, timeline, count: 2 })).toMatchObject({ source: 'local', notice: 'IA desconectada' })
+  }, 90_000)
+
+  it('canal sem idioma: usa o idioma cantado, ignora a etiqueta errada e pergunta quando não há letra', async () => {
+    const folder = path.join(root, 'sem-idioma'); fs.mkdirSync(folder)
+    const channel = channelRepository.create({ name: 'Maggie Holloway', channelType: 'music', folderPath: folder } as never)
+    const music = projectRepository.create({ name: 'Reason for My Song', projectType: 'music', channelId: channel.id } as never)
+    const now = new Date().toISOString(), track = { id: 'faixa-maggie' }
+    getDb().prepare("INSERT INTO music_tracks(id,name,original_path,preview_path,duration,cuts_json,created_at,updated_at,project_id) VALUES(?,?,?,?,?,?,?,?,?)").run(track.id, 'Reason for My Song', path.join(root, 'a.wav'), '', 6, '[]', now, now, music.id)
+    musicRepository.saveCaptions(track.id, [{ start: 0, end: 6, text: 'You are holy, you are king, you are worthy of everything. You are faithful, you are true' }] as never, 'pt')
+    const base = setup(channel.id)
+    const empty = { ...base.timeline, clips: base.timeline.clips.filter((c) => !c.text) }
+    const project = editorRepository.updateProject(base.id, { timeline: empty, musicProjectId: music.id, musicTrackId: track.id } as never)!
+    const language = (choice?: string) => handlers.get(IPC.editor.songLanguage)!({}, project.id, choice)
+    expect(await language()).toMatchObject({ code: 'en', source: 'lyrics' })
+    const made = (await handlers.get(IPC.editor.makeShort)!({}, { projectId: project.id, startSec: 1, endSec: 5, resolution: 1080, preview: true })) as { preview: { id: string }; outroLanguage: { label: string } }
+    expect(made.outroLanguage.label).toBe('Inglês')
+    const done = (await handlers.get(IPC.editor.approveShort)!({}, made.preview.id)) as { publication: { jobId: string } }
+    expect(shortsRepository.get(done.publication.jobId)!.transcriptLanguage).toBe('en')
+
+    musicRepository.saveCaptions(track.id, [], 'pt')
+    expect(await language()).toEqual({ code: null, label: '', source: null })
+    await expect(handlers.get(IPC.editor.makeShort)!({}, { projectId: project.id, startSec: 1, endSec: 5 })).rejects.toThrow('Escolha o idioma')
+    await expect(handlers.get(IPC.editor.directShorts)!({}, { projectId: project.id, timeline: empty, count: 2 })).rejects.toThrow('Escolha o idioma')
+    expect(await language('es')).toMatchObject({ code: 'es', source: 'chosen' })
+    expect(await language()).toMatchObject({ code: 'es', source: 'chosen' })
   }, 90_000)
 
   it('sem cantor definido, avisa em vez de gerar um Short sem marca', async () => {

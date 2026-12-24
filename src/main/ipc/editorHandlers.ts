@@ -79,7 +79,7 @@ import {
 } from '../services/editor/editorComfyIngest'
 import { listEditorLipsyncGroups } from '../services/editor/editorLipsync'
 import { exportEditorClipCuts, exportEditorProject } from '../services/editor/editorExport'
-import { resolveEditorCutOutroContext } from '../services/editor/cutOutroGenerator'
+import { assertSongLanguageKnown, chooseEditorSongLanguage, editorSongLanguage, resolveEditorCutOutroContext } from '../services/editor/cutOutroGenerator'
 import {
   EditorAiDirectorService,
   upgradeProjectFrameImagesToVideos,
@@ -934,6 +934,12 @@ export function registerEditorHandlers(
     return directAutomaticShorts({ project, timeline, count: request.count === 2 ? 2 : 3, deps: shortDirectorDeps })
   })
 
+  ipcMain.handle(IPC.editor.songLanguage, async (_e, projectId: string, choice?: string) => {
+    const project = requireProject(projectId)
+    if (typeof choice === 'string' && choice) chooseEditorSongLanguage(project.id, choice)
+    return editorSongLanguage(project)
+  })
+
   ipcMain.handle(IPC.editor.approveShort, async (_e, previewId: string): Promise<EditorMakeShortResult> => {
     const preview = shortPreviews.get(previewId)
     if (!preview || !fs.existsSync(preview.path)) throw new Error('A prévia deste Short não está mais disponível. Gere de novo.')
@@ -1037,11 +1043,10 @@ export function registerEditorHandlers(
         win.webContents.send(IPC.editor.exportProgress, { projectId: project.id, kind: 'short', ...event })
       }
     }
-    send({ stage: 'rendering', percent: 0, message: 'Preparando Short 9:16...' })
     const outro = request?.includeClosingOutro !== false ? resolveEditorCutOutroContext(project, shortTimeline) : null
-    const outroLanguage = outro
-      ? { label: contentLanguageLabel(outro.language), fromChannel: Boolean(outro.channelId && channelRepository.get(outro.channelId)?.language) }
-      : undefined
+    if (outro) assertSongLanguageKnown(outro)
+    send({ stage: 'rendering', percent: 0, message: 'Preparando Short 9:16...' })
+    const outroLanguage = outro ? { label: contentLanguageLabel(outro.language) } : undefined
     const outroImage = outro && direction?.outro ? path.join(shortPreviewFolder(), `fundo-${randomUUID()}.jpg`) : null
     try {
       if (outro && outroImage && direction?.outro) {

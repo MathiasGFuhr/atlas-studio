@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  detectSongLanguage,
+  trustedTranscriptLanguage,
   contentLanguagePromptBlock,
   detectLanguageFromText,
   extractExplicitLanguage,
@@ -49,6 +51,16 @@ describe('shortsLanguage', () => {
     expect(resolved.contentLanguage).toBe('en')
     expect(resolved.languageSource).toBe('transcript')
     expect(resolved.discrepancy).toBe(true)
+  })
+
+  it('a letra vence a etiqueta errada da legenda e as marcações em inglês não contam', () => {
+    const english = 'You are holy, you are king, you are worthy of everything. You are faithful, you are true'
+    expect(resolveContentLanguage({ transcriptLanguage: 'pt', transcriptText: english }).contentLanguage).toBe('en')
+    expect(resolveContentLanguage({ transcriptLanguage: 'pt', lyricsText: english }).contentLanguage).toBe('en')
+    expect(trustedTranscriptLanguage('ja', english)).toBe('ja')
+    expect(trustedTranscriptLanguage('pt', 'Jesus, Jesus')).toBe('pt-BR')
+    expect(detectSongLanguage('[Intro - Bright Mandolin Riff with the band and the crowd of the live show]')).toBeNull()
+    expect(detectSongLanguage('[Verse 1 - Warm raspy voice of the singer]\nEu sou feito de barro, de terra e de chão, e cabo inteiro na palma da tua mão')).toBe('pt-BR')
   })
 
   it('CASO 3: vídeo português → português', () => {

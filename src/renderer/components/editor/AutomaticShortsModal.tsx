@@ -8,6 +8,7 @@ import { Modal } from '../Modal'
 import { Button } from '../Button'
 import { getAtlasApi } from '../../lib/api'
 import { useToast } from '../Toast'
+import { SongLanguageField, useSongLanguage } from './SongLanguageField'
 import { approveAutomaticShort, discardAutomaticShort, generateAutomaticShorts, LOCAL_COPY_NOTICE, patchAutomaticShort, resetAutomaticShorts, useAutomaticShorts, type AutomaticShort } from '../../lib/automaticShortsStore'
 import { notifyVideosChanged } from '../../lib/videoEvents'
 
@@ -19,6 +20,7 @@ export function AutomaticShortsModal({open,projectId,timeline,onClose,onBegin,pe
   const lock=useRef(false),visible=useRef(open)
   useEffect(()=>{visible.current=open;return()=>{visible.current=false}},[open])
   const planned=planAutomaticShorts(timeline,count)
+  const language=useSongLanguage(projectId,open)
   const patch=(key:string,value:Partial<AutomaticShort>)=>patchAutomaticShort(projectId,key,value)
   async function prepare(){
     let result
@@ -64,11 +66,12 @@ export function AutomaticShortsModal({open,projectId,timeline,onClose,onBegin,pe
     <Button variant="secondary" icon={running?<Minus className="h-4 w-4"/>:undefined} onClick={onClose}>{running?'Minimizar':items.length?'Fechar':'Cancelar'}</Button>
     {exportedPath&&<Button variant="secondary" icon={<FolderOpen className="h-4 w-4"/>} onClick={()=>void openFolder()}>Abrir pasta Shorts</Button>}
     {items.length>0&&!busy&&!waiting&&<Button variant="secondary" onClick={()=>resetAutomaticShorts(projectId)}>Gerar outros</Button>}
-    {running&&!items.length?null:items.length===0?<Button disabled={busy||!planned.length} icon={<Sparkles className="h-4 w-4"/>} onClick={()=>void prepare()}>Gerar {planned.length||''} Shorts</Button>:<Button icon={<CalendarDays className="h-4 w-4"/>} disabled={busy||!items.some(i=>i.status==='ready'&&i.draft?.channelId&&i.date)} onClick={()=>void schedule()}>Cadastrar datas selecionadas</Button>}
+    {running&&!items.length?null:items.length===0?<Button disabled={busy||!planned.length||language.saving||!language.value?.code} icon={<Sparkles className="h-4 w-4"/>} onClick={()=>void prepare()}>Gerar {planned.length||''} Shorts</Button>:<Button icon={<CalendarDays className="h-4 w-4"/>} disabled={busy||!items.some(i=>i.status==='ready'&&i.draft?.channelId&&i.date)} onClick={()=>void schedule()}>Cadastrar datas selecionadas</Button>}
   </>}>
     <div className="space-y-4">
       {running&&!items.length?<div role="status" className="flex items-start gap-3 py-4"><Loader2 className="mt-0.5 h-5 w-5 shrink-0 animate-spin text-accent"/><div><p className="text-sm font-semibold">A IA está dirigindo os Shorts</p><p className="mt-1 text-xs text-muted">Ela vê as cenas, lê a letra e escolhe trechos, enquadramento, abertura e encerramento de cada um.</p></div></div>:!items.length?<><p className="text-sm text-muted">A IA dirige cada Short: escolhe o trecho, enquadra as cenas, escreve a abertura e cria um encerramento próprio. Você assiste antes de exportar. Só os aprovados são exportados para a pasta Shorts, com título e descrição.</p>
         <div className="flex items-center gap-2"><span className="text-xs text-muted">Quantidade</span>{([2,3] as const).map(n=><Button key={n} variant={count===n?'primary':'secondary'} onClick={()=>setCount(n)}>{n} Shorts</Button>)}</div>
+        <SongLanguageField {...language}/>
         {planned.length<count&&<p className="text-xs text-warning">A montagem tem conteúdo suficiente para {planned.length} trecho(s) distintos com pelo menos 12 segundos e boa cobertura de imagem.</p>}
       </>:items.map(item=><div key={item.key} className="space-y-2 rounded-xl border border-border-soft bg-elevated/50 p-3">
         <div className="flex items-center justify-between gap-2"><span className="text-sm font-semibold">Short {item.key} · {time(item.range.start)} – {time(item.range.end)}</span>
@@ -76,7 +79,7 @@ export function AutomaticShortsModal({open,projectId,timeline,onClose,onBegin,pe
         {item.direction?.idea&&item.status!=='discarded'&&<p className="text-xs text-muted">{item.direction.idea}</p>}
         {item.status==='review'&&item.preview&&<>
           <video controls preload="metadata" src={item.preview.url} aria-label={'Prévia do Short '+item.key} className="mx-auto block aspect-[9/16] h-[min(52vh,30rem)] rounded-lg bg-bg"/>
-          {item.outroLanguage&&<p className={'text-xs '+(item.outroLanguage.fromChannel?'text-muted':'text-warning')}>Final em {item.outroLanguage.label.toLowerCase()}.{item.outroLanguage.fromChannel?'':' O canal está sem idioma no cadastro; escolha em Canais para o final sair certo.'}</p>}
+          {item.outroLanguage&&<p className="text-xs text-muted">Textos em {item.outroLanguage.label.toLowerCase()}.</p>}
           <div className="flex flex-wrap justify-end gap-2"><Button variant="secondary" icon={<ThumbsDown className="h-4 w-4"/>} onClick={()=>void discardAutomaticShort(projectId,item)}>Não exportar</Button><Button icon={<Download className="h-4 w-4"/>} onClick={()=>void approveAutomaticShort(projectId,item)}>Exportar este Short</Button></div>
         </>}
         {item.draft&&<><input aria-label={'Título do Short '+item.key} maxLength={100} disabled={busy||item.status==='scheduled'} value={item.draft.title} onChange={e=>patch(item.key,{draft:{...item.draft!,title:e.target.value}})} className="w-full rounded-lg border border-border-soft bg-bg p-2 text-sm"/>

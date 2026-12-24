@@ -10,6 +10,7 @@ import {
   Loader2,
   Plus,
   Search,
+  Trash2,
   Upload,
   UserRound,
   X,
@@ -56,10 +57,12 @@ function PreviewCatalogCard({
   preview,
   busy,
   onOpen,
+  onDelete,
 }: {
   preview: PreviewCatalogItem
   busy: boolean
   onOpen: () => void
+  onDelete: () => void
 }) {
   const [failedImg, setFailedImg] = useState<string | null>(null)
   const thumbnail = preview.coverUrl ?? null
@@ -156,7 +159,20 @@ function PreviewCatalogCard({
         >
           {formatRelativeDate(preview.updatedAt)}
         </time>
-        <span className="ml-auto text-xs font-medium text-muted">Abrir montagem →</span>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <Button
+            variant="ghost"
+            className="project-catalog-delete h-9 w-9 hover:text-danger"
+            icon={<Trash2 className="h-4 w-4 shrink-0" />}
+            title="Excluir montagem"
+            aria-label={`Excluir montagem ${preview.name}`}
+            disabled={busy}
+            onClick={onDelete}
+          />
+          <Button variant="secondary" className="h-9 px-3 py-0 text-xs" aria-label={`Abrir ${preview.name}`} disabled={busy} onClick={onOpen}>
+            Abrir
+          </Button>
+        </div>
       </div>
     </Card>
   )
@@ -422,6 +438,7 @@ export interface AtlasPreviewCatalogProps {
   onSelectArtist: (groupKey: string) => void
   onBackToArtists: () => void
   onOpenPreview: (preview: PreviewCatalogItem, groupKey: string) => void
+  onDeletePreview: (preview: PreviewCatalogItem) => void
   onOpenCreator: () => void
   onGoToChannels: () => void
 }
@@ -443,6 +460,7 @@ export function AtlasPreviewCatalog({
   onSelectArtist,
   onBackToArtists,
   onOpenPreview,
+  onDeletePreview,
   onOpenCreator,
   onGoToChannels,
 }: AtlasPreviewCatalogProps) {
@@ -570,6 +588,7 @@ export function AtlasPreviewCatalog({
                   preview={preview}
                   busy={busy}
                   onOpen={() => onOpenPreview(preview, selected.key)}
+                  onDelete={() => onDeletePreview(preview)}
                 />
               ))}
             </div>

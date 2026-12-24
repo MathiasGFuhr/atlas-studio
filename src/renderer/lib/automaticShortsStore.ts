@@ -14,7 +14,7 @@ export type AutomaticShort = {
   date: string
   status: 'pending' | 'rendering' | 'review' | 'exporting' | 'copy' | 'ready' | 'failed' | 'scheduled' | 'discarded'
   preview?: { id: string; url: string }
-  outroLanguage?: { label: string; fromChannel: boolean }
+  outroLanguage?: { label: string }
   error?: string
   copyError?: string
 }

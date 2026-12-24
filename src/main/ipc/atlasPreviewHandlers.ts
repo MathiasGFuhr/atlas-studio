@@ -1,10 +1,10 @@
-import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
 import { PreviewEditSchema, PreviewModeSchema, PreviewAutomaticConfigSchema, PreviewReferenceRegenerateInputSchema } from '../../shared/atlasPreview/contracts'
 import { PreviewAiSendInputSchema } from '../../shared/atlasPreview/chat'
 import { ownerStationGate } from '../services/security/ownerStationGate'
-import { catalogPreview, createPreview, syncPreview, setPreviewSceneWriter, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview, regenerateAutomaticReference, selectAutomaticReferenceVersion, importAutomaticReference, reconcilePreviewFlow, readPreviewPlan } from '../services/atlasPreview/AtlasPreviewService'
+import { catalogPreview, createPreview, deletePreview, syncPreview, setPreviewSceneWriter, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview, regenerateAutomaticReference, selectAutomaticReferenceVersion, importAutomaticReference, reconcilePreviewFlow, readPreviewPlan } from '../services/atlasPreview/AtlasPreviewService'
 import { PreviewConceptAskInputSchema, PreviewConceptSaveInputSchema } from '../../shared/atlasPreview/concept'
 import { askPreviewConcept, assertPreviewConceptIdle, getPreviewConcept, savePreviewConcept } from '../services/atlasPreview/previewConceptService'
 import { writePreviewScenes } from '../services/atlasPreview/previewSceneDirector'
@@ -23,6 +23,7 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps = {}){
   ipcMain.handle(IPC.atlasPreview.catalog,async()=>{await ownerStationGate.assertAllowed();return catalogPreview()})
   ipcMain.handle(IPC.atlasPreview.create,async(_e,input)=>{await ownerStationGate.assertAllowed();return createPreview(z.object({projectId:id,trackId:id,mode:PreviewModeSchema,importLive:z.boolean()}).strict().parse(input))})
   ipcMain.handle(IPC.atlasPreview.get,async(_e,p)=>{await ownerStationGate.assertAllowed();return syncPreview(id.parse(p))})
+  ipcMain.handle(IPC.atlasPreview.remove,async(_e,p)=>{await ownerStationGate.assertAllowed();assertPreviewConceptIdle(id.parse(p));await deletePreview(id.parse(p),dir=>shell.trashItem(dir))})
   ipcMain.handle(IPC.atlasPreview.patch,async(_e,p,r,op)=>{await ownerStationGate.assertAllowed();return patchPreview(id.parse(p),rev.parse(r),PreviewEditSchema.parse(op))})
   ipcMain.handle(IPC.atlasPreview.importReference,async(_e,p,r,k)=>{
     await ownerStationGate.assertAllowed()

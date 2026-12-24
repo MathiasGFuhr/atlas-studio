@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID,createHash } from 'node:crypto'
 import { getUserDataPath } from '../../paths'
 import { projectRepository } from '../../repositories/projectRepository'
+import { editorRepository } from '../../repositories/editorRepository'
 import { musicRepository } from '../../repositories/musicRepository'
 import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { flowVideoRepository } from '../../repositories/flowVideoRepository'
@@ -228,6 +229,25 @@ export async function createPreview(input:{projectId:string;trackId:string;mode:
     }
   }
   return save(p)
+}
+/**
+ * Exclui só a montagem: a pasta dela vai para a Lixeira e o projeto Flow interno some do banco.
+ * O projeto musical, a faixa original e a análise da letra não são tocados.
+ */
+export async function deletePreview(id:string,trash:(dir:string)=>Promise<void>):Promise<void>{
+  const p=syncPreview(id),dir=projectDir(id)
+  if(active.has(id)||automaticWorkers.has(id)||automationRunning(p.automation))throw new Error('A produção automática está em andamento. Pause e espere a etapa atual terminar antes de excluir.')
+  const flowId=p.flowProjectId&&p.flowProjectId!==p.sourceProjectId?p.flowProjectId:null
+  const batches=flowId?flowVideoRepository.listBatches(flowId):[]
+  if(batches.some(b=>b.scenes.some(s=>['queued','generating_image','generating_video'].includes(s.status))))throw new Error('Há imagens ou vídeos desta montagem sendo gerados no Flow. Espere terminar antes de excluir.')
+  assertVideosIdle(id)
+  // O Editor lê os vídeos direto desta pasta: excluir deixaria a edição sem mídia.
+  const base=path.resolve(dir).toLowerCase()+path.sep
+  const editor=editorRepository.listProjects().find(e=>editorRepository.listAssets(e.id).some(a=>path.resolve(a.sourcePath).toLowerCase().startsWith(base)))
+  if(editor)throw new Error(`O projeto "${editor.name}" do Editor usa os vídeos desta montagem. Exclua esse projeto no Editor primeiro.`)
+  await trash(dir)
+  if(fs.existsSync(planFile(id)))throw new Error('A montagem não pôde ir para a Lixeira. Nada foi excluído.')
+  if(flowId&&projectRepository.get(flowId)?.workspace==='flow')projectRepository.remove(flowId)
 }
 /** Reuses the editor's PCM analysis, without registering assets in the editor database. */
 export async function previewWaveform(id:string):Promise<EditorWaveform>{

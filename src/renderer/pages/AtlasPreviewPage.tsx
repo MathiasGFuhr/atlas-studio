@@ -271,6 +271,7 @@ export function AtlasPreviewPage(){
   const selectedGroupKey=searchParams.get('cantor'),previewId=searchParams.get('preview')
   const [catalog,setCatalog]=useState<PreviewCatalog|null>(null),[channels,setChannels]=useState<Channel[]>([]),[loading,setLoading]=useState(true)
   const [p,setP]=useState<PreviewProject|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false)
+  const {ask,dialog}=useConfirm()
   const [loadFailed,setLoadFailed]=useState('')
   const [creatorOpen,setCreatorOpen]=useState(false)
   const [source,setSource]=useState(''),[track,setTrack]=useState(''),[mode,setMode]=useState<PreviewProject['mode']>('automatic'),[importLive,setImportLive]=useState(false)
@@ -323,6 +324,13 @@ export function AtlasPreviewPage(){
     setP(loaded)
     setSearchParams(old=>{const next=new URLSearchParams(old);next.set('preview',loaded.id);return next})
   })
+  function askDelete(preview:{id:string;name:string}){
+    ask({title:'Excluir montagem?',message:`"${preview.name}" sai do Atlas Preview com as cenas, imagens, vídeos e conversa dela. Os arquivos vão para a Lixeira do Windows. O projeto fica só com a música.`,confirmLabel:'Excluir montagem',tone:'danger',onConfirm:()=>void run(async()=>{
+      await api().remove(preview.id)
+      await load()
+      setNotice('Montagem excluída. A música continua no projeto.')
+    })})
+  }
   const openRef=useRef(p);openRef.current=p
   // O projeto aberto fica no endereço: ir ao Editor ou às Configurações e voltar reabre a mesma montagem.
   useEffect(()=>{
@@ -455,8 +463,10 @@ export function AtlasPreviewPage(){
         if(selectedGroupKey!==groupKey)setSearchParams({cantor:groupKey})
         void open(()=>api().get(preview.id))
       }}
+      onDeletePreview={askDelete}
       onOpenCreator={openCreator}
       onGoToChannels={()=>navigate('/canais')}
     />
+    {dialog}
   </PageShell>
 }

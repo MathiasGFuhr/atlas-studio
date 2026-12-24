@@ -1,5 +1,6 @@
 import { useAutomaticShorts } from '../lib/automaticShortsStore'
 import { AutomaticShortsModal } from '../components/editor/AutomaticShortsModal'
+import { SongLanguageField, useSongLanguage } from '../components/editor/SongLanguageField'
 import { applyCinematicBookends, CinematicBookendPlanSchema } from '@shared/creativeEngine/cinematicBookends'
 import { ArtisticMetadataFields } from '../components/editor/ArtisticMetadataFields'
 import {
@@ -140,7 +141,8 @@ import { editorAnimationById, type EditorAnimationKind } from '@shared/editor/an
 import { editorEffectById, type EditorEffectId } from '@shared/editor/effectsCatalog'
 import { editorTextTemplateById } from '@shared/editor/textTemplatesCatalog'
 import { editorTransitionById, type EditorTransitionId } from '@shared/editor/transitionsCatalog'
-import { ConfirmDialog } from '../components/Modal'
+import { Button } from '../components/Button'
+import { ConfirmDialog, Modal } from '../components/Modal'
 import { useToast } from '../components/Toast'
 import { EditorLibraryBar, EDITOR_LIBRARY_BAR_HEIGHT } from '../components/editor/EditorLibraryBar'
 import type { EditorLibraryTool } from '../components/editor/editorLibraryTools'
@@ -363,6 +365,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const shortBusy = manualShortBusy || autoShorts.running
   const shortsToReview = autoShorts.items.filter((item) => item.status === 'review').length
   const [automaticShortsOpen,setAutomaticShortsOpen]=useState(false)
+  const [askShortLanguage,setAskShortLanguage]=useState(false)
+  const shortLanguage=useSongLanguage(project.id,askShortLanguage)
   const [shortPercent, setShortPercent] = useState<number | null>(null)
   const [captionBusy, setCaptionBusy] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
@@ -1133,6 +1137,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     setShortPercent(0)
     try {
       await flushForExport()
+      if (!(await api.editor.songLanguage(project.id)).source) {
+        setAskShortLanguage(true)
+        return
+      }
       const result = await api.editor.makeShort({
         projectId: project.id,
         startSec: activeRange.start,
@@ -3262,6 +3270,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         onRandom={(id)=>void sortWatermark(id)}
       />
 
+      <Modal open={askShortLanguage} title="Idioma do Short" onClose={()=>setAskShortLanguage(false)} footer={<>
+        <Button variant="secondary" onClick={()=>setAskShortLanguage(false)}>Cancelar</Button>
+        <Button disabled={shortLanguage.saving||!shortLanguage.value?.code} onClick={()=>{setAskShortLanguage(false);void makeShort()}}>Fazer Short</Button>
+      </>}><SongLanguageField {...shortLanguage}/></Modal>
       <AutomaticShortsModal open={automaticShortsOpen} projectId={project.id} timeline={timeline} percent={shortPercent}
         onClose={()=>setAutomaticShortsOpen(false)}
         onBegin={async()=>{store.pause();store.clearPlayRange();setShortPercent(0);await flushForExport()}}/>
