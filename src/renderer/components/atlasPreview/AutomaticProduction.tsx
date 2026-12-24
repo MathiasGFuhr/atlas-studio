@@ -10,6 +10,11 @@ import { conceptErrorText, usePreviewConcept } from './usePreviewConcept'
 
 const labels={analyzing:'Analisando a música',references:'Criando as referências',frames:'Gerando frames na timeline',review:'Revisão manual',paused:'Produção pausada',failed:'Geração interrompida'}
 const statuses={waiting:'Aguardando referências',queued:'Na fila',running:'Gerando imagem…',ready:'Pronta',failed:'Falhou',uncertain:'Verificar no Flow'}
+function directionText(d:NonNullable<NonNullable<PreviewProject['automation']>['direction']>):string{
+  if(d.writing)return `${d.written} de ${d.total} cenas escritas. Pode levar alguns minutos; as imagens só começam depois.`
+  const rest=d.total-d.written,rules=d.memories?` com ${d.memories} ${d.memories===1?'regra':'regras'} do Atlas Neural`:''
+  return `${d.provider??'A IA'} escreveu ${d.written} de ${d.total} cenas${rules}.${rest?` ${rest===1?'1 cena ficou':rest+' cenas ficaram'} com o texto de proteção do Atlas.`:''}`
+}
 function jobVersions(job:PreviewReferenceJob,references:PreviewReference[]):PreviewReference[]{
   const seen=new Set<string>()
   const ids=[...(job.historyReferenceIds??[]),...(job.referenceId?[job.referenceId]:[])]
@@ -119,7 +124,7 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
       <div className="ap-auto-bar">
         <div>
           <h2>{idea?'Revise a ideia e gere a prévia':'Primeiro, a ideia do clipe'}</h2>
-          <p className="ap-caption" role="status">{concept.stage?conceptStageText[concept.stage]:editExists?'Este Preview já tem direção manual. Crie outro para usar a produção automática sem perder as cenas.':duoMissing?'Escolha o segundo cantor para continuar.':stageDirty?'Salve o mapa de cenário e câmeras antes de gerar.':idea?'As imagens saem no Flow, três por vez. Nenhum vídeo é gerado agora.':'A IA ouve a música e mostra história, roupas, cenário e câmera. Nada é gerado antes da sua aprovação.'}</p>
+          <p className="ap-caption" role="status">{concept.stage?conceptStageText[concept.stage]:editExists?'Este Preview já tem direção manual. Crie outro para usar a produção automática sem perder as cenas.':duoMissing?'Escolha o segundo cantor para continuar.':stageDirty?'Salve o mapa de cenário e câmeras antes de gerar.':idea?'Ao aprovar, a IA escreve cada cena e as imagens saem no Flow, três por vez. Nenhum vídeo é gerado agora.':'A IA ouve a música e mostra história, roupas, cenário e câmera. Nada é gerado antes da sua aprovação.'}</p>
         </div>
         <div className="ap-stage-toolbar">
           {idea?<Button disabled={cannotGenerate} onClick={()=>onStart({...config,concept:idea})}><Sparkles size={16}/>{busy?'Preparando…':'Aprovar ideia e gerar prévia'}</Button>:<>
@@ -146,10 +151,11 @@ export function AutomaticProduction({p,busy,imageModelOptions,onChangeImageModel
       {stage}
     </>:<>
       <section className="ap-panel">
-        <div className="ap-panel-head"><div><h2>{a.interrupted?'Produção interrompida · retome quando quiser':labels[a.status]}</h2><p>{a.references.filter(r=>r.status==='ready').length}/{a.references.length} referências · {ready}/{p.scenes.length} frames</p></div><div className="ap-stage-toolbar">
+        <div className="ap-panel-head"><div><h2>{a.interrupted?'Produção interrompida · retome quando quiser':a.direction?.writing&&a.status==='analyzing'?'A IA está escrevendo cada cena':labels[a.status]}</h2><p>{a.references.filter(r=>r.status==='ready').length}/{a.references.length} referências · {ready}/{p.scenes.length} frames</p></div><div className="ap-stage-toolbar">
         {running?<Button secondary disabled={busy} onClick={onPause}><Pause size={15}/> Pausar novos envios</Button>:a.status!=='review'&&<><Button disabled={busy} onClick={onResume}><Play size={15}/> Retomar produção</Button><Button secondary disabled={busy} onClick={onFinish}>Encerrar e editar</Button></>}
         <Button secondary onClick={onTimeline}><Play size={15}/> Abrir timeline</Button></div></div>
         <div className="ap-auto-progress"><div><span>Referências</span><progress max={Math.max(1,a.references.length)} value={a.references.filter(r=>r.status==='ready').length}/></div><div><span>Frames</span><progress max={Math.max(1,p.scenes.length)} value={ready}/></div></div>
+        {a.direction&&<p className="ap-caption" role="status">{directionText(a.direction)}</p>}
         {a.error&&<p className="ap-error">{a.error}</p>}
         {uncertainItems.length>0&&<div className="ap-reconcile-box" role="region" aria-label="Reconciliação no Flow">
           <div>

@@ -13,7 +13,7 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../services/security/ownerStationGate', () => ({ ownerStationGate: { assertAllowed: spies.assertAllowed } }))
 vi.mock('../services/atlasPreview/AtlasPreviewService', () => ({
-  catalogPreview: spies.service, createPreview: spies.service, syncPreview: spies.service,
+  catalogPreview: spies.service, createPreview: spies.service, setPreviewSceneWriter: vi.fn(), syncPreview: spies.service,
   patchPreview: spies.service, importPreviewReference: spies.service, seedMusicCuts: spies.service,
   previewGuide: spies.service, previewWaveform: spies.service, generatePreviewImages: spies.service,
   startAutomaticPreview: spies.service, pauseAutomaticPreview: spies.service, resumeAutomaticPreview: spies.service, finishAutomaticPreview: spies.service,

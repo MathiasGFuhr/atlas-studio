@@ -322,7 +322,7 @@ jobs:
               if (!$draft.isDraft -or $draft.tagName -ne $tag) { throw 'Release não é um rascunho esperado; não modificar.' }
               break
             }
-            gh api --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "name=Atlas Studio 2.0.126" -F draft=true -F prerelease=false -f 'body=PREENCHER_NOTAS_DA_VERSAO' --jq '.id'
+            gh api --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "name=Atlas Studio 2.0.126" -F draft=true -F prerelease=false -f 'body=Atlas Studio 2.0.126 sobre a base oficial 2.0.125: no Atlas Preview, a IA conectada escreve cada cena da produção automática com a letra do trecho, o áudio, a ideia aprovada e as regras do Atlas Neural, e regras fixas barram gente no B-roll e cantor de longe. Se a IA falhar por completo, a produção para antes de enviar ao Flow. O LipSync passa a existir só onde o cantor aparece: falas seguidas viram uma tomada de até 12 segundos e o trecho atrás de plateia, banda ou B-roll é cortado. Projetos já montados ganham o botão Tirar o escondido na aba Montagem.' --jq '.id'
             if ($LASTEXITCODE -ne 0) { Start-Sleep -Seconds (5 * ($i + 1)); continue }
             $existing = gh release view $tag --repo $repo --json isDraft,tagName,targetCommitish
             if ($LASTEXITCODE -eq 0) { $draft = $existing | ConvertFrom-Json; break }

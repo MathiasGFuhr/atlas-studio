@@ -19,7 +19,7 @@ import { usePreviewAiChat } from '../components/atlasPreview/usePreviewAiChat'
 import { useSessionState } from '../components/atlasPreview/useSessionState'
 import { draftWithEdits, dropSceneEdits, setSceneEdits, type SceneEdits } from '../components/atlasPreview/sceneEdits'
 import { VideoProductionPanel } from '../components/atlasPreview/VideoProductionPanel'
-import { MontageReadinessPanel, formatApprovalTime } from '../components/atlasPreview/MontageReadinessPanel'
+import { HiddenLipSyncPanel, MontageReadinessPanel, formatApprovalTime } from '../components/atlasPreview/MontageReadinessPanel'
 import { previewVideoLabel, type PreviewVideoProduction } from '../../shared/atlasPreview/videoProduction'
 import { StageLayoutEditor } from '../components/atlasPreview/StageLayoutEditor'
 import { usePreviewTimelineNavigation } from '../components/atlasPreview/usePreviewTimelineNavigation'
@@ -30,7 +30,7 @@ import { automationRunning, displayImage, formatPreviewError, PREVIEW_TRACKS, sc
 import { captionAtTime } from '../../shared/atlasPreview/captions'
 import { GOOGLE_FLOW_FALLBACK_IMAGE_MODELS, type FlowProviderModelOption } from '../../shared/flowVideo'
 import type { EditorWaveform } from '../../shared/editor/types'
-import { inspectPreviewMontage, planShortGapRepairs, previewMontageGaps, projectTimeline } from '../../shared/atlasPreview/timeline'
+import { inspectPreviewMontage, planHiddenTrims, planShortGapRepairs, previewMontageGaps, projectTimeline } from '../../shared/atlasPreview/timeline'
 import './atlasPreview.css'
 
 const api=()=>getAtlasApi().atlasPreview
@@ -164,6 +164,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   async function run(action:()=>Promise<PreviewProject|null>){if(active.current)return;active.current=true;setBusy(true);setError('');try{const next=await action();if(next)setP(next);return next??undefined}catch(e){setError(errorText(e));try{setP(await api().get(p.id))}catch{/* preserve snapshot */}}finally{setBusy(false);active.current=false}}
   const montageCheck=useMemo(()=>inspectPreviewMontage(p),[p])
   const gapRepairs=useMemo(()=>planShortGapRepairs(p),[p])
+  const hiddenTrims=useMemo(()=>planHiddenTrims(p,new Set((videoProduction?.scenes??[]).filter(s=>s.video).map(s=>s.sceneId))),[p,videoProduction])
   const productionLocked=!!p.automation&&p.automation.status!=='review'
   const videoRunning=videoProduction?.status==='running'||!!videoProduction?.batch
   const editBusy=busy||productionLocked||videoBusy||videoRunning
@@ -184,6 +185,10 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   }
   async function repairGaps(){
     await patch({kind:'repairShortGaps'})
+  }
+  function askTrimHidden(){
+    if(editBusy||!hiddenTrims.length)return
+    ask({title:'Tirar o LipSync escondido?',message:'As cenas do cantor e da banda passam a ocupar só o trecho que aparece na tela. As imagens aprovadas, a música e o resultado visível não mudam. Nada será gerado, e a montagem pede uma nova aprovação.',confirmLabel:'Tirar o escondido',onConfirm:()=>void patch({kind:'trimHidden'}).then(next=>{if(next)setEdits(all=>hiddenTrims.reduce((left,t)=>dropSceneEdits(left,t.sceneId,['start','end','motion']),all))})})
   }
   function create(track:PreviewTrack,t:number){
     if(editBusy)return
@@ -252,6 +257,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
         {sideMode==='chat'?<aside className="ap-panel ap-chat-panel"><PreviewAiChatPanel chat={chat} project={p} store={store} selectedScene={scene} disabled={busy} generateDisabled={editBusy} unsavedScene={!!scene&&!!edits[scene.id]} readOnlyReason={productionLocked?'A produção automática ainda está aberta. A IA responde, mas só altera cenas depois de você encerrá-la na aba Produção automática.':videoRunning?'Os vídeos estão sendo gerados. A IA responde, mas só altera cenas depois que o lote terminar ou for encerrado.':undefined} onFocusScene={(sceneId,startSec)=>{if(sceneId){const target=p.scenes.find(s=>s.id===sceneId);if(target){pick(target);store.seek(target.start);return}};if(typeof startSec==='number')store.seek(startSec)}} onClearScene={closeScene} onGenerateScenes={generate} onRegenerateReference={key=>{const job=p.automation?.references.find(r=>r.key===key);if(!job)return;ask({title:'Regenerar referência no Flow?',details:[{label:'Referência',value:job.title},modelDetail(p.imageModel)],message:'As referências que dependem desta também serão refeitas. Pode consumir créditos do Flow.\n\nAo continuar, você confirma que tem direito de usar as imagens de referência.',confirmLabel:'Regenerar',onConfirm:()=>void run(()=>api().regenerateReference(p.id,p.revision,{key,includeDependents:true,confirmedPaidRun:true,uploadConsent:true}))})}}/></aside>:draft?<SceneInspector key={selected??'new'} p={p} draft={draft} scene={scene} busy={editBusy} onChange={changeDraft} onSave={saveScene} onDiscard={()=>scene?setEdits(all=>dropSceneEdits(all,scene.id)):setNewDraft(null)} onCancel={closeScene} onGenerate={()=>selected&&generate([selected],edits[selected]?saveScene:undefined)} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onUnlock={()=>scene&&void patch({kind:'updateScene',sceneId:scene.id,scene:{...sceneDraft(scene),locked:false}})}/>:<aside className="ap-panel ap-empty"><Clapperboard size={28}/><h2>Direção da cena</h2><p>Clique numa cena da timeline para refazer a imagem dela, ou peça mudanças no Chat IA.</p></aside>}
       </div></div>
       <PreviewTimeline p={p} unsaved={edits} videoProduction={videoProduction} focusRequest={focusRequest} store={store} selected={selected} editBusy={editBusy} onRetime={retime} onPick={pick} onCreate={create}/>
+      {!productionLocked&&<HiddenLipSyncPanel trims={hiddenTrims} busy={editBusy} onTrim={askTrimHidden}/>}
       <MontageReadinessPanel p={p} busy={editBusy} check={montageCheck} repairs={gapRepairs} onApproveFrames={()=>ask({title:'Aprovar os frames exibidos?',message:'Todos os frames que estão na montagem agora serão aprovados. Nenhum vídeo será gerado.',confirmLabel:'Aprovar frames',onConfirm:()=>void patch({kind:'approveDisplayed'})})} onRepair={askRepairGaps} onFocusScene={s=>{pick(s);setSideMode('inspector');focusTime(s.start)}} onFocusGap={g=>{const neighbor=p.scenes.find(s=>Math.abs(s.end-g.start)<1e-8)??p.scenes.find(s=>Math.abs(s.start-g.end)<1e-8);if(neighbor){pick(neighbor);setSideMode('inspector')}focusTime((g.start+g.end)/2)}}/>
       <div ref={videoPanel} className="ap-video-anchor">
         <VideoProductionPanel p={p} state={videoProduction} selected={selected} busy={busy||videoBusy||productionLocked} onPrepare={()=>void runVideo(()=>api().videoPrepare(p.id,p.revision))} onControl={(action,sceneId)=>void runVideo(()=>api().videoControl(p.id,videoProduction?.revision??p.revision,action,action==='start'||action==='retry'||action==='release',sceneId))} onPick={id=>{const target=p.scenes.find(s=>s.id===id);if(target){pick(target);focusTime(target.start)}}}/>

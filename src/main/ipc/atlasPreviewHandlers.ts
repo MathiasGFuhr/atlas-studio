@@ -4,9 +4,10 @@ import { IPC } from '../../shared/types'
 import { PreviewEditSchema, PreviewModeSchema, PreviewAutomaticConfigSchema, PreviewReferenceRegenerateInputSchema } from '../../shared/atlasPreview/contracts'
 import { PreviewAiSendInputSchema } from '../../shared/atlasPreview/chat'
 import { ownerStationGate } from '../services/security/ownerStationGate'
-import { catalogPreview, createPreview, syncPreview, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview, regenerateAutomaticReference, selectAutomaticReferenceVersion, importAutomaticReference, reconcilePreviewFlow, readPreviewPlan } from '../services/atlasPreview/AtlasPreviewService'
+import { catalogPreview, createPreview, syncPreview, setPreviewSceneWriter, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview, regenerateAutomaticReference, selectAutomaticReferenceVersion, importAutomaticReference, reconcilePreviewFlow, readPreviewPlan } from '../services/atlasPreview/AtlasPreviewService'
 import { PreviewConceptAskInputSchema, PreviewConceptSaveInputSchema } from '../../shared/atlasPreview/concept'
 import { askPreviewConcept, assertPreviewConceptIdle, getPreviewConcept, savePreviewConcept } from '../services/atlasPreview/previewConceptService'
+import { writePreviewScenes } from '../services/atlasPreview/previewSceneDirector'
 import { resolveProjectDialogPath } from '../services/storage/projectDialogPath'
 import { clearPreviewChat, getPreviewChat, sendPreviewChat, type PreviewChatRuntimeDeps } from '../services/atlasPreview/AtlasPreviewChatService'
 
@@ -16,6 +17,7 @@ const id=z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/)
 const rev=z.number().int().positive()
 const role=z.enum(['singer','band','stage','object','camera'])
 export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps = {}){
+  setPreviewSceneWriter(input=>writePreviewScenes(input,deps))
   // Editor aberto recebe as cenas novas na hora, sem perder o que está sendo editado.
   onPreviewDelivered(event=>{for(const win of BrowserWindow.getAllWindows())if(!win.isDestroyed())win.webContents.send(IPC.editor.projectChanged,event)})
   ipcMain.handle(IPC.atlasPreview.catalog,async()=>{await ownerStationGate.assertAllowed();return catalogPreview()})

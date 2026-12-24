@@ -162,6 +162,8 @@ export interface PreviewAutomation {
   error?: string;
   interrupted?: boolean;
   afterReferences?: 'frames'|'paused'|'review';
+  /** Quantas cenas a IA escreveu; ausente em produções anteriores a isso. */
+  direction?: {total:number;written:number;writing?:boolean;provider?:string;memories?:number};
 }
 export const automationRunning = (a: PreviewAutomation|undefined) => !!a && ['analyzing','references','frames'].includes(a.status)
 export interface PreviewProject {
@@ -202,6 +204,7 @@ export const PreviewEditSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('approve') }).strict(),
   z.object({ kind: z.literal('approveDisplayed') }).strict(),
   z.object({ kind: z.literal('repairShortGaps') }).strict(),
+  z.object({ kind: z.literal('trimHidden') }).strict(),
 ])
 export type PreviewEdit = z.infer<typeof PreviewEditSchema>
 export function toSceneDraft(scene:PreviewScene):SceneDraft {

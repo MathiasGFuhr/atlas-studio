@@ -21,6 +21,29 @@ function scenes(sections: string[], patch: Partial<PreviewAutomaticConfig> = {})
   return automaticScenes({ id: 'preview', duration, captions } as unknown as PreviewProject, plan, { ...config, ...patch }, layout).map((s) => s.draft)
 }
 
+describe('LipSync só onde o cantor aparece', () => {
+  const song = ['Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão']
+  it('nenhuma tomada do cantor fica atrás de plateia, banda ou B-roll, e a música segue coberta', () => {
+    const all = scenes(song), singer = all.filter((s) => s.track === 'singer'), covers = all.filter((s) => s.track !== 'singer')
+    // Só a tomada mínima de 3 s pode guardar mais que a sobra da troca.
+    for (const s of singer.filter((x) => x.end - x.start > 3.001)) for (const c of covers) expect(Math.min(s.end, c.end) - Math.max(s.start, c.start)).toBeLessThanOrEqual(0.1001)
+    expect(singer.some((s) => s.end - s.start > 3.001)).toBe(true)
+    let cursor = 0
+    for (const s of [...all].sort((a, b) => a.start - b.start)) { expect(s.start).toBeLessThanOrEqual(cursor + 0.001); cursor = Math.max(cursor, s.end) }
+    expect(cursor).toBeCloseTo(120, 3)
+  })
+
+  it('sem cobertura, as falas seguidas viram uma tomada mais longa, dentro do limite', () => {
+    const singer = scenes(song).filter((s) => s.track === 'singer')
+    expect(singer.length).toBeLessThan(24)
+    expect(Math.max(...singer.map((s) => s.end - s.start))).toBeGreaterThan(7)
+    for (const s of singer) {
+      expect(s.end - s.start).toBeLessThanOrEqual(12.001)
+      expect(s.motion.at(-1)!.end).toBeCloseTo(s.end - s.start, 6)
+    }
+  })
+})
+
 describe('plateia cantando na direção automática', () => {
   it('aparece uma vez por refrão, a partir do segundo, no máximo três vezes na música', () => {
     const song = ['Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão']

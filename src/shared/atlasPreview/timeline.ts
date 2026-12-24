@@ -79,6 +79,41 @@ export function planShortGapRepairs(project:PreviewProject):PreviewGapRepair[]{
   }
   return repairs
 }
+/** Sobra mínima por baixo da cobertura: evita um quadro preto na troca. */
+export const HIDDEN_HANDLE=.1
+/** Com a folga do ComfyUI vira 4 s, o mínimo declarado do LTX-2.3. Tomada menor mantém parte da sobra escondida. */
+export const MIN_TRIMMED_TAKE=3
+/** Trecho da cena que continua visível quando as pontas ficam atrás de `covers`; null se nada aparece. */
+export function visibleSpan(scene:{start:number;end:number},covers:readonly {start:number;end:number}[]):{start:number;end:number}|null{
+  let start=scene.start,end=scene.end
+  const sorted=[...covers].sort((a,b)=>a.start-b.start)
+  for(const c of sorted)if(c.start<=start+1e-6&&c.end>start)start=c.end
+  for(const c of sorted.sort((a,b)=>b.end-a.end))if(c.end>=end-1e-6&&c.start<end)end=c.start
+  if(end-start<.05)return null
+  start=Math.max(scene.start,start-HIDDEN_HANDLE);end=Math.min(scene.end,end+HIDDEN_HANDLE)
+  const missing=Math.min(MIN_TRIMMED_TAKE,scene.end-scene.start)-(end-start)
+  if(missing>0){
+    const before=Math.min(start-scene.start,Math.max(missing/2,missing-(scene.end-end)))
+    start-=before;end=Math.min(scene.end,end+missing-before)
+  }
+  return {start,end}
+}
+export type HiddenTrim={sceneId:string;draft:SceneDraft;seconds:number}
+/** Pontas de LipSync e de banda que ninguém vê, por estarem atrás de outra faixa. Cenas travadas, em geração ou
+ * com vídeo pronto (`keep`) ficam como estão: mudar o tempo delas obrigaria a pagar o vídeo de novo. */
+export function planHiddenTrims(project:PreviewProject,keep:ReadonlySet<string>=new Set()):HiddenTrim[]{
+  const level=(s:PreviewScene)=>PREVIEW_TRACKS.findIndex(t=>t.id===s.track)
+  const trims:HiddenTrim[]=[]
+  for(const s of project.scenes){
+    if(!['singer','band'].includes(s.track)||s.locked||processingFrame(s)||keep.has(s.id))continue
+    const span=visibleSpan(s,project.scenes.filter(o=>level(o)<level(s)&&o.start<s.end&&o.end>s.start))
+    if(!span)continue
+    const seconds=(s.end-s.start)-(span.end-span.start)
+    if(seconds<.2)continue
+    trims.push({sceneId:s.id,seconds,draft:{...toSceneDraft(s),...span,motion:retimeMotion(s.motion,s.end-s.start,span.end-span.start)}})
+  }
+  return trims
+}
 function asset(project:PreviewProject,id:string,kind:'audio'|'image',name:string,filePath:string,url:string):EditorAsset {
   return {id,projectId:project.id,kind,origin:'file',name,sourcePath:filePath,duration:kind==='audio'?project.duration:0,width:kind==='image'?1920:0,height:kind==='image'?1080:0,fps:0,hasAudio:kind==='audio',proxyStatus:'none',proxyPath:null,thumbsPath:null,thumbsCount:0,thumbsTileWidth:0,waveformPath:null,available:true,url,coverUrl:kind==='image'?url:null,createdAt:project.createdAt}
 }

@@ -18,9 +18,9 @@ import { StageLayoutSchema,automationRunning,dependentReferenceJobs,displayImage
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage,stageForScene,stageWithSecondSinger,spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
-import { ensureSceneTiming,inspectPreviewMontage,planShortGapRepairs,productionManifest } from '../../../shared/atlasPreview/timeline'
+import { ensureSceneTiming,inspectPreviewMontage,planHiddenTrims,planShortGapRepairs,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
-import { automaticScenes,referencePlan,addDetailCameras } from './automaticDirection'
+import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
 import { ownerStationGate } from '../security/ownerStationGate'
 
 const root=()=>path.join(getUserDataPath(),'atlas-preview')
@@ -63,6 +63,13 @@ function assertVideosIdle(id:string){
   let state:{status?:string;batch?:unknown}
   try{state=JSON.parse(fs.readFileSync(path.join(projectDir(id),'video-production','state.json'),'utf8'))}catch{return}
   if(state.status==='running'||state.batch)throw new Error('Os vídeos desta montagem estão em produção. Espere o lote terminar ou encerre-o em Produzir vídeos antes de alterar a montagem.')
+}
+/** Vídeo pronto foi pago com o tempo atual da cena. */
+function scenesWithVideo(id:string):Set<string>{
+  try{
+    const state=JSON.parse(fs.readFileSync(path.join(projectDir(id),'video-production','state.json'),'utf8')) as {scenes?:{sceneId:string;video?:unknown}[]}
+    return new Set((state.scenes??[]).filter(s=>s.video).map(s=>s.sceneId))
+  }catch{return new Set()}
 }
 function save(p:PreviewProject,bump=false):PreviewProject {
   if(bump)assertVideosIdle(p.id)
@@ -383,6 +390,16 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
       const s=p.scenes.find(x=>x.id===repair.sceneId)!
       validateScene(p,repair.draft,s.id)
       Object.assign(s,repair.draft)
+    }
+    return save(p,true)
+  }
+  else if(op.kind==='trimHidden'){
+    const trims=planHiddenTrims(p,scenesWithVideo(id))
+    if(!trims.length)throw new Error('Não há LipSync escondido para tirar.')
+    for(const trim of trims){
+      const s=p.scenes.find(x=>x.id===trim.sceneId)!
+      validateScene(p,trim.draft,s.id)
+      Object.assign(s,trim.draft)
     }
     return save(p,true)
   }
@@ -709,6 +726,9 @@ function bindGeneratedReferences(p:PreviewProject,forceTarget?:PreviewAutomation
   a.interrupted=false
   save(p,true)
 }
+/** A IA que escreve as cenas, ligada na abertura do app com os provedores conectados. */
+let sceneWriter:((input:SceneWriterInput)=>Promise<SceneWriterResult>)|null=null
+export function setPreviewSceneWriter(writer:typeof sceneWriter){sceneWriter=writer}
 function setAutomaticFailure(id:string,err:unknown){
   const p=read(id);if(!p.automation)return
   p.automation.status='failed';p.automation.error=err instanceof Error?err.message:String(err);save(p)
@@ -726,7 +746,17 @@ async function advanceAutomatic(id:string){
       p=read(id);a=p.automation!
       const captions=resolvePreviewCaptions(p.sourceProjectId,p.trackId,p.duration,plan)
       if(captions.length)p.captions=captions
-      const drafts=automaticScenes(p,plan,a.config,stage(p,p.layoutId),captions)
+      let drafts=automaticScenes(p,plan,a.config,stage(p,p.layoutId),captions)
+      if(sceneWriter){
+        a.direction={total:drafts.length,written:0,writing:true};save(p)
+        const progress=(written:number)=>{const live=read(id);if(live.automation?.direction){live.automation.direction.written=written;save(live)}}
+        let done:SceneWriterResult
+        try{done=await sceneWriter({project:p,scenes:drafts,config:a.config,layout:stage(p,p.layoutId),onProgress:progress})}
+        catch(err){const live=read(id);if(live.automation){live.automation.direction=undefined;save(live)}throw err}
+        drafts=done.scenes
+        p=read(id);a=p.automation!
+        a.direction={total:drafts.length,written:done.written,provider:done.provider,memories:done.memories}
+      }
       p.scenes=[]
       for(const {draft,keys} of drafts){validateScene(p,draft);const s=makeScene(draft);s.exactReferences=true;p.scenes.push(s);a.sceneReferences[s.id]=keys}
       a.phase='references';a.status=pauseRequested.has(id)?'paused':'references';save(p,true)

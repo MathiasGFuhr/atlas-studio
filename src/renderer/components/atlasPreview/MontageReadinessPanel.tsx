@@ -1,11 +1,21 @@
-import { Check, AlertCircle, ArrowRight, Wrench } from 'lucide-react'
+import { Check, AlertCircle, ArrowRight, Scissors, Wrench } from 'lucide-react'
 import type { PreviewProject, PreviewScene } from '../../../shared/atlasPreview/contracts'
-import { inspectPreviewMontage, planShortGapRepairs, type PreviewGap } from '../../../shared/atlasPreview/timeline'
+import { inspectPreviewMontage, planHiddenTrims, planShortGapRepairs, type PreviewGap } from '../../../shared/atlasPreview/timeline'
 import { Button } from './controls'
 
 export function formatApprovalTime(seconds:number){
   const ms=Math.max(0,Math.round(seconds*1000))
   return `${Math.floor(ms/60000).toString().padStart(2,'0')}:${Math.floor(ms/1000%60).toString().padStart(2,'0')}.${(ms%1000).toString().padStart(3,'0')}`
+}
+
+/** LipSync e banda atrás de outra faixa: aparece antes dos vídeos, enquanto tirar ainda economiza. */
+export function HiddenLipSyncPanel({trims,busy,onTrim}:{trims:ReturnType<typeof planHiddenTrims>;busy:boolean;onTrim:()=>void}){
+  if(!trims.length)return null
+  const seconds=Math.round(trims.reduce((n,t)=>n+t.seconds,0))
+  return <section className="ap-panel" aria-label="LipSync escondido">
+    <div className="ap-panel-head"><div><h2>{seconds} s de vídeo que ninguém vai ver</h2><p>{trims.length===1?'1 cena tem':`${trims.length} cenas têm`} LipSync ou banda atrás de outra faixa. Tire antes de gerar os vídeos.</p></div>
+      <Button secondary disabled={busy} onClick={onTrim}><Scissors size={14}/> Tirar o escondido</Button></div>
+  </section>
 }
 
 export function MontageReadinessPanel({p,busy,check,repairs,onApproveFrames,onRepair,onFocusScene,onFocusGap}:{p:PreviewProject;busy:boolean;check:ReturnType<typeof inspectPreviewMontage>;repairs:ReturnType<typeof planShortGapRepairs>;onApproveFrames:()=>void;onRepair:()=>void;onFocusScene:(s:PreviewScene)=>void;onFocusGap:(gap:PreviewGap)=>void}){

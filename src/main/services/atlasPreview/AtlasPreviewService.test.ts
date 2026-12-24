@@ -21,7 +21,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
 
 let remoteScenes:any[]
 beforeEach(()=>{
@@ -193,6 +193,22 @@ describe('isolated Preview integration with mocked Flow',()=>{
   p=await patchPreview(p.id,p.revision,{kind:'approve'})
   expect(p.approvedRevision).toBe(p.revision)
   await expect(patchPreview(p.id,p.revision,{kind:'repairShortGaps'})).rejects.toThrow(/Não há lacunas/)
+ })
+ it('tira o LipSync escondido sem mexer nos frames, nas cenas travadas nem nas que já têm vídeo',async()=>{
+  let p=await newScene()
+  const base=toSceneDraft(p.scenes[0])
+  p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:p.scenes[0].id,scene:{...base,end:5,motion:[{start:0,end:5,camera:'Dolly',action:'Canta'}]}})
+  p=await patchPreview(p.id,p.revision,{kind:'addScene',scene:{...base,start:5,end:10}})
+  p=await patchPreview(p.id,p.revision,{kind:'addScene',scene:{...base,track:'audience',engine:'flow',title:'Plateia',start:3.5,end:6.5}})
+  const [first,second]=p.scenes
+  const state=path.join(getPreviewProjectDir(p.id),'video-production','state.json')
+  fs.mkdirSync(path.dirname(state),{recursive:true});fs.writeFileSync(state,JSON.stringify({status:'paused',scenes:[{sceneId:second.id,video:{path:'x'}}]}))
+  p=await patchPreview(p.id,p.revision,{kind:'trimHidden'})
+  expect(p.scenes[0]).toMatchObject({start:0,inputRevision:first.inputRevision})
+  expect(p.scenes[0].end).toBeCloseTo(3.6,6)
+  expect(p.scenes[0].motion[0].end).toBeCloseTo(3.6,6)
+  expect(p.scenes[1]).toMatchObject({start:5,end:10})
+  await expect(patchPreview(p.id,p.revision,{kind:'trimHidden'})).rejects.toThrow(/Não há LipSync escondido/)
  })
  it('forces ComfyUI on manual band scenes and legacy approved band frames',async()=>{
   let p=await newScene()
@@ -438,6 +454,28 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      expect(aud.imagePrompt).toContain('NO singing')
    }
  })
+ it('se a IA falhar ao escrever as cenas, para antes do Flow e a retomada continua dali',async()=>{
+   vi.useFakeTimers();castFixture()
+   const writer=vi.fn().mockRejectedValueOnce(new Error('Conecte uma IA')).mockImplementation(async(input:any)=>{
+     input.onProgress(input.scenes.length)
+     return {scenes:input.scenes,provider:'Codex',written:input.scenes.length,memories:3}
+   })
+   setPreviewSceneWriter(writer)
+   try{
+     let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+     p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null},true,true)
+     await vi.advanceTimersByTimeAsync(1)
+     p=syncPreview(p.id)
+     expect(p.automation).toMatchObject({status:'failed',phase:'analyzing',error:'Conecte uma IA'})
+     expect(mocks.addScene).not.toHaveBeenCalled()
+     p=resumeAutomaticPreview(p.id,p.revision,true,true)
+     await vi.advanceTimersByTimeAsync(1)
+     p=syncPreview(p.id)
+     expect(p.automation?.phase).toBe('references')
+     expect(p.automation?.direction).toEqual({total:p.scenes.length,written:p.scenes.length,provider:'Codex',memories:3})
+     expect(p.scenes.length).toBeGreaterThan(0)
+   }finally{setPreviewSceneWriter(null)}
+ })
  it('places cutaway scenes straddling the seam between consecutive LipSync scenes instead of mid-clip',async()=>{
    vi.useFakeTimers();castFixture()
    mocks.duration=34
@@ -463,7 +501,13 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    await vi.advanceTimersByTimeAsync(1)
    p=syncPreview(p.id)
    const singerScenes=p.scenes.filter(s=>s.track==='singer').sort((a,b)=>a.start-b.start)
-   expect(singerScenes.map(s=>[s.start,s.end])).toEqual([[6,13],[13,20],[20,27],[27,34]])
+   // O cantor só ocupa o que aparece: a sobra de 0,1 s de cada lado fica por baixo da cobertura.
+   const coverScenes=p.scenes.filter(s=>s.track!=='singer'&&s.start>=6).sort((a,b)=>a.start-b.start)
+   expect(singerScenes).toHaveLength(4)
+   singerScenes.forEach((s,i)=>{
+     expect(s.start).toBeCloseTo(i?coverScenes[i-1].end-.1:6,3)
+     expect(s.end).toBeCloseTo(i<3?coverScenes[i].start+.1:34,3)
+   })
    // Cada troca LipSync→LipSync (13s, 20s, 27s) recebe uma cena de cobertura cruzando a emenda!
    const overlays=p.scenes.filter(s=>s.track!=='singer'&&s.start>=6)
    expect(overlays).toHaveLength(3)

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { defaultStage, projectEntities, projectPoint, spatialPrompt } from './stageGeometry'
 import { STAGE_NAME_MAX_LENGTH, StageLayoutSchema, dependentReferenceJobs, displayImage, formatPreviewError, selectedImage, toSceneDraft, type PreviewProject, type PreviewReferenceJob, type PreviewScene } from './contracts'
-import { ensureSceneTiming, inspectPreviewMontage, planShortGapRepairs, previewMontageGaps, montageReady, projectTimeline, sceneAt, productionManifest } from './timeline'
+import { visibleSpan, ensureSceneTiming, inspectPreviewMontage, planShortGapRepairs, previewMontageGaps, montageReady, projectTimeline, sceneAt, productionManifest } from './timeline'
 let i=0
 const stage=defaultStage(()=>String(++i),['Lívia','Daniel'],[{name:'Músico',instrument:'Bateria'}])
 function scene(overrides:Partial<PreviewScene>={}):PreviewScene{
@@ -64,6 +64,16 @@ describe('Atlas Preview: montagem sem geração de vídeo',()=>{
   expect(selectedImage(next)?.inputRevision).toBe(1)
   expect(montageReady(project([next]))).toBe(false)
   expect(montageReady(project([{...next,chosenImageId:'new'}]))).toBe(true)
+ })
+ it('mede o trecho visível com sobra na troca e nunca deixa uma tomada menor que 3 s',()=>{
+  const near=(s:{start:number;end:number}|null,a:number,b:number)=>{expect(s!.start).toBeCloseTo(a,6);expect(s!.end).toBeCloseTo(b,6)}
+  near(visibleSpan({start:0,end:8},[{start:6,end:9}]),0,6.1)
+  near(visibleSpan({start:0,end:8},[]),0,8)
+  near(visibleSpan({start:0,end:8},[{start:3,end:4}]),0,8)
+  near(visibleSpan({start:0,end:5},[{start:-1,end:2},{start:3,end:6}]),1,4)
+  near(visibleSpan({start:0,end:5},[{start:0,end:4}]),2,5)
+  near(visibleSpan({start:0,end:2},[{start:0,end:1}]),0,2)
+  expect(visibleSpan({start:0,end:5},[{start:0,end:3},{start:3,end:5}])).toBeNull()
  })
  it('uses one unchanged master with image clips at their real edit positions',()=>{
   const a=scene({start:0,end:6}),b=scene({id:'b',track:'audience',start:2,end:4}),c=scene({id:'c',start:6,end:10})
