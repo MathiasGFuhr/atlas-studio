@@ -6,6 +6,8 @@
 
 ## 0. Ponto de partida rápido
 
+- **Candidata 2.0.128 (24/12/2026):** construída sobre a base oficial 2.0.127 (`0abde32`). Timeline musical com corte na batida e pacote de edições do Neural com antes/depois e desfazer. Publicação condicionada à validação Windows e aos artefatos do atualizador.
+
 - **Candidata 2.0.127 (24/12/2026):** construída sobre a base oficial 2.0.126 (`02feaba`). Shorts do Editor no idioma da letra e exclusão de montagem no Atlas Preview. Publicação condicionada à validação Windows e aos artefatos do atualizador.
 
 - **Candidata 2.0.126 (24/12/2026):** construída sobre a base oficial 2.0.125 (`e92e01a`). IA escreve cada cena do Atlas Preview, LipSync só onde o cantor aparece e publicação com a suíte dividida em 4 máquinas (`testes`, `windows`, `publicar`). Publicação condicionada à validação Windows e aos artefatos do atualizador.
