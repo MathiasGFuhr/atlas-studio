@@ -10307,14 +10307,16 @@ export class AiStudioProductionOrchestrator {
       ) {
         return { action: 'already_exported' }
       }
+      const project = projectRepository.get(run.projectId)
+      // Projeto excluído: continuar geraria (e gastaria) para um clipe que não existe mais.
+      if (!project) return { action: 'project_missing', detail: 'O projeto desta produção foi excluído.' }
       try {
         this.autoReconcileResolvedUncertainEntries(run.id, ownerUserId)
       } catch {
         /* best-effort ledger auto-reconciliation */
       }
 
-      const project = projectRepository.get(run.projectId)
-      const projectName = project?.name ?? run.projectId
+      const projectName = project.name
       const finalizationMode = this.resolveFinalizationMode(run)
       const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
 

@@ -9,7 +9,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   auditComplementaryEffectsJustification,
   buildIntelligentReplanPrompt,
@@ -1064,6 +1064,25 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
     expect(adapter.submittedFlowProjectIds).toEqual([runId ? flowId : null, flowId, flowId])
     expect(newProjectTitles).toEqual(runId ? [] : [title])
     expect(persistentProductionQueueStore.getFlowProjectBinding(bindingKey)?.flowProjectId).toBe(flowId)
+  })
+
+  it('09b. Disco sem espaço ao criar o projeto do Flow: não envia o vídeo e a próxima tentativa segue normal', async () => {
+    const adapter = createMockFlowAdapter({ remoteProjects: [] })
+    const bridge = new FlowExpansionQueueBridge({ governor: new FlowDispatchGovernor(), providerAdapter: adapter, pollIntervalMs: 5 })
+    const prepare = () => (bridge as unknown as {
+      prepareExpansionProject: (input: unknown, runKey: string) => Promise<{ flowProjectId: string | null } | null>
+    }).prepareExpansionProject(
+      { request: { productionId: 'prod-disco-cheio' }, ownerUserId: 'local_default', flowProjectTitle: 'Clipe Disco Cheio' },
+      'prod-disco-cheio',
+    )
+    // Falha na escrita do arquivo do banco, como num disco cheio.
+    const write = vi.spyOn(fs, 'writeSync').mockImplementation(() => { throw new Error('ENOSPC: no space left on device') })
+    try {
+      await expect(prepare()).rejects.toThrow('ENOSPC')
+    } finally {
+      write.mockRestore()
+    }
+    expect(await prepare()).toMatchObject({ flowProjectId: null, flowNewProjectTitle: 'Clipe Disco Cheio' })
   })
 
   it('10. Recuperação de vínculo remoto ausente reconcilia pela lista autenticada do Flow e persiste vínculo', async () => {

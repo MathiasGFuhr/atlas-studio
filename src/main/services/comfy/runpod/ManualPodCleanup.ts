@@ -34,8 +34,6 @@ export type ManualPodCleanupDeps = {
 export const MANUAL_POD_GRACE_MS = 2 * 60_000
 const SWEEP_MS = 30_000
 const MAX_BACKOFF_MS = 10 * 60_000
-/** Depois disso o Pod pode ter outro uso; o Atlas para de tentar e mantém o aviso. */
-const MAX_AGE_MS = 12 * 60 * 60_000
 
 export class ManualPodCleanup {
   private timer: ReturnType<typeof setInterval> | null = null
@@ -129,7 +127,7 @@ export class ManualPodCleanup {
       podId: entry.podId, attempts, reason: message, error: error instanceof Error ? error.message : undefined,
     })
     this.deps.notify(entry, message)
-    if (this.now() - entry.createdAt > MAX_AGE_MS) { this.remove(entry); return }
+    // Sem prazo para desistir: o Pod cobra até ser apagado, e o Atlas pode ter ficado fechado por muitas horas.
     const dueAt = this.now() + Math.min(MAX_BACKOFF_MS, SWEEP_MS * 2 ** Math.min(attempts, 5))
     // Um novo agendamento do mesmo Pod durante a espera prevalece.
     this.deps.write(this.deps.read().map((row) => this.same(row, entry) ? { ...row, attempts, dueAt } : row))

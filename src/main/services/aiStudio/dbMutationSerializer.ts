@@ -1,4 +1,5 @@
 import * as dbModule from '../../db/database'
+import { logger } from '../logging/logger'
 
 export interface DbMutationSerializerMetrics {
   serializedMutationsCount: number
@@ -29,13 +30,13 @@ let totalFlushMs = 0
  * Agora as mutações de uma mesma janela curta compartilham uma única gravação assíncrona
  * (`requestDatabasePersistSoon`, durável em até ~1 s). Escritas que precisam estar
  * no disco ANTES de um efeito externo (reserva de custo/idempotência antes de enviar ao provedor) usam
- * `{ flush: 'immediate' }`.
+ * `{ flush: 'required' }`.
  */
 export const DB_GROUP_COMMIT_WINDOW_MS = 60
 
 let coalescedFlushTimer: ReturnType<typeof setTimeout> | null = null
 
-function runFlushNow(): void {
+function flushOrThrow(): void {
   const startedAt = Date.now()
   try {
     const maybeFlush = (dbModule as { flushDatabasePersist?: () => void }).flushDatabasePersist
@@ -43,10 +44,26 @@ function runFlushNow(): void {
       maybeFlush()
       flushesExecuted += 1
     }
-  } catch {
-    /* ignore in isolated unit tests without file-backed db */
   } finally {
     totalFlushMs += Date.now() - startedAt
+  }
+}
+
+/** O flush síncrono cancela o timer do banco: sem isto, a gravação que falhou só sairia na próxima escrita. */
+function retryPersistSoon(): void {
+  try {
+    ;(dbModule as { requestDatabasePersistSoon?: () => boolean }).requestDatabasePersistSoon?.()
+  } catch {
+    /* sem banco aberto */
+  }
+}
+
+function runFlushNow(): void {
+  try {
+    flushOrThrow()
+  } catch (error) {
+    logger.error('db.flush_failed', { error: error instanceof Error ? error.message : String(error) })
+    retryPersistSoon()
   }
 }
 
@@ -104,12 +121,15 @@ export function flushPendingDbGroupCommit(): void {
  *
  * `flush`:
  *  - `true` (padrão): durável na janela do group commit (≤ DB_GROUP_COMMIT_WINDOW_MS);
- *  - `'immediate'`: grava no disco antes de resolver (use antes de efeitos externos irreversíveis);
+ *  - `'required'`: grava no disco antes de resolver e REJEITA se não gravar (use antes de efeitos externos
+ *    irreversíveis). `onFlushFailed` desfaz a mudança em memória, ainda dentro da seção serializada;
+ *  - `'immediate'`: grava já; se falhar, registra no log, reagenda e resolve. Use depois do aceite remoto, quando
+ *    rejeitar faria um job que existe no provedor parecer não enviado;
  *  - `false`: segue apenas o debounce normal do banco.
  */
 export function withSerializedDbMutation<T>(
   fn: () => T | Promise<T>,
-  opts: { flush?: boolean | 'immediate' } = {},
+  opts: { flush?: boolean | 'immediate' | 'required'; onFlushFailed?: () => void } = {},
 ): Promise<T> {
   currentPendingMutations += 1
   if (currentPendingMutations > maxPendingMutationsObserved) {
@@ -119,7 +139,20 @@ export function withSerializedDbMutation<T>(
   const run = async (): Promise<T> => {
     serializedMutationsCount += 1
     const result = await fn()
-    if (opts.flush === 'immediate') {
+    if (opts.flush === 'required') {
+      cancelCoalescedFlush()
+      flushesImmediate += 1
+      try {
+        flushOrThrow()
+      } catch (error) {
+        try {
+          opts.onFlushFailed?.()
+        } finally {
+          retryPersistSoon()
+        }
+        throw error
+      }
+    } else if (opts.flush === 'immediate') {
       cancelCoalescedFlush()
       flushesImmediate += 1
       runFlushNow()

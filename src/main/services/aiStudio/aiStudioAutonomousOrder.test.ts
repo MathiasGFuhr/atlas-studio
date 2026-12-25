@@ -8,13 +8,16 @@ import { createIsolatedTestDb } from './aiStudioTestDb'
 
 let activeDb: AppDatabase | null = null
 let tempRoot = ''
+let diskFull = false
 
 vi.mock('../../db/database', () => ({
   getDb: () => {
     if (!activeDb) throw new Error('Test DB not initialized')
     return activeDb
   },
-  flushDatabasePersist: () => undefined,
+  flushDatabasePersist: () => {
+    if (diskFull) throw new Error('ENOSPC: no space left on device')
+  },
 }))
 
 vi.mock('../../paths', () => ({
@@ -953,6 +956,30 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(submittedBodies[1]?.upscale).toBe('1080p')
     expect((selected1080.data as { estimatedUpscaleCredits: number }).estimatedUpscaleCredits).toBe(20)
     expect(aiStudioRepository.getRunConsumptionSummary(runId).flowUpscaleCredits).toBe(20)
+
+    // 4. Disco cheio na hora da reserva: nada é enviado; depois de liberar espaço, o mesmo pedido funciona.
+    const fourth = {
+      requestId: 'broll-disk-full-4',
+      ownerUserId: owner,
+      projectId,
+      runId,
+      sceneNumber: 2,
+      sceneId: 'B02',
+      prompt: 'Detalhe de gotas de orvalho na madeira',
+      flowProjectId: 'fp-econ',
+      verifyDomSelectors: false,
+    }
+    diskFull = true
+    try {
+      const refused = await svc.generateBrollVideo(fourth)
+      expect(submittedBodies).toHaveLength(2)
+      expect(refused.error?.code).toBe('LOCAL_PERSIST_FAILED')
+      expect(aiStudioRepository.getCostLedgerByRequestId(fourth.requestId)?.status).toBe('released')
+    } finally {
+      diskFull = false
+    }
+    expect((await svc.generateBrollVideo(fourth)).status).toBe('ok')
+    expect(submittedBodies).toHaveLength(3)
   })
 
   it('Prioridade 6: valida fluxo beta completo de uma produção NOVA via interface Clipe com IA (importação → editor nativo)', async () => {
@@ -1334,6 +1361,19 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     )
     enqLipsyncSpy.mockRestore()
   }, 120_000)
+
+  it('orquestrador autônomo: para quando o projeto da produção foi excluído', async () => {
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: owner,
+      projectName: 'Produção Órfã',
+      language: 'pt-BR',
+      projectFolderPath: tmpDir,
+      autonomyLevel: 'autonomous_bounded',
+    } as never)
+    expect((await orchestrator.advanceAutonomousPipeline(created.run.id, owner, 'test')).action).toBe('waiting_storyboard')
+    projectRepository.remove(created.project.id)
+    expect((await orchestrator.advanceAutonomousPipeline(created.run.id, owner, 'test')).action).toBe('project_missing')
+  })
 
   it('orquestrador autônomo: storyboard → frames; para antes da GPU paga; com tudo aprovado monta e exporta sozinho', async () => {
     const prodDir = path.join(tmpDir, 'producao-autonoma')

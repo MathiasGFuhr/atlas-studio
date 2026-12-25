@@ -9,13 +9,16 @@ import { seedReviewedMusicTrack } from './reviewedMusicTestFixture'
 
 let activeDb: AppDatabase | null = null
 let tempRoot = ''
+let diskFull = false
 
 vi.mock('../../db/database', () => ({
   getDb: () => {
     if (!activeDb) throw new Error('Test DB not initialized')
     return activeDb
   },
-  flushDatabasePersist: () => undefined,
+  flushDatabasePersist: () => {
+    if (diskFull) throw new Error('ENOSPC: no space left on device')
+  },
 }))
 
 vi.mock('../../paths', () => ({
@@ -633,6 +636,28 @@ describe('Seletor de Modelo de Geração de Imagens (Nano Banana Pro / Nano Bana
       .filter((a) => a.assetRole === 'frame_image')
     expect(savedFrames.length).toBe(1)
     expect(savedFrames[0]?.modelUsed).toBe('Nano Banana 2.1')
+
+    // Disco cheio na hora da reserva: o frame não é enviado ao Flow.
+    const submittedBefore = submittedModels.length
+    diskFull = true
+    try {
+      const refused = await flowSceneService.generateSceneInitialFrame({
+        requestId: 'scene-frame-disk-full',
+        ownerUserId: owner,
+        projectId: created.project.id,
+        runId: created.run.id,
+        sceneNumber: 1,
+        sceneId: 'V01',
+        prompt: 'Medium close-up of [cantor] singing warmly inside [cenario_principal], natural light, 35mm film.',
+        pertinentRefIds: ['ref-01-cantor', 'ref-cenario-principal'],
+        verifyDomSelectors: false,
+      })
+      expect(submittedModels).toHaveLength(submittedBefore)
+      expect(refused.error?.code).toBe('LOCAL_PERSIST_FAILED')
+      expect(aiStudioRepository.getCostLedgerByRequestId('scene-frame-disk-full')?.status).toBe('released')
+    } finally {
+      diskFull = false
+    }
   })
 
   it('FAIL-CLOSED estrito: nunca substitui automaticamente por outro modelo quando o escolhido está indisponível no Google Flow (Referências, Lote Guiado/Autônomo e Frames Iniciais)', async () => {

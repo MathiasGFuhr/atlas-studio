@@ -82,6 +82,20 @@ describe('database — gravação assíncrona em breve (group commit)', () => {
     expect(getDatabasePersistMetrics().writeToDiskCount).toBeGreaterThanOrEqual(1)
   })
 
+  it("'immediate' com falha no disco: a gravação é refeita sozinha, sem depender de outra escrita", async () => {
+    const write = vi.spyOn(fs, 'writeSync').mockImplementation(() => { throw new Error('ENOSPC: no space left on device') })
+    try {
+      await withSerializedDbMutation(
+        () => { getDb().prepare('INSERT INTO soon_probe (marker) VALUES (?)').run('marker-retry-001') },
+        { flush: 'immediate' },
+      )
+    } finally {
+      write.mockRestore()
+    }
+    expect(fileHasMarker('marker-retry-001')).toBe(false)
+    await waitFor(() => fileHasMarker('marker-retry-001'))
+  })
+
   it('várias chamadas seguidas viram uma única gravação', async () => {
     const db = getDb()
     await sleep(50)

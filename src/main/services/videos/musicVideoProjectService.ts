@@ -13,6 +13,7 @@ import {
 } from '../../../shared/musicVideoProject'
 import { channelRepository } from '../../repositories/channelRepository'
 import { projectRepository } from '../../repositories/projectRepository'
+import { assertNoActiveGeneration } from './projectActiveGeneration'
 
 export type MusicVideoProjectStore = {
   getChannel: (id: string) => Channel | null
@@ -202,5 +203,7 @@ export function removeChannelVideo(videoId: string): boolean {
 }
 
 export function removeProject(projectId: string, options: RemoveProjectOptions = {}): boolean {
+  // Antes de tudo: a exclusão apaga primeiro a publicação do calendário e depois os lotes do projeto.
+  assertNoActiveGeneration(projectId)
   return removeProjectWith(liveStore, projectId, options)
 }

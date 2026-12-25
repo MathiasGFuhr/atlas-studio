@@ -130,6 +130,7 @@ import {
   AiStudioAsyncJobManager,
   defaultAiStudioAsyncJobManager,
 } from './AiStudioAsyncJobManager'
+import { reserveCostBeforeDispatch } from './costReservation'
 import { withSerializedDbMutation } from './dbMutationSerializer'
 import {
   resolveSafeProjectPath,
@@ -3152,49 +3153,60 @@ export class FlowSceneAndBrollService {
         input.flowNewProjectTitle?.trim() || graphRecord.flowProjectTitle?.trim() || `Atlas AI Studio — ${project.name}`
 
       if (ledgerAnchor) {
-        await withSerializedDbMutation(
-          () => {
-            aiStudioRepository.reserveCostLedgerEntry({
-              ownerUserId: input.ownerUserId,
-              projectId: input.projectId,
-              runId: input.runId,
-              approvalId: ledgerAnchor.id,
-              requestId: input.requestId,
-              toolName: 'flow_generate_image',
-              sceneNumber: input.sceneNumber,
-              referenceId: input.sceneId,
-              generatedImagesCount: 1,
-              providerQuotedCredits: quotedCredits ?? 0,
-              isMock: false,
-              reservedCredits: quotedCredits ?? 0,
-              reservedUsd: 0,
-              initialStatus: 'reserved',
-              metadata: {
-                sceneId: input.sceneId,
-                sceneCategory: resolvedSceneCategory,
-                model: matchedModel.id,
-                quotedCreditsKnown: quotedCredits != null,
-                flowBalanceBefore: creditsBefore,
-                flowProjectId: boundFlowProjectId ?? null,
-                flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId ?? null),
-                accountId: observedAccountId,
-                compatRevision: compatRes.revision,
-                ingredientCount: flowRefs.length,
-                ingredientAliases: sentReferencesAudit.map((s) => s.alias ?? s.refId),
-                ingredientUploadCacheKeys: sourceOrigins.map((o) => ({
-                  refId: o.refId,
-                  version: o.version,
-                  sha256: o.originalSha256,
-                  flowProjectId: boundFlowProjectId ?? null,
-                  accountId: observedAccountId,
-                  uploadCacheKey: o.uploadCacheKey,
-                })),
-                sentReferencesAudit,
-              },
-            })
+        const reservation = await reserveCostBeforeDispatch({
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+          approvalId: ledgerAnchor.id,
+          requestId: input.requestId,
+          toolName: 'flow_generate_image',
+          sceneNumber: input.sceneNumber,
+          referenceId: input.sceneId,
+          generatedImagesCount: 1,
+          providerQuotedCredits: quotedCredits ?? 0,
+          isMock: false,
+          reservedCredits: quotedCredits ?? 0,
+          reservedUsd: 0,
+          initialStatus: 'reserved',
+          metadata: {
+            sceneId: input.sceneId,
+            sceneCategory: resolvedSceneCategory,
+            model: matchedModel.id,
+            quotedCreditsKnown: quotedCredits != null,
+            flowBalanceBefore: creditsBefore,
+            flowProjectId: boundFlowProjectId ?? null,
+            flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId ?? null),
+            accountId: observedAccountId,
+            compatRevision: compatRes.revision,
+            ingredientCount: flowRefs.length,
+            ingredientAliases: sentReferencesAudit.map((s) => s.alias ?? s.refId),
+            ingredientUploadCacheKeys: sourceOrigins.map((o) => ({
+              refId: o.refId,
+              version: o.version,
+              sha256: o.originalSha256,
+              flowProjectId: boundFlowProjectId ?? null,
+              accountId: observedAccountId,
+              uploadCacheKey: o.uploadCacheKey,
+            })),
+            sentReferencesAudit,
           },
-          { flush: 'immediate' },
-        )
+        })
+        if (!reservation.ok) {
+          await jobManager.failJob({
+            jobId: asyncJob.jobId,
+            errorCode: reservation.error.code,
+            errorMessage: reservation.error.message,
+          })
+          return {
+            ok: false,
+            envelope: {
+              status: 'retryable_error',
+              requestId: input.requestId,
+              jobId: asyncJob.jobId,
+              error: reservation.error,
+            },
+          }
+        }
       }
 
       await jobManager.recordCheckpoint({
@@ -4837,40 +4849,53 @@ export class FlowSceneAndBrollService {
         DEFAULT_AI_STUDIO_IMAGE_MODEL
 
       if (ledgerAnchor) {
-        await withSerializedDbMutation(
-          () => {
-            aiStudioRepository.reserveCostLedgerEntry({
-              ownerUserId: input.ownerUserId,
-              projectId: input.projectId,
-              runId: input.runId,
-              approvalId: ledgerAnchor.id,
-              requestId: input.requestId,
-              toolName: 'flow_generate_image',
-              sceneNumber: input.sceneNumber,
-              referenceId: input.sceneId,
-              generatedImagesCount: 1,
-              providerQuotedCredits: 0,
-              isMock: false,
-              reservedCredits: 0,
-              reservedUsd: 0,
-              initialStatus: 'reserved',
-              metadata: {
-                sceneId: input.sceneId,
-                sceneCategory: resolvedSceneCategory,
-                model: matchedModelId,
-                editMode: 'surgical_edit',
-                sourceMediaId,
-                surgicalInstruction: cleanInstruction,
-                sourceTrigger: input.sourceTrigger ?? 'auto_qc_repair',
-                flowProjectId,
-                flowProjectUrl: buildFlowProjectUrl(flowProjectId),
-                ingredientCount: flowRefs.length,
-                sentReferencesAudit,
-              },
-            })
+        const reservation = await reserveCostBeforeDispatch({
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+          approvalId: ledgerAnchor.id,
+          requestId: input.requestId,
+          toolName: 'flow_generate_image',
+          sceneNumber: input.sceneNumber,
+          referenceId: input.sceneId,
+          generatedImagesCount: 1,
+          providerQuotedCredits: 0,
+          isMock: false,
+          reservedCredits: 0,
+          reservedUsd: 0,
+          initialStatus: 'reserved',
+          metadata: {
+            sceneId: input.sceneId,
+            sceneCategory: resolvedSceneCategory,
+            model: matchedModelId,
+            editMode: 'surgical_edit',
+            sourceMediaId,
+            surgicalInstruction: cleanInstruction,
+            sourceTrigger: input.sourceTrigger ?? 'auto_qc_repair',
+            flowProjectId,
+            flowProjectUrl: buildFlowProjectUrl(flowProjectId),
+            ingredientCount: flowRefs.length,
+            sentReferencesAudit,
           },
-          { flush: 'immediate' },
-        )
+        })
+        if (!reservation.ok) {
+          await jobManager.failJob({
+            jobId: asyncJob.jobId,
+            errorCode: reservation.error.code,
+            errorMessage: reservation.error.message,
+          })
+          return {
+            ok: false,
+            fallbackToFullRegenerate: false,
+            reason: reservation.error.code,
+            envelope: {
+              status: 'retryable_error',
+              requestId: input.requestId,
+              jobId: asyncJob.jobId,
+              error: reservation.error,
+            },
+          }
+        }
       }
 
       await jobManager.recordCheckpoint({
@@ -5919,54 +5944,65 @@ export class FlowSceneAndBrollService {
       } else if (creditBudget && chosenDownloadQuality !== 'original') {
         budgetRefusal = { code: 'CREDIT_BUDGET_INVALID', message: 'O teto de créditos cobre somente o download original, sem upscale.' }
       } else if (ledgerAnchor) {
-        await withSerializedDbMutation(
+        const reservation = await reserveCostBeforeDispatch(
+          {
+            ownerUserId: input.ownerUserId,
+            projectId: input.projectId,
+            runId: input.runId,
+            approvalId: ledgerAnchor.id,
+            requestId: input.requestId,
+            toolName: 'flow_generate_broll',
+            sceneNumber: input.sceneNumber,
+            referenceId: input.sceneId,
+            generatedVideosCount: 1,
+            providerQuotedCredits: totalQuotedCredits ?? 0,
+            isMock: false,
+            reservedCredits: totalQuotedCredits ?? 0,
+            reservedUsd: 0,
+            initialStatus: 'reserved',
+            metadata: {
+              sceneId: input.sceneId,
+              model: matchedModel.id,
+              duration,
+              downloadQuality: chosenDownloadQuality,
+              baseQuotedCredits,
+              quotedCreditsKnown: totalQuotedCredits != null,
+              estimatedUpscaleCredits,
+              flowBalanceBefore: creditsBefore,
+              flowProjectId: boundFlowProjectId ?? null,
+              flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId ?? null),
+              accountId: observedAccountId,
+              ...(creditBudget ? { creditBudgetId: creditBudget.id } : {}),
+            },
+          },
           () => {
             // Conferência e reserva na mesma seção serializada: dois envios não disputam o mesmo saldo.
-            if (creditBudget) {
-              budgetRefusal = checkVideoCreditBudget({
-                budget: creditBudget,
-                requestId: input.requestId,
-                quotedCredits: totalQuotedCredits,
-                entries: aiStudioRepository.listCostLedgerByRun(input.runId),
-              })
-              if (budgetRefusal) return { ok: false }
-            }
-            return {
-            ok: true,
-            entry: aiStudioRepository.reserveCostLedgerEntry({
-              ownerUserId: input.ownerUserId,
-              projectId: input.projectId,
-              runId: input.runId,
-              approvalId: ledgerAnchor.id,
+            if (!creditBudget) return true
+            budgetRefusal = checkVideoCreditBudget({
+              budget: creditBudget,
               requestId: input.requestId,
-              toolName: 'flow_generate_broll',
-              sceneNumber: input.sceneNumber,
-              referenceId: input.sceneId,
-              generatedVideosCount: 1,
-              providerQuotedCredits: totalQuotedCredits ?? 0,
-              isMock: false,
-              reservedCredits: totalQuotedCredits ?? 0,
-              reservedUsd: 0,
-              initialStatus: 'reserved',
-              metadata: {
-                sceneId: input.sceneId,
-                model: matchedModel.id,
-                duration,
-                downloadQuality: chosenDownloadQuality,
-                baseQuotedCredits,
-                quotedCreditsKnown: totalQuotedCredits != null,
-                estimatedUpscaleCredits,
-                flowBalanceBefore: creditsBefore,
-                flowProjectId: boundFlowProjectId ?? null,
-                flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId ?? null),
-                accountId: observedAccountId,
-                ...(creditBudget ? { creditBudgetId: creditBudget.id } : {}),
-              },
-            }),
-            }
+              quotedCredits: totalQuotedCredits,
+              entries: aiStudioRepository.listCostLedgerByRun(input.runId),
+            })
+            return !budgetRefusal
           },
-          { flush: 'immediate' },
         )
+        if (!reservation.ok) {
+          await jobManager.failJob({
+            jobId: asyncJob.jobId,
+            errorCode: reservation.error.code,
+            errorMessage: reservation.error.message,
+          })
+          return {
+            ok: false,
+            envelope: {
+              status: 'retryable_error',
+              requestId: input.requestId,
+              jobId: asyncJob.jobId,
+              error: reservation.error,
+            },
+          }
+        }
       }
       const refusal = budgetRefusal as { code: string; message: string } | null
       if (refusal) {

@@ -70,6 +70,21 @@ describe('ManualPodCleanup', () => {
     expect(t.onDeleted).toHaveBeenCalledOnce()
   })
 
+  it('Atlas reaberto depois de 12 h sem rede não desiste do Pod: apaga quando a rede volta', async () => {
+    const t = setup(); t.schedule()
+    t.advance(13 * 60 * 60_000)
+    t.getPod.mockRejectedValueOnce(new Error('fetch failed'))
+    await t.service.sweep()
+    expect(t.pods.size).toBe(1)
+    expect(t.entries()).toHaveLength(1)
+    t.advance(10 * 60_000)
+    await t.service.sweep()
+    expect(t.pods.size).toBe(0)
+    expect(t.onDeleted).toHaveBeenCalledOnce()
+    expect(t.entries()).toEqual([])
+    t.service.stop()
+  })
+
   it('avisa que falta a chave e continua pendente', async () => {
     const t = setup({ getApiKey: () => '' }); t.schedule(); t.advance(MANUAL_POD_GRACE_MS)
     await t.service.sweep()

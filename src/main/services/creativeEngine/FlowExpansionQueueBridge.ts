@@ -2061,6 +2061,7 @@ export class FlowExpansionQueueBridge {
     }
 
     if (!allowCreate || input.signal?.aborted) return null
+    let markedPending = false
     return withSerializedDbMutation(() => {
       const latest = persistentProductionQueueStore.getFlowProjectBinding(runKey)
       if (latest?.flowProjectId) return { flowProjectId: latest.flowProjectId }
@@ -2073,8 +2074,20 @@ export class FlowExpansionQueueBridge {
         flowProjectTitle: title,
         modelConfig: { expansionProjectCreationPending: true },
       })
+      markedPending = true
       return { flowProjectId: null, flowNewProjectTitle: title }
-    }, { flush: 'immediate' })
+    }, {
+      flush: 'required',
+      onFlushFailed: () => {
+        if (!markedPending) return
+        persistentProductionQueueStore.upsertFlowProjectBinding({
+          runId: runKey,
+          ownerUserId: input.ownerUserId,
+          projectId: input.request.productionId,
+          modelConfig: { expansionProjectCreationPending: false },
+        })
+      },
+    })
   }
 
   private saveExpansionProjectCreation(

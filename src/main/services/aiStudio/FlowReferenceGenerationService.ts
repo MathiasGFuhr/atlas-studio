@@ -110,6 +110,7 @@ import {
   AiStudioAsyncJobManager,
   defaultAiStudioAsyncJobManager,
 } from './AiStudioAsyncJobManager'
+import { reserveCostBeforeDispatch } from './costReservation'
 import { withSerializedDbMutation } from './dbMutationSerializer'
 import {
   recordCanonicalFlowProjectBinding,
@@ -2462,47 +2463,49 @@ export class FlowReferenceGenerationService {
 
       if (!isReconcilingInFlightRequest) {
         // 7. Registra a operação atomicamente no ledger ANTES de POST /jobs com flush imediato em disco!
-        const atomicReservation = await withSerializedDbMutation(
-          () => {
-            const maxRemainingCredits = Math.max(20, Math.ceil(reservedCreditsForJob))
-
-            aiStudioRepository.reserveCostLedgerEntry({
-              ownerUserId: input.ownerUserId,
-              projectId: input.projectId,
-              runId: input.runId,
-              approvalId: ledgerAnchor.id,
-              requestId: input.requestId,
-              toolName: 'flow_generate_image',
-              referenceId: refId,
-              generatedImagesCount: variants,
-              providerQuotedCredits:
-                providerQuotedPerImage != null ? providerQuotedPerImage * variants : null,
-              metadata: {
-                refId,
-                variants,
-                chosenModel: chosenModelId || input.imageModel || 'flow_default_image_model',
-                providerQuotedPerImage,
-                flowBalanceBefore,
-                flowProjectId: boundFlowProjectId,
-                flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId),
-                accountId: observedAccountId,
-                ingredientRefIds: verifiedIngredients.map((i) => i.sourceRefId),
-                ingredientUploadCacheKeys: buildIngredientCacheMetadata(),
-                transportAudits: verifiedIngredients.map((i) => ({
-                  ...i.transportAudit,
-                  uploadCacheKey: i.uploadCacheKey,
-                })),
-              },
-              isMock: false,
-              reservedCredits: reservedCreditsForJob,
-              reservedUsd: 0,
-              initialStatus: 'reserved',
-            })
-
-            return { ok: true as const, maxRemainingCredits }
+        const maxRemainingCredits = Math.max(20, Math.ceil(reservedCreditsForJob))
+        const reservation = await reserveCostBeforeDispatch({
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+          approvalId: ledgerAnchor.id,
+          requestId: input.requestId,
+          toolName: 'flow_generate_image',
+          referenceId: refId,
+          generatedImagesCount: variants,
+          providerQuotedCredits:
+            providerQuotedPerImage != null ? providerQuotedPerImage * variants : null,
+          metadata: {
+            refId,
+            variants,
+            chosenModel: chosenModelId || input.imageModel || 'flow_default_image_model',
+            providerQuotedPerImage,
+            flowBalanceBefore,
+            flowProjectId: boundFlowProjectId,
+            flowProjectUrl: buildFlowProjectUrl(boundFlowProjectId),
+            accountId: observedAccountId,
+            ingredientRefIds: verifiedIngredients.map((i) => i.sourceRefId),
+            ingredientUploadCacheKeys: buildIngredientCacheMetadata(),
+            transportAudits: verifiedIngredients.map((i) => ({
+              ...i.transportAudit,
+              uploadCacheKey: i.uploadCacheKey,
+            })),
           },
-          { flush: 'immediate' },
-        )
+          isMock: false,
+          reservedCredits: reservedCreditsForJob,
+          reservedUsd: 0,
+          initialStatus: 'reserved',
+        })
+        if (!reservation.ok) {
+          if (asyncJobId) {
+            await this.asyncJobManager.failJob({
+              jobId: asyncJobId,
+              errorCode: reservation.error.code,
+              errorMessage: reservation.error.message,
+            })
+          }
+          return { status: 'retryable_error', requestId: input.requestId, error: reservation.error }
+        }
         ledgerReserved = true
 
         if (asyncJobId) {
@@ -2580,7 +2583,7 @@ export class FlowReferenceGenerationService {
                 ? 0
                 : Math.min(
                     20,
-                    atomicReservation.maxRemainingCredits,
+                    maxRemainingCredits,
                     input.maxCreditsPerJob != null && input.maxCreditsPerJob >= 0
                       ? input.maxCreditsPerJob
                       : Number.POSITIVE_INFINITY,

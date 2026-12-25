@@ -31,6 +31,7 @@ vi.mock('../../db/database', () => ({
     if (!activeDb) throw new Error('Test DB not initialized')
     return activeDb
   },
+  flushDatabasePersist: () => undefined,
 }))
 
 vi.mock('../../paths', () => ({

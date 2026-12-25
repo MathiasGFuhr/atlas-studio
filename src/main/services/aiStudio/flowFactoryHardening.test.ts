@@ -9,6 +9,7 @@ import { createIsolatedTestDb } from './aiStudioTestDb'
 let activeDb: AppDatabase | null = null
 let tempRoot = ''
 let flushPersistCalls = 0
+let diskFull = false
 
 vi.mock('../../db/database', () => ({
   getDb: () => {
@@ -17,6 +18,7 @@ vi.mock('../../db/database', () => ({
   },
   flushDatabasePersist: () => {
     flushPersistCalls += 1
+    if (diskFull) throw new Error('ENOSPC: no space left on device')
   },
 }))
 
@@ -342,6 +344,31 @@ describe('Flow Factory Hardening — Preflight Cache, Isolamento, Classificaçã
     expect(stats.hits).toBeGreaterThanOrEqual(1)
     // Selftest cache unificado via GATE
     expect(isFlowSelftestPassCached(`0.1.5|${activeRev}`)).toBe(true)
+
+    // Disco cheio na hora da reserva: nada é enviado ao Flow e a reserva não fica presa.
+    const thirdImage = {
+      requestId: 'req-http-img-3',
+      ownerUserId: fx.owner,
+      projectId: fx.project.id,
+      runId: fx.run.id,
+      referenceId: 'ref-01-cantor',
+      prompt: 'Photorealistic close portrait of Daniel de Jesus at dusk.',
+      imageModel: 'Nano Banana 2.1',
+      expectedFreeOnly: true,
+      uploadRightsConsented: true,
+    }
+    const jobsBeforeDiskFull = jobCounter
+    diskFull = true
+    try {
+      const refused = await refService.executeAuthorizedReferenceGeneration(thirdImage)
+      expect(jobCounter).toBe(jobsBeforeDiskFull)
+      expect(refused.error?.code).toBe('LOCAL_PERSIST_FAILED')
+      expect(aiStudioRepository.getCostLedgerByRequestId('req-http-img-3')?.status).toBe('released')
+    } finally {
+      diskFull = false
+    }
+    expect((await refService.executeAuthorizedReferenceGeneration(thirdImage)).status).toBe('ok')
+    expect(jobCounter).toBe(jobsBeforeDiskFull + 1)
 
     // A new token must never inherit the prior doctor's profile or result.
     expect(provider.getLastKnownProfileDir()).toBeTruthy()
