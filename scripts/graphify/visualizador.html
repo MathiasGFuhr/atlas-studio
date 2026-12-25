@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mapa do Atlas Studio</title>
+<style>
+:root{color-scheme:light;--fundo:#f6f6f6;--sup:#fff;--tinta:#191919;--tinta2:#5f5f5f;--linha:#dedede;--s1:#257de0;--s2:#f47230;--s3:#00b894;--neutro:#8a8a8a;--realce:#e8f1fc;--seq:37,125,224}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--fundo:#111;--sup:#191919;--tinta:#efefef;--tinta2:#a3a3a3;--linha:#333;--s1:#338ced;--s2:#e76624;--s3:#00a888;--neutro:#8a8a8a;--realce:#1c2c3f;--seq:51,140,237}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fundo);color:var(--tinta);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+header{padding:16px 20px 0;background:var(--sup);border-bottom:1px solid var(--linha)}
+h1{font-size:18px;margin:0}h2{font-size:16px;margin:0 0 4px}h3{font-size:13px;margin:16px 0 4px}
+p{margin:0 0 12px;color:var(--tinta2);max-width:80ch}
+#rev{margin:2px 0 10px}
+nav{display:flex;flex-wrap:wrap;gap:4px}
+nav button{border:0;background:none;color:var(--tinta2);font:inherit;padding:8px 12px;border-bottom:2px solid transparent;cursor:pointer}
+nav button[aria-selected=true]{color:var(--tinta);border-color:var(--s1);font-weight:600}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding:16px 20px}
+.painel{background:var(--sup);border:1px solid var(--linha);border-radius:8px;padding:16px;min-width:0}
+#lado{position:sticky;top:16px;align-self:start;max-height:calc(100vh - 32px);overflow:auto;overflow-wrap:anywhere}
+.controles{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:12px}
+select,input[type=search]{font:inherit;color:inherit;background:var(--sup);border:1px solid var(--neutro);border-radius:6px;padding:6px 8px}
+.rolagem{overflow:auto}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--linha);vertical-align:top}
+th{color:var(--tinta2);font-weight:600;font-size:12px}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+td.arq{overflow-wrap:anywhere}
+button.elo{border:0;background:none;color:inherit;font:inherit;padding:0;text-align:left;cursor:pointer;text-decoration:underline;text-decoration-color:var(--neutro);text-underline-offset:2px;overflow-wrap:anywhere}
+:focus-visible{outline:2px solid var(--s1);outline-offset:1px}
+ul{margin:0;padding-left:16px}li{margin:2px 0}
+.marca{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+svg text{fill:var(--tinta);font-size:12px}svg .cab{fill:var(--tinta2);font-weight:600}
+svg .no{cursor:pointer}svg .no rect.f{fill:var(--sup);stroke:var(--linha)}svg .no.on rect.f{fill:var(--realce);stroke:var(--s1)}svg .no.off{opacity:.28}
+svg .no:focus{outline:none}svg .no:focus rect.f{stroke:var(--s1);stroke-width:2}
+svg path{fill:none;stroke:var(--neutro);stroke-opacity:.16}.denso svg path{stroke-opacity:.05}svg path.sai,.denso svg path.sai{stroke:var(--s1);stroke-opacity:.8}svg path.entra,.denso svg path.entra{stroke:var(--s2);stroke-opacity:.8}svg path.off{stroke-opacity:.03}
+.matriz{width:auto}.matriz th,.matriz td{border:1px solid var(--linha);padding:0;height:24px}
+.matriz td{width:28px;min-width:28px;text-align:center;font-size:11px;font-variant-numeric:tabular-nums}
+.matriz td button{width:100%;height:24px;border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:0}
+.matriz thead th{height:150px;vertical-align:bottom}.matriz thead span{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap;padding:4px 5px;font-weight:400}
+.matriz tbody th{white-space:nowrap;padding:0 8px;font-weight:400;text-align:right}
+.barra{display:flex;gap:2px;height:10px;min-width:160px}.barra i{display:block;border-radius:2px}
+@media (max-width:960px){main{grid-template-columns:minmax(0,1fr)}#lado{position:static;max-height:none}}
+</style>
+</head>
+<body>
+<header><h1>Mapa do Atlas Studio</h1><p id="rev"></p><nav role="tablist" id="abas"></nav></header>
+<main><section class="painel" id="vista"></section><aside class="painel" id="lado" aria-live="polite"></aside></main>
+<script>
+const D = /*DADOS*/null
+const { visoes: V, MODULOS: M, CAMADAS, CATEGORIAS, estado: E } = D
+const $ = (s) => document.querySelector(s)
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+const curto = (p) => p.split('/').slice(/\/(index|types|contracts)\.tsx?$/.test(p) ? -2 : -1).join('/')
+const COR = { producao: 'var(--s1)', teste: 'var(--s3)', documentacao: 'var(--s2)', ferramenta: 'var(--neutro)' }
+const marca = (c) => `<span class="marca" style="background:${c}"></span>`
+const eloArq = (p, r) => `<button class="elo" data-arq="${esc(p)}" title="${esc(p)}">${esc(r ?? p)}</button>`
+const eloMod = (m) => `<button class="elo" data-mod="${esc(m)}">${esc(M[m] ?? m)}</button>`
+const ARQ = {}, SAI = {}, ENTRA = {}
+for (const f of Object.values(V.funcionalidades)) for (const a of f.arquivos) ARQ[a.caminho] = { ...a, modulo: f.modulo }
+for (const f of Object.values(V.funcionalidades)) for (const l of f.ligacoes) { (SAI[l.de] ??= []).push(l); (ENTRA[l.para] ??= []).push(l) }
+const TESTES = {}
+for (const t of V.testes.arquivos) for (const a of t.alvos) (TESTES[a] ??= []).push(t.caminho)
+const PADRAO = '<h2>Detalhes</h2><p>Clique em um módulo, arquivo ou célula para ver suas relações.</p>'
+const lado = (h) => { $('#lado').innerHTML = h }
+const ul = (t, xs, f, max = 25) => xs.length ? `<h3>${t} (${xs.length})</h3><ul>${xs.slice(0, max).map((x) => `<li>${f(x)}</li>`).join('')}</ul>${xs.length > max ? `<p>e mais ${xs.length - max}</p>` : ''}` : ''
+
+function detalheArquivo(p) {
+  const a = ARQ[p]; if (!a) return
+  const crit = V.criticos.arquivos.find((c) => c.caminho === p)
+  const canais = V.funcionalidades[a.modulo].ipc.filter((c) => [...c.servicos, ...c.telas, ...c.provedores].includes(p))
+  lado(`<h2>${esc(curto(p))}</h2><p>${esc(p)}</p><p>${marca(COR[a.categoria])}${CATEGORIAS[a.categoria]} · ${eloMod(a.modulo)} · ${CAMADAS[a.camada]}<br>${a.linhas} linhas · ${a.correcoes} correções no Git</p>`
+    + (crit ? `<h3>Crítico (${crit.pontos} pontos)</h3><ul>${crit.motivos.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>` : '')
+    + ul('Usado no módulo por', ENTRA[p] ?? [], (l) => eloArq(l.de, curto(l.de)))
+    + ul('Usa no módulo', SAI[p] ?? [], (l) => eloArq(l.para, curto(l.para)))
+    + ul('Testes diretos', TESTES[p] ?? [], (t) => eloArq(t, curto(t)))
+    + ul('Canais IPC', canais, (c) => esc(c.canal))
+    + `<h3>Impacto completo</h3><p><code>node scripts/graphify/mapa.mjs impacto ${esc(p)}</code></p>`)
+}
+function detalheModulo(m) {
+  const f = V.funcionalidades[m]; if (!f) return
+  lado(`<h2>${esc(f.nome)}</h2><p>${f.arquivos.length} arquivos · ${f.ipc.length} canais IPC${f.sensivel ? `<br>Área sensível: ${esc(f.sensivel)}` : ''}</p><p><button class="elo" data-abrir="${m}">Abrir o grafo desta funcionalidade</button></p>`
+    + ul('Vizinhos', f.vizinhos, (v) => `${eloMod(v.modulo)}: usa ${v.usa}, usado por ${v.usadoPor}`) + ul('Documentos', f.docs, esc))
+}
+
+/** Grafo em colunas: posição fixa por camada, sem sorteio, para o desenho ser igual a cada abertura. */
+function colunas(alvo, cols, nos, ligs, aoClicar) {
+  const L = cols.length > 2 ? 184 : 320, A = 26, G = 56, pos = {}
+  cols.forEach((c, i) => nos.filter((n) => n.col === c.id).forEach((n, j) => { pos[n.id] = { x: i * (L + G), y: 30 + j * (A + 6) } }))
+  const alt = Math.max(80, ...Object.values(pos).map((p) => p.y + A + 10)), larg = cols.length * (L + G) - G + 2
+  const curva = (l) => {
+    const a = pos[l.de], b = pos[l.para], y1 = a.y + A / 2, y2 = b.y + A / 2
+    if (a.x === b.x) return `M${a.x + L} ${y1}C${a.x + L + 44} ${y1},${a.x + L + 44} ${y2},${a.x + L} ${y2}`
+    const d = b.x > a.x, x1 = d ? a.x + L : a.x, x2 = d ? b.x : b.x + L, m = (x1 + x2) / 2
+    return `M${x1} ${y1}C${m} ${y1},${m} ${y2},${x2} ${y2}`
+  }
+  const vis = ligs.filter((l) => pos[l.de] && pos[l.para])
+  const corta = (s) => s.length > L / 7.3 ? s.slice(0, Math.floor(L / 7.3) - 1) + '…' : s
+  alvo.classList.toggle('denso', vis.length > 250)
+  alvo.innerHTML = `<svg width="${larg}" height="${alt}" viewBox="-1 0 ${larg} ${alt}" role="group">${cols.map((c, i) => `<text class="cab" x="${i * (L + G)}" y="14">${esc(c.nome)}</text>`).join('')}
+    <g>${vis.map((l, i) => `<path data-i="${i}" d="${curva(l)}" stroke-width="${Math.min(6, 1 + Math.log2(l.peso ?? 1) / 1.5).toFixed(1)}"${l.tipo === 'ipc' ? ' stroke-dasharray="5 4"' : ''}/>`).join('')}</g>
+    ${nos.filter((n) => pos[n.id]).map((n) => `<g class="no" tabindex="0" role="button" data-id="${esc(n.id)}" transform="translate(${pos[n.id].x},${pos[n.id].y})"><title>${esc(n.dica ?? n.nome)}</title><rect class="f" width="${L}" height="${A}" rx="4"/><rect x="0" y="0" width="4" height="${A}" rx="2" fill="${n.cor}"/><text x="12" y="17">${esc(corta(n.nome))}</text></g>`).join('')}</svg>`
+  const paths = [...alvo.querySelectorAll('path')], gs = [...alvo.querySelectorAll('.no')]
+  let fixo = null
+  const realcar = (id) => {
+    const perto = new Set([id])
+    vis.forEach((l, i) => { const c = !id ? '' : l.de === id ? 'sai' : l.para === id ? 'entra' : 'off'; paths[i].setAttribute('class', c); if (c === 'sai') perto.add(l.para); if (c === 'entra') perto.add(l.de) })
+    gs.forEach((g) => g.setAttribute('class', `no ${!id ? '' : g.dataset.id === id ? 'on' : perto.has(g.dataset.id) ? '' : 'off'}`))
+  }
+  gs.forEach((g) => {
+    g.onmouseenter = () => realcar(g.dataset.id); g.onmouseleave = () => realcar(fixo)
+    const abrir = () => { fixo = fixo === g.dataset.id ? null : g.dataset.id; realcar(fixo); if (fixo) aoClicar(fixo) }
+    g.onclick = abrir; g.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); abrir() } }
+  })
+}
+const LEG = `<span>${marca('var(--s1)')}usa</span><span>${marca('var(--s2)')}é usado por</span>`
+
+const ABAS = {
+  arquitetura: ['Arquitetura', () => {
+    $('#vista').innerHTML = `<h2>Arquitetura por módulos</h2><p>Cada caixa é a parte de um módulo em uma camada, só com código de produção. Linha tracejada passa por canal IPC. Passe o mouse ou clique para isolar as ligações.</p><div class="controles">${LEG}</div><div class="rolagem" id="g"></div><h3>Dependências externas</h3><div class="rolagem"><table><tr><th>Pacote</th><th class="n">Produção</th><th class="n">Total</th><th>Módulos</th></tr>${V.arquitetura.externos.slice(0, 40).map((e) => `<tr><td>${esc(e.nome)}</td><td class="n">${e.producao}</td><td class="n">${e.total}</td><td>${e.modulos.slice(0, 6).map(eloMod).join(', ')}${e.modulos.length > 6 ? '…' : ''}</td></tr>`).join('')}</table></div>`
+    colunas($('#g'), Object.entries(CAMADAS).map(([id, nome]) => ({ id, nome })), V.arquitetura.nos.map((n) => ({ id: n.id, col: n.camada, nome: n.nome, cor: 'var(--neutro)', dica: `${n.nome}: ${n.arquivos} arquivos, ${n.linhas} linhas` })), V.arquitetura.ligacoes, (id) => detalheModulo(id.split('/')[0]))
+  }],
+  dependencias: ['Dependências', () => {
+    const { modulos: ms, ligacoes: ls, mutuas } = V.dependencias
+    const mapa = Object.fromEntries(ls.map((l) => [`${l.de}|${l.para}`, l])), max = Math.max(...ls.map((l) => l.importacoes + l.ipc))
+    $('#vista').innerHTML = `<h2>Dependências entre módulos</h2><p>A linha usa a coluna. O número soma ligações entre arquivos, por import ou IPC; cor mais forte significa mais ligações. Clique em uma célula para ver exemplos.</p><div class="rolagem"><table class="matriz"><thead><tr><th></th>${ms.map((m) => `<th><span>${esc(M[m])}</span></th>`).join('')}</tr></thead><tbody>${ms.map((a) => `<tr><th>${eloMod(a)}</th>${ms.map((b) => { const l = mapa[`${a}|${b}`]; if (!l) return `<td${a === b ? ' style="background:var(--linha)"' : ''}></td>`; const n = l.importacoes + l.ipc, o = (.08 + .5 * Math.log1p(n) / Math.log1p(max)).toFixed(2); return `<td style="background:rgba(var(--seq),${o})"><button data-par="${a}|${b}" title="${esc(M[a])} usa ${esc(M[b])}: ${n}">${n}</button></td>` }).join('')}</tr>`).join('')}</tbody></table></div><h3>Dependências de mão dupla</h3><p>Só contam ligações em tempo de execução. Ao mexer em um lado, teste o outro.</p><table><tr><th>A</th><th>B</th><th class="n">A usa B</th><th class="n">B usa A</th></tr>${mutuas.map((m) => `<tr><td>${eloMod(m.a)}</td><td>${eloMod(m.b)}</td><td class="n">${m.ida}</td><td class="n">${m.volta}</td></tr>`).join('')}</table>`
+    $('#vista').onclick = (e) => { const b = e.target.closest('[data-par]'); if (!b) return; const l = mapa[b.dataset.par]; lado(`<h2>${esc(M[l.de])} usa ${esc(M[l.para])}</h2><p>${l.importacoes} por import (${l.soTipo} só de tipo) · ${l.ipc} por IPC</p>${ul('Exemplos', l.exemplos, ([x, y]) => `${eloArq(x, curto(x))} usa ${eloArq(y, curto(y))}`)}`) }
+  }],
+  funcionalidades: ['Funcionalidades', () => {
+    const lista = Object.values(V.funcionalidades)
+    $('#vista').innerHTML = `<h2>Grafo por funcionalidade</h2><div class="controles"><label>Funcionalidade <select id="f">${lista.map((f) => `<option value="${f.modulo}">${esc(f.nome)} (${f.arquivos.length})</option>`).join('')}</select></label><input type="search" id="q" placeholder="Filtrar arquivos" aria-label="Filtrar arquivos"><span id="cats"></span><label><input type="checkbox" id="tudo"> Mostrar todos</label></div><div class="controles">${LEG}<span id="info"></span></div><div class="rolagem" id="g"></div>`
+    const sel = $('#f'); sel.value = atual
+    $('#cats').innerHTML = ['producao', 'teste', 'documentacao', 'ferramenta'].map((c) => `<label style="margin-right:12px"><input type="checkbox" value="${c}" checked> ${marca(COR[c])}${CATEGORIAS[c]}</label>`).join('')
+    const desenhar = () => {
+      atual = sel.value
+      const f = V.funcionalidades[atual], q = $('#q').value.toLowerCase(), cats = new Set([...document.querySelectorAll('#cats input:checked')].map((i) => i.value))
+      const grau = (p) => (ENTRA[p]?.length ?? 0) * 2 + (SAI[p]?.length ?? 0)
+      const xs = f.arquivos.filter((a) => cats.has(a.categoria) && a.caminho.toLowerCase().includes(q)).map((a) => ({ id: a.caminho, col: a.categoria === 'teste' ? 'teste' : a.camada, nome: curto(a.caminho), cor: COR[a.categoria], dica: a.caminho })).sort((a, b) => grau(b.id) - grau(a.id) || a.id.localeCompare(b.id))
+      const cols = [...Object.entries(CAMADAS).map(([id, nome]) => ({ id, nome })), { id: 'teste', nome: 'Testes' }].filter((c) => xs.some((x) => x.col === c.id))
+      const mostrados = $('#tudo').checked ? xs : cols.flatMap((c) => xs.filter((x) => x.col === c.id).slice(0, 30))
+      $('#info').textContent = mostrados.length < xs.length ? `${mostrados.length} de ${xs.length} arquivos: os mais ligados de cada coluna` : `${xs.length} arquivos`
+      colunas($('#g'), cols, mostrados, f.ligacoes, detalheArquivo)
+    }
+    sel.onchange = () => { desenhar(); detalheModulo(atual) }; $('#q').oninput = desenhar; $('#cats').onchange = desenhar; $('#tudo').onchange = desenhar
+    desenhar(); detalheModulo(atual)
+  }],
+  testes: ['Testes e regressões', () => {
+    const linha = (m) => `<tr><td>${eloMod(m.modulo)}</td><td class="n">${m.producao}</td><td><div class="barra" role="img" aria-label="${m.direto} direto, ${m.indireto} indireto, ${m.semTeste} sem teste">${[['direto', 'var(--s1)'], ['indireto', 'var(--s3)'], ['semTeste', 'var(--s2)']].map(([k, c]) => m[k] ? `<i style="flex:${m[k]};background:${c}" title="${m[k]}"></i>` : '').join('')}</div></td><td class="n">${m.direto}</td><td class="n">${m.indireto}</td><td class="n"><button class="elo" data-lac="${m.modulo}">${m.semTeste}</button></td><td class="n">${m.testes}</td></tr>`
+    $('#vista').innerHTML = `<h2>Alcance dos testes</h2><p>Direto: um teste importa o arquivo. Indireto: o teste chega nele por outro arquivo. Isto não mede cobertura de linhas. Clique em "nenhum" para ver as lacunas.</p><div class="controles"><span>${marca('var(--s1)')}Direto</span><span>${marca('var(--s3)')}Indireto</span><span>${marca('var(--s2)')}Nenhum</span></div><div class="rolagem"><table><tr><th>Módulo</th><th class="n">Produção</th><th>Proporção</th><th class="n">Direto</th><th class="n">Indireto</th><th class="n">Nenhum</th><th class="n">Testes</th></tr>${V.testes.modulos.map(linha).join('')}</table></div>
+      <h2 style="margin-top:24px">Grafo de testes</h2><div class="controles"><label>Módulo <select id="tm">${V.testes.modulos.filter((m) => m.testes).map((m) => `<option value="${m.modulo}">${esc(m.nome)} (${m.testes})</option>`).join('')}</select></label><label><input type="checkbox" id="so" checked> Só regressões</label><span>${marca('var(--s2)')}Regressão</span><span>${marca('var(--s3)')}Outro teste</span></div><p>Regressão: o nome indica proteção contra falha, ou o teste foi alterado em um commit de correção.</p><div class="rolagem" id="g"></div>`
+    const des = () => {
+      const ts = V.testes.arquivos.filter((t) => t.modulo === $('#tm').value && (!$('#so').checked || t.regressao)), alvos = [...new Set(ts.flatMap((t) => t.alvos))]
+      if (!ts.length) { $('#g').innerHTML = '<p>Nenhum teste de regressão identificado neste módulo.</p>'; return }
+      colunas($('#g'), [{ id: 't', nome: 'Testes' }, { id: 'p', nome: 'Código de produção testado' }], [...ts.map((t) => ({ id: t.caminho, col: 't', nome: curto(t.caminho), cor: t.regressao ? 'var(--s2)' : 'var(--s3)', dica: t.caminho })), ...alvos.map((a) => ({ id: a, col: 'p', nome: curto(a), cor: 'var(--s1)', dica: a }))], ts.flatMap((t) => t.alvos.map((a) => ({ de: t.caminho, para: a }))), detalheArquivo)
+    }
+    $('#tm').value = 'flow'; $('#tm').onchange = des; $('#so').onchange = des; des()
+    $('#vista').onclick = (e) => { const b = e.target.closest('[data-lac]'); if (!b) return; const m = V.testes.modulos.find((x) => x.modulo === b.dataset.lac); lado(`<h2>${esc(m.nome)}: sem teste</h2><p>Os mais corrigidos e maiores primeiro.</p>${ul('Arquivos', m.lacunas, (p) => eloArq(p, curto(p)))}`) }
+  }],
+  criticos: ['Críticos', () => {
+    const c = V.criticos
+    $('#vista').innerHTML = `<h2>Componentes críticos</h2><p>Pontos de 0 a 100: dependentes (30), correções no Git (25), módulos alcançados (15), tamanho (10), falta de teste direto (10) e área sensível (10). Servem para ordenar a atenção, não medem defeitos.</p><div class="controles">${LEG}</div><div class="rolagem" id="g"></div><h3>Lista</h3><div class="rolagem"><table><tr><th class="n">Pontos</th><th>Arquivo</th><th>Módulo</th><th>Por quê</th></tr>${c.arquivos.map((a) => `<tr><td class="n">${a.pontos}</td><td class="arq">${eloArq(a.caminho)}</td><td>${eloMod(a.modulo)}</td><td>${a.motivos.map(esc).join('; ')}</td></tr>`).join('')}</table></div>`
+    const cols = Object.entries(CAMADAS).map(([id, nome]) => ({ id, nome })).filter((k) => c.arquivos.some((a) => a.camada === k.id))
+    colunas($('#g'), cols, c.arquivos.map((a) => ({ id: a.caminho, col: a.camada, nome: `${a.pontos} · ${curto(a.caminho)}`, cor: 'var(--s1)', dica: a.motivos.join('; ') })), c.ligacoes, detalheArquivo)
+  }],
+  comunidades: ['Comunidades', () => {
+    $('#vista').innerHTML = `<h2>Comunidades</h2><p>Grupos de símbolos que o Graphify encontrou pelas ligações, com nome dado por regras locais: módulo dominante e arquivo dominante. As ${D.comunidades.length} maiores.</p><input type="search" id="q" placeholder="Filtrar" aria-label="Filtrar comunidades"><div class="rolagem"><table><thead><tr><th>Comunidade</th><th class="n">Símbolos</th><th class="n">Arquivos</th><th>Principais arquivos</th></tr></thead><tbody id="tb"></tbody></table></div>`
+    const des = () => { const q = $('#q').value.toLowerCase(); $('#tb').innerHTML = D.comunidades.filter((c) => (c.nome + c.arquivos).toLowerCase().includes(q)).map((c) => `<tr><td>${esc(c.nome)}</td><td class="n">${c.nos}</td><td class="n">${c.totalArquivos}</td><td class="arq">${c.arquivos.slice(0, 3).map((p) => eloArq(p, curto(p))).join(', ')}</td></tr>`).join('') }
+    $('#q').oninput = des; des()
+  }],
+}
+let atual = 'editor'
+function abrir(id) {
+  $('#vista').onclick = null; lado(PADRAO)
+  document.querySelectorAll('#abas button').forEach((b) => b.setAttribute('aria-selected', b.dataset.aba === id))
+  ABAS[id][1](); history.replaceState(null, '', `#${id}`)
+}
+$('#abas').innerHTML = Object.entries(ABAS).map(([id, [nome]]) => `<button role="tab" data-aba="${id}">${nome}</button>`).join('')
+$('#abas').onclick = (e) => e.target.dataset.aba && abrir(e.target.dataset.aba)
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-arq],[data-mod],[data-abrir]'); if (!b) return
+  if (b.dataset.arq) detalheArquivo(b.dataset.arq); else if (b.dataset.mod) detalheModulo(b.dataset.mod); else { atual = b.dataset.abrir; abrir('funcionalidades') }
+})
+$('#rev').textContent = `Revisão ${E.commit.slice(0, 8)} (${E.branch}), ${E.assunto}. Indexado em ${new Date(E.indexadoEm).toLocaleString('pt-BR')}${E.naoCommitados.length ? `, com ${E.naoCommitados.length} arquivo(s) não commitado(s)` : ''}.${E.revisaoConfirmada ? '' : ' ATENÇÃO: índice defasado em relação ao disco.'}`
+abrir(ABAS[location.hash.slice(1)] ? location.hash.slice(1) : 'arquitetura')
+</script>
+</body>
+</html>

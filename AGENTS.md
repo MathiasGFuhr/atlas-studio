@@ -19,13 +19,21 @@ Leia a seção de consolidação no início de ATLAS-STATUS.md. As seções data
 
 ## Mapa do código (Graphify local)
 
-Para localizar código, consulte o mapa antes de abrir arquivos grandes ou fazer buscas amplas. Ele roda no computador, sem IA e sem custo. Todos os agentes (Claude Code, Codex, Antigravity) usam os mesmos comandos, na raiz do repositório.
+Use primeiro o índice em `graphify-out/atlas/`. Ele roda no computador, sem IA e sem custo, e vale para todos os agentes (Claude Code, Codex, Antigravity). Execute os comandos na raiz do repositório. [Guia do mapa](docs/MAPA_DO_CODIGO.md)
 
-- **Antes da primeira consulta da tarefa e depois de editar:** `graphify update . --no-cluster`. Se `graphify-out/` não existir, o mesmo comando cria o mapa.
-- **Onde está:** `graphify def Classe.metodo` · **quem chama:** `graphify callers Classe.metodo` · **o que chama:** `graphify callees NOME` · **quem importa:** `graphify importers ARQUIVO` · **índice de um arquivo:** `graphify outline ARQUIVO`.
-- Com `arquivo:linha` em mãos, leia só esse trecho. `ComfyLipsyncExecutionService.ts` e `AiStudioProductionOrchestrator.ts` nunca devem ser lidos inteiros.
+**Antes de investigar um bug, modificar código ou analisar dependências, siga esta ordem:**
+
+1. **Resumo:** leia `graphify-out/atlas/RESUMO.md` (módulos, dependências de mão dupla, componentes críticos). Uma vez por sessão basta.
+2. **Revisão:** rode `node scripts/graphify/mapa.mjs estado`. Ele lê o `estado.json`, mostra o commit indexado e compara com o disco. Se houver `ATENÇÃO`, ou se a pasta não existir, rode `node scripts/graphify/mapa.mjs atualizar`.
+3. **Módulos e arquivos:** `node scripts/graphify/mapa.mjs modulo ID` lista os arquivos centrais e os vizinhos (sem ID, lista os módulos). Para símbolos: `graphify def Classe.metodo` e `graphify outline ARQUIVO`.
+4. **Dependências e canais IPC:** `node scripts/graphify/mapa.mjs impacto ARQUIVO` mostra dependentes, canais IPC, telas alcançadas e risco. Use `--todos` só quando a lista cortada fizer falta. Para uma função: `graphify callers Classe.metodo` · `graphify callees NOME` · `graphify importers ARQUIVO`.
+5. **Código-fonte:** leia só os trechos necessários; com `arquivo:linha` em mãos, só aquele trecho. `ComfyLipsyncExecutionService.ts` e `AiStudioProductionOrchestrator.ts` nunca devem ser lidos inteiros.
+6. **Testes:** rode os "Testes diretos" indicados pelo `impacto` e escolha entre os indiretos conforme o risco. Depois de editar, rode `node scripts/graphify/mapa.mjs atualizar` e `node scripts/graphify/mapa.mjs impacto --diff`. Isso não substitui a validação completa abaixo quando ela for exigida.
+
+- **Nunca carregue inteiros no contexto** o `graphify-out/graph.json` nem o `graphify-out/atlas/indice.json`. O mesmo vale para `agrupamento.json`, `comunidades.json`, `mapa.html` e os arquivos de `visoes/`. São JSON de uma linha só: `cat`, `Read` ou um `rg` comum devolvem o arquivo todo. Use os comandos acima.
+- **Confirme no código-fonte** o que for importante para a decisão. O mapa indica onde olhar; o código continua sendo a fonte da verdade.
 - **Limites:** resposta vazia não prova que algo não existe. `graphify tests` deixa passar testes e `callers` pode omitir chamadas dentro de testes, callbacks e canais IPC. Antes de apagar, renomear ou mudar uma assinatura, confirme com busca de texto. Evite `graphify query`: devolve listas longas e vagas.
-- O mapa indica onde olhar; o código continua sendo a fonte da verdade. Não instale os hooks do Graphify nem envie o repositório à versão em nuvem sem pedido do usuário.
+- `mapa.mjs atualizar` já executa o `graphify update . --no-cluster`; não é preciso rodar os dois. Não instale os hooks do Graphify nem envie o repositório à versão em nuvem sem pedido do usuário.
 
 ## Validação local no Windows
 
