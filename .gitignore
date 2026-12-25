@@ -72,3 +72,6 @@ dist-electron-build.log
 # Impeccable local machine overrides and caches (keep PRODUCT.md, DESIGN.md, .impeccable/config.json and design.json in git)
 .impeccable/config.local.json
 .impeccable/hook.cache.json
+
+# Mapa local do código (Graphify), gerado em cada máquina
+graphify-out/

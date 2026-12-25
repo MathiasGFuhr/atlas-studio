@@ -1,0 +1,8 @@
+# Fora do mapa: não é código do Atlas
+.github/workflows/
+.agents/skills/
+docs/visual-renaissance/
+docs/real-production-lab/
+docs/checkpoints/
+amostras-voz/
+design-references/
