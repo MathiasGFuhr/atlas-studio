@@ -1,0 +1,180 @@
+import { useState, type ReactNode } from 'react'
+import { Check, Image, Loader2, Map as MapIcon, Pause, Play, RefreshCw, Upload } from 'lucide-react'
+import { automationRunning, dependentReferenceJobs, displayImage, type PreviewProject, type PreviewReference, type PreviewReferenceJob, type PreviewReferenceRegenerateInput } from '../../../shared/atlasPreview/contracts'
+import { Modal } from '../Modal'
+import { Button, Field, thumbUrl } from './controls'
+import type { PreviewStep } from './previewSteps'
+import { StepAction } from './StepHeader'
+
+const statuses={waiting:'Aguardando a vez',queued:'Na fila',running:'Criando…',ready:'Pronta',failed:'Falhou',uncertain:'Conferir no Flow'}
+function directionText(d:NonNullable<NonNullable<PreviewProject['automation']>['direction']>):string{
+  if(d.writing)return `${d.written} de ${d.total} cenas escritas. Pode levar alguns minutos; as imagens só começam depois.`
+  const rest=d.total-d.written,rules=d.memories?` com ${d.memories} ${d.memories===1?'regra':'regras'} do Atlas Neural`:''
+  return `${d.provider??'A IA'} escreveu ${d.written} de ${d.total} cenas${rules}.${rest?` ${rest===1?'1 cena ficou':rest+' cenas ficaram'} com o texto de proteção do Atlas.`:''}`
+}
+function jobVersions(job:PreviewReferenceJob,references:PreviewReference[]):PreviewReference[]{
+  const seen=new Set<string>()
+  const ids=[...(job.historyReferenceIds??[]),...(job.referenceId?[job.referenceId]:[])]
+  const out:PreviewReference[]=[]
+  for(const id of ids){
+    if(seen.has(id))continue
+    seen.add(id)
+    const found=references.find(r=>r.id===id)
+    if(found)out.push(found)
+  }
+  return out
+}
+export function visualTitle(p:PreviewProject):string{
+  const a=p.automation
+  if(!a)return 'O visual aparece aqui'
+  if(a.interrupted||a.status==='failed')return 'A criação das imagens parou'
+  if(a.status==='paused')return 'Criação pausada'
+  if(a.status==='analyzing')return a.direction?.writing?'A IA está escrevendo cada cena':'Analisando a música'
+  if(a.status==='references')return 'Criando o visual do clipe'
+  return 'Este é o visual do clipe'
+}
+function visualText(p:PreviewProject):string{
+  const a=p.automation!
+  if(a.interrupted||a.status==='failed')return 'O que ficou pronto está guardado. Continue quando quiser.'
+  if(a.status==='paused')return a.references.every(r=>r.status==='ready')?'Confira as imagens. Quando estiver do seu gosto, continue para criar as cenas.':'Nenhum pedido novo é enviado enquanto estiver pausado. O que já foi enviado pode terminar.'
+  if(a.status==='analyzing')return 'As imagens começam depois disso. Pode sair desta tela.'
+  if(a.status==='references')return 'As cenas começam sozinhas quando estas imagens ficarem prontas. Pode sair desta tela.'
+  if(a.status==='frames')return 'As cenas já estão sendo criadas a partir dele. Clique numa imagem para ver grande, trocar ou pedir outra.'
+  return 'Clique numa imagem para ver grande, trocar ou pedir outra.'
+}
+export function VisualStep({p,busy,slot,modelField,onOpenStage,onPause,onResume,onFinish,onReconcile,onRegenerateReference,onSelectReferenceVersion,onImportReference,onStep}:{
+  p:PreviewProject;busy:boolean;slot:HTMLElement|null;modelField:ReactNode
+  onOpenStage:()=>void;onPause:()=>void;onResume:()=>void;onFinish:()=>void
+  onReconcile:(confirmResetUnverified:boolean)=>Promise<unknown>|void
+  onRegenerateReference:(input:PreviewReferenceRegenerateInput)=>Promise<unknown>|void
+  onSelectReferenceVersion:(key:string,referenceId:string)=>Promise<unknown>|void
+  onImportReference:(key:string)=>Promise<PreviewProject|undefined>|void
+  onStep:(step:PreviewStep)=>void
+}){
+  const a=p.automation
+  const [modalKey,setModalKey]=useState<string|null>(null)
+  const [previewRefId,setPreviewRefId]=useState<string|null>(null)
+  const [regenMode,setRegenMode]=useState(false)
+  // O texto fica guardado por referência: fechar a janela ou uma recusa do Flow não apaga o que foi escrito.
+  const [regenTexts,setRegenTexts]=useState<Record<string,{adjustment:string;prompt:string|null}>>({})
+  const [includeDependents,setIncludeDependents]=useState(true)
+  const ready=p.scenes.filter(s=>displayImage(s)?.inputRevision===s.inputRevision).length
+  const running=automationRunning(a)&&!a?.interrupted
+  const scenesBusy=p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??''))
+  const uncertainItems=[
+    ...(a?.references.filter(j=>j.status==='uncertain').map(j=>({label:j.title,detail:j.error}))??[]),
+    ...p.scenes.filter(s=>s.generation?.status==='uncertain').map(s=>({label:s.title,detail:s.generation?.error})),
+  ]
+  const activeJob=modalKey&&a?a.references.find(j=>j.key===modalKey)??null:null
+  const regenText=activeJob?regenTexts[activeJob.key]:undefined
+  const adjustment=regenText?.adjustment??'',customPrompt=regenText?.prompt??activeJob?.prompt??''
+  const setRegenText=(patch:Partial<{adjustment:string;prompt:string|null}>)=>{if(modalKey)setRegenTexts(all=>({...all,[modalKey]:{...(all[modalKey]??{adjustment:'',prompt:null}),...patch}}))}
+  const activeVersions=activeJob?jobVersions(activeJob,p.references):[]
+  const viewedRef=activeVersions.find(r=>r.id===previewRefId)??activeVersions.find(r=>r.id===activeJob?.referenceId)??activeVersions.at(-1)??null
+  const affectedDependents=activeJob&&a?dependentReferenceJobs(a.references,activeJob.key).filter(d=>d.status!=='waiting'||d.referenceId||d.flowSceneId):[]
+
+  const lockReason=busy?'Aguarde a operação atual':a?.phase==='analyzing'?'Aguarde a análise da música':activeJob&&['queued','running','uncertain'].includes(activeJob.status)?'Aguarde esta imagem terminar':scenesBusy?'Para trocar, pause e espere as cenas em andamento':''
+
+  function openReference(job:PreviewReferenceJob){
+    const versions=jobVersions(job,p.references)
+    setModalKey(job.key)
+    setPreviewRefId(job.referenceId??versions.at(-1)?.id??null)
+    setRegenMode(false)
+    setIncludeDependents(true)
+  }
+
+  async function importFromPc(key:string){
+    const next=await onImportReference(key)
+    if(next?.automation){
+      const updatedJob=next.automation.references.find(j=>j.key===key)
+      if(updatedJob?.referenceId)setPreviewRefId(updatedJob.referenceId)
+    }
+  }
+
+  async function submitRegenerate(){
+    if(!activeJob)return
+    const promptChanged=customPrompt.trim()&&customPrompt.trim()!==activeJob.prompt.trim()
+    const payload:PreviewReferenceRegenerateInput={
+      key:activeJob.key,
+      ...(promptChanged?{prompt:customPrompt.trim()}:adjustment.trim()?{adjustment:adjustment.trim()}:{}),
+      includeDependents:affectedDependents.length>0?includeDependents:false,
+      confirmedPaidRun:true,
+      uploadConsent:true,
+    }
+    setModalKey(null)
+    if(await onRegenerateReference(payload))setRegenTexts(all=>{const next={...all};delete next[payload.key];return next})
+  }
+
+  if(!a)return <>
+    <StepAction slot={slot}><Button onClick={()=>onStep('idea')}>Ir para a ideia</Button></StepAction>
+    <div className="ap-blank"><Image size={26}/><h2>{visualTitle(p)}</h2><p>Quando você aprovar a ideia, o Atlas cria o cantor, a banda, o palco e a plateia. Eles servem de modelo para todas as cenas.</p></div>
+  </>
+
+  const refsReady=a.references.filter(r=>r.status==='ready').length
+  const people=a.references.filter(j=>!j.cameraId),angles=a.references.filter(j=>j.cameraId)
+  const stopped=!running&&a.status!=='review'
+  const card=(j:PreviewReferenceJob,index:number,big:boolean)=>{
+    const versions=jobVersions(j,p.references),ref=p.references.find(r=>r.id===j.referenceId)??versions.at(-1)
+    const working=['queued','running'].includes(j.status)
+    const label=j.pendingRegenerate?'Será refeita ao concluir':j.status==='ready'?'':statuses[j.status]
+    return <button type="button" key={j.key} className={'ap-visual-card'+(big&&index===0?' ap-visual-main':'')+(ref&&j.status!=='ready'?' ap-visual-redo':'')} aria-label={`Abrir ${j.title}${label?`, ${label}`:''}`} onClick={()=>openReference(j)}>
+      {ref?<img src={thumbUrl(ref.url,big&&index===0?1080:360)} alt=""/>:<span className="ap-visual-blank">{working?<Loader2 size={24} className="ap-spin"/>:<Image size={24}/>}</span>}
+      <span className="ap-visual-name">{j.title}{label&&<small className={j.status==='failed'?'ap-bad':undefined}>{working&&ref&&<Loader2 size={12} className="ap-spin"/>} {label}</small>}</span>
+    </button>
+  }
+  return <>
+    <StepAction slot={slot}>{running&&<Button secondary disabled={busy} title="Impede novos envios; o que já foi enviado pode terminar" onClick={onPause}><Pause size={15}/> Pausar</Button>}{stopped?<Button disabled={busy} onClick={onResume}><Play size={15}/> Continuar</Button>:<Button onClick={()=>onStep('scenes')}>Ver as cenas</Button>}</StepAction>
+    <div className="ap-step-intro"><div><h2>{visualTitle(p)}</h2><p>{visualText(p)}</p></div>{stopped&&<Button secondary disabled={busy} onClick={onFinish}>Encerrar e editar à mão</Button>}</div>
+    {a.status!=='review'&&<div className="ap-visual-progress"><div><span>Visual: {refsReady} de {a.references.length}</span><progress aria-label="Imagens do visual prontas" max={Math.max(1,a.references.length)} value={refsReady}/></div><div><span>Cenas: {ready} de {p.scenes.length}</span><progress aria-label="Cenas prontas" max={Math.max(1,p.scenes.length)} value={ready}/></div></div>}
+    {a.error&&<p role="alert" className="ap-error">{a.error}</p>}
+    {uncertainItems.length>0&&<div className="ap-notice-line" role="region" aria-label="Imagens sem confirmação"><p><strong>{uncertainItems.length===1?'1 imagem sem confirmação do Flow.':`${uncertainItems.length} imagens sem confirmação do Flow.`}</strong> {uncertainItems.slice(0,4).map(i=>i.label).join(', ')}{uncertainItems.length>4?` e mais ${uncertainItems.length-4}`:''}{uncertainItems[0]?.detail?` · ${uncertainItems[0].detail}`:''}</p><div className="ap-stage-toolbar"><Button secondary disabled={busy} onClick={()=>void onReconcile(false)}><RefreshCw size={14}/> Conferir no Flow</Button><Button secondary disabled={busy} onClick={()=>void onReconcile(true)}>Já conferi, liberar</Button></div></div>}
+    {people.length>0&&<div className="ap-visual-grid">{people.map((j,i)=>card(j,i,true))}</div>}
+    {angles.length>0&&<><h3 className="ap-visual-heading">Ângulos do palco</h3><div className="ap-visual-angles">{angles.map((j,i)=>card(j,i,false))}</div></>}
+    <footer className="ap-step-footer"><span>{refsReady} de {a.references.length} imagens prontas{a.direction?` · ${directionText(a.direction)}`:''}</span>
+      <Button secondary onClick={onOpenStage}><MapIcon size={15}/> Palco e câmeras</Button>
+      <details className="ap-more"><summary>Opções avançadas</summary><div>{modelField}</div></details>
+    </footer>
+      {activeJob&&<Modal open size="xl" title={activeJob.title} onClose={()=>setModalKey(null)}>
+        <div className="ap-shell ap-ref-dialog">
+          <div className="ap-panel-head">
+            <p>{activeJob.pendingRegenerate?'Será refeita ao concluir':statuses[activeJob.status]}{lockReason?` · ${lockReason}`:''}</p>
+            <div className="ap-stage-toolbar">
+              <Button secondary disabled={!!lockReason} onClick={()=>void importFromPc(activeJob.key)}><Upload size={14}/> Usar uma foto do computador</Button>
+              {!regenMode&&<Button secondary disabled={!!lockReason} onClick={()=>setRegenMode(true)}><RefreshCw size={14}/> Criar outra</Button>}
+            </div>
+          </div>
+          {activeJob.error&&<p className="ap-error">{activeJob.error}</p>}
+          {viewedRef&&<div className="ap-ref-dialog-stage"><img src={viewedRef.url} alt={activeJob.title}/></div>}
+          {activeVersions.length>1&&<div className="ap-ref-versions">
+            <div className="ap-ref-versions-list">{activeVersions.map((ver,idx)=>{
+              const isCurrent=ver.id===activeJob.referenceId
+              const isViewed=ver.id===viewedRef?.id
+              return <button type="button" key={ver.id} className={'ap-ref-ver-thumb'+(isViewed?' active':'')+(isCurrent?' current':'')} onClick={()=>setPreviewRefId(ver.id)}>
+                <img src={ver.url} alt={`${activeJob.title} versão ${idx+1}`}/>
+                <span>v{idx+1}{isCurrent?' · em uso':''}</span>
+              </button>
+            })}</div>
+            {viewedRef&&viewedRef.id!==activeJob.referenceId&&<Button secondary disabled={!!lockReason} onClick={()=>{const targetId=viewedRef.id;const targetKey=activeJob.key;setModalKey(null);void onSelectReferenceVersion(targetKey,targetId)}}><Check size={14}/> Usar versão v{activeVersions.findIndex(v=>v.id===viewedRef.id)+1}</Button>}
+          </div>}
+          {regenMode&&<div className="ap-ref-regen-form">
+            <Field label="O que ajustar na nova imagem (opcional)">
+              <textarea rows={2} maxLength={1500} disabled={busy} placeholder="Ex.: sem chapéu, jaqueta escura, iluminação mais quente, manter violão visível…" value={adjustment} onChange={e=>setRegenText({adjustment:e.target.value})}/>
+            </Field>
+            <details className="ap-ref-prompt-details">
+              <summary>Editar o texto completo (avançado)</summary>
+              <textarea rows={4} maxLength={8000} disabled={busy} value={customPrompt} aria-label="Texto completo da imagem" onChange={e=>setRegenText({prompt:e.target.value})}/>
+            </details>
+            {affectedDependents.length>0&&<label className="ap-check">
+              <input type="checkbox" checked={includeDependents} disabled={busy} onChange={e=>setIncludeDependents(e.target.checked)}/>
+              Refazer também o que depende desta: {affectedDependents.map(d=>d.title).join(', ')}
+            </label>}
+            <p className="ap-caption">{a.status==='review'?'Gera nova imagem no Flow (pode consumir créditos) confirmando o direito de uso das referências. As cenas já prontas não serão refeitas automaticamente; você escolhe depois nas Cenas.':'Gera nova imagem no Flow (pode consumir créditos) confirmando o direito de uso das referências e pausa ao concluir as referências para você conferir antes das cenas.'}</p>
+            <div className="ap-ref-regen-actions">
+              <Button secondary disabled={busy} onClick={()=>setRegenMode(false)}>Cancelar</Button>
+              <Button disabled={!!lockReason} onClick={()=>void submitRegenerate()}><RefreshCw size={14}/> Criar no Flow</Button>
+            </div>
+          </div>}
+        </div>
+      </Modal>}
+  </>
+}

@@ -444,6 +444,8 @@ export function buildFullPreviewDirectorPrompt(params: {
         'O pedido abaixo é sobre ESTA cena, mesmo que o usuário não diga qual é ("não gostei", "tira o violão", "deixa mais escuro"). Use exatamente este id nas ações, não altere outras cenas e nunca pergunte qual é a cena nem onde ela está.',
         'Só saia desta cena se o pedido citar outra cena, faixa ou trecho, ou falar da música ou da montagem inteira.',
         'Se a correção mudar o que aparece na imagem, use `update_scene` com o `imagePrompt` completo já corrigido e `"requestGenerate": true`.',
+        'Se o usuário só disser que não gostou, escreva você um `imagePrompt` novo e completo, com enquadramento, ação ou luz claramente diferentes, mantendo identidade, figurino, cenário e as regras da faixa. Nunca devolva o mesmo `imagePrompt`: a tela só libera o botão de gerar quando o texto da cena muda.',
+        'Na resposta, conte em português simples, em uma ou duas frases, o que muda na imagem.',
         '',
       ]
     : []

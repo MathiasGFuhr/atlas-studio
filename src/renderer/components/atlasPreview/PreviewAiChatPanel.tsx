@@ -27,7 +27,7 @@ interface PreviewAiChatPanelProps {
   generateDisabled?: boolean
   /** Por que a IA só pode responder agora, sem alterar cenas. */
   readOnlyReason?: string
-  /** A cena selecionada tem mudanças na Direção da cena que a IA ainda não vê. */
+  /** A cena selecionada tem mudanças no painel da cena que a IA ainda não vê. */
   unsavedScene?: boolean
   onFocusScene: (sceneId: string | undefined, startSec: number | undefined) => void
   /** Solta a cena para conversar sobre a música inteira. */

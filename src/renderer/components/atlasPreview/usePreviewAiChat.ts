@@ -29,7 +29,7 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
   const [provider, setProvider] = useState<PreviewAiProvider | ''>('')
   const [input, setInput] = useSessionState(`atlas.preview.${project.id}.chat`, '')
   const [voiceDraft, setVoiceDraft] = useState<VoiceAudioMeta | null>(null)
-  const [pending, setPending] = useState<{ text: string } | null>(null)
+  const [pending, setPending] = useState<{ text: string; sceneId: string | null } | null>(null)
   const sendingRef = useRef(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -70,7 +70,7 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
     }
     const voiceAudio = overrideVoiceAudio !== undefined ? overrideVoiceAudio : voiceDraft
     sendingRef.current = true
-    setPending({ text })
+    setPending({ text, sceneId: selectedSceneId })
     setError('')
     if (!spoken) {
       setInput('')

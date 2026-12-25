@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Loader2, RefreshCw, Send, Trash2, Undo2 } from 'lucide-react'
 import { conceptOutdated } from '../../../shared/atlasPreview/concept'
 import type { PreviewConceptIdea } from '../../../shared/atlasPreview/contracts'
@@ -9,7 +9,7 @@ import { getAtlasApi } from '../../lib/api'
 import { VoiceAudioPlayer } from '../voice/VoiceAudioPlayer'
 import { VoiceErrorNotice, VoiceRecordButton, VoiceRecordingBar } from '../voice/VoiceComposerControls'
 import { VoiceConversationButton, VoiceConversationPanel } from '../voice/VoiceConversation'
-import { Button, Field } from './controls'
+import { Button } from './controls'
 import { conceptErrorText, type PreviewConceptState } from './usePreviewConcept'
 
 type TextKey = Exclude<keyof PreviewConceptIdea, 'moments'>
@@ -34,70 +34,108 @@ function ideaFields(concept: Pick<PreviewConceptState, 'config'>, singer: string
   ]
 }
 
+const TRECHOS: readonly [RegExp, string][] = [
+  [/intro|abertura/i, 'intro'], [/pr[ée].?refr/i, 'pre'], [/refr/i, 'refrao'], [/verso|estrofe/i, 'verso'],
+  [/ponte|bridge/i, 'ponte'], [/solo|instrumental/i, 'solo'], [/final|encerra|outro/i, 'final'], [/fala/i, 'fala'],
+]
+const trechoOf = (title: string): string | undefined => TRECHOS.find(([test]) => test.test(title))?.[1]
+
+/** Texto para ler; vira campo só quando a pessoa pede para mudar. */
+function EditableText({ label, value, max, locked, short, onChange }: { label: string; value: string; max: number; locked: boolean; short: boolean; onChange: (value: string) => void }) {
+  const [editing, setEditing] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  const close = () => { setEditing(false); requestAnimationFrame(() => button.current?.focus()) }
+  return (
+    <div className="ap-idea-text">
+      <div className="ap-idea-text-head">
+        <h3>{label}</h3>
+        <button ref={button} type="button" className="ap-link" disabled={locked} aria-expanded={editing} aria-label={`${editing ? 'Concluir' : 'Mudar'}: ${label}`} onClick={() => (editing ? close() : setEditing(true))}>{editing ? 'Pronto' : 'Mudar'}</button>
+      </div>
+      {editing
+        ? <textarea autoFocus aria-label={label} rows={3} maxLength={max} disabled={locked} value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); close() } }} />
+        : <p className={short ? 'ap-idea-short' : undefined}>{value.trim() || 'Ainda sem texto.'}</p>}
+    </div>
+  )
+}
+
+function IdeaMoments({ concept, idea, locked }: { concept: PreviewConceptState; idea: PreviewConceptIdea; locked: boolean }) {
+  const [picked, setPicked] = useState<number | null>(null)
+  if (!idea.moments.length) return null
+  const moment = picked === null ? undefined : idea.moments[picked]
+  const when = (m: { start: number; end: number }) => `${clock(m.start)} a ${clock(m.end)}`
+  const change = (patch: Partial<PreviewConceptIdea['moments'][number]>) => concept.changeIdea({ moments: idea.moments.map((old, n) => (n === picked ? { ...old, ...patch } : old)) })
+  return (
+    <section className="ap-idea-moments" aria-label="Momentos da música">
+      <h3>O que acontece em cada momento da música</h3>
+      <div className="ap-moment-strip">
+        {idea.moments.map((m, i) => (
+          <button
+            key={`${m.start}-${m.end}-${i}`} type="button" aria-pressed={i === picked} aria-label={`${when(m)}: ${m.title || 'momento sem nome'}`} title={`${when(m)} · ${m.title}`}
+            data-trecho={trechoOf(m.title)} style={{ flexGrow: Math.max(1, m.end - m.start) }} onClick={() => setPicked(i === picked ? null : i)}
+          >{m.title || clock(m.start)}</button>
+        ))}
+      </div>
+      {moment ? (
+        <div className="ap-moment-open">
+          <div className="ap-idea-text-head"><span className="ap-time">{when(moment)}</span><button type="button" className="ap-link" disabled={locked} aria-label={`Remover momento de ${when(moment)}`} onClick={() => { concept.changeIdea({ moments: idea.moments.filter((_, n) => n !== picked) }); setPicked(null) }}><Trash2 size={13} /> Remover</button></div>
+          <input aria-label={`Nome do momento de ${when(moment)}`} maxLength={80} disabled={locked} value={moment.title} onChange={(e) => change({ title: e.target.value })} />
+          <textarea aria-label={`O que aparece de ${when(moment)}`} rows={3} maxLength={400} disabled={locked} value={moment.idea} onChange={(e) => change({ idea: e.target.value })} />
+        </div>
+      ) : <p className="ap-hint">Clique num momento para ler ou mudar.</p>}
+    </section>
+  )
+}
+
+const MAIN_TEXTS: readonly TextKey[] = ['wardrobeSinger', 'scenery', 'lighting', 'camera']
+
 export function ConceptPanel({ concept, singer, disabled }: { concept: PreviewConceptState; singer: string; disabled: boolean }) {
   const { idea, stage } = concept
+  const [showAll, setShowAll] = useState(false)
+  const [renaming, setRenaming] = useState(false)
   const locked = disabled || stage !== null
   if (!idea) return null
 
   const outdated = conceptOutdated(concept.ideaConfig, concept.config)
   const askSafely = (text?: string) => void concept.ask(text).catch((e) => concept.setError(conceptErrorText(e)))
+  const fields = ideaFields(concept, singer)
+  const [story, ...others] = fields
+  const text = (f: (typeof fields)[number]) => <EditableText key={f.key} short={!showAll && f.key !== 'story'} label={f.label} value={idea[f.key]} max={f.max} locked={locked} onChange={(value) => concept.changeIdea({ [f.key]: value })} />
 
   return (
-    <section className="ap-panel" aria-label="Ideia do clipe">
-      <div className="ap-panel-head">
-        <div>
-          <h2>Ideia do clipe</h2>
-          <p>Mude qualquer texto aqui ou converse com a IA. A prévia será gerada com o que estiver escrito.</p>
+    <section className="ap-idea" aria-label="Ideia do clipe">
+      <div className="ap-idea-main">
+        {outdated && (
+          <div className="ap-notice-line" role="status">
+            <p><strong>Você mudou as escolhas depois desta ideia.</strong> A IA pode adaptar os textos.</p>
+            <Button secondary disabled={locked} onClick={() => askSafely('Adapte a ideia às escolhas atuais de apresentação, formação, banda e plateia.')}>Adaptar a ideia</Button>
+          </div>
+        )}
+        <div className="ap-idea-title">
+          {renaming
+            ? <input autoFocus aria-label="Nome da ideia" maxLength={120} disabled={locked} value={idea.title} onChange={(e) => concept.changeIdea({ title: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setRenaming(false) }} />
+            : <h2>{idea.title || 'Ideia sem nome'}</h2>}
+          <button type="button" className="ap-link" disabled={locked} aria-label={renaming ? 'Concluir: nome da ideia' : 'Mudar: nome da ideia'} onClick={() => setRenaming((v) => !v)}>{renaming ? 'Pronto' : 'Mudar nome'}</button>
         </div>
-        <div className="ap-stage-toolbar">
-          {concept.previous && <Button secondary disabled={locked} onClick={concept.undo}><Undo2 size={14} /> Voltar à anterior</Button>}
+        <div className="ap-idea-story">{story && text(story)}</div>
+        <div className="ap-idea-facts">{others.filter((f) => showAll || MAIN_TEXTS.includes(f.key)).map(text)}</div>
+        <button type="button" className="ap-link" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
+          {showAll ? 'Mostrar só o resumo' : `Ler tudo, com ${others.filter((f) => !MAIN_TEXTS.includes(f.key)).map((f) => f.label.replace(/^Roupa · /, 'roupa da ').replace('roupa da segundo', 'roupa do segundo').toLowerCase()).join(', ')}`}
+        </button>
+        <IdeaMoments concept={concept} idea={idea} locked={locked} />
+        {concept.basis.length > 0 && <p className="ap-hint">Base da ideia: {concept.basis.join(', ')}{concept.provider ? ` · ${concept.provider}` : ''}</p>}
+      </div>
+      <ConceptChat
+        concept={concept} disabled={disabled}
+        tools={<>
           <Button secondary disabled={locked} onClick={() => askSafely()}><RefreshCw size={14} /> Outra ideia</Button>
-        </div>
-      </div>
-      {outdated && (
-        <div className="ap-reconcile-box" role="status">
-          <div><strong>Você mudou as escolhas depois desta ideia</strong><p>Peça à IA para adaptar, ou ajuste os textos à mão.</p></div>
-          <Button secondary disabled={locked} onClick={() => askSafely('Adapte a ideia às escolhas atuais de apresentação, formação, banda e plateia.')}>Adaptar a ideia</Button>
-        </div>
-      )}
-      <div className="ap-concept">
-        <div className="ap-concept-fields">
-          <Field label="Nome da ideia"><input maxLength={120} disabled={locked} value={idea.title} onChange={(e) => concept.changeIdea({ title: e.target.value })} /></Field>
-          {ideaFields(concept, singer).map((f) => (
-            <Field key={f.key} label={f.label}>
-              <textarea rows={2} maxLength={f.max} disabled={locked} value={idea[f.key]} onChange={(e) => concept.changeIdea({ [f.key]: e.target.value })} />
-            </Field>
-          ))}
-          {idea.moments.length > 0 && (
-            <div className="ap-concept-moments">
-              <h3>Momentos da música</h3>
-              <ol>
-                {idea.moments.map((m, i) => {
-                  const change = (patch: Partial<typeof m>) => concept.changeIdea({ moments: idea.moments.map((old, n) => (n === i ? { ...old, ...patch } : old)) })
-                  const when = `${clock(m.start)} a ${clock(m.end)}`
-                  return (
-                    <li key={`${m.start}-${m.end}-${i}`}>
-                      <span className="ap-time">{when}</span>
-                      <div>
-                        <input aria-label={`Nome do momento de ${when}`} maxLength={80} disabled={locked} value={m.title} onChange={(e) => change({ title: e.target.value })} />
-                        <textarea aria-label={`O que aparece de ${when}`} rows={2} maxLength={400} disabled={locked} value={m.idea} onChange={(e) => change({ idea: e.target.value })} />
-                      </div>
-                      <Button secondary disabled={locked} aria-label={`Remover momento de ${when}`} title="Remover momento" onClick={() => concept.changeIdea({ moments: idea.moments.filter((_, n) => n !== i) })}><Trash2 size={13} /></Button>
-                    </li>
-                  )
-                })}
-              </ol>
-            </div>
-          )}
-        </div>
-        <ConceptChat concept={concept} disabled={disabled} />
-      </div>
-      {concept.basis.length > 0 && <p className="ap-caption">Base da ideia: {concept.basis.join(', ')}{concept.provider ? ` · ${concept.provider}` : ''}</p>}
+          {concept.previous && <Button secondary disabled={locked} onClick={concept.undo}><Undo2 size={14} /> Voltar à anterior</Button>}
+        </>}
+      />
     </section>
   )
 }
 
-function ConceptChat({ concept, disabled }: { concept: PreviewConceptState; disabled: boolean }) {
+function ConceptChat({ concept, disabled, tools }: { concept: PreviewConceptState; disabled: boolean; tools: ReactNode }) {
   const [input, setInput] = useState('')
   const inputRef = useRef(input)
   inputRef.current = input
@@ -152,7 +190,8 @@ function ConceptChat({ concept, disabled }: { concept: PreviewConceptState; disa
 
   return (
     <aside className="ap-chat ap-concept-chat" aria-label="Conversa sobre a ideia">
-      <h3>Converse sobre a ideia</h3>
+      <h3>Quer mudar algo? É só pedir</h3>
+      <div className="ap-stage-toolbar">{tools}</div>
       <div className="ap-chat-thread" ref={threadRef}>
         {concept.messages.map((m) => (
           <div key={m.id} className={'ap-chat-msg ap-chat-msg-' + m.role}>
@@ -196,12 +235,13 @@ function ConceptChat({ concept, disabled }: { concept: PreviewConceptState; disa
 /** Depois de iniciada a produção, a ideia aprovada fica só para consulta. */
 export function ApprovedConcept({ idea, singer, config }: { idea: PreviewConceptIdea; singer: string; config: PreviewConceptState['config'] }) {
   return (
-    <details className="ap-panel ap-concept-approved">
-      <summary>Ideia aprovada: {idea.title}</summary>
+    <section className="ap-idea-approved" aria-label="Ideia aprovada">
+      <h2>{idea.title || 'Ideia sem nome'}</h2>
+      <p className="ap-hint">Esta ideia já virou imagens e fica aqui para consulta. Para mudar algo, troque uma imagem no Visual ou peça na conversa das Cenas.</p>
       <dl>
-        {ideaFields({ config }, singer).filter((f) => idea[f.key]).map((f) => <div key={f.key}><dt>{f.label}</dt><dd>{idea[f.key]}</dd></div>)}
+        {ideaFields({ config }, singer).filter((f) => idea[f.key]).map((f) => <div key={f.key} className={f.key === 'story' ? 'ap-idea-wide' : undefined}><dt>{f.label}</dt><dd>{idea[f.key]}</dd></div>)}
         {idea.moments.map((m, i) => <div key={i}><dt>{clock(m.start)} a {clock(m.end)}{m.title ? ` · ${m.title}` : ''}</dt><dd>{m.idea}</dd></div>)}
       </dl>
-    </details>
+    </section>
   )
 }

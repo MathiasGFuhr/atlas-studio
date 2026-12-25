@@ -1,19 +1,20 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, Check, Clapperboard, ExternalLink, Film, Loader2, Pause, Play, RefreshCw, Square } from 'lucide-react'
+import { AlertTriangle, Check, ExternalLink, Film, Loader2, Pause, Play, RefreshCw, Square } from 'lucide-react'
 import {
   COMFY_WORKFLOW_PRESET_LABELS,
   formatComfyDuration,
   isComfyBuiltInPreset,
   type ComfyConfig,
 } from '../../../shared/comfy'
-import { resolvePreviewVideoEngine, type PreviewProject } from '../../../shared/atlasPreview/contracts'
+import { displayImage, resolvePreviewVideoEngine, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
 import { ComfyRunpodBar } from '../lipsync/ComfyRunpodBar'
 import { useConfirm } from '../../hooks/useConfirm'
 import type { ConfirmDetail } from '../Modal'
-import { Button } from './controls'
+import { Button, thumbUrl } from './controls'
+import { StepAction } from './StepHeader'
 
 type Action='start'|'pause'|'cancel'|'retry'|'deliver'|'release'
 
@@ -23,11 +24,12 @@ function comfyPresetLabel(preset:string|undefined,customName?:string):string{
   return isComfyBuiltInPreset(preset)?COMFY_WORKFLOW_PRESET_LABELS[preset]:preset
 }
 
-export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,onPick}:{p:PreviewProject;state:PreviewVideoProduction|null;selected:string|null;busy:boolean;onPrepare:()=>void;onControl:(action:Action,sceneId?:string)=>void;onPick:(id:string)=>void}){
+export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onControl,onPick,onShowScene,onGoScenes}:{p:PreviewProject;state:PreviewVideoProduction|null;selected:string|null;busy:boolean;slot:HTMLElement|null;onPrepare:()=>void;onControl:(action:Action,sceneId?:string)=>void;onPick:(id:string|null)=>void;onShowScene:(id:string)=>void;onGoScenes:()=>void}){
   const comfyQueue=useComfyQueue()
   const {ask,dialog}=useConfirm()
   const refreshComfyQueue=comfyQueue.refresh
   const [expanded,setExpanded]=useState(false)
+  const [advanced,setAdvanced]=useState(false)
   const [now,setNow]=useState(()=>Date.now())
   const current=state?.revision===p.revision?state:null
   const approved=p.approvedRevision===p.revision
@@ -111,7 +113,6 @@ export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,
   const comfyTimingText=comfyProgress
     ?[
       comfyElapsedMs!=null&&Number.isFinite(comfyElapsedMs)?`${formatComfyDuration(comfyElapsedMs)} decorridos`:null,
-      comfyProgress.timing?.remainingMs!=null?`falta ~${formatComfyDuration(comfyProgress.timing.remainingMs)}`:comfyProgress.counts.done===0?'estimativa após a 1ª cena':null,
       `${comfyProgress.counts.done} prontas`,
       comfyInFlight>0?`${comfyInFlight} no ComfyUI`:null,
       comfyProgress.counts.pending>0?`${comfyProgress.counts.pending} aguardando`:null,
@@ -119,65 +120,102 @@ export function VideoProductionPanel({p,state,selected,busy,onPrepare,onControl,
     ].filter(Boolean).join(' · ')
     :null
 
-  return <section className="ap-panel ap-video-production" aria-label="Produção de vídeos">
+  const editorLink=state?.editorProjectId&&(state.delivered||state.editorSceneIds?.length)?'/editor/'+state.editorProjectId:null
+  const waiting=current?.scenes.some(s=>s.status==='waiting')??false
+  const uncertain=Boolean(state&&(state.status==='uncertain'||state.scenes.some(s=>s.status==='uncertain')))
+  const idle=Boolean(current&&!running&&!current.batch)
+  const canStart=Boolean(current&&!running&&['prepared','paused'].includes(current.status)&&(waiting||!failed))
+  const canDeliver=Boolean(current&&!current.delivered&&toSend>0&&!running)
+  const canRetry=idle&&failed>0
+  const deliverText=ready===total&&!inEditor?'Enviar ao Editor':`Enviar ${toSend} ${toSend===1?'cena pronta':'cenas prontas'} ao Editor`
+  const start=()=>authorize('start'),retry=()=>authorize('retry')
+  const primary=!approved&&!running?'approve':uncertain?null:!current&&!running?'prepare':canStart?'start':canRetry?'retry':canDeliver?'deliver':editorLink?'editor':null
+  const title=running?`${ready} de ${total} vídeos prontos`
+    :!approved?'Primeiro, aprove as cenas'
+    :!current?'As cenas estão aprovadas'
+    :total>0&&ready===total?'Todos os vídeos estão prontos'
+    :current.status==='prepared'&&!ready?`${total} vídeos para gerar`
+    :`${ready} de ${total} vídeos prontos`
+  const text=running?`${comfyProgress?.timing?.remainingMs!=null?`Faltam cerca de ${formatComfyDuration(comfyProgress.timing.remainingMs)}.`:comfyProgress?'O tempo restante aparece depois do primeiro vídeo.':'Até três vídeos por vez.'} Pode sair desta tela: os prontos vão sozinhos para o Editor.`
+    :!approved?(state?'As cenas mudaram depois dos últimos vídeos. Os vídeos antigos continuam guardados.':'Os vídeos são feitos a partir das imagens que você aprovar.')
+    :!current?'Prepare para conferir quantos vídeos serão feitos. Nada é gerado ainda.'
+    :current.delivered?'O clipe montado já está no Editor.'
+    :current.status==='paused'?'Pausado. O que já foi enviado pode terminar.'
+    :current.status==='prepared'&&!ready?'Antes de gerar, o Atlas mostra o que pode ser cobrado e pede sua confirmação.'
+    :failed?`${failed===1?'1 vídeo falhou':`${failed} vídeos falharam`}. Os prontos estão guardados.`
+    :'Os vídeos prontos estão guardados.'
+  const label=(s:NonNullable<typeof current>['scenes'][number])=>s.status==='ready'?'Pronto':s.status==='failed'?'Falhou':s.status==='waiting'?'Na espera':previewVideoLabel(s)
+
+  return <section className="ap-videos" aria-label="Produção de vídeos">
     {dialog}
-    <div className="ap-panel-head">
-      <div><h2><Clapperboard size={17}/> Produção de vídeos</h2><p className="ap-caption">{current?('Revisão '+current.revision+' · '+ready+'/'+total+' vídeos prontos'+(skipped?' · '+skipped+' cenas totalmente cobertas':'')):approved?'Montagem aprovada. Prepare os vídeos para conferir o plano antes de gerar.':'Liberada depois que você aprovar a montagem de imagens.'}</p></div>
+    <StepAction slot={slot}>
+      {running&&<Button secondary disabled={busy} onClick={()=>onControl('pause')}><Pause size={15}/> Pausar</Button>}
+      {primary==='approve'&&<Button onClick={onGoScenes}>Voltar para as cenas</Button>}
+      {primary==='prepare'&&<Button disabled={busy||!!state?.batch} onClick={onPrepare}>Preparar vídeos</Button>}
+      {primary==='start'&&<Button disabled={busy||!approved} onClick={start}><Play size={15}/> {current?.status==='paused'?'Continuar':'Gerar vídeos'}</Button>}
+      {primary==='retry'&&<Button disabled={busy||!approved} onClick={retry}><RefreshCw size={15}/> Tentar de novo ({failed})</Button>}
+      {primary==='deliver'&&<Button disabled={busy||!approved} onClick={()=>onControl('deliver')}>{deliverText}</Button>}
+      {primary==='editor'&&editorLink&&<Link className="ap-button ap-editor-link" to={editorLink}><ExternalLink size={15}/> Abrir no Editor</Link>}
+    </StepAction>
+    <div className="ap-step-intro"><div><h2>{title}</h2><p role="status">{text}</p></div>
       <div className="ap-stage-toolbar">
-        {!current&&approved&&<Button disabled={busy||!!state?.batch||!!running} onClick={onPrepare}>Preparar vídeos</Button>}
-        {current&&!running&&!current.batch&&approved&&current.status!=='uncertain'&&<Button secondary disabled={busy} onClick={onPrepare}>Atualizar plano</Button>}
-        {current&&!running&&['prepared','paused'].includes(current.status)&&<Button disabled={busy||!approved||current.scenes.some(s=>s.status==='uncertain')} onClick={()=>authorize('start')}><Play size={15}/>{current.status==='paused'?'Retomar':'Gerar vídeos'}</Button>}
-        {running&&<Button secondary disabled={busy} onClick={()=>onControl('pause')}><Pause size={15}/> Pausar</Button>}
-        {state?.batch&&<Button secondary disabled={busy} onClick={()=>ask({title:'Encerrar o lote de vídeos?',message:'Nenhum vídeo novo será enviado. Os que já estão em execução podem terminar e consumir créditos.',confirmLabel:'Encerrar lote',cancelLabel:'Continuar gerando',tone:'warning',onConfirm:()=>onControl('cancel')})}><Square size={14}/> Encerrar lote</Button>}
-        {current&&!current.batch&&!running&&failed>0&&<Button secondary disabled={busy||!approved} onClick={()=>authorize('retry')}><RefreshCw size={14}/> Repetir falhas ({failed})</Button>}
-        {current&&!current.delivered&&toSend>0&&!running&&<Button secondary disabled={busy||!approved} onClick={()=>onControl('deliver')}>{ready===total&&!inEditor?'Enviar ao Editor':`Enviar ${toSend} ${toSend===1?'cena pronta':'cenas prontas'} ao Editor`}</Button>}
-        {state?.editorProjectId&&(state.delivered||state.editorSceneIds?.length)&&<Link className="ap-button ap-secondary ap-editor-link" to={'/editor/'+state.editorProjectId}><ExternalLink size={14}/> Abrir no Editor</Link>}
+        {canRetry&&primary!=='retry'&&<Button secondary disabled={busy||!approved} onClick={retry}><RefreshCw size={14}/> Tentar de novo ({failed})</Button>}
+        {canDeliver&&primary!=='deliver'&&<Button secondary disabled={busy||!approved} onClick={()=>onControl('deliver')}>{deliverText}</Button>}
+        {editorLink&&primary!=='editor'&&<Link className="ap-button ap-secondary ap-editor-link" to={editorLink}><ExternalLink size={14}/> Abrir no Editor</Link>}
+        {state?.batch&&<Button secondary disabled={busy} onClick={()=>ask({title:'Encerrar o lote de vídeos?',message:'Nenhum vídeo novo será enviado. Os que já estão em execução podem terminar e consumir créditos.',confirmLabel:'Encerrar lote',cancelLabel:'Continuar gerando',tone:'warning',onConfirm:()=>onControl('cancel')})}><Square size={14}/> Encerrar geração</Button>}
       </div>
     </div>
-    {videoStep&&hasComfyScenes&&<ComfyRunpodBar
-      embedded
-      locked={comfyBatchActive}
-      onConfigChange={handleComfyConfigChange}
-      trailingAction={comfyBatchId?<Button secondary onClick={()=>comfyQueue.expand(comfyBatchId)}><Film size={14}/> Acompanhar fila</Button>:undefined}
-    />}
-    {videoStep&&comfyMissingSetup&&!comfyBatchActive&&(!current||hasWaitingComfy)&&<div role="status" className="ap-video-comfy-warn">
-      <AlertTriangle size={14}/>
-      <span>{comfyConfig?.lipsyncRunpodAutomatic?'Configure a chave RunPod nas Configurações e selecione um preset LTX oficial para usar GPU automática.':'Informe ou puxe a URL do ComfyUI acima (ou troque para GPU automática) antes de gerar vídeos.'}</span>
-      {comfyConfig?.lipsyncRunpodAutomatic&&!comfyConfig.hasRunpodApiKey&&<Link className="ap-video-settings-link" to="/configuracoes#comfy">Abrir Configurações</Link>}
+    {current&&<progress className="ap-video-progress" max={Math.max(1,total)} value={ready} aria-label="Vídeos prontos"/>}
+    {uncertain&&<div className="ap-notice-line" role="region" aria-label="Vídeos sem confirmação">
+      <p><strong>Um envio ficou sem confirmação.</strong> Confira no Google Flow ou no ComfyUI. Se o vídeo não estiver lá, libere para poder gerar de novo.</p>
+      <Button secondary disabled={busy} onClick={()=>ask({title:'Liberar os vídeos sem confirmação?',message:'Libere somente se você já conferiu no provedor que estes vídeos não foram gerados. Se já existirem lá, gerar de novo cria duplicatas e pode cobrar outra vez. Nada é reenviado agora.',confirmLabel:'Já conferi, liberar',tone:'warning',onConfirm:()=>onControl('release')})}>Já conferi, liberar</Button>
     </div>}
-    {presetChangedAfterReady&&<p role="status" className="ap-caption">O modelo LTX foi alterado para {comfyPresetLabel(comfyConfig?.workflowPreset,comfyConfig?.workflowName)}. Clique em <strong>Atualizar plano</strong> para aplicar antes de retomar.</p>}
-    {state&&state.revision!==p.revision&&<p className="ap-caption">A montagem mudou. Aprove a nova revisão para preparar os vídeos; a produção anterior foi preservada.</p>}
-    {state&&(state.status==='uncertain'||state.scenes.some(s=>s.status==='uncertain'))&&<div className="ap-reconcile-box" role="region" aria-label="Vídeos sem confirmação">
-      <div><strong>Envio de vídeo sem confirmação</strong><p>O Atlas não conseguiu confirmar se o provedor recebeu o pedido. Confira no Google Flow ou no ComfyUI. Se o vídeo não estiver lá, libere para poder gerar de novo.</p></div>
-      <Button secondary disabled={busy} onClick={()=>ask({title:'Liberar os vídeos sem confirmação?',message:'Libere somente se você já conferiu no provedor que estes vídeos não foram gerados. Se já existirem lá, gerar de novo cria duplicatas e pode cobrar outra vez. Nada é reenviado agora.',confirmLabel:'Já conferi, liberar',tone:'warning',onConfirm:()=>onControl('release')})}>Já conferi — liberar</Button>
+    {videoStep&&comfyMissingSetup&&!comfyBatchActive&&(!current||hasWaitingComfy)&&<div role="status" className="ap-notice-line">
+      <p><strong>Falta configurar a GPU.</strong> {comfyConfig?.lipsyncRunpodAutomatic?'Salve a chave do RunPod nas Configurações e escolha um modelo LTX oficial.':'Informe o endereço do ComfyUI ou use a GPU automática.'}</p>
+      {comfyConfig?.lipsyncRunpodAutomatic&&!comfyConfig.hasRunpodApiKey?<Link className="ap-button ap-secondary ap-editor-link" to="/configuracoes#comfy">Abrir Configurações</Link>:<Button secondary onClick={()=>setAdvanced(true)}>Abrir modelo e GPU</Button>}
     </div>}
-    {current&&<><progress className="ap-video-progress" max={Math.max(1,total)} value={ready} aria-label="Vídeos prontos"/>
-      <div className="ap-stage-toolbar ap-video-summary">
+    {presetChangedAfterReady&&<div role="status" className="ap-notice-line"><p><strong>O modelo mudou para {comfyPresetLabel(comfyConfig?.workflowPreset,comfyConfig?.workflowName)}.</strong> Atualize o plano para usar nas próximas cenas.</p><Button secondary disabled={busy} onClick={onPrepare}>Atualizar plano</Button></div>}
+    {comfyProgress?.message&&!(comfyProgress.managedRunpod&&comfyProgress.batchStatus==='running')&&<div role="status" className="ap-notice-line"><p>{comfyProgress.message}</p></div>}
+    {comfyProgress?.message&&comfyProgress.managedRunpod&&comfyProgress.batchStatus==='running'&&<p className="ap-hint" role="status"><Loader2 size={13} className="ap-spin"/> {comfyProgress.message} {comfyTimingText}</p>}
+    {current?.error&&current.error!==comfyProgress?.message&&<p role="alert" className="ap-error">{current.error}</p>}
+    {current?.editorError&&<p role="alert" className="ap-error">A geração continua, mas o Editor não recebeu as cenas novas: {current.editorError}</p>}
+    <footer className="ap-step-footer">
+      <span>{videoStep&&hasComfyScenes&&comfyConfig?(comfyConfig.lipsyncRunpodAutomatic?`GPU automática, até US$ ${comfyConfig.runpodMaxUsdPerHour.toFixed(2)} por hora cada. Desliga ao terminar.`:'GPU ligada por você, no endereço informado.'):current?'Clique numa cena para ver os detalhes.':''}{skipped>0?` ${skipped} ${skipped===1?'cena coberta por outra não precisa':'cenas cobertas por outras não precisam'} de vídeo.`:''}</span>
+      {comfyBatchId&&<Button secondary onClick={()=>comfyQueue.expand(comfyBatchId)}><Film size={14}/> Acompanhar fila</Button>}
+    </footer>
+    {videoStep&&<details className="ap-advanced" open={advanced} onToggle={e=>setAdvanced(e.currentTarget.open)}><summary>Opções avançadas: modelo, GPU e plano</summary><div>
+      {hasComfyScenes&&<ComfyRunpodBar embedded locked={comfyBatchActive} onConfigChange={handleComfyConfigChange}/>}
+      {current&&<div className="ap-stage-toolbar">
         {current.scenes.some(s=>s.engine==='comfy'&&s.status!=='skipped')&&current.comfyPreset&&<span className="ap-tag">ComfyUI · {comfyPresetLabel(current.comfyPreset,comfyConfig?.workflowName)} · {comfyModeLabel}</span>}
+        {running&&!comfyProgress?.managedRunpod&&comfyTimingText&&<span className="ap-hint">{comfyTimingText}</span>}
         {current.scenes.some(s=>s.engine==='flow'&&s.status!=='skipped')&&<span className="ap-tag">Flow · {current.flowModel??'modelo ativo'}</span>}
-        {running&&<span className="ap-caption ap-video-timing"><Loader2 size={14} className="ap-spin"/> {comfyTimingText??'Gerando · até 3 por vez'}</span>}
-        {current.status==='paused'&&<span className="ap-caption">Pausada · tarefas já enviadas podem terminar</span>}
-        {current.delivered&&<span className="ap-video-ready"><Check size={14}/> Montagem sincronizada no Editor</span>}
-        {!current.delivered&&inEditor>0&&<span className="ap-video-ready"><Check size={14}/> {inEditor} de {total} no Editor{running?' · as próximas entram sozinhas':''}</span>}
-        <Button secondary onClick={()=>setExpanded(v=>!v)} aria-expanded={expanded}>{expanded?'Ocultar plano':'Conferir prompts e cenas'}</Button>
-      </div>
-      {comfyProgress?.message&&<div role="status" className={comfyProgress.managedRunpod&&comfyProgress.batchStatus==='running'?'ap-video-comfy-status':'ap-video-comfy-warn'}>
-        {comfyProgress.managedRunpod&&comfyProgress.batchStatus==='running'?<Loader2 size={14} className="ap-spin"/>:<AlertTriangle size={14}/>}
-        <span>{comfyProgress.message}</span>
+        {idle&&approved&&current.status!=='uncertain'&&<Button secondary disabled={busy} onClick={onPrepare}>Atualizar plano</Button>}
+        <Button secondary onClick={()=>setExpanded(v=>!v)} aria-expanded={expanded}>{expanded?'Esconder o plano':'Ver o plano com os textos'}</Button>
       </div>}
-      {current.error&&current.error!==comfyProgress?.message&&<p role="alert" className="ap-error">{current.error}</p>}
-      {current.editorError&&<p role="alert" className="ap-error">A geração continua, mas o Editor não recebeu as cenas novas: {current.editorError}</p>}
-      {selectedVideo&&<div className="ap-video-selected">
-        <div className="ap-panel-head"><strong>{selectedVideo.title}</strong><div className="ap-stage-toolbar"><span className="ap-tag">{selectedVideo.engine==='comfy'?'ComfyUI':'Flow'} · {previewVideoLabel(selectedVideo)}</span>
-          {!running&&!current.batch&&['ready','failed'].includes(selectedVideo.status)&&<Button secondary disabled={busy||!approved} onClick={()=>authorize('retry',selectedVideo.sceneId)}><RefreshCw size={13}/> Regenerar apenas esta cena</Button>}</div></div>
-        <details><summary>Prompt de vídeo desta cena</summary><pre>{selectedVideo.prompt}</pre></details>
-        {selectedVideo.error&&<p className="ap-error">{selectedVideo.error}</p>}
-      </div>}
-      {expanded&&<div className="ap-video-plan">{current.scenes.map(s=><div className="ap-video-row" key={s.sceneId}>
-        <button type="button" className="ap-video-row-title" onClick={()=>onPick(s.sceneId)} title="Selecionar cena na timeline"><strong>{s.title}</strong><span>{s.start.toFixed(2)} – {s.end.toFixed(2)}s</span></button>
-        <span className="ap-tag">{s.engine==='comfy'?'ComfyUI':'Flow'}</span><span className={s.status==='ready'?'ap-video-ready':'ap-caption'}>{previewVideoLabel(s)}</span>
-        <details><summary>Prompt</summary><pre>{s.prompt}</pre>{s.error&&<p className="ap-error">{s.error}</p>}</details>
-      </div>)}</div>}
-    </>}
+      {current&&expanded&&<ul className="ap-video-plan">{current.scenes.map(s=><li key={s.sceneId}>
+        <strong>{s.title}</strong><span>{s.start.toFixed(2)} a {s.end.toFixed(2)} s · {s.engine==='comfy'?'ComfyUI':'Flow'} · {previewVideoLabel(s)}</span>
+        <details><summary>Texto do vídeo</summary><pre>{s.prompt}</pre>{s.error&&<p className="ap-error">{s.error}</p>}</details>
+      </li>)}</ul>}
+    </div></details>}
+    {current&&<div className="ap-video-grid">{current.scenes.filter(s=>s.status!=='skipped').map(s=>{
+      const source=p.scenes.find(x=>x.id===s.sceneId),image=source&&displayImage(source),open=s.sceneId===selected
+      const tone=s.status==='ready'?'ok':s.status==='failed'?'bad':['queued','running'].includes(s.status)?'work':'wait'
+      return <button type="button" key={s.sceneId} aria-pressed={open} className={'ap-video-card ap-video-'+tone} aria-label={`${s.title}, ${label(s)}`} onClick={()=>onPick(open?null:s.sceneId)}>
+        {image&&<img src={thumbUrl(image.url)} alt="" loading="lazy" decoding="async"/>}
+        <span className={'ap-strip-badge ap-tone-'+tone}>{tone==='work'?<Loader2 size={12} className="ap-spin"/>:tone==='ok'?<Check size={12}/>:tone==='bad'?<AlertTriangle size={12}/>:null}{label(s)}</span>
+        {current.editorSceneIds?.includes(s.sceneId)&&<span className="ap-video-inedit">No Editor</span>}
+      </button>
+    })}</div>}
+    {!current&&<div className="ap-video-grid">{p.scenes.map(s=>{
+      const image=displayImage(s)
+      return image&&<button type="button" key={s.id} className="ap-video-card" aria-label={`Ver ${s.title} nas cenas`} onClick={()=>onShowScene(s.id)}><img src={thumbUrl(image.url)} alt="" loading="lazy" decoding="async"/></button>
+    })}</div>}
+    {current&&selectedVideo&&<section className="ap-video-selected" aria-label="Vídeo escolhido">
+      <div className="ap-panel-head"><div><h2>{selectedVideo.title}</h2><p>{selectedVideo.start.toFixed(2)} a {selectedVideo.end.toFixed(2)} s · {selectedVideo.engine==='comfy'?'ComfyUI':'Flow'} · {previewVideoLabel(selectedVideo)}</p></div><div className="ap-stage-toolbar">
+        {idle&&['ready','failed'].includes(selectedVideo.status)&&<Button secondary disabled={busy||!approved} onClick={()=>authorize('retry',selectedVideo.sceneId)}><RefreshCw size={13}/> Refazer só esta cena</Button>}
+        <Button secondary onClick={()=>onShowScene(selectedVideo.sceneId)}>Ver nas cenas</Button></div></div>
+      {selectedVideo.error&&<p className="ap-error">{selectedVideo.error}</p>}
+      <details><summary>Texto usado neste vídeo</summary><pre>{selectedVideo.prompt}</pre></details>
+    </section>}
   </section>
 }
