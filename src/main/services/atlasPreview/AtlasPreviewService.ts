@@ -544,7 +544,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       const setRef=jobRef('stage'),houseRef=jobRef('audience')
       if(s.track==='band'&&setRef&&houseRef&&explicitRefs.has(setRef)&&explicitRefs.size<3)explicitRefs.add(houseRef)
       const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
-      const place=hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef)):''
+      const place=hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience')):''
       const shown=stageForScene(layout,s,p.references.filter(r=>explicitRefs.has(r.id)))
       // B-roll automático mostra o lugar, não o palco marcado: a foto do cenário basta, e o guia puxaria de volta o plano aberto.
       const useGuide=!(broll&&shown.note&&explicitRefs.size)

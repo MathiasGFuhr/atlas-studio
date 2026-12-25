@@ -716,6 +716,7 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
        expect(o.imagePrompt).toContain('LOCATION LOCK')
        expect(o.imagePrompt).toContain('ignore the place, landscape')
        expect(o.imagePrompt).toContain('stand ON the stage floor')
+       expect(o.imagePrompt).toContain('never empty seats')
        expect(o.refOverrides.includeIds.length).toBeLessThanOrEqual(4)
      }
    }
@@ -728,6 +729,7 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
    p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
    for(let i=0;i<30&&p.automation?.status!=='review';i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);p=syncPreview(p.id)}
+   expect(mocks.addScene.mock.calls.some(([,o])=>String(o.imagePrompt).includes('FULL HOUSE'))).toBe(false)
    const ref=(key:string)=>p.automation!.references.find(r=>r.key===key)!.referenceId!
    const target=p.scenes[0],oldBand=ref('band'),mic=ref('microphone')
    p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:target.id,scene:{...toSceneDraft(target),referenceIds:[mic,oldBand]}})

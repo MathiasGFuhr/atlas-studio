@@ -95,16 +95,18 @@ export function stageForScene(layout:StageLayout,scene:Pick<PreviewScene,'track'
   return{layout:{...layout,entities},note:'\nThe singer and band members without an attached photo are NOT in this shot: do not add any singer, musician, stand-in, silhouette or back view of them.'}
 }
 /** As fotos da banda e do cantor podem ter outro lugar ao fundo, que o gerador copia para a cena. Diz qual foto manda no lugar e mantém o elenco no palco. */
-export function locationPrompt(track:PreviewScene['track'],houseView:boolean):string{
+export function locationPrompt(track:PreviewScene['track'],houseView:boolean,hasAudience:boolean):string{
   const lock='\nLOCATION LOCK: the attached set photo is the one and only location of this whole video. Same building or landscape, floor, backdrop, structure, time of day and light.'
-  if(track==='broll')return lock+' Any detail or exterior must belong to that same place.'
+  if(track==='broll')return lock+' Any detail or exterior must belong to that same place.'+(hasAudience&&!houseView?' Never show the audience area or empty seats: frame another part of the place.':'')
+  // A foto de cenário é do lugar vazio; sem isto as cadeiras saem vazias quando a câmera olha para o público.
+  const crowd=hasAudience?' FULL HOUSE: this is a live show with its audience present. Whenever any part of the audience area, seats, floor or balconies is visible, even dark or blurred in the background, it is packed with people facing the stage: never empty seats, empty rows or an empty floor. The set photo without people shows only the place, not the attendance.':''
   const identity=' Reference photos of the singer, the band and the microphone give ONLY faces, bodies, clothing and instruments: completely ignore the place, landscape, buildings, vehicles, people and light behind them, even when they show a different stage.'
   const unseen=' If the set photo is an interior, every direction of the camera shows that same interior: no sky, daylight, mountains, field, grass, fence or open-air stage. If it is outdoors, keep that same landscape. Any part of the place the photos do not show stays dark and out of focus, never a different place.'
   const house=houseView?' The attached photo looking out to the audience shows the opposite side of this same place: use it only for what is in front of the stage, never behind the performers when the camera faces the stage.':''
   const cast=track==='audience'
     ?' The audience stays on its own area in front of the stage, never on it; if the singer or band is visible, they are up on the stage.'
     :' If the set has a stage, the singer and every band member stand ON the stage floor, well inside its edges, next to their own equipment: never on the ground, beside or in front of the stage, or among the audience.'
-  return lock+identity+unseen+house+cast
+  return lock+identity+unseen+house+crowd+cast
 }
 export function spatialPrompt(layout:StageLayout,camera:StageCamera) {
   const positions=layout.entities.map(e=>`${e.name} at world position X=${e.position.x.toFixed(2)}, Y=${e.position.y.toFixed(2)}, height=${e.position.z.toFixed(2)}, orientation=${e.rotation} degrees`).join('; ')
