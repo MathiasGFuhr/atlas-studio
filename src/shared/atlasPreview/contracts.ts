@@ -165,6 +165,8 @@ export interface PreviewAutomation {
   /** Quantas cenas a IA escreveu; ausente em produções anteriores a isso. */
   direction?: {total:number;written:number;writing?:boolean;provider?:string;memories?:number};
 }
+/** Com as referências prontas, a IA já pode mudar cenas: a criação automática lê o plano de novo a cada envio. */
+export const automationBlocksAiEdits = (a: PreviewAutomation|undefined) => !!a && a.status!=='review' && a.phase!=='frames'
 export const automationRunning = (a: PreviewAutomation|undefined) => !!a && ['analyzing','references','frames'].includes(a.status)
 export interface PreviewProject {
   schemaVersion: 1; id: string; sourceProjectId: string; trackId: string; name: string; channelName: string|null;

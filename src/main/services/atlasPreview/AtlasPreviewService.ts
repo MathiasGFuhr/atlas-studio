@@ -15,10 +15,10 @@ import type { EditorWaveform } from '../../../shared/editor/types'
 import { probeAudioDuration } from '../audio/audioProbe'
 import type { LiveDirectorProjectPlan } from '../../../shared/liveDirector/contracts'
 import { getFlowMusicSnapshot,analyzeFlowMusic } from '../flow/FlowMusicPlanService'
-import { StageLayoutSchema,automationRunning,dependentReferenceJobs,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,type PreviewAutomaticConfig,type PreviewAutomation,type PreviewCaption,type PreviewReferenceJob,type PreviewReferenceRegenerateInput,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
+import { StageLayoutSchema,automationBlocksAiEdits, automationRunning,dependentReferenceJobs,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,type PreviewAutomaticConfig,type PreviewAutomation,type PreviewCaption,type PreviewReferenceJob,type PreviewReferenceRegenerateInput,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
-import { defaultStage,stageForScene,stageWithSecondSinger,spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
+import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt, spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { ensureSceneTiming,inspectPreviewMontage,planHiddenTrims,planShortGapRepairs,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
 import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
@@ -439,6 +439,11 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
   }
   return save(p,true)
 }
+/** O envio automático ocupa o Preview por instantes; espera ele acabar em vez de perder o pedido do usuário. */
+export async function waitForAutomaticSend(id:string,timeoutMs=60_000):Promise<void>{
+  const limit=Date.now()+timeoutMs
+  while(active.has(id)&&automaticWorkers.has(id)&&Date.now()<limit)await new Promise(resolve=>setTimeout(resolve,250))
+}
 export function applyPreviewBatchMutation<T>(
   id:string,
   expected:number,
@@ -446,7 +451,7 @@ export function applyPreviewBatchMutation<T>(
 ):{project:PreviewProject;result:T}{
   if(active.has(id))throw new Error('Aguarde a preparação da geração terminar.')
   const current=syncPreview(id);checkRevision(current,expected)
-  if(current.automation&&current.automation.status!=='review')throw new Error('Pause ou encerre a produção automática antes de editar a montagem com a IA.')
+  if(automationBlocksAiEdits(current.automation))throw new Error('O Atlas ainda está preparando o visual do clipe. Peça de novo quando as cenas começarem a aparecer.')
   const working=structuredClone(current)
   const out=mutator(working,{
     validateScene:(d,excludeId)=>validateScene(working,d,excludeId),
@@ -516,11 +521,12 @@ function ensureFlow(p:PreviewProject){
 }
 export function ensurePreviewVideoFlow(id:string,revision:number){const p=read(id);checkRevision(p,revision);return ensureFlow(p)}
 export async function generatePreviewImages(id:string,expected:number,sceneIds:string[],confirmedPaidRun:boolean,uploadConsent:boolean,automatic=false):Promise<PreviewProject>{
+  if(!automatic)await waitForAutomaticSend(id)
   if(active.has(id))throw new Error('Já existe um envio em preparação para este Preview.')
   active.add(id)
   try{
     const p=syncPreview(id);checkRevision(p,expected)
-    if(!automatic&&p.automation&&p.automation.status!=='review')throw new Error('Pause a produção automática antes de enviar cenas manualmente.')
+    if(!automatic&&automationBlocksAiEdits(p.automation))throw new Error('Espere o visual do clipe ficar pronto antes de gerar cenas.')
     if(!confirmedPaidRun)throw new Error('Confirme a geração no Flow antes de enviar as cenas.')
     if(!uploadConsent)throw new Error('Confirme o direito de uso das referências no Flow.')
     const targets=[...new Set(sceneIds)].map(sid=>p.scenes.find(s=>s.id===sid))
@@ -533,6 +539,12 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       const broll=s.track==='broll'
       // B-roll nunca puxa sozinho o cantor, a banda ou a foto da câmera (que mostra os dois): só o que foi escolhido, ou o cenário.
       const explicitRefs=new Set(s.exactReferences||broll&&s.referenceIds.length?s.referenceIds:broll?[...(layout.backdropRefId?[layout.backdropRefId]:[])]:[...s.referenceIds,...(camera.photoRefId?[camera.photoRefId]:[]),...(layout.backdropRefId?[layout.backdropRefId]:[]),...projectEntities(layout,camera).flatMap(e=>e.entity.referenceIds)])
+      // A foto do palco vazio só mostra um lado do lugar; na banda, a vista da plateia mostra o outro e evita um lugar inventado.
+      const jobRef=(key:string)=>p.automation?.references.find(r=>r.key===key)?.referenceId
+      const setRef=jobRef('stage'),houseRef=jobRef('audience')
+      if(s.track==='band'&&setRef&&houseRef&&explicitRefs.has(setRef)&&explicitRefs.size<3)explicitRefs.add(houseRef)
+      const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
+      const place=hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef)):''
       const shown=stageForScene(layout,s,p.references.filter(r=>explicitRefs.has(r.id)))
       // B-roll automático mostra o lugar, não o palco marcado: a foto do cenário basta, e o guia puxaria de volta o plano aberto.
       const useGuide=!(broll&&shown.note&&explicitRefs.size)
@@ -544,7 +556,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):''),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):''),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}
@@ -755,6 +767,8 @@ function setAutomaticFailure(id:string,err:unknown){
 }
 async function advanceAutomatic(id:string){
   await ownerStationGate.assertAllowed()
+  // Uma cena pedida pelo usuário está sendo enviada: tenta de novo no próximo ciclo.
+  if(active.has(id))return
   let p=syncPreview(id),a=p.automation!
   if(!automationRunning(a))return
   if(pauseRequested.has(id)){a.status='paused';save(p);return}
@@ -795,7 +809,8 @@ async function advanceAutomatic(id:string){
   }
   if(p.scenes.some(s=>['failed','uncertain','cancelled'].includes(s.generation?.status??'')))throw new Error('Um frame não foi concluído. Confira o Flow e retome a produção.')
   if(p.scenes.some(s=>['queued','running'].includes(s.generation?.status??'')))return
-  const next=p.scenes.filter(s=>displayImage(s)?.inputRevision!==s.inputRevision).slice(0,3)
+  // Só as cenas do plano que o usuário confirmou e que nunca tiveram imagem. Cena refeita ou criada depois espera o clique dele.
+  const next=p.scenes.filter(s=>a.sceneReferences[s.id]&&!s.images.length&&!s.locked&&s.imagePrompt.trim()).slice(0,3)
   if(!next.length){a.status='review';a.error=undefined;save(p);return}
   await generatePreviewImages(id,p.revision,next.map(s=>s.id),true,true,true)
 }

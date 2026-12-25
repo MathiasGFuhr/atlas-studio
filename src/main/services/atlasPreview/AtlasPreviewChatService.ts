@@ -42,6 +42,7 @@ import { saveComfyConfig } from '../comfy'
 import { analyzeFlowMusic } from '../flow/FlowMusicPlanService'
 import {
   applyPreviewBatchMutation,
+  waitForAutomaticSend,
   getPreviewProjectDir,
   patchPreview,
   seedMusicCuts,
@@ -1813,6 +1814,7 @@ export async function sendPreviewChat(
       }
       let mutated
       try {
+        await waitForAutomaticSend(input.previewId)
         mutated = applyPreviewBatchMutation(
           input.previewId,
           syncPreview(input.previewId).revision,

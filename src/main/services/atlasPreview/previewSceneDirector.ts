@@ -106,6 +106,7 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
 - audience: plateia de frente para o palco, com uma pequena história humana concreta. Só canta quando a cena diz que canta.
 - broll: o lugar, a paisagem, o cenário, objetos e luz, SEM NINGUÉM. Não cite pessoas, mãos, silhuetas, banda ou plateia, nem para dizer que não aparecem.
 - Mantenha a faixa sugerida; troque só quando a cena permitir e a troca contar melhor o trecho.
+- O lugar é um só, o da foto de cenário: nunca descreva outra locação, paisagem ou hora do dia em cenas de singer, band e audience. Havendo palco, cantor e músicos ficam sempre em cima dele; a plateia, à frente e fora dele. Prefira câmera voltada para o palco; evite "over-the-shoulder" de músico.
 - Não descreva rosto, idade, corpo nem troque roupa ou instrumento: isso vem das imagens de referência. Sem textos, letreiros ou logotipos.`,
   ].filter(Boolean).join('\n\n')
 

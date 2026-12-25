@@ -35,6 +35,8 @@ interface SceneInspectorProps {
   draft: SceneDraft
   scene: PreviewScene | undefined
   busy: boolean
+  /** Gerar continua possível enquanto a criação automática trabalha nas outras cenas. */
+  generateBusy: boolean
   chat: PreviewAiChatSession
   chatDisabled: boolean
   onOpenChat: () => void
@@ -48,7 +50,7 @@ interface SceneInspectorProps {
 }
 
 /** Cena escolhida: pedir mudança, refazer a imagem e trocar a versão. Tempo e faixa mudam na linha do tempo. */
-export function SceneInspector({ draft, scene, busy, chat, chatDisabled, onOpenChat, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock }: SceneInspectorProps) {
+export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDisabled, onOpenChat, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock }: SceneInspectorProps) {
   const dirty = scene ? JSON.stringify(toSceneDraft(scene)) !== JSON.stringify(draft) : true
   const [showText, setShowText] = useState(dirty || !scene?.images.length)
   const locked = !!scene?.locked
@@ -81,7 +83,7 @@ export function SceneInspector({ draft, scene, busy, chat, chatDisabled, onOpenC
                   : null}
           {reply && (phase === 'ready' || phase === 'unchanged') && <p className="ap-request-reply">{reply.text}</p>}
         </div>}
-        {!locked && <Button secondary={!canGenerate || working} disabled={busy || working || !canGenerate || !draft.imagePrompt.trim()} onClick={onGenerate}>{working ? <Loader2 size={14} className="ap-spin" /> : <RefreshCw size={14} />} {working ? 'Criando…' : scene.images.length ? 'Gerar a nova cena' : 'Gerar a cena'}</Button>}
+        {!locked && <Button secondary={!canGenerate || working} disabled={generateBusy || (dirty && busy) || working || !canGenerate || !draft.imagePrompt.trim()} onClick={onGenerate}>{working ? <Loader2 size={14} className="ap-spin" /> : <RefreshCw size={14} />} {working ? 'Criando…' : scene.images.length ? 'Gerar a nova cena' : 'Gerar a cena'}</Button>}
         {scene.images.length > 0 && <div className="ap-versions" role="group" aria-label="Versões da imagem">{[...scene.images].reverse().map((i, n) => {
           const inUse = i.id === scene.chosenImageId, usable = i.inputRevision === scene.inputRevision
           const name = inUse ? 'Em uso' : usable ? 'Usar esta' : 'Versão antiga'
@@ -89,7 +91,7 @@ export function SceneInspector({ draft, scene, busy, chat, chatDisabled, onOpenC
         })}</div>}
         <button type="button" className="ap-link" aria-expanded={showText} onClick={() => setShowText((v) => !v)}>{showText ? 'Esconder o texto da cena' : 'Ver o texto completo da cena'}</button>
         {showText && text}
-        {showText && !locked && !canGenerate && !working && phase !== 'writing' && <button type="button" className="ap-link" disabled={busy || !draft.imagePrompt.trim()} onClick={onGenerate}>Gerar outra com este mesmo texto</button>}
+        {showText && !locked && !canGenerate && !working && phase !== 'writing' && <button type="button" className="ap-link" disabled={generateBusy || (dirty && busy) || !draft.imagePrompt.trim()} onClick={onGenerate}>Gerar outra com este mesmo texto</button>}
         {dirty && !locked && <div className="ap-stage-toolbar"><span className="ap-hint">Texto ainda não usado.</span><button type="button" className="ap-link" disabled={busy} onClick={onDiscard}>Descartar mudanças</button></div>}
       </>}
     </aside>

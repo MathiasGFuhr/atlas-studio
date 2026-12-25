@@ -23,7 +23,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { applyPreviewBatchMutation, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
 
 let remoteScenes:any[]
 beforeEach(()=>{
@@ -543,6 +543,50 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      expect(crossesSomeSeam).toBe(true)
    }
  })
+ it('com a criação automática aberta, a IA muda cenas; cena refeita ou nova só gera com o clique do usuário',async()=>{
+   vi.useFakeTimers();castFixture()
+   const edit=(id:string,change:(p:ReturnType<typeof syncPreview>)=>void)=>applyPreviewBatchMutation(id,syncPreview(id).revision,w=>{change(w);return{changed:true,result:null}})
+   const finishAll=()=>{for(let i=0;i<remoteScenes.length;i++)if(remoteScenes[i].status==='queued')finish(i)}
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,config,true,true)
+   await vi.advanceTimersByTimeAsync(1801)
+   expect(()=>edit(p.id,()=>{})).toThrow(/preparando o visual/)
+   for(let i=0;i<24&&!syncPreview(p.id).scenes.some(s=>s.images.length);i++){await vi.advanceTimersByTimeAsync(1800);finishAll()}
+   p=syncPreview(p.id)
+   expect(p.automation?.status).toBe('frames')
+   const planned=p.scenes.length,redo=p.scenes.find(s=>s.images.length)!.id,waiting=p.scenes.find(s=>!s.images.length&&!s.generation)!.id
+   edit(p.id,w=>{
+     const a=w.scenes.find(s=>s.id===redo)!;a.imagePrompt='luzes apagadas que acendem aos poucos';a.inputRevision++
+     const b=w.scenes.find(s=>s.id===waiting)!;b.imagePrompt='texto novo da cena que faltava';b.inputRevision++
+     w.scenes.push({...structuredClone(b),id:'nova',title:'Nova'})
+   })
+   for(let i=0;i<40&&p.automation?.status!=='review';i++){await vi.advanceTimersByTimeAsync(1800);finishAll();p=syncPreview(p.id)}
+   expect(p.automation?.status).toBe('review')
+   expect(remoteScenes).toHaveLength(p.automation!.references.length+planned)
+   expect(mocks.addScene.mock.calls.filter(([,o])=>String(o.imagePrompt).startsWith('texto novo da cena que faltava'))).toHaveLength(1)
+   expect(p.scenes.find(s=>s.id===redo)!.images).toHaveLength(1)
+   expect(p.scenes.find(s=>s.id==='nova')!.images).toHaveLength(0)
+ })
+ it('o usuário gera a cena refeita sem parar a criação automática',async()=>{
+   vi.useFakeTimers();castFixture()
+   const finishAll=()=>{for(let i=0;i<remoteScenes.length;i++)if(remoteScenes[i].status==='queued')finish(i)}
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,config,true,true)
+   for(let i=0;i<24&&!syncPreview(p.id).scenes.some(s=>s.images.length);i++){await vi.advanceTimersByTimeAsync(1800);finishAll()}
+   p=syncPreview(p.id)
+   const redo=p.scenes.find(s=>s.images.length)!.id
+   p=applyPreviewBatchMutation(p.id,p.revision,w=>{const a=w.scenes.find(s=>s.id===redo)!;a.imagePrompt='luzes apagadas';a.inputRevision++;return{changed:true,result:null}}).project
+   await expect(generatePreviewImages(p.id,p.revision,[redo],false,true)).rejects.toThrow(/Confirme/)
+   // O envio do usuário demora e o ciclo automático passa no meio: ele espera, sem marcar falha.
+   let release=()=>{};mocks.startBatch.mockImplementationOnce((_id,opts)=>new Promise<void>(r=>{release=()=>{for(const s of remoteScenes.filter(s=>opts.onlySceneIds.includes(s.id)))s.status='queued';r()}}))
+   const sending=generatePreviewImages(p.id,p.revision,[redo],true,true)
+   await vi.advanceTimersByTimeAsync(4000)
+   release();await sending
+   for(let i=0;i<40&&p.automation?.status!=='review';i++){await vi.advanceTimersByTimeAsync(1800);finishAll();p=syncPreview(p.id)}
+   expect(p.automation?.status).toBe('review')
+   expect(p.scenes.find(s=>s.id===redo)!.images).toHaveLength(2)
+   expect(p.scenes.every(s=>s.id===redo||s.images.length===1)).toBe(true)
+ })
  it('starts automatic production cleanly with long band instrument descriptions and legacy overlong saved entities',async()=>{
    vi.useFakeTimers()
    const primary=path.join(mocks.root,'primary.png'),band=path.join(mocks.root,'band.png')
@@ -658,6 +702,26 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=selectAutomaticReferenceVersion(p.id,p.revision,'band',v1BandId)
    expect(p.automation!.references.find(r=>r.key==='band')!.referenceId).toBe(v1BandId)
    expect(mocks.startBatch.mock.calls.length).toBe(callsBeforeRollback)
+ })
+ it('cenas da banda e do cantor ficam no lugar da foto de cenário e em cima do palco',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null},true,true)
+   for(let i=0;i<40&&p.automation?.status!=='review';i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);p=syncPreview(p.id)}
+   const path_=(key:string)=>p.references.find(r=>r.id===p.automation!.references.find(j=>j.key===key)!.referenceId)!.path
+   const sent=(track:string)=>{const texts=p.scenes.filter(s=>s.track===track).map(s=>s.imagePrompt);return mocks.addScene.mock.calls.map(c=>c[1]).filter(o=>texts.some(t=>o.imagePrompt.startsWith(t)))}
+   for(const track of ['band','singer']){
+     expect(sent(track).length).toBeGreaterThan(0)
+     for(const o of sent(track)){
+       expect(o.imagePrompt).toContain('LOCATION LOCK')
+       expect(o.imagePrompt).toContain('ignore the place, landscape')
+       expect(o.imagePrompt).toContain('stand ON the stage floor')
+       expect(o.refOverrides.includeIds.length).toBeLessThanOrEqual(4)
+     }
+   }
+   for(const o of sent('band'))expect(o.refOverrides.includeIds).toEqual(expect.arrayContaining([path_('band'),path_('stage'),path_('audience')]))
+   for(const o of sent('broll'))expect(o.imagePrompt).not.toContain('stand ON the stage floor')
+   expect(p.automation!.references.find(r=>r.key==='band')!.prompt).toContain('Remove any place shown in the attached sheet')
  })
  it('trocar uma referência mantém o que foi escolhido à mão nas cenas',async()=>{
    vi.useFakeTimers();castFixture()
