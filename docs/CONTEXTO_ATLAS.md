@@ -6,6 +6,8 @@
 
 ## 0. Ponto de partida rápido
 
+- **Candidata 2.0.129 (25/12/2026):** construída sobre a base oficial 2.0.128 (`c37c7cd`). Atlas Preview em quatro etapas, timeline sempre à vista e nova cena liberada só com texto novo da IA; correções de GPU esquecida, reserva de custo no disco e exclusão durante geração. Publicação condicionada à validação Windows e aos artefatos do atualizador.
+
 - **Candidata 2.0.128 (24/12/2026):** construída sobre a base oficial 2.0.127 (`0abde32`). Timeline musical com corte na batida e pacote de edições do Neural com antes/depois e desfazer. Publicação condicionada à validação Windows e aos artefatos do atualizador.
 
 - **Candidata 2.0.127 (24/12/2026):** construída sobre a base oficial 2.0.126 (`02feaba`). Shorts do Editor no idioma da letra e exclusão de montagem no Atlas Preview. Publicação condicionada à validação Windows e aos artefatos do atualizador.
