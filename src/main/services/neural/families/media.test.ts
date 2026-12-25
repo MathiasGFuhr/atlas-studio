@@ -6,7 +6,7 @@ import type { AppDatabase } from '../../../db/database'
 
 const mocks = vi.hoisted(() => ({ owner: vi.fn(), station: vi.fn(), accessor: vi.fn(), broker: vi.fn(), config: vi.fn() }))
 let activeDb: AppDatabase
-vi.mock('../../../db/database', () => ({ getDb: () => activeDb, requestDatabasePersistSoon: () => true }))
+vi.mock('../../../db/database', () => ({ getDb: () => activeDb, requestDatabasePersistSoon: () => true, flushDatabasePersist: () => undefined }))
 vi.mock('../NeuralIdentity', () => ({ resolveNeuralOwner: mocks.owner }))
 vi.mock('../../security/ownerStationGate', () => ({ ownerStationGate: { assertAllowed: mocks.station } }))
 vi.mock('../../../ipc/aiStudioHandlers', () => ({ getAiStudioOrchestrator: mocks.accessor }))

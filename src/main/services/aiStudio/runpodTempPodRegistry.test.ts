@@ -5,12 +5,16 @@ import type { RunpodV2Pod } from '../comfy/runpod/RunpodClientV2'
 
 let activeDb: AppDatabase | null = null
 
+let diskError: Error | null = null
+
 vi.mock('../../db/database', () => ({
   getDb: () => {
     if (!activeDb) throw new Error('Test DB not initialized')
     return activeDb
   },
-  flushDatabasePersist: () => undefined,
+  flushDatabasePersist: () => {
+    if (diskError) throw diskError
+  },
 }))
 
 import { RunpodTempPodRegistry, type RunpodTempPodClient } from './RunpodTempPodRegistry'
@@ -50,6 +54,7 @@ describe('Registro persistente de Pods temporários (proteção contra órfãos)
     registry = new RunpodTempPodRegistry(() => nowMs)
   })
   afterEach(() => {
+    diskError = null
     activeDb = null
   })
 
@@ -84,6 +89,20 @@ describe('Registro persistente de Pods temporários (proteção contra órfãos)
     const rec = registry.get(`${TEMP}V02-cd34`)
     expect(rec?.podId).toBe('pod-created-no-id')
     expect(rec?.state).toBe('orphan_terminated')
+  })
+
+  it('disco falhou ao gravar a intenção: recusa a contratação e não deixa registro aberto', () => {
+    diskError = new Error('ENOSPC: disco cheio')
+    expect(() => registry.recordCreating({ ...base, podName: `${TEMP}V04-gh78` })).toThrow(/LOCAL_PERSIST_FAILED/)
+    expect(registry.get(`${TEMP}V04-gh78`)?.state).toBe('never_created')
+    expect(registry.listOpen()).toEqual([])
+  })
+
+  it('disco falhou ao repetir um nome já registrado: preserva o registro anterior, que pode ter Pod real', () => {
+    registry.recordCreating({ ...base, podName: `${TEMP}V05-ij90` })
+    diskError = new Error('ENOSPC: disco cheio')
+    expect(() => registry.recordCreating({ ...base, podName: `${TEMP}V05-ij90` })).toThrow(/LOCAL_PERSIST_FAILED/)
+    expect(registry.get(`${TEMP}V05-ij90`)?.state).toBe('creating')
   })
 
   it('criação que nunca chegou à RunPod é encerrada no registro sem chamar terminate', async () => {

@@ -4050,16 +4050,21 @@ export class ComfyLipsyncExecutionService {
               const remoteStopAt = initialRemoteStopAt(remainingUsd, effectiveMaxUsdPerHour)
 
               // Registro persistente ANTES de criar: proteção garantida contra órfãos mesmo em crash
-              this.tempPodRegistry.recordCreating({
-                podName: tempPodName,
-                ownerUserId: input.ownerUserId,
-                projectId: input.projectId ?? null,
-                runId: input.runId ?? null,
-                batchRequestId: input.requestId,
-                gpuType: cand.gpuId,
-                costPerHr: preHirePrice.confirmedPriceUsd,
-                maxLifetimeMinutes: TEMP_POD_MAX_LIFETIME_MINUTES,
-              })
+              try {
+                this.tempPodRegistry.recordCreating({
+                  podName: tempPodName,
+                  ownerUserId: input.ownerUserId,
+                  projectId: input.projectId ?? null,
+                  runId: input.runId ?? null,
+                  batchRequestId: input.requestId,
+                  gpuType: cand.gpuId,
+                  costPerHr: preHirePrice.confirmedPriceUsd,
+                  maxLifetimeMinutes: TEMP_POD_MAX_LIFETIME_MINUTES,
+                })
+              } catch (recordErr) {
+                fatalAbortedError = recordErr instanceof Error ? recordErr : new Error(String(recordErr))
+                break
+              }
 
               let createdPodSummary: ReturnType<typeof summarizeV2Pod> | null = null
               let usedGlobalMountInCreate = false

@@ -119,7 +119,10 @@ export class RunpodTempPodRegistry {
     return rows.map(mapRow)
   }
 
-  /** Grava a intenção ANTES de chamar createPod: se o Atlas cair durante a criação, o nome único identifica o Pod. */
+  /**
+   * Grava a intenção ANTES de chamar createPod: se o Atlas cair durante a criação, o nome único identifica o Pod.
+   * Lança `LOCAL_PERSIST_FAILED` se ela não chegar ao disco; quem chama não pode contratar a GPU.
+   */
   recordCreating(input: {
     podName: string
     ownerUserId: string
@@ -134,6 +137,7 @@ export class RunpodTempPodRegistry {
       throw new Error(`Nome de Pod temporário inválido para o registro do Atlas: ${input.podName}`)
     }
     const nowMs = this.now()
+    const alreadyRecorded = this.get(input.podName) != null
     getDb()
       .prepare(
         `INSERT INTO ai_studio_runpod_temp_pods (
@@ -158,8 +162,16 @@ export class RunpodTempPodRegistry {
     // Precisa estar no disco antes do gasto: é o que permite reconhecer o Pod após uma queda.
     try {
       flushDatabasePersist()
-    } catch {
-      /* a gravação adiada continua agendada */
+    } catch (error) {
+      logger.error('ai_studio.runpod_temp_pod.persist_failed', {
+        podName: input.podName,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      // Um registro anterior com o mesmo nome pode ter Pod real: esse continua aberto para a reconciliação.
+      if (!alreadyRecorded) this.markNeverCreated(input.podName, 'Registro não gravado no disco; GPU não contratada.')
+      throw new Error(
+        'LOCAL_PERSIST_FAILED: o Atlas não conseguiu gravar no disco, então nenhuma GPU foi contratada. Libere espaço no disco e tente de novo.',
+      )
     }
     return this.get(input.podName)!
   }

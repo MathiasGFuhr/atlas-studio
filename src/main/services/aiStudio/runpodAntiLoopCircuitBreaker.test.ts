@@ -7,6 +7,7 @@ import { createIsolatedTestDb } from './aiStudioTestDb'
 
 let activeDb: AppDatabase | null = null
 let tempRoot = ''
+let diskError: Error | null = null
 
 vi.mock('../../db/database', async () => {
   const actual = await vi.importActual<typeof import('../../db/database')>('../../db/database')
@@ -16,7 +17,10 @@ vi.mock('../../db/database', async () => {
       if (!activeDb) throw new Error('Test DB not initialized')
       return activeDb
     },
-    flushDatabasePersist: () => activeDb?.persist(),
+    flushDatabasePersist: () => {
+      if (diskError) throw diskError
+      activeDb?.persist()
+    },
     getUserDataPath: () => tempRoot,
   }
 })
@@ -71,6 +75,7 @@ describe('RunPod Anti-Loop Circuit Breaker & Paused/Finalized Guard', () => {
   })
 
   afterEach(() => {
+    diskError = null
     activeDb = null
     if (tempRoot && fs.existsSync(tempRoot)) {
       try {
@@ -228,5 +233,77 @@ describe('RunPod Anti-Loop Circuit Breaker & Paused/Finalized Guard', () => {
     expect(res.status).not.toBe('ok')
     expect(createPodCalls).toBe(0)
     expect(res.error?.message).toContain('paused')
+  })
+
+  it('não contrata GPU quando o disco falha ao gravar o registro do Pod, e não tenta outra GPU', async () => {
+    const projectDir = path.join(tempRoot, 'proj-disk')
+    fs.mkdirSync(projectDir, { recursive: true })
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor(),
+    })
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: OWNER,
+      projectName: 'O Muro Caiu — Disk Guard',
+    })
+    const scene = makeDummyScene(2, 'I04', projectDir)
+
+    let createPodCalls = 0
+    const fakeRp = {
+      listPods: async () => [],
+      listNetworkVolumes: async () => [
+        { id: 'c05obl06ss', name: 'AtlasStudio-LTX23', size: 70, dataCenter: 'EU-RO-1' },
+      ],
+      listGpuTypes: async () => [
+        { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500', memory: 32, price: { secure: 0.72 }, availability: 'HIGH' },
+        { id: 'NVIDIA L40S', name: 'L40S', memory: 48, price: { secure: 1.09 }, availability: 'HIGH' },
+        { id: 'NVIDIA RTX 6000 Ada Generation', name: 'RTX 6000 Ada', memory: 48, price: { secure: 1.09 }, availability: 'HIGH' },
+        { id: 'NVIDIA A40', name: 'A40', memory: 48, price: { secure: 0.59 }, availability: 'HIGH' },
+      ],
+      listDataCenters: async () => [
+        { id: 'EU-RO-1', region: 'EUROPE', gpuAvailability: [{ id: 'NVIDIA RTX PRO 4500 Blackwell', availability: 'HIGH' }] },
+        { id: 'US-TX-4', region: 'US', gpuAvailability: [{ id: 'NVIDIA L40S', availability: 'HIGH' }, { id: 'NVIDIA RTX 6000 Ada Generation', availability: 'HIGH' }] },
+        { id: 'EUR-IS-1', region: 'EUROPE', gpuAvailability: [{ id: 'NVIDIA A40', availability: 'HIGH' }] },
+      ],
+      createPod: async () => {
+        createPodCalls += 1
+        return makeV2Pod('pod-should-not-create', 'atlas-pilot-temp-ltx23-never', 'RUNNING')
+      },
+      getPod: async () => makeV2Pod('pod-should-not-create', 'never', 'TERMINATED'),
+      stopPod: async () => ({ status: 'EXITED' }),
+      terminatePod: async () => ({ status: 'TERMINATED' }),
+      listPodBilling: async () => ({ records: [] }),
+    } as unknown as RunpodClientV2
+
+    const service = new ComfyLipsyncExecutionService({
+      getRunpodApiKey: () => 'rpa_test_key',
+      telemetryStore: new RunpodGpuTelemetryStore(),
+      bindingStore: new RunpodProductionBindingStore(),
+      tempPodRegistry: new RunpodTempPodRegistry(),
+      watchdog: new RunpodPilotWatchdog({ verifyIntervalMs: 5 }),
+      createRunpodClient: () => fakeRp,
+      skipProvisioning: true,
+      bootPollIntervalMs: 5,
+      pollIntervalMs: 5,
+    })
+
+    diskError = new Error('ENOSPC: disco cheio')
+    const res = await service.executeLipsyncGeneration({
+      requestId: 'req-disk-guard-1',
+      ownerUserId: OWNER,
+      projectId: created.project.id,
+      runId: created.run.id,
+      sceneNumber: scene.sceneNumber,
+      sceneId: scene.sceneId,
+      prompt: scene.prompt,
+      imagePath: scene.imagePath,
+      audioPath: scene.audioPath,
+      audioDurationSec: scene.audioDurationSec,
+      allowTemporaryPodCreation: true,
+    })
+
+    expect(res.status).not.toBe('ok')
+    expect(createPodCalls).toBe(0)
+    expect(res.error?.message).toContain('LOCAL_PERSIST_FAILED')
+    expect(new RunpodTempPodRegistry().listOpen()).toEqual([])
   })
 })
