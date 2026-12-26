@@ -49,11 +49,13 @@ interface SceneInspectorProps {
   onUnlock: () => void
   /** Imagem sem confirmação do Flow: consultar de novo ou liberar depois de conferir. */
   onReconcile: () => void
+  /** Separado de `busy`: com a criação parada a cena não é editável, mas precisa poder ser conferida. */
+  reconcileBusy: boolean
   onRelease: () => void
 }
 
 /** Cena escolhida: pedir mudança, refazer a imagem e trocar a versão. Tempo e faixa mudam na linha do tempo. */
-export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDisabled, onOpenChat, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock, onReconcile, onRelease }: SceneInspectorProps) {
+export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDisabled, onOpenChat, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock, onReconcile, onRelease, reconcileBusy }: SceneInspectorProps) {
   const dirty = scene ? JSON.stringify(toSceneDraft(scene)) !== JSON.stringify(draft) : true
   const [showText, setShowText] = useState(dirty || !scene?.images.length)
   const locked = !!scene?.locked
@@ -89,7 +91,7 @@ export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDis
         </div>}
         {uncertain && <div className="ap-notice-line" role="region" aria-label="Imagem sem confirmação">
           <p><strong>O Atlas não conseguiu confirmar esta imagem no Flow.</strong> Ela pode ter sido criada lá. Confira de novo ou libere a cena para gerar outra.</p>
-          <div className="ap-stage-toolbar"><Button secondary disabled={busy} onClick={onReconcile}><RefreshCw size={14} /> Conferir no Flow</Button><Button secondary disabled={busy} onClick={onRelease}>Já conferi, liberar</Button></div>
+          <div className="ap-stage-toolbar"><Button secondary disabled={reconcileBusy} onClick={onReconcile}><RefreshCw size={14} /> Conferir no Flow</Button><Button secondary disabled={reconcileBusy} onClick={onRelease}>Já conferi, liberar</Button></div>
         </div>}
         {!locked && !uncertain && <Button secondary={!canGenerate || working} disabled={generateBusy || (dirty && busy) || working || !canGenerate || !draft.imagePrompt.trim()} onClick={onGenerate}>{working ? <Loader2 size={14} className="ap-spin" /> : <RefreshCw size={14} />} {working ? 'Criando…' : scene.images.length ? 'Gerar a nova cena' : 'Gerar a cena'}</Button>}
         {scene.images.length > 0 && <div className="ap-versions" role="group" aria-label="Versões da imagem">{[...scene.images].reverse().map((i, n) => {

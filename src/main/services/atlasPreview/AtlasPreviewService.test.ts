@@ -412,7 +412,7 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=syncPreview(p.id)
    expect(p.automation?.status).toBe('failed')
    expect(p.automation?.references.some(r=>r.status==='uncertain')).toBe(true)
-   expect(()=>resumeAutomaticPreview(p.id,p.revision,true,true)).toThrow(/Reconcilie/)
+   expect(()=>resumeAutomaticPreview(p.id,p.revision,true,true)).toThrow(/sem confirmação do Flow/)
    await vi.advanceTimersByTimeAsync(10000)
    expect(mocks.startBatch).toHaveBeenCalledTimes(1)
  })
@@ -921,7 +921,7 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=syncPreview(p.id)
    expect(p.automation?.status).toBe('failed')
    expect(p.scenes.filter(s=>s.generation?.status==='uncertain')).toHaveLength(2)
-   expect(()=>resumeAutomaticPreview(p.id,p.revision,true,true)).toThrow(/Reconcilie/)
+   expect(()=>resumeAutomaticPreview(p.id,p.revision,true,true)).toThrow(/sem confirmação do Flow/)
 
    // 1) Reconciliação por evidência (confirmResetUnverified=false): recupera frame 0 sem gastar créditos; frame 1 continua bloqueado
    const startCallsBefore=mocks.startBatch.mock.calls.length
@@ -935,7 +935,7 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    expect(mocks.reconcileSceneImage).toHaveBeenCalledWith(frameFlowIds[1])
    expect(p.scenes.find(s=>s.generation?.flowSceneId===frameFlowIds[0])?.generation?.status).toBe('ready')
    expect(p.scenes.filter(s=>s.generation?.status==='uncertain')).toHaveLength(1)
-   expect(()=>resumeAutomaticPreview(p.id,p.revision,true,true)).toThrow(/Reconcilie/)
+   expect(()=>resumeAutomaticPreview(p.id,p.revision,true,true)).toThrow(/sem confirmação do Flow/)
 
    // 2) Liberação explícita após conferência humana no Flow (confirmResetUnverified=true)
    mocks.acknowledgeSceneReconciliation.mockImplementation((sceneId:string)=>{

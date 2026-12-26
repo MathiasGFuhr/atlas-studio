@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { PreviewProject, PreviewScene } from '../../../shared/atlasPreview/contracts'
 import { inspectPreviewMontage, planShortGapRepairs } from '../../../shared/atlasPreview/timeline'
 import type { PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
-import { finishedSteps, gapFill, hasManualDirection, nextSceneFix, scenesToGenerate, suggestedStep } from './previewSteps'
+import { finishedSteps, gapFill, hasManualDirection, nextSceneFix, resumesAfterReconcile, scenesToGenerate, suggestedStep, uncertainImages, uncertainNames } from './previewSteps'
 
 const scene = (over: Partial<PreviewScene> = {}): PreviewScene => ({
   id: 's1', title: 'Corte 1', track: 'broll', start: 0, end: 10, imagePrompt: '', videoPrompt: '', engine: 'flow', layoutId: 'l', cameraId: 'c',
@@ -73,5 +73,24 @@ describe('direção manual', () => {
   it('cortes em branco não contam', () => {
     expect(hasManualDirection(project({ scenes: [scene()] }))).toBe(false)
     expect(hasManualDirection(project({ scenes: [scene({ title: 'Abertura' })] }))).toBe(true)
+  })
+})
+
+describe('imagem sem confirmação do Flow', () => {
+  const stuck = scene({ title: 'Pré-refrão · Voz', start: 177.16, generation: { status: 'uncertain' } as PreviewScene['generation'] })
+  it('diz qual imagem travou, com o tempo da cena, e resume quando são muitas', () => {
+    expect(uncertainNames(uncertainImages(project({ scenes: [scene(), stuck] })))).toBe('Pré-refrão · Voz (2:57)')
+    expect(uncertainNames(uncertainImages(project({ scenes: [stuck, stuck, stuck, stuck, stuck] })))).toMatch(/ e mais 2$/)
+    expect(uncertainImages(project({ automation: automation('failed', 'references', ['ready', 'uncertain']) }))).toHaveLength(1)
+  })
+  it('só continua a criação quando nada mais está em dúvida', () => {
+    expect(resumesAfterReconcile(project({ automation: automation('frames', 'frames'), scenes: [stuck] }))).toBe(false)
+    expect(resumesAfterReconcile(project({ automation: automation('frames', 'frames'), scenes: [scene()] }))).toBe(true)
+    expect(resumesAfterReconcile(project({ automation: automation('failed', 'frames'), scenes: [scene()] }))).toBe(true)
+  })
+  it('respeita a pausa pedida e não religa uma produção encerrada ou manual', () => {
+    expect(resumesAfterReconcile(project({ automation: automation('paused', 'frames') }))).toBe(false)
+    expect(resumesAfterReconcile(project({ automation: automation('review', 'frames') }))).toBe(false)
+    expect(resumesAfterReconcile(project())).toBe(false)
   })
 })

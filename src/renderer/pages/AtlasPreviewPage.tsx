@@ -20,7 +20,7 @@ import { SceneInspector, SceneRequest } from '../components/atlasPreview/SceneIn
 import { SceneStrip, sceneBadge } from '../components/atlasPreview/SceneStrip'
 import { GapOverlay, PlayerBar } from '../components/atlasPreview/PlayerBar'
 import { StepAction, StepHeader } from '../components/atlasPreview/StepHeader'
-import { finishedSteps, gapFill, nextSceneFix, suggestedStep, type PreviewStep } from '../components/atlasPreview/previewSteps'
+import { finishedSteps, gapFill, nextSceneFix, resumesAfterReconcile, suggestedStep, uncertainImages, uncertainNames, uncertainTitle, type PreviewStep } from '../components/atlasPreview/previewSteps'
 import { usePreviewConcept } from '../components/atlasPreview/usePreviewConcept'
 import { PreviewAiChatPanel } from '../components/atlasPreview/PreviewAiChatPanel'
 import { usePreviewAiChat } from '../components/atlasPreview/usePreviewAiChat'
@@ -250,8 +250,14 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
     void run(()=>api().startAutomatic(p.id,p.revision,{...c,imageModel:autoModel??null},true,true))
   }
   const resumeAuto=()=>void run(()=>api().resumeAutomatic(p.id,p.revision,true,true))
-  const reconcileFlow=(confirmResetUnverified:boolean)=>run(()=>api().reconcileFlow(p.id,p.revision,confirmResetUnverified))
-  const askRelease=()=>ask({title:'Liberar para reenviar?',message:'Libere somente se você já conferiu no Google Flow que estas imagens não foram geradas. Se já existirem lá, reenviar cria duplicatas.',confirmLabel:'Já conferi, liberar',tone:'warning',onConfirm:()=>void reconcileFlow(true)})
+  /** Confere no Flow e, sem mais nada em dúvida, segue com a criação que parou por isso. */
+  async function reconcileFlow(confirmResetUnverified:boolean){
+    const next=await run(()=>api().reconcileFlow(p.id,p.revision,confirmResetUnverified))
+    if(!next)return
+    if(resumesAfterReconcile(next))await run(()=>api().resumeAutomatic(next.id,next.revision,true,true))
+    else if(uncertainImages(next).length)setError('O Flow ainda não confirmou. Veja no Google Flow se a imagem foi criada. Se não foi, use "Já conferi, liberar".')
+  }
+  const askRelease=()=>ask({title:'Liberar para reenviar?',message:'Libere somente se você já conferiu no Google Flow que estas imagens não foram geradas. Se já existirem lá, reenviar cria duplicatas.'+(productionLocked&&p.automation?.status!=='paused'?'\n\nA criação das imagens continua em seguida.':''),confirmLabel:'Já conferi, liberar',tone:'warning',onConfirm:()=>void reconcileFlow(true)})
   /** Um clique confirma as imagens exibidas e a montagem; cada aprovação continua gravada em separado. */
   const approveScenes=()=>{
     const images=montageCheck.unapproved.length
@@ -275,15 +281,15 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
     else if(fix.kind==='fill-gap')fillGap(fix.gap)
     else{pick(fix.scene);setSideMode('inspector');focusTime(fix.scene.start)}
   }
-  const uncertainSceneCount=p.scenes.filter(s=>s.generation?.status==='uncertain').length
+  const uncertain=uncertainImages(p),uncertainScene=uncertain.find(i=>i.scene)?.scene
   const approved=p.approvedRevision===p.revision
   const autoRunning=automationRunning(p.automation)&&!p.automation?.interrupted
   const readyScenes=p.scenes.filter(s=>displayImage(s)?.inputRevision===s.inputRevision).length
   const working=montageCheck.processing.length
   // Uma linha diz como está a montagem; o botão do cabeçalho faz o próximo passo dela.
   const status:{tone:'work'|'wait'|'ok';title:string;text:string}|null=!p.scenes.length&&!productionLocked?null
-    :productionLocked?autoRunning?{tone:'work',title:p.automation?.phase==='frames'?`Criando as cenas: ${readyScenes} de ${p.scenes.length}`:'As cenas ainda não começaram',text:p.automation?.phase==='frames'?'Elas aparecem aqui sozinhas. Pode sair desta tela.':'Primeiro o Atlas termina o visual do clipe.'}:{tone:'wait',title:'A criação das cenas está parada',text:p.automation?.error??'O que ficou pronto está guardado.'}
-    :uncertainSceneCount?{tone:'wait',title:uncertainSceneCount===1?'1 imagem sem confirmação do Flow':`${uncertainSceneCount} imagens sem confirmação do Flow`,text:'Confira no Flow para recuperar o que ficou pronto.'}
+    :productionLocked?autoRunning?{tone:'work',title:p.automation?.phase==='frames'?`Criando as cenas: ${readyScenes} de ${p.scenes.length}`:'As cenas ainda não começaram',text:p.automation?.phase==='frames'?'Elas aparecem aqui sozinhas. Pode sair desta tela.':'Primeiro o Atlas termina o visual do clipe.'}:uncertain.length?{tone:'wait',title:uncertainTitle(uncertain.length),text:`${uncertainNames(uncertain)}. ${p.automation?.status==='paused'?'Confira antes de continuar.':'A criação continua sozinha depois que você resolver.'}`}:{tone:'wait',title:'A criação das cenas está parada',text:p.automation?.error??'O que ficou pronto está guardado.'}
+    :uncertain.length?{tone:'wait',title:uncertainTitle(uncertain.length),text:`${uncertainNames(uncertain)}. Confira no Flow para recuperar o que ficou pronto.`}
     :working?{tone:'work',title:working===1?'Criando 1 imagem':`Criando ${working} imagens`,text:'Pode continuar vendo o clipe.'}
     :videoRunning?{tone:'work',title:'Os vídeos estão sendo gerados',text:'As cenas ficam travadas até terminar.'}
     :missingCount?{tone:'wait',title:missingCount===1?'Falta 1 item':`Faltam ${missingCount} itens`,text:fix?.text??''}
@@ -301,17 +307,18 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
     {step==='videos'&&<VideoProductionPanel p={p} state={videoProduction} selected={selected} busy={busy||videoBusy||productionLocked} slot={slot} onPrepare={()=>void runVideo(()=>api().videoPrepare(p.id,p.revision))} onControl={(action,sceneId)=>void runVideo(()=>api().videoControl(p.id,videoProduction?.revision??p.revision,action,action==='start'||action==='retry'||action==='release',sceneId))} onPick={setSelected} onShowScene={id=>{const target=p.scenes.find(s=>s.id===id);if(!target)return;setStep('scenes');pick(target);setSideMode('inspector');focusTime(target.start)}} onGoScenes={()=>setStep('scenes')}/>}
     {step==='scenes'&&<>
       <StepAction slot={slot}>
-        {productionLocked?autoRunning?<><Button secondary disabled={busy} title="Impede novos envios; o que já foi enviado pode terminar" onClick={pauseAuto}><Pause size={15}/> Pausar</Button><Button disabled><Loader2 size={15} className="ap-spin"/> Criando as cenas…</Button></>:<Button disabled={busy} onClick={resumeAuto}><Play size={15}/> Continuar</Button>
+        {productionLocked?autoRunning?<><Button secondary disabled={busy} title="Impede novos envios; o que já foi enviado pode terminar" onClick={pauseAuto}><Pause size={15}/> Pausar</Button><Button disabled><Loader2 size={15} className="ap-spin"/> Criando as cenas…</Button></>:uncertain.length?<Button disabled={busy} onClick={()=>void reconcileFlow(false)}><RefreshCw size={15}/> Conferir no Flow</Button>:<Button disabled={busy} onClick={resumeAuto}><Play size={15}/> Continuar</Button>
           :!p.scenes.length?<Button onClick={()=>setStep('idea')}>Ir para a ideia</Button>
-          :uncertainSceneCount?<Button disabled={busy} onClick={()=>void reconcileFlow(false)}><RefreshCw size={15}/> Conferir no Flow</Button>
+          :uncertain.length?<Button disabled={busy} onClick={()=>void reconcileFlow(false)}><RefreshCw size={15}/> Conferir no Flow</Button>
           :working?<Button disabled><Loader2 size={15} className="ap-spin"/> Criando imagens…</Button>
           :missingCount&&!videoRunning?<Button disabled={editBusy||!fix} onClick={resolveNext}>Resolver o que falta ({missingCount})</Button>
           :approved||videoRunning?<Button onClick={()=>setStep('videos')}>Ir para os vídeos</Button>
           :<Button disabled={editBusy} onClick={approveScenes}><Check size={15}/> Aprovar as cenas</Button>}
       </StepAction>
       {status&&<div className={'ap-status ap-status-'+status.tone} role="status"><p><strong>{status.title}</strong> {status.text}</p><div className="ap-stage-toolbar">
-        {productionLocked&&!autoRunning&&<Button secondary disabled={busy} onClick={askFinish}>Encerrar e editar à mão</Button>}
-        {!productionLocked&&uncertainSceneCount>0&&<Button secondary disabled={busy} onClick={askRelease}>Já conferi, liberar</Button>}
+        {!autoRunning&&uncertainScene&&<button type="button" className="ap-link" onClick={()=>{pick(uncertainScene);setSideMode('inspector');focusTime(uncertainScene.start)}}>Ver a cena</button>}
+        {!autoRunning&&uncertain.length>0&&<Button secondary disabled={busy} onClick={askRelease}>Já conferi, liberar</Button>}
+        {productionLocked&&!autoRunning&&!uncertain.length&&<Button secondary disabled={busy} onClick={askFinish}>Encerrar e editar à mão</Button>}
         {!productionLocked&&(missingCount>0||montageCheck.unapproved.length>0)&&<button type="button" className="ap-link" aria-expanded={listOpen} onClick={()=>setListOpen(v=>!v)}>{listOpen?'Esconder a lista':'Ver a lista'}</button>}
       </div></div>}
       {listOpen&&!productionLocked&&(missingCount>0||montageCheck.unapproved.length>0)&&<MontageReadinessPanel total={p.scenes.length} busy={editBusy} check={montageCheck} repairs={gapRepairs} onApproveFrames={askApproveFrames} onRepair={askRepairGaps} onFocusScene={s=>{pick(s);setSideMode('inspector');focusTime(s.start)}} onFocusGap={g=>{const neighbor=p.scenes.find(s=>Math.abs(s.end-g.start)<1e-8)??p.scenes.find(s=>Math.abs(s.start-g.end)<1e-8);if(neighbor){pick(neighbor);setSideMode('inspector')}focusTime((g.start+g.end)/2)}}/>}
@@ -319,7 +326,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
       <div className={'ap-edit-grid'+(timelineOpen&&p.scenes.length?' ap-edit-compact':'')}><section className="ap-monitor" aria-label="Clipe"><div className="ap-player"><PreviewPlayer timeline={data.timeline} assets={data.assets} store={store}/><GapOverlay scenes={p.scenes} store={store}/><PreviewCaptionOverlay captions={p.captions??[]} store={store} enabled={showCaptions}/></div><PlayerBar store={store} duration={p.duration} captions={p.captions?.length?showCaptions:null} onCaptions={()=>setShowCaptions(v=>!v)}/></section>
       <div className="ap-side-stack">
         {sideMode==='chat'?<aside className="ap-side ap-chat-panel" aria-label="Conversa com a IA"><div className="ap-side-head"><h2>Conversa com a IA</h2><button type="button" className="ap-link" onClick={()=>setSideMode('inspector')}>{draft?'Voltar para a cena':'Fechar'}</button></div><PreviewAiChatPanel chat={chat} project={p} store={store} selectedScene={scene} disabled={busy} generateDisabled={generateBusy} unsavedScene={!!scene&&!!edits[scene.id]} readOnlyReason={readOnlyReason} onFocusScene={(sceneId,startSec)=>{if(sceneId){const target=p.scenes.find(s=>s.id===sceneId);if(target){pick(target);store.seek(target.start);return}};if(typeof startSec==='number')store.seek(startSec)}} onClearScene={closeScene} onGenerateScenes={generate} onRegenerateReference={askRegenerateReference}/></aside>
-          :draft?<SceneInspector key={selected??'new'} draft={draft} scene={scene} busy={editBusy} generateBusy={generateBusy||(!!scene&&autoRunning&&!scene.images.length&&!!p.automation?.sceneReferences[scene.id])} chat={chat} chatDisabled={busy} onOpenChat={openChat} onChange={changeDraft} onSave={()=>void saveScene()} onDiscard={()=>scene?setEdits(all=>dropSceneEdits(all,scene.id)):setNewDraft(null)} onCancel={closeScene} onGenerate={()=>selected&&generate([selected],edits[selected]?saveScene:undefined)} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onUnlock={()=>scene&&void patch({kind:'updateScene',sceneId:scene.id,scene:{...sceneDraft(scene),locked:false}})} onReconcile={()=>void reconcileFlow(false)} onRelease={askRelease}/>
+          :draft?<SceneInspector key={selected??'new'} draft={draft} scene={scene} busy={editBusy} generateBusy={generateBusy||(!!scene&&autoRunning&&!scene.images.length&&!!p.automation?.sceneReferences[scene.id])} chat={chat} chatDisabled={busy} onOpenChat={openChat} onChange={changeDraft} onSave={()=>void saveScene()} onDiscard={()=>scene?setEdits(all=>dropSceneEdits(all,scene.id)):setNewDraft(null)} onCancel={closeScene} onGenerate={()=>selected&&generate([selected],edits[selected]?saveScene:undefined)} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onUnlock={()=>scene&&void patch({kind:'updateScene',sceneId:scene.id,scene:{...sceneDraft(scene),locked:false}})} onReconcile={()=>void reconcileFlow(false)} onRelease={askRelease} reconcileBusy={busy||autoRunning}/>
           :<aside className="ap-side" aria-label="Clipe inteiro"><div className="ap-side-head"><div><h2>Clipe inteiro</h2><p>Clique numa cena para mudar só ela.</p></div></div><SceneRequest chat={chat} disabled={busy} label="O que mudar no clipe?" onOpenChat={openChat}/></aside>}
       </div></div>
       {timelineOpen&&p.scenes.length>0?<PreviewTimeline playButton={false} creating={productionLocked} onFillGap={fillGap} p={p} unsaved={edits} videoProduction={videoProduction} focusRequest={focusRequest} store={store} selected={selected} editBusy={editBusy} onRetime={retime} onPick={s=>{pick(s);if(sideMode!=='chat')setSideMode('inspector')}} onCreate={create}/>

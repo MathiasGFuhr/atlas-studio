@@ -3,7 +3,7 @@ import { Check, Image, Loader2, Map as MapIcon, Pause, Play, RefreshCw, Upload }
 import { automationRunning, dependentReferenceJobs, displayImage, type PreviewProject, type PreviewReference, type PreviewReferenceJob, type PreviewReferenceRegenerateInput } from '../../../shared/atlasPreview/contracts'
 import { Modal } from '../Modal'
 import { Button, Field, thumbUrl } from './controls'
-import type { PreviewStep } from './previewSteps'
+import { uncertainImages, uncertainNames, uncertainTitle, type PreviewStep } from './previewSteps'
 import { StepAction } from './StepHeader'
 
 const statuses={waiting:'Aguardando a vez',queued:'Na fila',running:'Criando…',ready:'Pronta',failed:'Falhou',uncertain:'Conferir no Flow'}
@@ -61,10 +61,7 @@ export function VisualStep({p,busy,slot,modelField,onOpenStage,onPause,onResume,
   const ready=p.scenes.filter(s=>displayImage(s)?.inputRevision===s.inputRevision).length
   const running=automationRunning(a)&&!a?.interrupted
   const scenesBusy=p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??''))
-  const uncertainItems=[
-    ...(a?.references.filter(j=>j.status==='uncertain').map(j=>({label:j.title,detail:j.error}))??[]),
-    ...p.scenes.filter(s=>s.generation?.status==='uncertain').map(s=>({label:s.title,detail:s.generation?.error})),
-  ]
+  const uncertainItems=uncertainImages(p)
   const activeJob=modalKey&&a?a.references.find(j=>j.key===modalKey)??null:null
   const regenText=activeJob?regenTexts[activeJob.key]:undefined
   const adjustment=regenText?.adjustment??'',customPrompt=regenText?.prompt??activeJob?.prompt??''
@@ -127,7 +124,7 @@ export function VisualStep({p,busy,slot,modelField,onOpenStage,onPause,onResume,
     <div className="ap-step-intro"><div><h2>{visualTitle(p)}</h2><p>{visualText(p)}</p></div>{stopped&&<Button secondary disabled={busy} onClick={onFinish}>Encerrar e editar à mão</Button>}</div>
     {a.status!=='review'&&<div className="ap-visual-progress"><div><span>Visual: {refsReady} de {a.references.length}</span><progress aria-label="Imagens do visual prontas" max={Math.max(1,a.references.length)} value={refsReady}/></div><div><span>Cenas: {ready} de {p.scenes.length}</span><progress aria-label="Cenas prontas" max={Math.max(1,p.scenes.length)} value={ready}/></div></div>}
     {a.error&&<p role="alert" className="ap-error">{a.error}</p>}
-    {uncertainItems.length>0&&<div className="ap-notice-line" role="region" aria-label="Imagens sem confirmação"><p><strong>{uncertainItems.length===1?'1 imagem sem confirmação do Flow.':`${uncertainItems.length} imagens sem confirmação do Flow.`}</strong> {uncertainItems.slice(0,4).map(i=>i.label).join(', ')}{uncertainItems.length>4?` e mais ${uncertainItems.length-4}`:''}{uncertainItems[0]?.detail?` · ${uncertainItems[0].detail}`:''}</p><div className="ap-stage-toolbar"><Button secondary disabled={busy} onClick={()=>void onReconcile(false)}><RefreshCw size={14}/> Conferir no Flow</Button><Button secondary disabled={busy} onClick={()=>void onReconcile(true)}>Já conferi, liberar</Button></div></div>}
+    {uncertainItems.length>0&&<div className="ap-notice-line" role="region" aria-label="Imagens sem confirmação"><p><strong>{uncertainTitle(uncertainItems.length)}.</strong> {uncertainNames(uncertainItems)}{uncertainItems[0]?.detail?` · ${uncertainItems[0].detail}`:''}</p><div className="ap-stage-toolbar"><Button secondary disabled={busy} onClick={()=>void onReconcile(false)}><RefreshCw size={14}/> Conferir no Flow</Button><Button secondary disabled={busy} onClick={()=>void onReconcile(true)}>Já conferi, liberar</Button></div></div>}
     {people.length>0&&<div className="ap-visual-grid">{people.map((j,i)=>card(j,i,true))}</div>}
     {angles.length>0&&<><h3 className="ap-visual-heading">Ângulos do palco</h3><div className="ap-visual-angles">{angles.map((j,i)=>card(j,i,false))}</div></>}
     <footer className="ap-step-footer"><span>{refsReady} de {a.references.length} imagens prontas{a.direction?` · ${directionText(a.direction)}`:''}</span>

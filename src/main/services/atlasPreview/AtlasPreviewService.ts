@@ -854,7 +854,7 @@ export function resumeAutomaticPreview(id:string,expected:number,confirmedPaidRu
   if(!a||a.status==='review')throw new Error('Não existe produção automática pendente.')
   syncReferenceJobs(p)
   // Uncertain submissions must be reconciled against real provider evidence, never duplicated.
-  if(a.references.some(j=>j.status==='uncertain')||p.scenes.some(s=>s.generation?.status==='uncertain'))throw new Error('Há geração sem confirmação. Reconcilie a cena no Flow antes de retomar.')
+  if(a.references.some(j=>j.status==='uncertain')||p.scenes.some(s=>s.generation?.status==='uncertain'))throw new Error('Há imagem sem confirmação do Flow. Use "Conferir no Flow" antes de continuar.')
   for(const j of a.references.filter(r=>r.status==='failed')){j.status='waiting';j.flowSceneId=undefined;j.error=undefined}
   for(const s of p.scenes.filter(s=>['failed','cancelled'].includes(s.generation?.status??'')))s.generation=null
   a.status=a.phase;a.error=undefined;a.interrupted=false;save(p);launchAutomatic(id);return p

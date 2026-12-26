@@ -48,6 +48,31 @@ export type SceneFix =
 
 const clock = (t: number): string => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`
 
+export interface UncertainImage { label: string; detail?: string; scene?: PreviewScene }
+
+/** Imagens enviadas que o Flow não confirmou: a criação automática só continua depois de resolvê-las. */
+export function uncertainImages(p: PreviewProject): UncertainImage[] {
+  return [
+    ...(p.automation?.references.filter((j) => j.status === 'uncertain').map((j) => ({ label: j.title, detail: j.error })) ?? []),
+    ...p.scenes.filter((s) => s.generation?.status === 'uncertain').map((s) => ({ label: `${s.title} (${clock(s.start)})`, detail: s.generation?.error, scene: s })),
+  ]
+}
+
+export function uncertainTitle(count: number): string {
+  return count === 1 ? '1 imagem sem confirmação do Flow' : `${count} imagens sem confirmação do Flow`
+}
+
+/** Até três nomes, para a pessoa saber qual imagem travou. */
+export function uncertainNames(items: readonly UncertainImage[]): string {
+  return items.slice(0, 3).map((i) => i.label).join(', ') + (items.length > 3 ? ` e mais ${items.length - 3}` : '')
+}
+
+/** A criação parou por falta de confirmação e já pode seguir. Uma pausa pedida pela pessoa continua valendo. */
+export function resumesAfterReconcile(p: PreviewProject): boolean {
+  const status = p.automation?.status
+  return !!status && status !== 'review' && status !== 'paused' && uncertainImages(p).length === 0
+}
+
 /** Cenas com texto pronto e sem imagem atual. */
 export function scenesToGenerate(p: PreviewProject): PreviewScene[] {
   return p.scenes.filter((s) => !s.locked && !['queued', 'running', 'uncertain'].includes(s.generation?.status ?? '') && s.imagePrompt.trim() !== '' && !s.images.some((i) => i.inputRevision === s.inputRevision))
