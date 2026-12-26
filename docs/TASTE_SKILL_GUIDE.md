@@ -39,7 +39,7 @@ O Codex lê `.agents/skills/design-taste-frontend/SKILL.md` automaticamente no r
 - Combinado com Impeccable: `$design-taste-frontend` para o conceito visual → `$impeccable polish` + `impeccable.cmd detect --changed` para o acabamento técnico.
 
 ### Antigravity, Claude Code e Cursor
-Agentes compatíveis com `.agents/skills/` carregam exatamente a mesma skill canônica (`.agents/skills/design-taste-frontend/SKILL.md`). Basta mencionar `design-taste-frontend` ou pedir direção artística de uma tela específica.
+Agentes compatíveis com `.agents/skills/` carregam exatamente a mesma skill canônica (`.agents/skills/design-taste-frontend/SKILL.md`). Basta mencionar `design-taste-frontend` ou pedir direção artística de uma tela específica. No Claude Code, `/design-taste-frontend` passa pelo atalho `.claude/skills/design-taste-frontend/SKILL.md`, que só aponta para a skill canônica.
 
 ### Scripts Utilitários Locais (Windows PowerShell · Node 22+)
 Zero dependências npm externas; executam com o Node do ambiente:
