@@ -17,6 +17,7 @@ Ambiente: contêiner Linux na nuvem (`/home/user/atlas-studio`), branch `claude/
 | sincronismo | Trocar o quadro provisório pelo take agora segue a posição do clipe: metade dividida ou quadro aparado continua a frase (antes recomeçava); take que não cobre o trecho não é adiantado. |
 | âncora | Takes de cantor/coro do Preview guardam onde ficam na música: o chat de IA não os desloca e a timeline avisa “Fora de sincronia” (aviso conferido no app). Montagens entregues antes disso não têm o campo. |
 | banco | Arquivo do banco vazio, cortado ou inválido agora é recusado com instrução de restaurar o backup. Antes, um arquivo vazio abria como banco novo, sem aviso, e o backup rotativo passaria a guardar o vazio. |
+| 3 takes | Live Director: blocos de canto a partir de 15 s oferecem Sustentado, Aproximação ou Presença no palco sobre a mesma imagem (só muda o prompt; nada é gerado). Testado em unidade; **botões não conferidos na tela** e nenhum vídeo real gerado com elas. |
 
 Conferido sem achar falha: corte do áudio por cena do Preview (busca em MP3 VBR/AAC sintéticos com erro máximo de 25 ms), montagem do Preview no Editor (`start` da cena, `inPoint` 0) e mistura de transições na exportação (lidas no código).
 
@@ -27,7 +28,10 @@ Conferido sem achar falha: corte do áudio por cena do Preview (busca em MP3 VBR
 - Login: o cadastro exige o Supabase (bloqueado na rede); a sessão foi simulada só no roteiro de teste, no processo principal.
 - O `boot-check.mjs` oficial procura `electron.exe` e não roda no Linux.
 
+Suíte completa após a proteção do banco: 3.758 verdes, 27 falhas (mesma quantidade e módulos de ambiente da linha de base).
+
 ## Pendências e próximo passo
 
-- Próximo: recuperação de filas e tarefas presas após erro, cancelamento e reinício; depois, montagem da IA e conferência de imagens na interface.
+- Próximo: conferir na tela a conferência de imagens do Preview e os botões de take do Live Director (exigem projetos com cenas); revisar a montagem (buracos pretos antes de exportar) e a montagem da IA.
+- Três opções geradas e comparadas lado a lado (custo de GPU) não foram implementadas: a escolha é feita antes de gerar.
 - Sem acesso aqui: Windows, Flow, RunPod/ComfyUI, contas de IA e mídia real do usuário.

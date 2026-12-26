@@ -32,6 +32,7 @@ import {
   type LiveDirectorVocalistSlot,
   type LiveDirectorWorkspaceSnapshot,
 } from '@shared/liveDirector/contracts'
+import { LIVE_TAKE_OPTIONS, applyLiveTakeOption, liveTakeOptionId, offersLiveTakeOptions } from '@shared/liveDirector/takeOptions'
 import { AttentionLine } from '../aiStudio/studio/studioScoreParts'
 import { TwoLayerTimeline } from './TwoLayerTimeline'
 
@@ -1001,6 +1002,35 @@ export function LiveDirectorDirectionStep({
                       onBlur={() => onPersistPlan(plan)}
                     />
                   ) : (
+                    <>
+                    {inspectedA && offersLiveTakeOptions(inspectedA) && (
+                      <fieldset className="mb-2 flex flex-wrap items-center gap-1.5">
+                        <legend className="mb-1 text-xs text-muted">Direção do take sobre a mesma imagem (vale para o próximo vídeo gerado)</legend>
+                        {LIVE_TAKE_OPTIONS.map((option) => {
+                          const active = liveTakeOptionId(inspectedA.videoPrompt) === option.id
+                          return (
+                            <button
+                              key={option.id}
+                              type="button"
+                              aria-pressed={active}
+                              title={option.purpose}
+                              onClick={() => {
+                                const videoPrompt = applyLiveTakeOption(inspectedA.videoPrompt, active ? null : option.id)
+                                const nextA = direction.layerA.map((s) => (s.id === inspectedA.id ? { ...s, videoPrompt } : s))
+                                const next = { ...plan, direction: { ...direction, layerA: nextA } }
+                                onUpdatePlanLocal(next)
+                                onPersistPlan(next)
+                              }}
+                              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                                active ? 'bg-elevated text-text' : 'text-muted hover:text-text'
+                              }`}
+                            >
+                              {option.label}
+                            </button>
+                          )
+                        })}
+                      </fieldset>
+                    )}
                     <textarea
                       rows={11}
                       aria-label="Prompt de vídeo LTX-2.3"
@@ -1022,6 +1052,7 @@ export function LiveDirectorDirectionStep({
                       }}
                       onBlur={() => onPersistPlan(plan)}
                     />
+                    </>
                   )}
                 </div>
               </div>
