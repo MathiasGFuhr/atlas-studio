@@ -47,14 +47,18 @@ interface SceneInspectorProps {
   onGenerate: () => void
   onChoose: (imageId: string) => void
   onUnlock: () => void
+  /** Imagem sem confirmação do Flow: consultar de novo ou liberar depois de conferir. */
+  onReconcile: () => void
+  onRelease: () => void
 }
 
 /** Cena escolhida: pedir mudança, refazer a imagem e trocar a versão. Tempo e faixa mudam na linha do tempo. */
-export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDisabled, onOpenChat, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock }: SceneInspectorProps) {
+export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDisabled, onOpenChat, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock, onReconcile, onRelease }: SceneInspectorProps) {
   const dirty = scene ? JSON.stringify(toSceneDraft(scene)) !== JSON.stringify(draft) : true
   const [showText, setShowText] = useState(dirty || !scene?.images.length)
   const locked = !!scene?.locked
   const working = ['queued', 'running', 'uncertain'].includes(scene?.generation?.status ?? '')
+  const uncertain = scene?.generation?.status === 'uncertain'
   const reply = scene ? lastSceneReply(chat.messages, scene) : null
   const phase = scene ? sceneRequestPhase(scene, { writing: chat.pending?.sceneId === scene.id, typed: dirty, replied: !!reply }) : 'first'
   const canGenerate = phase === 'first' || phase === 'ready'
@@ -66,7 +70,7 @@ export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDis
         <div><h2>{scene ? draft.title : 'Nova cena'}</h2><p>{clock(draft.start)} a {clock(draft.end)} · {trackLabel(draft.track)}{scene ? ` · ${sceneLabel(scene)}` : ''}</p></div>
         <button type="button" className="ap-link" onClick={onCancel}>Fechar</button>
       </div>
-      {scene?.generation?.error && <p className="ap-error">{scene.generation.error}</p>}
+      {scene?.generation?.error && !uncertain && <p className="ap-error">{scene.generation.error}</p>}
       {!scene ? <>
         {text}
         <Field label="Faixa"><select value={draft.track} disabled={busy} onChange={(e) => update({ track: e.target.value as PreviewTrack })}>{PREVIEW_TRACKS.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
@@ -83,7 +87,11 @@ export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDis
                   : null}
           {reply && (phase === 'ready' || phase === 'unchanged') && <p className="ap-request-reply">{reply.text}</p>}
         </div>}
-        {!locked && <Button secondary={!canGenerate || working} disabled={generateBusy || (dirty && busy) || working || !canGenerate || !draft.imagePrompt.trim()} onClick={onGenerate}>{working ? <Loader2 size={14} className="ap-spin" /> : <RefreshCw size={14} />} {working ? 'Criando…' : scene.images.length ? 'Gerar a nova cena' : 'Gerar a cena'}</Button>}
+        {uncertain && <div className="ap-notice-line" role="region" aria-label="Imagem sem confirmação">
+          <p><strong>O Atlas não conseguiu confirmar esta imagem no Flow.</strong> Ela pode ter sido criada lá. Confira de novo ou libere a cena para gerar outra.</p>
+          <div className="ap-stage-toolbar"><Button secondary disabled={busy} onClick={onReconcile}><RefreshCw size={14} /> Conferir no Flow</Button><Button secondary disabled={busy} onClick={onRelease}>Já conferi, liberar</Button></div>
+        </div>}
+        {!locked && !uncertain && <Button secondary={!canGenerate || working} disabled={generateBusy || (dirty && busy) || working || !canGenerate || !draft.imagePrompt.trim()} onClick={onGenerate}>{working ? <Loader2 size={14} className="ap-spin" /> : <RefreshCw size={14} />} {working ? 'Criando…' : scene.images.length ? 'Gerar a nova cena' : 'Gerar a cena'}</Button>}
         {scene.images.length > 0 && <div className="ap-versions" role="group" aria-label="Versões da imagem">{[...scene.images].reverse().map((i, n) => {
           const inUse = i.id === scene.chosenImageId, usable = i.inputRevision === scene.inputRevision
           const name = inUse ? 'Em uso' : usable ? 'Usar esta' : 'Versão antiga'

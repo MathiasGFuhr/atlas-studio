@@ -233,10 +233,11 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
     return true
   }
   const modelDetail=(model:string|null|undefined)=>({label:'Modelo',value:model||'Modelo ativo no Flow'})
-  /** `prepare` salva o texto editado depois do clique de confirmação e devolve o projeto já atualizado. */
-  function generate(ids:string[],prepare?:()=>Promise<PreviewProject|undefined>){
-    if(!ids.length)return
-    ask({title:ids.length===1?'Gerar 1 imagem no Flow?':`Gerar ${ids.length} imagens no Flow?`,details:[modelDetail(p.imageModel)],message:'Pode consumir créditos do Flow. Nenhum vídeo será gerado.\n\nAo continuar, você confirma que tem direito de usar as imagens de referência.',confirmLabel:ids.length===1?'Gerar imagem':'Gerar imagens',onConfirm:async()=>{const base=prepare?await prepare():p;if(base)sendFrames(ids,base)}})
+  /** Imagens não têm custo: a geração começa no clique. `prepare` salva o texto editado antes e devolve o projeto já atualizado. */
+  async function generate(ids:string[],prepare?:()=>Promise<PreviewProject|undefined>){
+    if(!ids.length||active.current)return
+    const base=prepare?await prepare():p
+    if(base)sendFrames(ids,base)
   }
   function sendFrames(ids:string[],old:PreviewProject){
     // Show the operation directly in the timeline while the isolated batch is being reserved.
@@ -245,12 +246,12 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   }
   const startAuto=(c:PreviewAutomaticConfig)=>{
     const autoModel=c.imageModel!==undefined?c.imageModel:p.imageModel
-    ask({title:'Gerar referências e frames no Flow?',details:[modelDetail(autoModel)],message:'A quantidade de imagens depende da duração da música e pode consumir créditos do Flow. Nenhum vídeo será gerado.\n\nAo continuar, você confirma que tem direito de usar as imagens de referência.',confirmLabel:'Gerar imagens',
-      onConfirm:()=>{closeScene();setEdits({});setStep('visual');void run(()=>api().startAutomatic(p.id,p.revision,{...c,imageModel:autoModel??null},true,true))}})
+    closeScene();setEdits({});setStep('visual')
+    void run(()=>api().startAutomatic(p.id,p.revision,{...c,imageModel:autoModel??null},true,true))
   }
-  const resumeAuto=()=>ask({title:'Retomar a geração de imagens?',details:[modelDetail(p.imageModel)],message:'Pode consumir créditos do Flow. As imagens prontas são mantidas.\n\nAo continuar, você confirma que tem direito de usar as imagens de referência.',confirmLabel:'Retomar',onConfirm:()=>void run(()=>api().resumeAutomatic(p.id,p.revision,true,true))})
+  const resumeAuto=()=>void run(()=>api().resumeAutomatic(p.id,p.revision,true,true))
   const reconcileFlow=(confirmResetUnverified:boolean)=>run(()=>api().reconcileFlow(p.id,p.revision,confirmResetUnverified))
-  const askRelease=()=>ask({title:'Liberar para reenviar?',message:'Libere somente se você já conferiu no Google Flow que estas imagens não foram geradas. Se já existirem lá, reenviar cria duplicatas e pode consumir créditos de novo.',confirmLabel:'Já conferi, liberar',tone:'warning',onConfirm:()=>void reconcileFlow(true)})
+  const askRelease=()=>ask({title:'Liberar para reenviar?',message:'Libere somente se você já conferiu no Google Flow que estas imagens não foram geradas. Se já existirem lá, reenviar cria duplicatas.',confirmLabel:'Já conferi, liberar',tone:'warning',onConfirm:()=>void reconcileFlow(true)})
   /** Um clique confirma as imagens exibidas e a montagem; cada aprovação continua gravada em separado. */
   const approveScenes=()=>{
     const images=montageCheck.unapproved.length
@@ -263,7 +264,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   const askFinish=()=>ask({title:'Encerrar a produção automática?',message:'As imagens prontas ficam no projeto para você editar manualmente.',confirmLabel:'Encerrar e editar',onConfirm:()=>void run(()=>api().finishAutomatic(p.id,p.revision))})
   const pauseAuto=()=>void run(()=>api().pauseAutomatic(p.id,p.revision))
   const setSecondSinger=(channelId:string|null)=>void patch({kind:'secondSinger',channelId})
-  const askRegenerateReference=(key:string)=>{const job=p.automation?.references.find(r=>r.key===key);if(!job)return;ask({title:'Regenerar referência no Flow?',details:[{label:'Referência',value:job.title},modelDetail(p.imageModel)],message:'As referências que dependem desta também serão refeitas. Pode consumir créditos do Flow.\n\nAo continuar, você confirma que tem direito de usar as imagens de referência.',confirmLabel:'Regenerar',onConfirm:()=>void run(()=>api().regenerateReference(p.id,p.revision,{key,includeDependents:true,confirmedPaidRun:true,uploadConsent:true}))})}
+  const askRegenerateReference=(key:string)=>{const job=p.automation?.references.find(r=>r.key===key);if(!job)return;ask({title:'Regenerar referência no Flow?',details:[{label:'Referência',value:job.title},modelDetail(p.imageModel)],message:'As referências que dependem desta também serão refeitas.',confirmLabel:'Regenerar',onConfirm:()=>void run(()=>api().regenerateReference(p.id,p.revision,{key,includeDependents:true,confirmedPaidRun:true,uploadConsent:true}))})}
   const askApproveFrames=()=>ask({title:'Aprovar as imagens exibidas?',message:'Todas as imagens que estão na montagem agora serão aprovadas. Nenhum vídeo será gerado.',confirmLabel:'Aprovar imagens',onConfirm:()=>void patch({kind:'approveDisplayed'})})
   const fix=nextSceneFix(p,montageCheck,gapRepairs)
   const missingCount=montageCheck.gaps.length+montageCheck.missing.length
@@ -318,7 +319,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
       <div className={'ap-edit-grid'+(timelineOpen&&p.scenes.length?' ap-edit-compact':'')}><section className="ap-monitor" aria-label="Clipe"><div className="ap-player"><PreviewPlayer timeline={data.timeline} assets={data.assets} store={store}/><GapOverlay scenes={p.scenes} store={store}/><PreviewCaptionOverlay captions={p.captions??[]} store={store} enabled={showCaptions}/></div><PlayerBar store={store} duration={p.duration} captions={p.captions?.length?showCaptions:null} onCaptions={()=>setShowCaptions(v=>!v)}/></section>
       <div className="ap-side-stack">
         {sideMode==='chat'?<aside className="ap-side ap-chat-panel" aria-label="Conversa com a IA"><div className="ap-side-head"><h2>Conversa com a IA</h2><button type="button" className="ap-link" onClick={()=>setSideMode('inspector')}>{draft?'Voltar para a cena':'Fechar'}</button></div><PreviewAiChatPanel chat={chat} project={p} store={store} selectedScene={scene} disabled={busy} generateDisabled={generateBusy} unsavedScene={!!scene&&!!edits[scene.id]} readOnlyReason={readOnlyReason} onFocusScene={(sceneId,startSec)=>{if(sceneId){const target=p.scenes.find(s=>s.id===sceneId);if(target){pick(target);store.seek(target.start);return}};if(typeof startSec==='number')store.seek(startSec)}} onClearScene={closeScene} onGenerateScenes={generate} onRegenerateReference={askRegenerateReference}/></aside>
-          :draft?<SceneInspector key={selected??'new'} draft={draft} scene={scene} busy={editBusy} generateBusy={generateBusy||(!!scene&&autoRunning&&!scene.images.length&&!!p.automation?.sceneReferences[scene.id])} chat={chat} chatDisabled={busy} onOpenChat={openChat} onChange={changeDraft} onSave={()=>void saveScene()} onDiscard={()=>scene?setEdits(all=>dropSceneEdits(all,scene.id)):setNewDraft(null)} onCancel={closeScene} onGenerate={()=>selected&&generate([selected],edits[selected]?saveScene:undefined)} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onUnlock={()=>scene&&void patch({kind:'updateScene',sceneId:scene.id,scene:{...sceneDraft(scene),locked:false}})}/>
+          :draft?<SceneInspector key={selected??'new'} draft={draft} scene={scene} busy={editBusy} generateBusy={generateBusy||(!!scene&&autoRunning&&!scene.images.length&&!!p.automation?.sceneReferences[scene.id])} chat={chat} chatDisabled={busy} onOpenChat={openChat} onChange={changeDraft} onSave={()=>void saveScene()} onDiscard={()=>scene?setEdits(all=>dropSceneEdits(all,scene.id)):setNewDraft(null)} onCancel={closeScene} onGenerate={()=>selected&&generate([selected],edits[selected]?saveScene:undefined)} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onUnlock={()=>scene&&void patch({kind:'updateScene',sceneId:scene.id,scene:{...sceneDraft(scene),locked:false}})} onReconcile={()=>void reconcileFlow(false)} onRelease={askRelease}/>
           :<aside className="ap-side" aria-label="Clipe inteiro"><div className="ap-side-head"><div><h2>Clipe inteiro</h2><p>Clique numa cena para mudar só ela.</p></div></div><SceneRequest chat={chat} disabled={busy} label="O que mudar no clipe?" onOpenChat={openChat}/></aside>}
       </div></div>
       {timelineOpen&&p.scenes.length>0?<PreviewTimeline playButton={false} creating={productionLocked} onFillGap={fillGap} p={p} unsaved={edits} videoProduction={videoProduction} focusRequest={focusRequest} store={store} selected={selected} editBusy={editBusy} onRetime={retime} onPick={s=>{pick(s);if(sideMode!=='chat')setSideMode('inspector')}} onCreate={create}/>

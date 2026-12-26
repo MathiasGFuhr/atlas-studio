@@ -168,7 +168,7 @@ export function VisualStep({p,busy,slot,modelField,onOpenStage,onPause,onResume,
               <input type="checkbox" checked={includeDependents} disabled={busy} onChange={e=>setIncludeDependents(e.target.checked)}/>
               Refazer também o que depende desta: {affectedDependents.map(d=>d.title).join(', ')}
             </label>}
-            <p className="ap-caption">{a.status==='review'?'Gera nova imagem no Flow (pode consumir créditos) confirmando o direito de uso das referências. As cenas já prontas não serão refeitas automaticamente; você escolhe depois nas Cenas.':'Gera nova imagem no Flow (pode consumir créditos) confirmando o direito de uso das referências e pausa ao concluir as referências para você conferir antes das cenas.'}</p>
+            <p className="ap-caption">{a.status==='review'?'Gera nova imagem no Flow. As cenas já prontas não serão refeitas automaticamente; você escolhe depois nas Cenas.':'Gera nova imagem no Flow e pausa ao concluir as referências para você conferir antes das cenas.'}</p>
             <div className="ap-ref-regen-actions">
               <Button secondary disabled={busy} onClick={()=>setRegenMode(false)}>Cancelar</Button>
               <Button disabled={!!lockReason} onClick={()=>void submitRegenerate()}><RefreshCw size={14}/> Criar no Flow</Button>
