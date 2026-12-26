@@ -411,7 +411,7 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    expect(p.scenes.every(s=>s.images.length===1&&s.chosenImageId===null&&s.generation?.status==='ready')).toBe(true)
    expect(p.approvedRevision).toBeNull()
    expect(mocks.startBatch.mock.calls.every(([,o])=>o.onlySceneIds.length<=3&&o.confirmedPaidRun===true)).toBe(true)
-   expect(mocks.addScene.mock.calls.every(([,o])=>o.mode==='image_only'&&o.refOverrides.includeIds.length<=4)).toBe(true)
+   expect(mocks.addScene.mock.calls.every(([,o])=>o.mode==='image_only'&&o.refOverrides.includeIds.length<=5)).toBe(true)
    expect(mocks.approve).not.toHaveBeenCalled()
    p=await patchPreview(p.id,p.revision,{kind:'approveDisplayed'})
    p=await patchPreview(p.id,p.revision,{kind:'approve'})
@@ -795,10 +795,21 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
        expect(o.imagePrompt).toContain('ignore the place, landscape')
        expect(o.imagePrompt).toContain('stand ON the stage floor')
        expect(o.imagePrompt).toContain('never empty seats')
-       expect(o.refOverrides.includeIds.length).toBeLessThanOrEqual(4)
+       expect(o.refOverrides.includeIds.length).toBeLessThanOrEqual(5)
      }
    }
-   for(const o of sent('band'))expect(o.refOverrides.includeIds).toEqual(expect.arrayContaining([path_('band'),path_('stage'),path_('audience')]))
+   // Câmera virada para o palco: a foto da plateia fazia o público aparecer atrás do músico.
+   for(const o of sent('band')){
+     expect(o.refOverrides.includeIds).toEqual(expect.arrayContaining([path_('band'),path_('stage')]))
+     expect(o.refOverrides.includeIds).not.toContain(path_('audience'))
+     expect(o.imagePrompt).toContain('never any crowd, seats or balcony behind them')
+   }
+   // Sem a foto da banda o gerador inventava músicos atrás do cantor.
+   for(const o of sent('singer')){
+     expect(o.refOverrides.includeIds).toContain(path_('band'))
+     expect(o.imagePrompt).toContain('BAND LOCK')
+     expect(o.imagePrompt).toContain('Baterista')
+   }
    expect(sent('audience').length).toBeGreaterThan(0)
    for(const o of sent('audience')){
      expect(o.refOverrides.includeIds).toEqual([path_('audience')])
@@ -810,6 +821,26 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    expect(shotsFromOtherPreviews(p.id)).toEqual([])
    for(const o of sent('broll'))expect(o.imagePrompt).not.toContain('stand ON the stage floor')
    expect(p.automation!.references.find(r=>r.key==='band')!.prompt).toContain('Remove any place shown in the attached sheet')
+ })
+ it('cena do cantor que perdeu fotos na conversa ainda leva a banda e o palco',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null},true,true)
+   for(let i=0;i<40&&p.automation?.status!=='review';i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);p=syncPreview(p.id)}
+   const ref=(key:string)=>p.automation!.references.find(r=>r.key===key)!.referenceId!
+   const file=(key:string)=>p.references.find(r=>r.id===ref(key))!.path
+   const target=p.scenes.find(s=>s.track==='singer')!
+   p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:target.id,scene:{...toSceneDraft(target),referenceIds:[ref('singer'),ref('microphone')]}})
+   mocks.addScene.mockClear()
+   await generatePreviewImages(p.id,p.revision,[target.id],true,true)
+   expect(mocks.addScene.mock.calls[0][1].refOverrides.includeIds).toEqual(expect.arrayContaining([file('singer'),file('microphone'),file('band'),file('front')]))
+ })
+ it('sem banda na apresentação, a cena do cantor não leva músicos',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,withBand:false},true,true)
+   for(let i=0;i<40&&p.automation?.status!=='review';i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);p=syncPreview(p.id)}
+   expect(mocks.addScene.mock.calls.some(([,o])=>String(o.imagePrompt).includes('BAND LOCK'))).toBe(false)
  })
  it('trocar uma referência mantém o que foi escolhido à mão nas cenas',async()=>{
    vi.useFakeTimers();castFixture()
@@ -970,6 +1001,43 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=resumeAutomaticPreview(p.id,p.revision,true,true)
    expect(p.automation?.status).toBe('references')
  })
+ it('uma imagem sem confirmação não para as outras, não é reenviada e volta à fila quando liberada',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null},true,true)
+   for(let i=0;i<24&&!p.scenes.some(s=>s.generation);i++){await vi.advanceTimersByTimeAsync(1800);p=syncPreview(p.id);if(!p.scenes.some(s=>s.generation))for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n)}
+   const stuck=p.scenes.find(s=>s.generation)!,flowId=stuck.generation!.flowSceneId
+   const remote=remoteScenes.find(r=>r.id===flowId)!
+   remote.status='paused';remote.jobs=[{step:'image',status:'reconciliation_required',reconciliationRequired:true}]
+   for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n)
+   const sent=mocks.addScene.mock.calls.length
+   await vi.advanceTimersByTimeAsync(1800)
+   p=syncPreview(p.id)
+   expect(p.automation?.status).toBe('frames')
+   expect(mocks.addScene.mock.calls.length).toBeGreaterThan(sent)
+   expect(p.scenes.find(s=>s.id===stuck.id)!.generation).toMatchObject({status:'uncertain',flowSceneId:flowId})
+   mocks.reconcileSceneImage.mockResolvedValue('blocked_transient')
+   mocks.acknowledgeSceneReconciliation.mockImplementation(()=>{remote.status='failed';remote.jobs=[{step:'image',status:'failed',reconciliationRequired:false}];return null})
+   p=await reconcilePreviewFlow(p.id,p.revision,true)
+   expect(p.automation?.status).toBe('frames')
+   for(let i=0;i<30&&p.automation?.status==='frames';i++){for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);await vi.advanceTimersByTimeAsync(1800);p=syncPreview(p.id)}
+   expect(p.automation?.status).toBe('review')
+   expect(p.scenes.every(s=>s.images.length===1)).toBe(true)
+ })
+ it('três imagens sem confirmação param a criação: o problema é do Flow',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null},true,true)
+   for(let i=0;i<24&&!p.scenes.some(s=>s.generation);i++){await vi.advanceTimersByTimeAsync(1800);p=syncPreview(p.id);if(!p.scenes.some(s=>s.generation))for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n)}
+   const wave=p.scenes.filter(s=>s.generation)
+   expect(wave).toHaveLength(3)
+   for(const s of wave){const r=remoteScenes.find(r=>r.id===s.generation!.flowSceneId)!;r.status='paused';r.jobs=[{step:'image',status:'reconciliation_required',reconciliationRequired:true}]}
+   const sent=mocks.addScene.mock.calls.length
+   await vi.advanceTimersByTimeAsync(5400)
+   p=syncPreview(p.id)
+   expect(p.automation?.status).toBe('failed')
+   expect(mocks.addScene.mock.calls.length).toBe(sent)
+ })
  it('reconciles uncertain scenes against Flow evidence with 0 credits and allows explicit unlock after manual verification',async()=>{
    vi.useFakeTimers();castFixture()
    let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
@@ -997,7 +1065,10 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    }
    await vi.advanceTimersByTimeAsync(3600)
    p=syncPreview(p.id)
+   for(let i=0;i<30&&p.automation?.status==='frames';i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);p=syncPreview(p.id)}
+   // As outras cenas saem todas; só no fim a produção para à espera das duas.
    expect(p.automation?.status).toBe('failed')
+   expect(p.scenes.filter(s=>!s.images.length)).toHaveLength(2)
    expect(p.scenes.filter(s=>s.generation?.status==='uncertain')).toHaveLength(2)
    expect(()=>resumeAutomaticPreview(p.id,p.revision,true,true)).toThrow(/sem confirmação do Flow/)
 

@@ -4,7 +4,10 @@ import { getAtlasApi } from '../../lib/api'
 import { formatPreviewError, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { Button } from './controls'
 
-/** Transforma um pedido do chat em regra do Atlas Neural. O clique em Salvar é a confirmação humana da memória. */
+/** A IA lê só este tanto de cada regra (`readNeuralMemoriesForShow`). */
+const MAX_RULE = 280
+
+/** Transforma um pedido à IA em regra do Atlas Neural. O clique em Salvar é a confirmação humana da memória. */
 export function RememberRule({ text, project }: { text: string; project: PreviewProject }) {
   const [draft, setDraft] = useState<string | null>(null)
   const [scope, setScope] = useState<'artist' | 'project'>(project.sourceChannelId ? 'artist' : 'project')
@@ -14,7 +17,7 @@ export function RememberRule({ text, project }: { text: string; project: Preview
   if (state === 'saved') return <p className="ap-chat-memory" role="status"><Check size={12} /> Guardado no Atlas Neural</p>
   if (draft === null) {
     return (
-      <button type="button" className="ap-chat-remember" onClick={() => setDraft(text.slice(0, 900))}>
+      <button type="button" className="ap-chat-remember" onClick={() => setDraft(text.slice(0, MAX_RULE))}>
         <Brain size={12} /> Lembrar disso
       </button>
     )
@@ -44,7 +47,7 @@ export function RememberRule({ text, project }: { text: string; project: Preview
     <div className="ap-chat-remember-form">
       <label>
         Regra que a IA vai seguir
-        <textarea rows={3} maxLength={900} value={draft} disabled={state === 'saving'} onChange={(e) => setDraft(e.target.value)} />
+        <textarea rows={3} maxLength={MAX_RULE} value={draft} disabled={state === 'saving'} onChange={(e) => setDraft(e.target.value)} />
       </label>
       <label>
         Vale para

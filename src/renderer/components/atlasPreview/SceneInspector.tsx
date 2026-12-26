@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { Check, Loader2, MessageSquare, RefreshCw, Send } from 'lucide-react'
-import { PREVIEW_LANES, resolvePreviewVideoEngine, sceneLabel, sceneLane, toSceneDraft, type PreviewScene, type SceneDraft } from '../../../shared/atlasPreview/contracts'
+import { PREVIEW_LANES, resolvePreviewVideoEngine, sceneLabel, sceneLane, toSceneDraft, type PreviewProject, type PreviewScene, type SceneDraft } from '../../../shared/atlasPreview/contracts'
 import { Button, Field, thumbUrl } from './controls'
 import { ChatRequestStatus } from './ChatRequests'
-import { lastSceneReply, sceneRequestPhase } from './sceneRequest'
+import { RememberRule } from './RememberRule'
+import { lastSceneAsk, lastSceneReply, sceneRequestPhase } from './sceneRequest'
 import type { PreviewAiChatSession } from './usePreviewAiChat'
 
 const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`
@@ -33,6 +34,7 @@ export function SceneRequest({ chat, disabled, label, stay = false, onOpenChat }
 }
 
 interface SceneInspectorProps {
+  project: PreviewProject
   draft: SceneDraft
   scene: PreviewScene | undefined
   busy: boolean
@@ -60,7 +62,7 @@ interface SceneInspectorProps {
 }
 
 /** Cena escolhida: pedir mudança, refazer a imagem e trocar a versão. Tempo e faixa mudam na linha do tempo. */
-export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDisabled, onOpenChat, singing, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock, onReconcile, onRelease, reconcileBusy, gap }: SceneInspectorProps) {
+export function SceneInspector({ project, draft, scene, busy, generateBusy, chat, chatDisabled, onOpenChat, singing, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock, onReconcile, onRelease, reconcileBusy, gap }: SceneInspectorProps) {
   const dirty = scene ? JSON.stringify(toSceneDraft(scene)) !== JSON.stringify(draft) : true
   const [showText, setShowText] = useState(dirty || !scene?.images.length)
   const locked = !!scene?.locked
@@ -68,6 +70,7 @@ export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDis
   const uncertain = scene?.generation?.status === 'uncertain'
   const reply = scene ? lastSceneReply(chat.messages, scene) : null
   const jobs = scene ? chat.jobs.filter((j) => j.sceneId === scene.id) : []
+  const ask = scene ? lastSceneAsk(chat.messages, chat.jobs, scene.id) : null
   const phase = scene ? sceneRequestPhase(scene, { writing: jobs.some((j) => j.status !== 'failed'), typed: dirty, replied: !!reply }) : 'first'
   const canGenerate = phase === 'first' || phase === 'ready'
   const update = (patch: Partial<SceneDraft>) => { const next = { ...draft, ...patch }; onChange({ ...next, engine: resolvePreviewVideoEngine(next) }) }
@@ -100,6 +103,7 @@ export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDis
                   : null}
           {reply && (phase === 'ready' || phase === 'unchanged') && <p className="ap-request-reply">{reply.text}</p>}
         </div>}
+        {ask && <RememberRule key={ask} text={ask} project={project} />}
         {uncertain && <div className="ap-notice-line" role="region" aria-label="Imagem sem confirmação">
           <p><strong>O Atlas não conseguiu confirmar esta imagem no Flow.</strong> Ela pode ter sido criada lá. Confira de novo ou libere a cena para gerar outra.</p>
           <div className="ap-stage-toolbar"><Button secondary disabled={reconcileBusy} onClick={onReconcile}><RefreshCw size={14} /> Conferir no Flow</Button><Button secondary disabled={reconcileBusy} onClick={onRelease}>Já conferi, liberar</Button></div>

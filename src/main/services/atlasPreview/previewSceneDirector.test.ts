@@ -54,6 +54,7 @@ describe('a IA escreve cada cena', () => {
     const prompt = m.ai.mock.calls[0][1].prompt as string
     expect(prompt).toContain('nunca usar luz verde')
     expect(prompt).toContain('a letra inteira')
+    expect(prompt).toContain('nunca ponha plateia atrás deles')
     expect(prompt).toContain('canta: "linha cantada número 1')
   })
 
