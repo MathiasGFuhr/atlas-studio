@@ -2,19 +2,21 @@ import type { AtlasApi } from '../../preload/index'
 import type { PreviewCatalog } from '../../shared/atlasPreview/contracts'
 
 type Source = PreviewCatalog['sources'][number]
-type ProjectApi = Pick<AtlasApi['projects'], 'create'>
 type MusicApi = Pick<AtlasApi['music'], 'import'>
 
-/** Creates a regular Atlas music project, not a Flow project or a Live Director plan. */
-export async function createPreviewSource(projects: ProjectApi, name: string, channelId: string): Promise<Source> {
-  if (!name.trim()) throw new Error('Informe o nome do projeto.')
-  const project = await projects.create({ name: name.trim(), projectType: 'music', workspace: 'music', channelId: channelId || null })
+/** Importar sem projeto já cria um projeto de música com o nome do arquivo. Fechar o seletor não cria nada. */
+export async function importSongAsSource(music: MusicApi, channel: { id: string; name: string } | null): Promise<{ source: Source; trackId: string } | null> {
+  const track = await music.import(null, channel?.id ?? null)
+  if (!track?.projectId) return null
   return {
-    id: project.id,
-    name: project.name,
-    ...(project.channelId !== undefined ? { channelId: project.channelId } : {}),
-    channelName: project.channelName ?? null,
-    tracks: [],
+    source: {
+      id: track.projectId,
+      name: track.name,
+      channelId: channel?.id ?? null,
+      channelName: channel?.name ?? null,
+      tracks: [{ id: track.id, name: track.name, duration: track.duration }],
+    },
+    trackId: track.id,
   }
 }
 

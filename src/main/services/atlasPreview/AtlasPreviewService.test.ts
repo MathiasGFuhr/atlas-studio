@@ -59,6 +59,28 @@ function finish(index:number){
  remote.status='waiting_image_approval';remote.assets=[{id:'image'+index,kind:'generated_image',approvalStatus:'pending',filePath:file}]
  remote.jobs=[{step:'image',status:'completed'}]
 }
+describe('clipe em dupla',()=>{
+ const input={projectId:'source',trackId:'track',mode:'automatic' as const,importLive:false}
+ beforeEach(()=>{mocks.cast.mockImplementation(id=>id==='channel'?{stageName:'Daniel',bandMembers:[]}:id==='canal-2'?{stageName:'Livia',bandMembers:[]}:null)})
+ it('põe os dois cantores no palco e guarda quem é o segundo',async()=>{
+  const p=await createPreview({...input,secondaryChannelId:'canal-2'})
+  expect(p.secondaryChannelId).toBe('canal-2')
+  expect(p.layouts[0].entities.filter(e=>e.kind==='singer').map(e=>e.name)).toEqual(['Daniel','Livia'])
+ })
+ it('recusa o mesmo cantor duas vezes e cantor sem cadastro',async()=>{
+  await expect(createPreview({...input,secondaryChannelId:'channel'})).rejects.toThrow('Escolha um segundo cantor diferente do primeiro.')
+  await expect(createPreview({...input,secondaryChannelId:'sem-cast'})).rejects.toThrow('Cadastre o segundo cantor em Canais antes de criar a dupla.')
+  expect(fs.existsSync(path.join(mocks.root,'atlas-preview'))).toBe(false)
+ })
+ it('solo não ganha campo de dupla',async()=>{
+  expect(await createPreview(input)).not.toHaveProperty('secondaryChannelId')
+ })
+ it('o nome não repete quando projeto e música se chamam igual',async()=>{
+  mocks.source.mockReturnValue({id:'source',workspace:'music',channelId:'channel',channelName:'Daniel',name:'Joelhos da Minha Mãe'})
+  mocks.track.mockReturnValue({id:'track',projectId:'source',name:'joelhos da minha mãe ',originalPath:mocks.audio})
+  expect((await createPreview(input)).name).toBe('Joelhos da Minha Mãe')
+ })
+})
 describe('isolated Preview integration with mocked Flow',()=>{
  it('includes newly created music projects before importing a track and keeps existing project tracks',()=>{
   mocks.projects.mockReturnValue([

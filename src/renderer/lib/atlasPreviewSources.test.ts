@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Project } from '../../shared/types'
 import type { MusicTrack } from '../../shared/musicAnalysis'
 import type { PreviewCatalog } from '../../shared/atlasPreview/contracts'
-import { createPreviewSource, importPreviewSourceTrack, upsertPreviewSource } from './atlasPreviewSources'
+import { importPreviewSourceTrack, importSongAsSource, upsertPreviewSource } from './atlasPreviewSources'
 
 const existing = { id:'existing', name:'Outra música', channelName:null, tracks:[{id:'old',name:'Old',duration:120}] }
 const newSource = { id:'new', name:'Novo clipe', channelName:'Daniel', tracks:[] }
@@ -10,21 +9,16 @@ const imported = {id:'track', projectId:'new', name:'Master', duration:180} as M
 const catalog: PreviewCatalog = { sources:[existing], previews:[] }
 
 describe('Atlas Preview: criação e importação no próprio catálogo', () => {
-  it('creates a standard music project linked to the selected artist and adds it without a track', async () => {
-    const create = vi.fn().mockResolvedValue({id:'new',name:'Novo clipe',channelName:'Daniel'} as Project)
-    const source = await createPreviewSource({create}, '  Novo clipe  ', 'artist')
-    expect(create).toHaveBeenCalledWith({name:'Novo clipe',projectType:'music',workspace:'music',channelId:'artist'})
-    expect(source).toEqual(newSource)
-    expect(upsertPreviewSource(catalog,source).sources).toEqual([newSource,existing])
+  it('importar a música já cria o projeto do cantor com o nome dela', async () => {
+    const importMusic = vi.fn().mockResolvedValue({ ...imported, projectId: 'novo' })
+    const result = await importSongAsSource({ import: importMusic }, { id: 'canal-1', name: 'Daniel' })
+    expect(importMusic).toHaveBeenCalledWith(null, 'canal-1')
+    expect(result?.source).toEqual({ id: 'novo', name: 'Master', channelId: 'canal-1', channelName: 'Daniel', tracks: [{ id: 'track', name: 'Master', duration: 180 }] })
+    expect(result?.trackId).toBe('track')
   })
 
-  it('rejects an empty name and allows a project without a channel', async () => {
-    const create = vi.fn().mockResolvedValue({id:'new',name:'Novo clipe'} as Project)
-    await expect(createPreviewSource({create}, '  ', '')).rejects.toThrow('Informe o nome')
-    expect(create).not.toHaveBeenCalled()
-    const source = await createPreviewSource({create}, 'Novo clipe', '')
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({channelId:null}))
-    expect(source.channelName).toBeNull()
+  it('fechar o seletor de música não cria nada', async () => {
+    expect(await importSongAsSource({ import: vi.fn().mockResolvedValue(null) }, null)).toBeNull()
   })
 
   it('imports a track in the selected project and returns its ID for automatic selection', async () => {

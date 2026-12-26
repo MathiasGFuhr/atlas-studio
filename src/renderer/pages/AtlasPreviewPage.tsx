@@ -5,7 +5,7 @@ import { getAtlasApi } from '../lib/api'
 import { useComfyQueue } from '../hooks/useComfyQueue'
 import { useConfirm } from '../hooks/useConfirm'
 import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
-import { createPreviewSource, importPreviewSourceTrack, upsertPreviewSource } from '../lib/atlasPreviewSources'
+import { importPreviewSourceTrack,importSongAsSource, upsertPreviewSource } from '../lib/atlasPreviewSources'
 import { groupPreviewCatalog, previewCatalogGroupKey } from '../lib/atlasPreviewCatalogGroups'
 import type { Channel } from '../../shared/types'
 import { PageShell } from '../components/PageShell'
@@ -129,7 +129,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   const [slot,setSlot]=useState<HTMLElement|null>(null)
   const [timelineOpen,setTimelineOpen]=useSessionState(stored+'timelineShown',true)
   const [listOpen,setListOpen]=useState(false),[stageOpen,setStageOpen]=useState(false)
-  const [initialConfig]=useState<PreviewAutomaticConfig>(()=>{const entities=initial.layouts.find(l=>l.id===initial.layoutId)!.entities;return initial.automation?.config??{formation:entities.filter(e=>e.kind==='singer').length>1?'duo':'solo',secondaryChannelId:null,withBand:entities.some(e=>e.kind==='musician'),presentation:'show',audience:true,brief:'',engine:'flow'}})
+  const [initialConfig]=useState<PreviewAutomaticConfig>(()=>{const entities=initial.layouts.find(l=>l.id===initial.layoutId)!.entities;return initial.automation?.config??{formation:entities.filter(e=>e.kind==='singer').length>1?'duo':'solo',secondaryChannelId:initial.secondaryChannelId??null,withBand:entities.some(e=>e.kind==='musician'),presentation:'show',audience:true,brief:'',engine:'flow'}})
   const concept=usePreviewConcept(p.id,!p.automation,initialConfig)
   // Rascunhos por cena: trocar de cena, de painel ou de aba não descarta o que foi digitado.
   const [edits,setEdits]=useSessionState<SceneEdits>(stored+'edits',{}),[newDraft,setNewDraft]=useSessionState<SceneDraft|null>(stored+'new',null)
@@ -359,7 +359,7 @@ export function AtlasPreviewPage(){
   const [loadFailed,setLoadFailed]=useState('')
   const [creatorOpen,setCreatorOpen]=useState(false)
   const [source,setSource]=useState(''),[track,setTrack]=useState(''),[mode,setMode]=useState<PreviewProject['mode']>('automatic'),[importLive,setImportLive]=useState(false)
-  const [creating,setCreating]=useState(false),[newName,setNewName]=useState(''),[newChannel,setNewChannel]=useState('')
+  const [singer,setSinger]=useState(''),[second,setSecond]=useState<string|null>(null),[existing,setExisting]=useState(false)
   const active=useRef(false)
   const loadSeq=useRef(0)
 
@@ -404,7 +404,6 @@ export function AtlasPreviewPage(){
   const open=(action:()=>Promise<PreviewProject>)=>run(async()=>{
     const loaded=await action()
     setCreatorOpen(false)
-    setCreating(false)
     setP(loaded)
     setSearchParams(old=>{const next=new URLSearchParams(old);next.set('preview',loaded.id);return next})
   })
@@ -429,7 +428,7 @@ export function AtlasPreviewPage(){
     return()=>{current=false}
   },[previewId,setSearchParams])
   function resetCreatorState(){
-    setCreatorOpen(false);setCreating(false);setSource('');setTrack('');setImportLive(false);setNewName('');setNewChannel('')
+    setCreatorOpen(false);setSource('');setTrack('');setImportLive(false);setMode('automatic');setSinger('');setSecond(null);setExisting(false)
   }
   function selectArtist(groupKey:string){
     resetCreatorState();setError('');setNotice('')
@@ -440,59 +439,42 @@ export function AtlasPreviewPage(){
     setSearchParams({})
   }
   function openCreator(){
-    if(creatorOpen){setCreatorOpen(false);setCreating(false);return}
-    const scopedSources=selectedGroup?selectedGroup.sources:(catalog?.sources??[])
-    const singleSource=scopedSources.length===1?scopedSources[0]:undefined
-    setSource(singleSource?.id??'')
-    setTrack(singleSource?.tracks[0]?.id??'')
-    setImportLive(false)
-    setCreating(false)
-    setNewName('')
-    setNewChannel(selectedGroup?.channelId??'')
+    if(creatorOpen){setCreatorOpen(false);return}
+    resetCreatorState()
+    setSinger(selectedGroup?.channelId??'')
     setCreatorOpen(true)
   }
+  function changeExisting(next:boolean){
+    setExisting(next);setSource('');setTrack('');setImportLive(false);setMode('automatic')
+    if(next&&availableSources.length===1)chooseSource(availableSources[0].id)
+  }
+  function chooseSinger(id:string){
+    setSinger(id)
+    if(second===id)setSecond('')
+  }
   function chooseSource(id:string){
+    const chosen=availableSources.find(s=>s.id===id)??catalog?.sources.find(s=>s.id===id)
     setSource(id)
-    setTrack((availableSources.find(s=>s.id===id)??catalog?.sources.find(s=>s.id===id))?.tracks[0]?.id??'')
+    setTrack(chosen?.tracks[0]?.id??'')
     setImportLive(false)
-  }
-  function toggleCreatingProject(){
-    if(creating){setCreating(false);return}
-    setNewName('')
-    setNewChannel(selectedGroup?.channelId??'')
-    setCreating(true)
-  }
-  function createProject(){
-    if(!catalog||!newName.trim())return
-    void run(async()=>{
-      const created=await createPreviewSource(getAtlasApi().projects,newName,newChannel)
-      const enriched=created.channelId!==undefined?created:{...created,channelId:newChannel||null}
-      setCatalog(c=>c?upsertPreviewSource(c,enriched):c)
-      const targetGroupKey=previewCatalogGroupKey(enriched.channelId??null)
-      if(selectedGroup&&targetGroupKey!==selectedGroup.key){
-        setSearchParams({cantor:targetGroupKey})
-      }
-      setSource(enriched.id);setTrack('');setImportLive(false);setCreating(false)
-      setNewName('');setNewChannel(selectedGroup?.channelId??'')
-      notifyProjectsChanged()
-      setNotice('Projeto criado. Importe a música para começar.')
-    })
+    if(second&&second===chosen?.channelId)setSecond('')
   }
   function importMusic(){
-    if(!currentSource)return
+    const channel=channels.find(c=>c.id===singer)
+    if(existing?!currentSource:!channel)return
     void run(async()=>{
-      const result=await importPreviewSourceTrack(getAtlasApi().music,currentSource)
+      const music=getAtlasApi().music
+      const result=existing?await importPreviewSourceTrack(music,currentSource!):await importSongAsSource(music,channel!)
       if(!result)return
       setCatalog(c=>c?upsertPreviewSource(c,result.source):c)
-      setTrack(result.trackId);setImportLive(false)
+      setSource(result.source.id);setTrack(result.trackId);setImportLive(false)
       notifyProjectsChanged()
-      setNotice('Música importada. Você já pode criar o Preview.')
     })
   }
   function submitCreatePreview(){
-    if(!currentSource?.tracks.some(t=>t.id===track))return
+    if(!currentSource?.tracks.some(t=>t.id===track)||second==='')return
     void run(async()=>{
-      const created=await api().create({projectId:source,trackId:track,mode,importLive})
+      const created=await api().create({projectId:source,trackId:track,mode,importLive,secondaryChannelId:second})
       const targetKey=previewCatalogGroupKey(created.sourceChannelId??currentSource.channelId??null)
       resetCreatorState()
       setP(created)
@@ -518,28 +500,26 @@ export function AtlasPreviewPage(){
       notice={notice}
       creator={{
         open:creatorOpen,
-        selectedGroup,
-        sources:availableSources,
+        sources:currentSource&&!availableSources.includes(currentSource)?[currentSource,...availableSources]:availableSources,
         channels,
+        singerId:singer,
+        secondId:second,
         sourceId:source,
         trackId:track,
         mode,
         importLive,
+        existing,
         busy,
-        creatingProject:creating,
-        newProjectName:newName,
-        newProjectChannelId:newChannel,
-        onClose:()=>{setCreatorOpen(false);setCreating(false)},
+        onClose:()=>setCreatorOpen(false),
+        onChangeSinger:chooseSinger,
+        onChangeSecond:setSecond,
+        onChangeExisting:changeExisting,
         onChangeSource:chooseSource,
         onChangeTrack:id=>{setTrack(id);setImportLive(false)},
         onChangeMode:setMode,
         onChangeImportLive:setImportLive,
         onImportMusic:importMusic,
         onCreatePreview:submitCreatePreview,
-        onToggleCreatingProject:toggleCreatingProject,
-        onChangeNewProjectName:setNewName,
-        onChangeNewProjectChannel:setNewChannel,
-        onSubmitNewProject:createProject,
       }}
       onSelectArtist={selectArtist}
       onBackToArtists={backToArtists}

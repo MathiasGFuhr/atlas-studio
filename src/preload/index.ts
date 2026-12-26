@@ -710,7 +710,7 @@ const api = {
   },
   atlasPreview: {
     catalog: () => ipcRenderer.invoke(IPC.atlasPreview.catalog) as Promise<PreviewCatalog>,
-    create: (input: { projectId: string; trackId: string; mode: PreviewProject['mode']; importLive: boolean }) => ipcRenderer.invoke(IPC.atlasPreview.create, input) as Promise<PreviewProject>,
+    create: (input: { projectId: string; trackId: string; mode: PreviewProject['mode']; importLive: boolean; secondaryChannelId?: string | null }) => ipcRenderer.invoke(IPC.atlasPreview.create, input) as Promise<PreviewProject>,
     remove: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.remove, id) as Promise<void>,
     get: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.get, id) as Promise<PreviewProject>,
     patch: (id: string, revision: number, edit: PreviewEdit) => ipcRenderer.invoke(IPC.atlasPreview.patch, id, revision, edit) as Promise<PreviewProject>,

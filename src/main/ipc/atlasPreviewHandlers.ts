@@ -21,7 +21,7 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps = {}){
   // Editor aberto recebe as cenas novas na hora, sem perder o que está sendo editado.
   onPreviewDelivered(event=>{for(const win of BrowserWindow.getAllWindows())if(!win.isDestroyed())win.webContents.send(IPC.editor.projectChanged,event)})
   ipcMain.handle(IPC.atlasPreview.catalog,async()=>{await ownerStationGate.assertAllowed();return catalogPreview()})
-  ipcMain.handle(IPC.atlasPreview.create,async(_e,input)=>{await ownerStationGate.assertAllowed();return createPreview(z.object({projectId:id,trackId:id,mode:PreviewModeSchema,importLive:z.boolean()}).strict().parse(input))})
+  ipcMain.handle(IPC.atlasPreview.create,async(_e,input)=>{await ownerStationGate.assertAllowed();return createPreview(z.object({projectId:id,trackId:id,mode:PreviewModeSchema,importLive:z.boolean(),secondaryChannelId:id.nullable().optional()}).strict().parse(input))})
   ipcMain.handle(IPC.atlasPreview.get,async(_e,p)=>{await ownerStationGate.assertAllowed();return syncPreview(id.parse(p))})
   ipcMain.handle(IPC.atlasPreview.remove,async(_e,p)=>{await ownerStationGate.assertAllowed();assertPreviewConceptIdle(id.parse(p));await deletePreview(id.parse(p),dir=>shell.trashItem(dir))})
   ipcMain.handle(IPC.atlasPreview.patch,async(_e,p,r,op)=>{await ownerStationGate.assertAllowed();return patchPreview(id.parse(p),rev.parse(r),PreviewEditSchema.parse(op))})

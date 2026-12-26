@@ -180,54 +180,55 @@ function PreviewCatalogCard({
 
 export interface AtlasPreviewCreatorProps {
   open: boolean
-  selectedGroup: PreviewCatalogArtistGroup | null
   sources: PreviewCatalogSource[]
   channels: Channel[]
+  singerId: string
+  /** null: solo; texto vazio: segundo cantor ainda não escolhido. */
+  secondId: string | null
   sourceId: string
   trackId: string
   mode: PreviewProject['mode']
   importLive: boolean
+  /** Usar uma música que já está em um projeto. */
+  existing: boolean
   busy: boolean
-  creatingProject: boolean
-  newProjectName: string
-  newProjectChannelId: string
   onClose: () => void
+  onChangeSinger: (id: string) => void
+  onChangeSecond: (id: string | null) => void
+  onChangeExisting: (val: boolean) => void
   onChangeSource: (id: string) => void
   onChangeTrack: (id: string) => void
   onChangeMode: (mode: PreviewProject['mode']) => void
   onChangeImportLive: (val: boolean) => void
   onImportMusic: () => void
   onCreatePreview: () => void
-  onToggleCreatingProject: () => void
-  onChangeNewProjectName: (val: string) => void
-  onChangeNewProjectChannel: (val: string) => void
-  onSubmitNewProject: () => void
 }
+
+const linkCls =
+  'rounded text-xs font-medium text-accent underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-45'
 
 function PreviewCreatorPanel({
   open,
-  selectedGroup,
   sources,
   channels,
+  singerId,
+  secondId,
   sourceId,
   trackId,
   mode,
   importLive,
+  existing,
   busy,
-  creatingProject,
-  newProjectName,
-  newProjectChannelId,
   onClose,
+  onChangeSinger,
+  onChangeSecond,
+  onChangeExisting,
   onChangeSource,
   onChangeTrack,
   onChangeMode,
   onChangeImportLive,
   onImportMusic,
   onCreatePreview,
-  onToggleCreatingProject,
-  onChangeNewProjectName,
-  onChangeNewProjectChannel,
-  onSubmitNewProject,
 }: AtlasPreviewCreatorProps) {
   useEffect(() => {
     if (!open) return
@@ -241,72 +242,30 @@ function PreviewCreatorPanel({
   if (!open) return null
 
   const currentSource = sources.find((s) => s.id === sourceId)
-  const canSubmit = Boolean(currentSource?.tracks.some((t) => t.id === trackId))
+  const imported = !existing && Boolean(currentSource)
+  const canSubmit = Boolean(currentSource?.tracks.some((t) => t.id === trackId)) && secondId !== ''
 
   return (
     <Card className="mb-6 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="font-display text-base font-semibold text-text">
-            {selectedGroup ? `Novo Preview · ${selectedGroup.name}` : 'Novo Preview'}
-          </h2>
-          <p className="mt-0.5 text-xs text-muted">
-            Escolha o projeto musical e a faixa master para montar os frames sincronizados.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="secondary"
-            disabled={busy}
-            icon={<Plus className="h-4 w-4" />}
-            aria-expanded={creatingProject}
-            aria-controls="ap-new-source"
-            onClick={onToggleCreatingProject}
-          >
-            Novo projeto
-          </Button>
-          <button
-            type="button"
-            aria-label="Fechar painel Novo Preview"
-            disabled={busy}
-            onClick={onClose}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-display text-base font-semibold text-text">Novo clipe</h2>
+        <button
+          type="button"
+          aria-label="Fechar Novo clipe"
+          disabled={busy}
+          onClick={onClose}
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
       </div>
 
-      {creatingProject && (
-        <form
-          id="ap-new-source"
-          className="grid grid-cols-1 items-end gap-3 rounded-xl bg-elevated p-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
-          onSubmit={(e) => {
-            e.preventDefault()
-            onSubmitNewProject()
-          }}
-        >
+      <div className="grid grid-cols-1 items-end gap-3 md:grid-cols-2">
+        {!existing && (
           <label className="flex min-w-0 flex-col gap-1.5">
-            <span className="text-xs font-medium text-muted">Nome do projeto</span>
-            <input
-              autoFocus
-              required
-              value={newProjectName}
-              placeholder="Nome da música ou do clipe"
-              disabled={busy}
-              onChange={(e) => onChangeNewProjectName(e.target.value)}
-              className={fieldCls}
-            />
-          </label>
-          <label className="flex min-w-0 flex-col gap-1.5">
-            <span className="text-xs font-medium text-muted">Cantor / canal</span>
-            <select
-              value={newProjectChannelId}
-              disabled={busy}
-              onChange={(e) => onChangeNewProjectChannel(e.target.value)}
-              className={fieldCls}
-            >
-              <option value="">Sem canal</option>
+            <span className="text-xs font-medium text-muted">Quem canta</span>
+            <select value={singerId} disabled={busy || imported} onChange={(e) => onChangeSinger(e.target.value)} className={fieldCls}>
+              <option value="">Escolher cantor</option>
               {channels.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -314,110 +273,123 @@ function PreviewCreatorPanel({
               ))}
             </select>
           </label>
-          <div className="flex items-center justify-end gap-2">
-            <Button type="button" variant="secondary" disabled={busy} onClick={onToggleCreatingProject}>
-              Cancelar
-            </Button>
-            <Button type="submit" disabled={busy || !newProjectName.trim()}>
-              {busy ? 'Criando…' : 'Criar projeto'}
+        )}
+        {existing && (
+          <>
+            <label className="flex min-w-0 flex-col gap-1.5">
+              <span className="text-xs font-medium text-muted">Projeto</span>
+              <select value={sourceId} disabled={busy} onChange={(e) => onChangeSource(e.target.value)} className={fieldCls}>
+                <option value="">{sources.length ? 'Escolher projeto' : 'Nenhum projeto ainda'}</option>
+                {sources.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {`${s.channelName ?? 'Sem canal'} · ${s.name}${s.tracks.length ? '' : ' (sem música)'}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex min-w-0 flex-col gap-1.5">
+              <span className="text-xs font-medium text-muted">Música</span>
+              <select
+                value={trackId}
+                disabled={busy || !currentSource?.tracks.length}
+                onChange={(e) => onChangeTrack(e.target.value)}
+                className={fieldCls}
+              >
+                <option value="">{currentSource && !currentSource.tracks.length ? 'Nenhuma música importada' : 'Escolher música'}</option>
+                {currentSource?.tracks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex min-w-0 flex-col gap-1.5">
+              <span className="text-xs font-medium text-muted">Modo</span>
+              <select value={mode} disabled={busy} onChange={(e) => onChangeMode(e.target.value as PreviewProject['mode'])} className={fieldCls}>
+                {MODES.map(([v, l]) => (
+                  <option key={v} value={v}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
+        {secondId === null ? (
+          <div>
+            <Button type="button" variant="secondary" disabled={busy} icon={<Plus className="h-4 w-4" />} onClick={() => onChangeSecond('')}>
+              Adicionar cantor
             </Button>
           </div>
-        </form>
-      )}
-
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[2fr_2fr_1fr]">
-        <label className="flex min-w-0 flex-col gap-1.5">
-          <span className="text-xs font-medium text-muted">
-            {selectedGroup ? `Projeto de ${selectedGroup.name}` : 'Cantor / projeto'}
-          </span>
-          <select
-            value={sourceId}
-            disabled={busy || creatingProject}
-            onChange={(e) => onChangeSource(e.target.value)}
-            className={fieldCls}
-          >
-            <option value="">
-              {sources.length ? 'Selecionar projeto' : 'Nenhum projeto ainda — clique em Novo projeto'}
-            </option>
-            {sources.map((s) => (
-              <option key={s.id} value={s.id}>
-                {selectedGroup ? s.name : `${s.channelName ?? 'Sem canal'} · ${s.name}`}
-                {s.tracks.length ? '' : ' (sem música)'}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <div className="flex flex-wrap items-end gap-2 sm:flex-nowrap">
-          <label className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <span className="text-xs font-medium text-muted">Música</span>
-            <select
-              value={trackId}
-              disabled={busy || creatingProject || !currentSource?.tracks.length}
-              onChange={(e) => onChangeTrack(e.target.value)}
-              className={fieldCls}
-            >
-              <option value="">
-                {currentSource && !currentSource.tracks.length ? 'Nenhuma música importada' : 'Selecionar faixa'}
-              </option>
-              {currentSource?.tracks.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={busy || creatingProject || !currentSource}
-            icon={<Upload className="h-4 w-4" />}
-            onClick={onImportMusic}
-          >
-            Importar música
-          </Button>
-        </div>
-
-        <label className="flex min-w-0 flex-col gap-1.5">
-          <span className="text-xs font-medium text-muted">Modo</span>
-          <select
-            value={mode}
-            disabled={busy || creatingProject}
-            onChange={(e) => onChangeMode(e.target.value as PreviewProject['mode'])}
-            className={fieldCls}
-          >
-            {MODES.map(([v, l]) => (
-              <option key={v} value={v}>
-                {l}
-              </option>
-            ))}
-          </select>
-        </label>
+        ) : (
+          <div className="flex min-w-0 items-end gap-2">
+            <label className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <span className="text-xs font-medium text-muted">Segundo cantor</span>
+              <select value={secondId} disabled={busy} onChange={(e) => onChangeSecond(e.target.value)} className={fieldCls}>
+                <option value="">Escolher cantor</option>
+                {channels
+                  .filter((c) => c.id !== (currentSource?.channelId ?? singerId))
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <Button type="button" variant="ghost" disabled={busy} aria-label="Remover segundo cantor" onClick={() => onChangeSecond(null)}>
+              Remover
+            </Button>
+          </div>
+        )}
       </div>
 
-      {currentSource && !currentSource.tracks.length && !creatingProject && (
-        <p className="text-xs text-muted">Selecione um arquivo de áudio para iniciar a montagem deste projeto.</p>
+      {existing ? (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+          {currentSource && (
+            <Button type="button" variant="secondary" disabled={busy} icon={<Upload className="h-4 w-4" />} onClick={onImportMusic}>
+              Importar outra música neste projeto
+            </Button>
+          )}
+          <label className="inline-flex items-center gap-2 text-xs text-muted">
+            <input
+              type="checkbox"
+              checked={importLive}
+              disabled={busy || !trackId}
+              onChange={(e) => onChangeImportLive(e.target.checked)}
+              className="h-4 w-4 accent-[var(--color-accent)]"
+            />
+            <span>Copiar direção e frames salvos do Live Director</span>
+          </label>
+        </div>
+      ) : imported ? (
+        <p role="status" className="text-sm text-text">
+          Projeto: <strong className="font-semibold">{currentSource?.name}</strong>
+        </p>
+      ) : (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button type="button" disabled={busy || !singerId} icon={<Upload className="h-4 w-4" />} onClick={onImportMusic}>
+            Importar música
+          </Button>
+          <p className="text-xs text-muted">O projeto recebe o nome da música.</p>
+        </div>
+      )}
+
+      {secondId !== null && (
+        <p className="max-w-[70ch] text-xs text-muted">
+          O Antigravity vai ouvir a música para descobrir quem canta cada verso. O áudio é enviado ao Google.
+        </p>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <label className="inline-flex items-center gap-2 text-xs text-muted">
-          <input
-            type="checkbox"
-            checked={importLive}
-            disabled={busy || creatingProject || !trackId}
-            onChange={(e) => onChangeImportLive(e.target.checked)}
-            className="h-4 w-4 accent-[var(--color-accent)]"
-          />
-          <span>Copiar direção e frames salvos do Live Director (somente leitura)</span>
-        </label>
-
-        <Button
-          type="button"
-          disabled={busy || creatingProject || !canSubmit}
-          icon={<Plus className="h-4 w-4" />}
-          onClick={onCreatePreview}
-        >
-          Criar Preview
+        {imported ? (
+          <span />
+        ) : (
+          <button type="button" className={linkCls} disabled={busy} onClick={() => onChangeExisting(!existing)}>
+            {existing ? 'Importar uma música nova' : 'Usar uma música já importada'}
+          </button>
+        )}
+        <Button type="button" disabled={busy || !canSubmit} icon={<Plus className="h-4 w-4" />} onClick={onCreatePreview}>
+          {busy ? 'Aguarde…' : 'Criar clipe'}
         </Button>
       </div>
     </Card>
@@ -574,11 +546,11 @@ export function AtlasPreviewCatalog({
           <div className="catalog-project-toolbar">
             {renderSearchField()}
             <Button icon={<Plus className="h-4 w-4" />} disabled={busy} onClick={onOpenCreator}>
-              Novo Preview
+              Novo clipe
             </Button>
           </div>
 
-          <PreviewCreatorPanel {...creator} selectedGroup={selected} />
+          <PreviewCreatorPanel {...creator} />
 
           {visiblePreviews.length > 0 ? (
             <div className="project-catalog-grid" aria-label={`Montagens de ${selected.name}`}>
@@ -620,12 +592,12 @@ export function AtlasPreviewCatalog({
             <div className="flex w-full flex-wrap items-center justify-end gap-2.5 sm:w-auto sm:flex-nowrap">
               {renderSearchField('sm:w-72 sm:flex-none')}
               <Button icon={<Plus className="h-4 w-4" />} disabled={busy} onClick={onOpenCreator}>
-                Novo Preview
+                Novo clipe
               </Button>
             </div>
           </header>
 
-          <PreviewCreatorPanel {...creator} selectedGroup={null} />
+          <PreviewCreatorPanel {...creator} />
 
           {visibleArtists.length > 0 ? (
             <div className="catalog-artist-grid" aria-label="Cantores do Atlas Preview">

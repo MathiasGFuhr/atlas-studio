@@ -15,7 +15,7 @@ import type { EditorWaveform } from '../../../shared/editor/types'
 import { probeAudioDuration } from '../audio/audioProbe'
 import type { LiveDirectorProjectPlan } from '../../../shared/liveDirector/contracts'
 import { getFlowMusicSnapshot,analyzeFlowMusic } from '../flow/FlowMusicPlanService'
-import { StageLayoutSchema,automationBlocksAiEdits, automationRunning,dependentReferenceJobs,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,type PreviewAutomaticConfig,type PreviewAutomation,type PreviewCaption,type PreviewReferenceJob,type PreviewReferenceRegenerateInput,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
+import { previewName, StageLayoutSchema,automationBlocksAiEdits, automationRunning,dependentReferenceJobs,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,type PreviewAutomaticConfig,type PreviewAutomation,type PreviewCaption,type PreviewReferenceJob,type PreviewReferenceRegenerateInput,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt, spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
@@ -189,9 +189,11 @@ export function catalogPreview():PreviewCatalog {
     return {id:p.id,name:p.name,...(p.channelId!==undefined?{channelId:p.channelId}:{}),channelName:p.channelName??null,tracks}
   })}
 }
-export async function createPreview(input:{projectId:string;trackId:string;mode:PreviewProject['mode'];importLive:boolean}):Promise<PreviewProject>{
+export async function createPreview(input:{projectId:string;trackId:string;mode:PreviewProject['mode'];importLive:boolean;secondaryChannelId?:string|null}):Promise<PreviewProject>{
   const source=projectRepository.get(input.projectId),track=musicRepository.get(input.trackId)
   if(!source||source.workspace==='flow'||!track||track.projectId!==source.id)throw new Error('Escolha música e projeto válidos.')
+  if(input.secondaryChannelId&&input.secondaryChannelId===source.channelId)throw new Error('Escolha um segundo cantor diferente do primeiro.')
+  if(input.secondaryChannelId&&!readArtistCastForChannel(input.secondaryChannelId))throw new Error('Cadastre o segundo cantor em Canais antes de criar a dupla.')
   const duration=await probeAudioDuration(track.originalPath)
   if(!duration||duration<=0)throw new Error('Não foi possível medir a música original.')
   const id=randomUUID()
@@ -204,10 +206,11 @@ export async function createPreview(input:{projectId:string;trackId:string;mode:
     if(live.schemaVersion!==1||live.projectId!==source.id||live.trackId!==track.id||!live.direction)throw new Error('A direção do Live Director não pertence a esta faixa.')
   }
   const masterPath=copyTo(id,track.originalPath,'audio')
-  const second=live?.secondaryChannelId?readArtistCastForChannel(live.secondaryChannelId):null
+  const secondaryChannelId=input.secondaryChannelId??live?.secondaryChannelId??null
+  const second=secondaryChannelId?readArtistCastForChannel(secondaryChannelId):null
   const layout=defaultStage(randomUUID,[cast?.stageName??source.channelName??'Cantor',...(second?[second.stageName]:[])],cast?.bandMembers??[])
   const initialCaptions=resolvePreviewCaptions(source.id,track.id,duration)
-  const p:PreviewProject={schemaVersion:1,id,sourceProjectId:source.id,trackId:track.id,name:source.name+' · '+track.name,channelName:source.channelName??null,sourceChannelId:source.channelId,masterPath,masterUrl:toAtlasMediaUrl(masterPath),duration,mode:input.mode,revision:1,layoutId:layout.id,layouts:[layout],references:[],scenes:[],...(initialCaptions.length?{captions:initialCaptions}:{}),approvedRevision:null,flowProjectId:null,flowBatchId:null,createdAt:now(),updatedAt:now()}
+  const p:PreviewProject={schemaVersion:1,id,sourceProjectId:source.id,trackId:track.id,name:previewName(source.name,track.name),channelName:source.channelName??null,sourceChannelId:source.channelId,...(second?{secondaryChannelId}:{}),masterPath,masterUrl:toAtlasMediaUrl(masterPath),duration,mode:input.mode,revision:1,layoutId:layout.id,layouts:[layout],references:[],scenes:[],...(initialCaptions.length?{captions:initialCaptions}:{}),approvedRevision:null,flowProjectId:null,flowBatchId:null,createdAt:now(),updatedAt:now()}
   const addIf=(f:string|null|undefined,n:string,r:PreviewReference['role'])=>f&&fs.existsSync(f)?addReference(p,f,n,r):null
   const mainRef=addIf(cast?.characterSheetPath??cast?.primaryPhotoPath,'CharacterSheet · '+(cast?.stageName??'Cantor'),'singer')
   if(mainRef)layout.entities[0].referenceIds.push(mainRef.id)

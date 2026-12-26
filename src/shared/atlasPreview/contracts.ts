@@ -186,7 +186,14 @@ export interface PreviewProject {
   captions?: PreviewCaption[];
   imageModel?: string|null;
   automation?: PreviewAutomation; sourceChannelId?: string|null;
+  /** Segundo cantor escolhido ao criar a montagem. */
+  secondaryChannelId?: string|null;
   approvedRevision: number|null; flowProjectId: string|null; flowBatchId: string|null; createdAt: string; updatedAt: string
+}
+/** Projeto criado pela música tem o nome dela: não repete. */
+export function previewName(projectName: string, trackName: string): string {
+  const project=projectName.trim(),track=trackName.trim()
+  return project.toLowerCase()===track.toLowerCase()?project:project+' · '+track
 }
 export interface PreviewProductionManifest {
   schemaVersion: 1; previewId: string; approvedRevision: number; masterPath: string; duration: number;
