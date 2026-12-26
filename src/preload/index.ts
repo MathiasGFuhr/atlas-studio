@@ -716,6 +716,7 @@ const api = {
     patch: (id: string, revision: number, edit: PreviewEdit) => ipcRenderer.invoke(IPC.atlasPreview.patch, id, revision, edit) as Promise<PreviewProject>,
     importReference: (id: string, revision: number, role: PreviewReference['role']) => ipcRenderer.invoke(IPC.atlasPreview.importReference, id, revision, role) as Promise<PreviewProject | null>,
     seedCuts: (id: string, revision: number, analyze: boolean) => ipcRenderer.invoke(IPC.atlasPreview.seedCuts, id, revision, analyze) as Promise<PreviewProject>,
+    reviewImages: (id: string, withAi: boolean) => ipcRenderer.invoke(IPC.atlasPreview.reviewImages, id, withAi) as Promise<import('../shared/atlasPreview/imageReview').PreviewImageReview>,
     waveform: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.waveform, id) as Promise<import('../shared/editor/types').EditorWaveform>,
     guide: (id: string, layoutId: string, cameraId: string) => ipcRenderer.invoke(IPC.atlasPreview.guide, id, layoutId, cameraId) as Promise<string>,
     generate: (id: string, revision: number, scenes: string[], confirmedPaidRun: boolean, uploadConsent: boolean) => ipcRenderer.invoke(IPC.atlasPreview.generate, id, revision, scenes, confirmedPaidRun, uploadConsent) as Promise<PreviewProject>,

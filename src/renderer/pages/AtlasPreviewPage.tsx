@@ -28,6 +28,7 @@ import { usePreviewAiChat } from '../components/atlasPreview/usePreviewAiChat'
 import { useSessionState } from '../components/atlasPreview/useSessionState'
 import { draftWithEdits, dropSceneEdits, setSceneEdits, type SceneEdits } from '../components/atlasPreview/sceneEdits'
 import { VideoProductionPanel } from '../components/atlasPreview/VideoProductionPanel'
+import { ImageReviewPanel } from '../components/atlasPreview/ImageReviewPanel'
 import { HiddenLipSyncPanel, MontageReadinessPanel, formatApprovalTime } from '../components/atlasPreview/MontageReadinessPanel'
 import { previewVideoLabel, type PreviewVideoProduction } from '../../shared/atlasPreview/videoProduction'
 import { StageLayoutEditor } from '../components/atlasPreview/StageLayoutEditor'
@@ -343,6 +344,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
         {!productionLocked&&(missingCount>0||montageCheck.unapproved.length>0)&&<button type="button" className="ap-link" aria-expanded={listOpen} onClick={()=>setListOpen(v=>!v)}>{listOpen?'Esconder a lista':'Ver a lista'}</button>}
       </div></div>}
       {listOpen&&!productionLocked&&(missingCount>0||montageCheck.unapproved.length>0)&&<MontageReadinessPanel total={p.scenes.length} busy={editBusy} check={montageCheck} repairs={gapRepairs} onApproveFrames={askApproveFrames} onRepair={askRepairGaps} onFocusScene={s=>{pick(s);setSideMode('inspector');focusTime(s.start)}} onFocusGap={g=>{const neighbor=p.scenes.find(s=>Math.abs(s.end-g.start)<1e-8)??p.scenes.find(s=>Math.abs(s.start-g.end)<1e-8);if(neighbor){pick(neighbor);setSideMode('inspector')}focusTime((g.start+g.end)/2)}}/>}
+      {!productionLocked&&<ImageReviewPanel key={p.id} project={p} onFocusScene={s=>{pick(s);setSideMode('inspector');focusTime(s.start)}}/>}
       {!p.scenes.length&&!productionLocked&&<div className="ap-blank"><Clapperboard size={26}/><h2>Ainda não há cenas</h2><p>O jeito mais fácil é aprovar uma ideia: o Atlas cria todas as cenas. Se preferir montar à mão, comece pelos cortes da música.</p><div className="ap-stage-toolbar"><Button secondary disabled={editBusy} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,true))}>Analisar a música e criar cortes</Button><Button secondary disabled={editBusy} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,false))}>Usar os cortes já salvos</Button></div></div>}
       <div className={'ap-edit-grid'+(timelineOpen&&p.scenes.length?' ap-edit-compact':'')}><section className="ap-monitor" aria-label="Clipe"><div className="ap-player"><PreviewPlayer timeline={data.timeline} assets={data.assets} store={store}/><GapOverlay scenes={p.scenes} store={store}/><PreviewCaptionOverlay captions={p.captions??[]} store={store} enabled={showCaptions}/></div><PlayerBar store={store} duration={p.duration} captions={p.captions?.length?showCaptions:null} onCaptions={()=>setShowCaptions(v=>!v)}/></section>
       <div className="ap-side-stack">

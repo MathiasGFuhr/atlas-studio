@@ -1130,6 +1130,7 @@ export const IPC = {
     videoGet: 'atlasPreview:videoGet',
     videoPrepare: 'atlasPreview:videoPrepare',
     videoControl: 'atlasPreview:videoControl',
+    reviewImages: 'atlasPreview:reviewImages',
     chatGet: 'atlasPreview:chatGet',
     chatSend: 'atlasPreview:chatSend',
     chatClear: 'atlasPreview:chatClear',

@@ -10,6 +10,7 @@ import { askPreviewConcept, assertPreviewConceptIdle, getPreviewConcept, savePre
 import { PreviewVoiceSaveInputSchema } from '../../shared/atlasPreview/voices'
 import { allTogether, cancelPreviewVoices, getPreviewVoices, listenPreviewVoices, savePreviewVoices, startManualVoices, type PreviewVoiceDeps } from '../services/atlasPreview/previewVoiceService'
 import { logger } from '../services/logging/logger'
+import { reviewPreviewImages } from '../services/atlasPreview/previewImageReview'
 import { writePreviewScenes } from '../services/atlasPreview/previewSceneDirector'
 import { resolveProjectDialogPath } from '../services/storage/projectDialogPath'
 import { clearPreviewChat, getPreviewChat, sendPreviewChat, type PreviewChatRuntimeDeps } from '../services/atlasPreview/AtlasPreviewChatService'
@@ -70,6 +71,7 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps & Prev
   ipcMain.handle(IPC.atlasPreview.videoGet,async(_e,p)=>{await ownerStationGate.assertAllowed();return getPreviewVideos(id.parse(p))})
   ipcMain.handle(IPC.atlasPreview.videoPrepare,async(_e,p,r)=>{await ownerStationGate.assertAllowed();return preparePreviewVideos(id.parse(p),rev.parse(r))})
   ipcMain.handle(IPC.atlasPreview.videoControl,async(_e,p,r,a,confirmed,scene)=>{await ownerStationGate.assertAllowed();return controlPreviewVideos(id.parse(p),rev.parse(r),z.enum(['start','pause','cancel','retry','deliver','release']).parse(a),z.boolean().parse(confirmed),id.optional().parse(scene))})
+  ipcMain.handle(IPC.atlasPreview.reviewImages,async(_e,p,withAi)=>{await ownerStationGate.assertAllowed();return reviewPreviewImages(syncPreview(id.parse(p)),z.boolean().parse(withAi),deps)})
   ipcMain.handle(IPC.atlasPreview.chatGet,async(_e,p)=>{await ownerStationGate.assertAllowed();return getPreviewChat(id.parse(p),deps)})
   ipcMain.handle(IPC.atlasPreview.chatSend,async(_e,input)=>{await ownerStationGate.assertAllowed();return sendPreviewChat(PreviewAiSendInputSchema.parse(input),deps)})
   ipcMain.handle(IPC.atlasPreview.chatClear,async(_e,p)=>{await ownerStationGate.assertAllowed();return clearPreviewChat(id.parse(p),deps)})
