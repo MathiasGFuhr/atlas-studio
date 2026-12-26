@@ -14,7 +14,7 @@ const codec: StockSecretCodec = {
   encryptString: (plain) => Buffer.from(Buffer.from(plain).toString('hex')),
   decryptString: (buffer) => Buffer.from(buffer.toString(), 'hex').toString(),
 }
-const good: ServiceReply = { status: 200, servedBy: 'groq/openai/gpt-oss-20b', retryAfterMs: null, errorCode: null, content: 'OK-RESPOSTA', inputTokens: 11, outputTokens: 7 }
+const good: ServiceReply = { status: 200, servedBy: 'groq/openai/gpt-oss-20b', upstreamStatus: 200, retryAfterMs: null, errorCode: null, content: 'OK-RESPOSTA', inputTokens: 11, outputTokens: 7 }
 
 describe('entrada única dos modelos gratuitos', () => {
   let now = new Date(2026, 11, 26, 14, 0)
@@ -26,6 +26,7 @@ describe('entrada única dos modelos gratuitos', () => {
     syncCatalog: vi.fn<ModelService['syncCatalog']>(),
     chat: vi.fn<ModelService['chat']>(),
     stop: vi.fn<ModelService['stop']>(),
+    forget: vi.fn<ModelService['forget']>(),
   }
   const hub = () => new AiModelsHub({ store, service, usage: aiModelUsageRepository, now: () => now })
   const rows = () => aiModelUsageRepository.listRecent()
@@ -44,6 +45,7 @@ describe('entrada única dos modelos gratuitos', () => {
     service.activeModels.mockResolvedValue(['openai/gpt-oss-20b'])
     service.chat.mockImplementation(async () => { calls.push('chat'); return good })
     service.stop.mockImplementation(async () => { calls.push('stop') })
+    service.forget.mockImplementation(async () => { calls.push('forget') })
     store.saveKey(groq)
     store.setEnabled(true)
   })
@@ -95,7 +97,7 @@ describe('entrada única dos modelos gratuitos', () => {
   })
 
   it('chave recusada bloqueia até ser trocada', async () => {
-    service.chat.mockResolvedValue({ ...good, status: 502, servedBy: null, content: null, errorCode: 'provider_authentication_failed' })
+    service.chat.mockResolvedValue({ ...good, status: 502, upstreamStatus: 401, servedBy: null, content: null, errorCode: 'provider_authentication_failed' })
     const target = hub()
     expect(await target.testProvider('groq')).toMatchObject({ outcome: 'failed', reasonCode: 'key_refused' })
     expect(groqView(target).status).toBe('key_refused')
@@ -105,7 +107,7 @@ describe('entrada única dos modelos gratuitos', () => {
   })
 
   it.each([[120_000, 120_000], [null, 900_000]])('limite com prazo %s pausa por %s ms, mesmo depois de reabrir', async (retryAfterMs, pause) => {
-    service.chat.mockResolvedValue({ ...good, status: 429, servedBy: null, content: null, retryAfterMs, errorCode: 'rate_limit_exceeded' })
+    service.chat.mockResolvedValue({ ...good, status: 429, upstreamStatus: 429, servedBy: null, content: null, retryAfterMs, errorCode: 'rate_limit_exceeded' })
     expect(await hub().testProvider('groq')).toMatchObject({ outcome: 'failed', reasonCode: 'rate_limited' })
     expect(groqView(hub())).toMatchObject({ status: 'paused', pausedUntil: new Date(now.getTime() + pause).toISOString() })
     expect(await hub().testProvider('groq')).toMatchObject({ reasonCode: 'paused' })
@@ -132,7 +134,7 @@ describe('entrada única dos modelos gratuitos', () => {
     expect(store.maskedHint('groq')).toBe('7f3a')
     finish(good)
     await Promise.all([test, save])
-    expect(calls).toEqual(['chat', 'stop'])
+    expect(calls).toEqual(['chat', 'forget'])
     expect(store.maskedHint('groq')).toBe('9999')
     expect(groqView(target).status).toBe('key_saved')
   })
@@ -140,12 +142,33 @@ describe('entrada única dos modelos gratuitos', () => {
   it.each<[string, Partial<ServiceReply>, AiReasonCode]>([
     ['vazia', { content: '  ' }, 'invalid_response'],
     ['malformada', { content: null }, 'invalid_response'],
-    ['com erro do provedor', { status: 502, servedBy: null, content: null, errorCode: 'upstream_failed' }, 'provider_error'],
+    ['com erro do provedor', { status: 502, upstreamStatus: 500, servedBy: null, content: null, errorCode: 'upstream_failed' }, 'provider_error'],
   ])('resposta %s vira falha', async (_name, change, code) => {
     service.chat.mockResolvedValue({ ...good, ...change })
     const target = hub()
     expect(await target.testProvider('groq')).toMatchObject({ outcome: 'failed', reasonCode: code })
     expect(groqView(target).status).not.toBe('connected')
+  })
+
+  it.each<[string, number | null, AiReasonCode, number]>([
+    ['queda de rede', 0, 'provider_error', 1],
+    ['falta de permissão', 403, 'access_denied', 1],
+    ['recusa do próprio serviço, sem envio', null, 'service_unavailable', 0],
+  ])('429 do serviço por %s não vira limite do provedor', async (_name, upstreamStatus, code, used) => {
+    service.chat.mockResolvedValue({ ...good, status: 429, upstreamStatus, servedBy: null, content: null, retryAfterMs: 86_400_000, errorCode: 'rate_limit_exceeded' })
+    const target = hub()
+    expect(await target.testProvider('groq')).toMatchObject({ outcome: 'failed', reasonCode: code })
+    expect(groqView(target)).toMatchObject({ status: 'unavailable', pausedUntil: null, usedToday: used })
+  })
+
+  it('remover apaga também a cópia do serviço e avisa se não conseguir', async () => {
+    const target = hub()
+    service.forget.mockRejectedValueOnce(new Error('preso'))
+    await expect(target.clearKey('groq')).rejects.toThrow('Tente de novo')
+    expect(store.maskedHint('groq')).toBe('7f3a')
+    await target.clearKey('groq')
+    expect(service.forget).toHaveBeenCalledTimes(2)
+    expect(store.maskedHint('groq')).toBeNull()
   })
 
   it('serviço fora do ar não conta no dia; demora do provedor conta', async () => {

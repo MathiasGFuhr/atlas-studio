@@ -23,6 +23,7 @@ export type AiBlockCode =
   | 'paused'
 export type AiFailureCode =
   | 'key_refused'
+  | 'access_denied'
   | 'rate_limited'
   | 'provider_error'
   | 'service_unavailable'
@@ -148,6 +149,7 @@ const REASONS: Readonly<Record<AiReasonCode, string>> = {
   daily_limit: 'limite diário do Atlas atingido',
   paused: 'provedor em pausa por limite',
   key_refused: 'o provedor recusou a chave',
+  access_denied: 'a chave não tem permissão para este modelo',
   rate_limited: 'limite do provedor atingido',
   provider_error: 'o provedor não conseguiu responder',
   service_unavailable: 'serviço local indisponível',

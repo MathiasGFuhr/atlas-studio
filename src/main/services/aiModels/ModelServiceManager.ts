@@ -25,6 +25,8 @@ export interface CatalogState {
 export interface ServiceReply {
   status: number
   servedBy: string | null
+  /** O que o provedor respondeu. 0: o pedido saiu e não voltou; null: não saiu. */
+  upstreamStatus: number | null
   retryAfterMs: number | null
   errorCode: string | null
   content: string | null
@@ -45,6 +47,7 @@ export interface ModelService {
   syncCatalog(): Promise<CatalogState & { ok: boolean }>
   chat(input: ChatInput): Promise<ServiceReply>
   stop(): Promise<void>
+  forget(): Promise<void>
 }
 
 export class ModelServiceError extends Error {
@@ -139,6 +142,20 @@ export class ModelServiceManager implements ModelService {
     })
   }
 
+  /** Encerra e apaga o banco do serviço, onde fica uma cópia cifrada das chaves. O próximo início o refaz. */
+  async forget(): Promise<void> {
+    await this.stop()
+    this.deleteDatabase()
+  }
+
+  private deleteDatabase(): void {
+    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(this.dbPath + suffix, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 })
+  }
+
+  private get dbPath(): string {
+    return path.join(this.deps.dataDir, 'service.db')
+  }
+
   async stop(): Promise<void> {
     this.clearIdle()
     const session = this.session ?? (await this.starting?.catch(() => null)) ?? null
@@ -175,7 +192,11 @@ export class ModelServiceManager implements ModelService {
   private async getSession(): Promise<Session> {
     if (this.session) return this.session
     this.starting ??= this.start()
-      .catch(() => this.start())
+      .catch(() => {
+        // Um banco danificado falharia para sempre. Nada nele é único: chaves e catálogo voltam no início.
+        this.deleteDatabase()
+        return this.start()
+      })
       .catch(() => {
         throw new ModelServiceError('service_unavailable')
       })
@@ -189,9 +210,9 @@ export class ModelServiceManager implements ModelService {
     const { store, dataDir, bundlePath, spawnImpl } = this.deps
     const master = store.readOrCreateMasterKey()
     fs.mkdirSync(dataDir, { recursive: true })
-    const dbPath = path.join(dataDir, 'service.db')
+    const { dbPath } = this
     // O banco do serviço só abre com a chave-mestra que o criou. Ele não guarda nada que o Atlas não refaça.
-    if (master.recreated) for (const suffix of ['', '-wal', '-shm']) fs.rmSync(dbPath + suffix, { force: true })
+    if (master.recreated) this.deleteDatabase()
 
     const waiting = new Map<string, Waiter>()
     let buffered = ''
@@ -288,11 +309,13 @@ function translate(response: Response, raw: unknown): ServiceReply {
   const body = (raw && typeof raw === 'object' ? raw : {}) as ServiceBody
   const content = body.choices?.[0]?.message?.content
   const retryAfter = Number(response.headers.get('retry-after'))
+  const upstream = response.headers.get('x-atlas-upstream')
   // Sem número do provedor, o serviço estima. Estimativa não entra no registro.
   const tokens = (value: unknown): number | null => (!body.usage?.estimated && typeof value === 'number' ? value : null)
   return {
     status: response.status,
     servedBy: response.headers.get('x-routed-via'),
+    upstreamStatus: upstream === null ? null : Number(upstream),
     retryAfterMs: retryAfter > 0 ? retryAfter * 1000 : null,
     errorCode: typeof body.error?.code === 'string' ? body.error.code : null,
     content: response.ok && typeof content === 'string' ? content : null,

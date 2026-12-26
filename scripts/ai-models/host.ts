@@ -13,7 +13,8 @@ import { getDb, getUnifiedApiKey, initDb, setSetting } from 'freellm/db/index.js
 import { encrypt } from 'freellm/lib/crypto.js'
 import { clearLogs } from 'freellm/lib/server-logs.js'
 import { getSyncState, syncCatalog } from 'freellm/services/catalog-sync.js'
-import { installEgressFence, type FencedProvider } from './egressFence'
+import { clearAllCooldowns } from 'freellm/services/ratelimit.js'
+import { installEgressFence, type FencedProvider, type Upstream } from './egressFence'
 
 type HostIn =
   | { t: 'init'; dbPath: string; masterKey: string; token: string; keys: { provider: FencedProvider; key: string }[] }
@@ -23,7 +24,8 @@ type HostIn =
 const MAX_BODY_BYTES = 256 * 1024
 let active: FencedProvider | null = null
 let ready = false
-installEgressFence(() => active)
+let upstream: Upstream | null = null
+installEgressFence(() => active, (value) => { upstream = value })
 
 const send = (message: object): boolean => process.stdout.write(`@@${JSON.stringify(message)}\n`)
 const catalogState = (): { catalogVersion: string | null; lastSyncMs: number | null } => {
@@ -90,6 +92,28 @@ function cleanBody(raw: unknown): { provider: FencedProvider; body: object } | n
   return { provider: provider as FencedProvider, body: { model, messages: clean, max_tokens: maxTokens, stream: false } }
 }
 
+/** Segundos até liberar, vindos do provedor em número ou data. */
+function retrySeconds(value: string | null): number | null {
+  if (!value) return null
+  const seconds = Number.isNaN(Number(value)) ? (Date.parse(value) - Date.now()) / 1000 : Number(value)
+  return seconds > 0 ? Math.ceil(seconds) : null
+}
+
+/**
+ * O FreeLLMAPI troca a causa real por pausas próprias (até 24 h) e responde 429 sem falar com o provedor.
+ * O Atlas decide pelas respostas reais, então elas seguem em cabeçalhos próprios.
+ */
+function reportUpstream(res: http.ServerResponse): void {
+  const writeHead = res.writeHead.bind(res) as (...args: unknown[]) => http.ServerResponse
+  res.writeHead = ((...args: unknown[]) => {
+    res.removeHeader('retry-after')
+    if (upstream) res.setHeader('x-atlas-upstream', String(upstream.status))
+    const seconds = retrySeconds(upstream?.retryAfter ?? null)
+    if (seconds !== null) res.setHeader('retry-after', String(seconds))
+    return writeHead(...args)
+  }) as typeof res.writeHead
+}
+
 async function init(message: Extract<HostIn, { t: 'init' }>): Promise<void> {
   process.env.ENCRYPTION_KEY = message.masterKey
   initDb(message.dbPath)
@@ -107,6 +131,9 @@ async function init(message: Extract<HostIn, { t: 'init' }>): Promise<void> {
     if (!request) return reply(res, 400, 'invalid_request')
     if (active) return reply(res, 409, 'busy')
     active = request.provider
+    upstream = null
+    clearAllCooldowns()
+    reportUpstream(res)
     res.once('close', () => {
       active = null
       setImmediate(forgetTexts)

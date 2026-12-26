@@ -141,6 +141,25 @@ test('devolve recusa, limite, rede e estimativa de forma reconhecível', async (
   await service.stop()
 })
 
+test('informa o que o provedor respondeu, sem pausa inventada pelo serviço', async () => {
+  const expected = { ok: ['200', null], 429: ['429', '120'], '429sem': ['429', null], 403: ['403', null], 500: ['500', null], net: ['0', null] }
+  await Promise.all(Object.entries(expected).map(async ([mode, [upstream, retryAfter]]) => {
+    const service = await start({ env: { ATLAS_FAKE_MODE: mode } })
+    // Falhar uma vez não pode impedir o pedido seguinte de sair.
+    for (const attempt of [1, 2]) {
+      const reply = await service.chat(GROQ)
+      await reply.text()
+      assert.equal(reply.headers.get('x-atlas-upstream'), upstream, `${mode} ${attempt}`)
+      assert.equal(reply.headers.get('retry-after'), retryAfter, `${mode} ${attempt}`)
+    }
+    assert.equal(service.network().filter((line) => line.startsWith('POST')).length, 2, mode)
+    await service.stop()
+  }))
+  const service = await start({ keys: [KEYS[0]] })
+  assert.equal((await service.chat(CF)).headers.get('x-atlas-upstream'), null)
+  await service.stop()
+})
+
 test('atende um pedido por vez', async () => {
   const service = await start({ env: { ATLAS_FAKE_MODE: 'slow' } })
   const first = service.chat(GROQ)

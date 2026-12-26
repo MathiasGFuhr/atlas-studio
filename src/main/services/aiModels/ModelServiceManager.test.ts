@@ -101,16 +101,16 @@ describe('vida do serviço dos modelos gratuitos', () => {
 
   it('traduz a resposta e descarta tokens estimados', async () => {
     const choices = [{ message: { content: 'OK' } }]
-    const service = manager([{}], answer({ choices, usage: { prompt_tokens: 11, completion_tokens: 7 } }, 200, { 'x-routed-via': 'groq/openai/gpt-oss-20b' }))
+    const service = manager([{}], answer({ choices, usage: { prompt_tokens: 11, completion_tokens: 7 } }, 200, { 'x-routed-via': 'groq/openai/gpt-oss-20b', 'x-atlas-upstream': '200' }))
     await service.ensureStarted()
-    expect(await chat(service)).toEqual({ status: 200, servedBy: 'groq/openai/gpt-oss-20b', retryAfterMs: null, errorCode: null, content: 'OK', inputTokens: 11, outputTokens: 7 })
+    expect(await chat(service)).toEqual({ status: 200, servedBy: 'groq/openai/gpt-oss-20b', upstreamStatus: 200, retryAfterMs: null, errorCode: null, content: 'OK', inputTokens: 11, outputTokens: 7 })
     const estimated = manager([{}], answer({ choices, usage: { prompt_tokens: 5, completion_tokens: 1, estimated: true } }))
     await estimated.ensureStarted()
-    expect(await chat(estimated)).toMatchObject({ inputTokens: null, outputTokens: null, servedBy: null })
-    const limited = manager([{}], answer({ error: { code: 'rate_limit_exceeded', message: 'texto do provedor' } }, 429, { 'retry-after': '120' }))
+    expect(await chat(estimated)).toMatchObject({ inputTokens: null, outputTokens: null, servedBy: null, upstreamStatus: null })
+    const limited = manager([{}], answer({ error: { code: 'rate_limit_exceeded', message: 'texto do provedor' } }, 429, { 'retry-after': '120', 'x-atlas-upstream': '429' }))
     await limited.ensureStarted()
     const reply = await chat(limited)
-    expect(reply).toMatchObject({ status: 429, retryAfterMs: 120_000, errorCode: 'rate_limit_exceeded', content: null })
+    expect(reply).toMatchObject({ status: 429, upstreamStatus: 429, retryAfterMs: 120_000, errorCode: 'rate_limit_exceeded', content: null })
     expect(JSON.stringify(reply)).not.toContain('texto do provedor')
   })
 
@@ -142,6 +142,25 @@ describe('vida do serviço dos modelos gratuitos', () => {
     expect(fs.existsSync(path.join(dir, 'service.db'))).toBe(true)
     recreated = true
     await manager().ensureStarted()
+    expect(fs.readdirSync(dir)).toEqual([])
+  })
+
+  it('refaz o banco danificado na segunda tentativa', async () => {
+    fs.writeFileSync(path.join(dir, 'service.db'), 'lixo')
+    await manager([{ crash: true }, {}]).ensureStarted()
+    expect(fs.readdirSync(dir)).toEqual([])
+  })
+
+  it('forget encerra e apaga a cópia das chaves, mesmo com o serviço parado', async () => {
+    const files = ['service.db', 'service.db-wal', 'service.db-shm']
+    const service = manager()
+    await service.ensureStarted()
+    for (const name of files) fs.writeFileSync(path.join(dir, name), 'x')
+    await service.forget()
+    expect(children[0].exitCode).toBe(0)
+    expect(fs.readdirSync(dir)).toEqual([])
+    fs.writeFileSync(path.join(dir, 'service.db'), 'x')
+    await service.forget()
     expect(fs.readdirSync(dir)).toEqual([])
   })
 

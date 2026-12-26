@@ -78,15 +78,19 @@ export class AiModelsHub {
   saveKey(input: SaveKeyInput): Promise<AiModelsSnapshot> {
     return this.inOrder(async () => {
       this.deps.store.saveKey(input)
-      await this.deps.service.stop() // o próximo início leva só as chaves atuais
+      // O próximo início leva só as chaves atuais e apaga qualquer cópia antiga que restar.
+      await this.deps.service.forget().catch(() => undefined)
       return this.getSnapshot()
     })
   }
 
   clearKey(provider: AiProviderId): Promise<AiModelsSnapshot> {
     return this.inOrder(async () => {
+      // A cópia do serviço sai primeiro: se falhar, a chave continua na tela e dá para remover de novo.
+      await this.deps.service.forget().catch(() => {
+        throw new Error('Não foi possível apagar a chave agora. Tente de novo em alguns segundos.')
+      })
       this.deps.store.clearKey(provider)
-      await this.deps.service.stop()
       return this.getSnapshot()
     })
   }
@@ -241,8 +245,11 @@ function judge(reply: ServiceReply, expected: string): Pick<Verdict, 'outcome' |
     if (reply.servedBy !== expected) return { outcome: 'diverted', reasonCode: 'unexpected_provider' }
     return reply.content?.trim() ? { outcome: 'ok', reasonCode: null } : failed('invalid_response')
   }
-  if (reply.errorCode === 'provider_authentication_failed') return failed('key_refused')
-  if (reply.status === 429) return failed('rate_limited')
+  // Decide pelo que o provedor respondeu: o serviço local também usa 429 para recusas próprias.
+  if (reply.upstreamStatus === null) return failed('service_unavailable')
+  if (reply.upstreamStatus === 401 || reply.errorCode === 'provider_authentication_failed') return failed('key_refused')
+  if (reply.upstreamStatus === 403) return failed('access_denied')
+  if (reply.upstreamStatus === 429) return failed('rate_limited')
   return failed('provider_error')
 }
 

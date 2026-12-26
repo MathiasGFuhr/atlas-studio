@@ -8,9 +8,14 @@ const ALLOWED: Readonly<Record<FencedProvider, readonly RegExp[]>> = {
   groq: [/^POST https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/, /^GET https:\/\/api\.groq\.com\/openai\/v1\/models$/],
   cloudflare: [/^POST https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-f0-9]{32}\/ai\/v1\/chat\/completions$/],
 }
+/** O que o provedor respondeu ao pedido de conversa. `status` 0: saiu, mas não houve resposta. */
+export interface Upstream {
+  status: number
+  retryAfter: string | null
+}
 const CATALOG = 'GET https://api.freellmapi.co/v1/latest'
 
-export function installEgressFence(getActive: () => FencedProvider | null): void {
+export function installEgressFence(getActive: () => FencedProvider | null, onUpstream: (upstream: Upstream) => void): void {
   const send = globalThis.fetch
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const request = input instanceof Request ? input : null
@@ -20,6 +25,11 @@ export function installEgressFence(getActive: () => FencedProvider | null): void
     const allowed = target === CATALOG || (active !== null && ALLOWED[active].some((rule) => rule.test(target)))
     if (!allowed) throw new Error('ATLAS_EGRESS_BLOCKED')
     // Redirecionamento não é seguido: poderia levar o pedido a outro endereço.
-    return send(input, { ...init, redirect: 'manual' })
+    const options: RequestInit = { ...init, redirect: 'manual' }
+    if (!target.startsWith('POST ')) return send(input, options)
+    onUpstream({ status: 0, retryAfter: null })
+    const response = await send(input, options)
+    onUpstream({ status: response.status, retryAfter: response.headers.get('retry-after') })
+    return response
   }) as typeof fetch
 }

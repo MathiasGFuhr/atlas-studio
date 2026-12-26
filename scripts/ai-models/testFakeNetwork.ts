@@ -15,6 +15,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const active = failing && !url.hostname.includes(failing) ? 'ok' : mode
   if (active === '401') return json(401, { error: { message: `Invalid API Key ${mark}` } })
   if (active === '429') return json(429, { error: { message: `Rate limit ${mark}` } }, { 'retry-after': '120' })
+  if (active === '429sem') return json(429, { error: { message: `Too many requests ${mark}` } })
+  if (active === '403') return json(403, { error: { message: `model access not permitted ${mark}` } })
   if (active === '500') return json(500, { error: { message: `boom ${mark}` } })
   if (active === 'net') throw new TypeError('fetch failed')
   if (active === 'redirect') return new Response(null, { status: 302, headers: { location: 'https://example.com/' } })
