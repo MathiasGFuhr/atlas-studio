@@ -12,10 +12,10 @@ import {
 import { PreviewAutomaticConfigSchema, type PreviewAutomaticConfig, type PreviewConceptIdea, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { sanitizeVoiceAudioMeta } from '../../../shared/voice/voiceInput'
 import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
-import { analyzeFlowMusic, getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
 import { readArtistCastForChannel } from '../liveDirector/LiveDirectorService'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
 import { runReleaseAi } from '../production/releaseAi'
+import { ensurePreviewMusicPlan } from './previewMusicPlan'
 import { previewNeuralMemories } from './previewNeuralMemories'
 import { getPreviewProjectDir, readPreviewPlan, syncPreview } from './AtlasPreviewService'
 import { formatAudioIntelligenceForPrompt } from './previewAudioIntelligence'
@@ -128,10 +128,7 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
   try {
     const voiceAudio = sanitizeVoiceAudioMeta(input.voiceAudio, isVoiceNotePath)
     let project = readPreviewPlan(id)
-    // A mesma análise local que a produção usa depois; fica guardada e não se repete.
-    if (!getFlowMusicSnapshot(project.sourceProjectId, project.trackId).plan) {
-      await analyzeFlowMusic({ projectId: project.sourceProjectId, trackId: project.trackId, language: 'auto', maxCutSec: 8 }).catch(() => undefined)
-    }
+    await ensurePreviewMusicPlan(project.sourceProjectId, project.trackId)
     project = syncPreview(id)
     const context = await collectFullPreviewSystemContext({ project, previewDir: getPreviewProjectDir(id), selectedSceneId: null })
     const second = config.formation === 'duo' && config.secondaryChannelId ? readArtistCastForChannel(config.secondaryChannelId) : null

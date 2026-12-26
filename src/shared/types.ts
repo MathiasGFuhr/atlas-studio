@@ -1136,6 +1136,12 @@ export const IPC = {
     conceptGet: 'atlasPreview:conceptGet',
     conceptSave: 'atlasPreview:conceptSave',
     conceptAsk: 'atlasPreview:conceptAsk',
+    voicesGet: 'atlasPreview:voicesGet',
+    voicesListen: 'atlasPreview:voicesListen',
+    voicesCancel: 'atlasPreview:voicesCancel',
+    voicesSave: 'atlasPreview:voicesSave',
+    voicesManual: 'atlasPreview:voicesManual',
+    voicesTogether: 'atlasPreview:voicesTogether',
   },
   liveDirector: {
     getWorkspace: 'liveDirector:getWorkspace',

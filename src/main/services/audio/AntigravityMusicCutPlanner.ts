@@ -13,8 +13,8 @@ import { logger } from '../logging/logger'
 import { runFfmpeg } from './ffmpeg'
 
 /** Cópia leve (MP3 mono) da faixa para a IA ouvir. Retorna null se não for possível. */
-async function createAudioProxy(
-  request: MusicAiCutRequest,
+export async function createAudioProxy(
+  request: Pick<MusicAiCutRequest, 'trackId' | 'duration'>,
 ): Promise<{ dir: string; file: string } | null> {
   if (!request.trackId) return null
   try {

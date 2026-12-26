@@ -58,6 +58,20 @@ describe('AntigravityService', () => {
     rmSync(tempUserData, { recursive: true, force: true })
   })
 
+  it('ouve a música só com a pasta do áudio liberada e obedece ao cancelamento', async () => {
+    const service = new AntigravityService()
+    const run = vi.spyOn(service as unknown as { runAgyPromptWithEffortFallback: (...a: unknown[]) => Promise<unknown> }, 'runAgyPromptWithEffortFallback')
+      .mockResolvedValue({ code: 0, stdout: JSON.stringify({ status: 'SUCCESS', response: '{"ouviu_audio":true}' }), stderr: '' })
+    const controller = new AbortController()
+    expect(await service.listenToMusic({ prompt: 'ouça', audioDir: 'C:/tmp/audio', signal: controller.signal })).toBe('{"ouviu_audio":true}')
+    const [, args, , , options] = run.mock.calls[0] as [string, string[], number, unknown, { signal: AbortSignal }]
+    expect(args.join(' ')).toContain('--add-dir C:/tmp/audio')
+    expect(args).not.toContain('--dangerously-skip-permissions')
+    expect(options.signal).toBe(controller.signal)
+    controller.abort()
+    await expect(service.listenToMusic({ prompt: 'ouça', audioDir: 'C:/tmp/audio', signal: controller.signal })).rejects.toThrow('Escuta cancelada.')
+  })
+
   it('detecta modelos que já embutem o nível de esforço', () => {
     expect(modelHasEmbeddedEffort('gemini-4-hydrogen-high')).toBe(true)
     expect(modelHasEmbeddedEffort('gemini-4-neon-xhigh')).toBe(true)

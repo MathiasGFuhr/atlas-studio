@@ -735,6 +735,14 @@ export class AntigravityService {
     return attempt(false)
   }
 
+  /** Ouve um MP3 local. O agente só enxerga a pasta desse arquivo e segue com as permissões normais. */
+  async listenToMusic(input: { prompt: string; audioDir: string; signal: AbortSignal }): Promise<string> {
+    const reply = await this.runFreeformPrompt({ prompt: input.prompt, addDirs: [input.audioDir], signal: input.signal })
+    if (input.signal.aborted) throw new Error('Escuta cancelada.')
+    if (!reply.text.trim()) throw new Error(String(reply.envelope?.error || reply.stderr.trim() || 'O Antigravity não respondeu.'))
+    return reply.text
+  }
+
   async generateShortsCopies(request: {
     profile: ShortsProfile
     editorial: ShortsEditorialContext
@@ -1305,6 +1313,7 @@ export class AntigravityService {
     addDirs?: string[]
     settingsFile?: string
     skipPermissions?: boolean
+    signal?: AbortSignal
   }): Promise<{ text: string; envelope: Record<string, unknown> | null; stderr: string }> {
     const binary = this.status.runtimePath || (await this.locateBinary())
     if (!binary) {
@@ -1325,6 +1334,7 @@ export class AntigravityService {
     // Prompt sempre via stdin (nunca em argv) para eliminar spawn ENAMETOOLONG no Windows.
     const result = await this.runAgyPromptWithEffortFallback(binary, args, 0, undefined, {
       inputStdin: opts.prompt,
+      signal: opts.signal,
     })
     if (this.isAuthRequired(`${result.stdout}\n${result.stderr}`)) {
       this.saveSession(false)
