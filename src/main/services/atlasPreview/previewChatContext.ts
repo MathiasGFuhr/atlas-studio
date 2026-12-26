@@ -1,3 +1,4 @@
+import { voiceLabel } from '../../../shared/atlasPreview/voices'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -290,6 +291,8 @@ export function buildFullPreviewDirectorPrompt(params: {
   const sortedScenes = [...project.scenes].sort((a, b) => a.start - b.start || a.track.localeCompare(b.track))
   const selectedScene = selectedSceneId ? project.scenes.find((s) => s.id === selectedSceneId) ?? null : null
   const montage = inspectPreviewMontage(project)
+  const [firstSinger, secondSinger] = layout?.entities.filter((e) => e.kind === 'singer').map((e) => e.name) ?? []
+  const voiceNames = { primary: firstSinger ?? 'cantor', secondary: secondSinger ?? 'segundo cantor' }
 
   const scenesSummary = sortedScenes.length
     ? sortedScenes
@@ -298,6 +301,7 @@ export function buildFullPreviewDirectorPrompt(params: {
           const approvedImg = selectedImage(s)
           const flags = [
             `motor=${s.engine}`,
+            s.track === 'singer' && s.voice ? `quem canta: ${voiceLabel(s.voice, voiceNames)}` : null,
             s.locked ? 'TRAVADA' : null,
             approvedImg ? 'aprovada' : s.images.length ? `${s.images.length} img(em revisão)` : 'sem img',
             s.generation?.status && ['queued', 'running', 'uncertain', 'failed'].includes(s.generation.status)

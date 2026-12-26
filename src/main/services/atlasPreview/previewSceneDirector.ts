@@ -44,17 +44,23 @@ export function rejectWrittenScene(scene: AutomaticScene, written: WrittenScene,
   if (written.track === 'broll' && (PEOPLE.test(body) || namesSinger)) return 'B-roll não pode citar pessoas, mãos, silhuetas, banda nem plateia, nem para dizer que não aparecem'
   if (written.track === 'band' && (/\b(lead singer|vocalist|singing|sings)\b/i.test(body) || namesSinger)) return 'cena de banda mostra só o músico, sem o cantor'
   if (written.track === 'band' && !findMusician(musicians, written.musician)) return `"musician" precisa ser um destes: ${musicians.join(', ')}`
+  if (written.track === 'singer' && singers.length > 1 && scene.spec.voice && scene.spec.voice !== 'both') {
+    const [mine, other] = scene.spec.voice === 'primary' ? [singers[0], singers[1]] : [singers[1], singers[0]]
+    const first = (name: string) => name.trim().toLowerCase().split(/\s+/)[0]
+    if (first(mine) !== first(other) && all.toLowerCase().includes(first(other))) return `nesta cena quem aparece cantando é só ${mine}`
+  }
   if (written.track === 'singer' && FAR.test(body)) return 'cantor cantando fica de perto, com rosto e boca visíveis'
   if (written.track === 'audience' && !scene.spec.singing && /\b(sing|sings|singing|chant\w*)\b/i.test(body)) return 'nesta cena a plateia escuta e reage, sem cantar'
   if (used.some((shot) => similar(shot, written.shot))) return 'ficou quase igual a outra cena'
   return null
 }
 
-function describeScene(scene: AutomaticScene, n: number): string {
+function describeScene(scene: AutomaticScene, n: number, singers: readonly string[]): string {
   const { spec } = scene
   return [
     `${n}. ${spec.start.toFixed(2)}-${spec.end.toFixed(2)}s | faixa sugerida: ${spec.track}${spec.choices.length > 1 ? ` (pode trocar por: ${spec.choices.filter((c) => c !== spec.track).join(', ')})` : ' (fixa)'} | ${spec.section}`,
     spec.overlay ? 'entra por cima da troca entre dois cortes' : '',
+    spec.voice ? `quem canta: ${spec.voice === 'both' ? 'os dois juntos' : singers[spec.voice === 'primary' ? 0 : 1]}` : '',
     spec.lyric ? `canta: "${spec.lyric.slice(0, 260)}"` : '',
     spec.track === 'audience' ? (spec.singing ? 'a plateia canta junto' : 'a plateia escuta e reage, sem cantar') : '',
   ].filter(Boolean).join(' | ')
@@ -82,6 +88,7 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
   const memories = await previewNeuralMemories(project, secondId)
   const cast = context.artistCast
   const singers = layout.entities.filter((e) => e.kind === 'singer').map((e) => e.name)
+  const duo = singers.length > 1
   const musicians = layout.entities.filter((e) => e.kind === 'musician').map((e) => e.name)
   const bpm = getFlowMusicSnapshot(project.sourceProjectId, project.trackId).plan?.bpm
   const { moments, ...idea } = config.concept ?? { moments: [] }
@@ -105,7 +112,7 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
 - title: nome curto em português. shot: um único plano fotográfico em inglês, de 30 a 70 palavras, com enquadramento, lente, o que a pessoa ou o objeto faz, expressão, luz e um detalhe concreto. motion: em inglês, um movimento de câmera e o que se mexe, possível dentro da duração da cena.
 - Cada cena nasce do que a letra e a música fazem naquele trecho. Se a letra traz uma imagem, traduza em gesto, olhar, luz ou objeto; não ilustre ao pé da letra.
 - Pense na sequência: varie distância focal, gesto, luz, primeiro plano e movimento entre cenas vizinhas, e cresça e descanse junto com a música. Nenhuma cena pode parecer cópia de outra.
-- singer: ${singers.length > 1 ? 'os dois juntos, do peito para cima' : 'do peito para cima ou mais perto'}, rosto e boca grandes e visíveis no microfone, cantando. A câmera do mapa fica à frente, perto e na altura dos olhos. Nunca de costas, de longe, em silhueta ou com algo cobrindo a boca.
+- singer: ${!duo ? 'do peito para cima ou mais perto' : scenes.some((s) => s.spec.voice) ? 'mostra só quem a cena indica em "quem canta", do peito para cima ou mais perto, sem citar o outro; em "os dois juntos", os dois do peito para cima' : 'os dois juntos, do peito para cima'}, rosto e boca grandes e visíveis no microfone, cantando. A câmera do mapa fica à frente, perto e na altura dos olhos. Nunca de costas, de longe, em silhueta ou com algo cobrindo a boca.
 - band: um único músico da lista, com o nome exato em "musician", tocando o próprio instrumento no lugar dele. Sem o cantor. Distribua entre todos os músicos. Nas outras faixas, "musician" fica vazio.
 - audience: plateia de frente para o palco, com uma pequena história humana concreta, vista de dentro do público: a câmera fica entre as pessoas, nunca em cima do palco, e quem está em destaque aparece cercado pelos vizinhos, no mesmo tamanho deles. Só canta quando a cena diz que canta.
 - Tudo precisa parecer filmado de verdade: gente comum, gesto espontâneo, luz que vem de uma fonte do lugar, pequenas imperfeições. Nada de pose, sorriso de propaganda ou imagem genérica de banco.
@@ -125,7 +132,7 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
       name: 'preview-scenes', schema: SCHEMA,
       prompt: [
         brief,
-        `TODAS AS CENAS, EM ORDEM:\n${scenes.map((s, i) => describeScene(s, i + 1)).join('\n')}`,
+        `TODAS AS CENAS, EM ORDEM:\n${scenes.map((s, i) => describeScene(s, i + 1, singers)).join('\n')}`,
         recent ? `JÁ ESCRITAS (não repita estes planos):\n${recent}` : '',
         reasons ? `Estas cenas foram recusadas. Reescreva cada uma corrigindo o motivo:\n${indexes.map((i) => `${i + 1}: ${reasons.get(i)}`).join('\n')}` : '',
         `ESCREVA AGORA somente as cenas ${indexes.map((i) => i + 1).join(', ')}, uma entrada para cada, com "n" igual ao número da cena.`,

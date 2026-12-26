@@ -123,6 +123,13 @@ export function voiceTakes(turns: PreviewVoiceTurn[]): PreviewVoiceTake[] {
   return groups.flat()
 }
 
+export const voiceLabel = (voice: PreviewVoice, names: PreviewVoiceNames): string => (voice === 'both' ? 'Juntos' : names[voice])
+
+/** Uma linha por trecho, para a IA e para leitura. */
+export function describeVoices(turns: PreviewVoiceTurn[], names: PreviewVoiceNames): string {
+  return voiceTakes(turns).map((take) => `${take.start.toFixed(1)}-${take.end.toFixed(1)}s ${voiceLabel(take.voice, names)}`).join('\n')
+}
+
 /** Quem canta por mais tempo no intervalo; sem informação, os dois. */
 export function voiceAt(takes: PreviewVoiceTake[], start: number, end: number): PreviewVoice {
   const time = { primary: 0, secondary: 0, both: 0 }

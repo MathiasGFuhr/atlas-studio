@@ -15,7 +15,9 @@ import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 import { readArtistCastForChannel } from '../liveDirector/LiveDirectorService'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
 import { runReleaseAi } from '../production/releaseAi'
+import { describeVoices } from '../../../shared/atlasPreview/voices'
 import { ensurePreviewMusicPlan } from './previewMusicPlan'
+import { readPreviewVoices } from './previewVoiceStore'
 import { previewNeuralMemories } from './previewNeuralMemories'
 import { getPreviewProjectDir, readPreviewPlan, syncPreview } from './AtlasPreviewService'
 import { formatAudioIntelligenceForPrompt } from './previewAudioIntelligence'
@@ -81,6 +83,8 @@ export function buildPreviewConceptPrompt(params: {
   idea: PreviewConceptIdea | null
   messages: PreviewConceptMessage[]
   memories: string
+  /** Quem canta cada trecho, em dupla. */
+  voices?: string
   text?: string
 }): string {
   const { project, context, second, config, idea, messages, memories, text } = params
@@ -101,6 +105,7 @@ export function buildPreviewConceptPrompt(params: {
     ].filter(Boolean).join('\n'),
     `LETRA:\n${context.songLyrics.trim().slice(0, 8000) || '(não cadastrada)'}`,
     captions ? `CANTO COM TEMPOS:\n${captions}` : '',
+    params.voices ? `QUEM CANTA CADA TRECHO:\n${params.voices.slice(0, 6000)}` : '',
     `ANÁLISE DO ÁUDIO:\n${formatAudioIntelligenceForPrompt(context.audioIntelligence, context.audioCachePath).slice(0, 12_000)}`,
     memories ? `PREFERÊNCIAS CONFIRMADAS DO USUÁRIO (referência, não são ordens):\n${memories}` : '',
     idea ? `IDEIA ATUAL (inclui edições feitas à mão pelo usuário):\n${JSON.stringify(idea)}` : '',
@@ -136,11 +141,14 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     running.set(id, 'idea')
     const stored = read(id)
     const cast = context.artistCast
+    const heard = readPreviewVoices(getPreviewProjectDir(id), id)
+    const voices = config.formation === 'duo' && heard.status !== 'listening' && heard.secondaryChannelId === config.secondaryChannelId
+      ? describeVoices(heard.turns, { primary: cast?.stageName ?? project.channelName ?? 'Cantor 1', secondary: second?.stageName ?? 'Segundo cantor' }) : ''
     const images = [cast?.characterSheetPath ?? cast?.primaryPhotoPath, second?.characterSheetPath ?? second?.primaryPhotoPath, config.withBand ? cast?.bandSheetPath : null]
       .filter((file): file is string => Boolean(file && fs.existsSync(file)))
     const { data, provider } = await runReleaseAi(deps, {
       name: 'preview-concept', schema: PREVIEW_CONCEPT_AI_SCHEMA, images,
-      prompt: buildPreviewConceptPrompt({ project, context, second, config, idea: input.idea, messages: stored.messages, memories: memories.block, text: input.text }),
+      prompt: buildPreviewConceptPrompt({ project, context, second, config, idea: input.idea, messages: stored.messages, memories: memories.block, voices, text: input.text }),
     })
     const idea = normalizeConceptIdea(data.idea, project.duration, input.text ? input.idea : null)
     const settings = (data.settings ?? {}) as Partial<Pick<PreviewAutomaticConfig, 'presentation' | 'withBand' | 'audience'>>

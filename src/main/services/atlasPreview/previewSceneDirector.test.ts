@@ -57,6 +57,24 @@ describe('a IA escreve cada cena', () => {
     expect(prompt).toContain('canta: "linha cantada número 1')
   })
 
+  it('na dupla, a IA sabe quem canta em cada cena e não troca o cantor', async () => {
+    let k = 0
+    const stage = defaultStage(() => `d${++k}`, ['Daniel', 'Livia'], [{ name: 'Zé', instrument: 'Violão' }, { name: 'Bia', instrument: 'Bateria' }])
+    addDetailCameras(stage, true)
+    const duo: PreviewAutomaticConfig = { ...config, formation: 'duo', secondaryChannelId: 'c2' }
+    const turn = (start: number, end: number, voice: 'primary' | 'secondary' | 'both') => ({ id: `t${start}`, start, end, voice, spoken: false, text: '', doubt: null })
+    const scenes = automaticScenes(project, plan, duo, stage, captions, [turn(5.3, 14.7, 'primary'), turn(15.3, 19.7, 'secondary'), turn(20.3, 29.7, 'both'), turn(40.3, 64.7, 'secondary')])
+    answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => good(scenes[i], i)) } }))
+    const out = await writePreviewScenes({ project, scenes, config: duo, layout: stage })
+    const prompt = m.ai.mock.calls[0][1].prompt as string
+    for (const part of ['quem canta: Daniel', 'quem canta: Livia', 'quem canta: os dois juntos', 'mostra só quem a cena indica']) expect(prompt).toContain(part)
+    expect(out.scenes.map((s) => s.draft.voice)).toEqual(scenes.map((s) => s.draft.voice))
+    const livia = scenes.find((s) => s.spec.voice === 'secondary')!
+    const written: WrittenScene = { ...good(livia, 3), track: 'singer', shot: 'Tight 85mm portrait of Daniel leaning into the microphone, warm rim light' }
+    expect(rejectWrittenScene(livia, written, [], ['Daniel', 'Livia'], [])).toBe('nesta cena quem aparece cantando é só Livia')
+    expect(rejectWrittenScene(livia, { ...written, shot: written.shot.replace('Daniel', 'Livia') }, [], ['Daniel', 'Livia'], [])).toBeNull()
+  })
+
   it('não repete ideia de plateia ou B-roll que já está em outro clipe', async () => {
     const scenes = skeleton()
     const crowd = scenes.findIndex((s) => s.spec.track === 'audience')

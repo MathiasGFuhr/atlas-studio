@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PreviewVoiceSaveInputSchema, normalizeVoiceTurns, splitVoiceTurn, turnsFromCaptions, voiceAt, voiceTakes, type PreviewVoice, type PreviewVoiceTurn } from './voices'
+import { PreviewVoiceSaveInputSchema, describeVoices, normalizeVoiceTurns, splitVoiceTurn, turnsFromCaptions, voiceAt, voiceTakes, type PreviewVoice, type PreviewVoiceTurn } from './voices'
 
 const names = { primary: 'Daniel de Jesus', secondary: 'Lívia Serafim' }
 let n = 0
@@ -59,6 +59,10 @@ describe('trechos usados nas cenas', () => {
     expect(voiceAt(takes, 9, 15)).toBe('secondary')
     expect(voiceAt(takes, 30, 35)).toBe('both')
   })
+})
+
+it('descreve quem canta em uma linha por trecho', () => {
+  expect(describeVoices([t(29.6, 43.3, 'primary'), t(45, 59.5, 'secondary'), t(70, 79, 'both')], { primary: 'Daniel', secondary: 'Livia' })).toBe('29.6-43.3s Daniel\n45.0-59.5s Livia\n70.0-79.0s Juntos')
 })
 
 describe('ajuste à mão', () => {

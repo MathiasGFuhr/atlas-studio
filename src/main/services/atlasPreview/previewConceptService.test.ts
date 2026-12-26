@@ -20,6 +20,7 @@ vi.mock('../audio/VoiceTranscriptionService', () => ({ isVoiceNotePath: () => tr
 
 import { referencePlan } from './automaticDirection'
 import { askPreviewConcept, assertPreviewConceptIdle, getPreviewConcept, savePreviewConcept } from './previewConceptService'
+import { writePreviewVoices } from './previewVoiceStore'
 
 const config: PreviewAutomaticConfig = { formation: 'solo', secondaryChannelId: null, withBand: false, presentation: 'show', audience: true, brief: 'algo rural', engine: 'flow' }
 const idea: PreviewConceptIdea = {
@@ -35,6 +36,19 @@ beforeEach(() => {
 })
 
 describe('ideia do clipe', () => {
+  it('na dupla, a IA recebe quem canta cada trecho', async () => {
+    m.ai.mockResolvedValue(answer())
+    const duo: PreviewAutomaticConfig = { ...config, formation: 'duo', secondaryChannelId: 'c2' }
+    await askPreviewConcept({ previewId: 'p', config: duo, idea: null })
+    expect(m.ai.mock.calls[0][1].prompt).not.toContain('QUEM CANTA CADA TRECHO')
+    writePreviewVoices(m.dir, { previewId: 'p', secondaryChannelId: 'c2', status: 'confirmed', source: 'antigravity', pitchChecked: true, error: null, turns: [{ id: 'a', start: 29.6, end: 43.3, voice: 'primary', spoken: false, text: '', doubt: null }] })
+    await askPreviewConcept({ previewId: 'p', config: duo, idea: null })
+    expect(m.ai.mock.calls[1][1].prompt).toContain('QUEM CANTA CADA TRECHO')
+    expect(m.ai.mock.calls[1][1].prompt).toContain('29.6-43.3s Marcos')
+    await askPreviewConcept({ previewId: 'p', config: { ...duo, secondaryChannelId: 'c3' }, idea: null })
+    expect(m.ai.mock.calls[2][1].prompt).not.toContain('QUEM CANTA CADA TRECHO')
+  })
+
   it('analisa a música, apresenta a ideia e guarda tudo sem gerar nada', async () => {
     m.ai.mockResolvedValue(answer({ moments: [{ start: 50, end: 90, title: 'Fim', idea: 'ele senta' }, { start: 3, end: 3, title: 'x', idea: 'x' }, { start: 0, end: 12, title: 'Chegada', idea: 'porteira' }] }))
     const snap = await askPreviewConcept({ previewId: 'p', config, idea: null })
