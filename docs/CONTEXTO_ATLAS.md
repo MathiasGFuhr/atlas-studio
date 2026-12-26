@@ -6,6 +6,8 @@
 
 ## 0. Ponto de partida rápido
 
+- **Candidata 2.0.133 (25/12/2026):** construída sobre a base oficial 2.0.132 (`cf341d4`). Instalador e atualização em tela cheia, geração direta no clique no Atlas Preview e correção da imagem presa sozinha na raia do Flow. Publicação condicionada à validação Windows e aos artefatos do atualizador.
+
 - **Candidata 2.0.132 (25/12/2026):** construída sobre a base oficial 2.0.131 (`90828e4`). Agulha no ponto clicado, plateia em escala real e ideias que não se repetem entre clipes. Publicação condicionada à validação Windows e aos artefatos do atualizador.
 
 - **Candidata 2.0.131 (25/12/2026):** construída sobre a base oficial 2.0.130 (`cd3f4c6`). Área do público sempre lotada nos clipes com plateia do Atlas Preview. Publicação condicionada à validação Windows e aos artefatos do atualizador.
