@@ -216,7 +216,9 @@ Cada fase passa por `typecheck`, testes, build e smoke do `AGENTS.md`.
 2. **A configuração de fábrica liga provedores sozinha.** Depois do catálogo, ligou nove: aihorde, aisense, classifierdev, halx, keenable, kilo, ovh, parallel e tanod. O Atlas precisa desativar isso antes da primeira sincronização.
 3. **O Atlas precisa de um iniciador próprio.** O padrão do projeto também liga verificações periódicas. O da prova só acessa a rede quando recebe um pedido ou uma ordem de sincronizar.
 
-**Ainda não provado:** resposta de provedor real (exige chave), trava por provedor nos provedores do catálogo (só testada em endereços personalizados), funcionamento dentro do instalador e uso por horas seguidas.
+**Complemento, com a rede bloqueada:** para os provedores do catálogo, `groq:modelo` tentou só a Groq; `groq/modelo` tentou também a Cloudflare. O Atlas deve usar sempre `provedor:modelo`.
+
+**Ainda não provado:** resposta de provedor real (exige chave), funcionamento dentro do instalador e uso por horas seguidas.
 
 ## Fontes
 
