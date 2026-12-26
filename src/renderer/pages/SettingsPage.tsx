@@ -29,6 +29,7 @@ import { ClaudeSettingsCard } from '../components/settings/ClaudeSettingsCard'
 import { ComfySettingsCard } from '../components/settings/ComfySettingsCard'
 import { CreativeToolkitCard } from '../components/settings/CreativeToolkitCard'
 import { DatabaseBackupCard } from '../components/settings/DatabaseBackupCard'
+import { FreeModelsCard } from '../components/settings/FreeModelsCard'
 import { LocalEnvironmentCard } from '../components/settings/LocalEnvironmentCard'
 import { StockMediaSettingsCard } from '../components/settings/StockMediaSettingsCard'
 import { useAgentModels } from '../hooks/useAgentModels'
@@ -811,6 +812,7 @@ export function SettingsPage({
           }}
         />
                 </SettingsTabPanel>
+                <FreeModelsCard />
               </div>
             </SettingsTabPanel>
             <SettingsTabPanel group="settings" id="editor" active={activeTab === 'editor'}>

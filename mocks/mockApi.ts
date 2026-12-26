@@ -1,5 +1,6 @@
 import { normalizeChannelLinks, type ChannelLink, type ReleaseArtRequest, type ReleaseView } from '../src/shared/releasePackage'
 import { emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionCenterData, type ProductionArtworkKind } from '../src/shared/productionCenter'
+import { AI_PROVIDERS, type AiModelsSnapshot, type AiProviderId, type AiTestResult, type AiUsageEntry } from '../src/shared/aiModels/contracts'
 import type {
   AdjustScriptRequest,
   AppSettings,
@@ -99,6 +100,18 @@ import {
  * Retorna listas vazias — dados reais vêm exclusivamente do SQLite via IPC.
  */
 
+let mockAiModelsEnabled = false
+function mockAiModels(): AiModelsSnapshot {
+  return {
+    enabled: mockAiModelsEnabled,
+    encryptionAvailable: true,
+    providers: Object.values(AI_PROVIDERS).map((spec) => ({
+      id: spec.id, name: spec.name, status: 'no_key', keyHint: null, usedToday: 0, dailyLimit: 50, pausedUntil: null,
+      allowedClasses: [...spec.allowedClasses], keyUrl: spec.keyUrl, privacyUrl: spec.privacyUrl,
+    })),
+    catalog: { version: null, syncedAt: null },
+  }
+}
 const projects: Project[] = []
 const niches: Niche[] = []
 const channels: Channel[] = []
@@ -3328,6 +3341,26 @@ export const mockApi = {
     cancelJob: async () => false,
     getMcpStatus: async () => ({ servers: [], ecosystemAudit: [] }),
     listReusableRecipes: async () => [],
+  },
+  aiModels: {
+    getSnapshot: async () => mockAiModels(),
+    listUsage: async (): Promise<AiUsageEntry[]> => [],
+    setEnabled: async (enabled: boolean) => {
+      mockAiModelsEnabled = enabled
+      return mockAiModels()
+    },
+    saveKey: async () => {
+      throw new Error('Armazenamento seguro indisponível no modo mock.')
+    },
+    clearKey: async () => {
+      throw new Error('Armazenamento seguro indisponível no modo mock.')
+    },
+    testProvider: async (_provider: AiProviderId): Promise<AiTestResult> => {
+      throw new Error('Teste de rede indisponível no modo mock.')
+    },
+    syncCatalog: async () => {
+      throw new Error('Catálogo indisponível no modo mock.')
+    },
   },
   stockMedia: {
     getSnapshot: async () => ({

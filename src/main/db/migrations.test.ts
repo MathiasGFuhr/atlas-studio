@@ -979,3 +979,21 @@ describe('publicações de Shorts (versão 76)', () => {
     ])
   })
 })
+
+describe('registro dos modelos gratuitos (versão 79)', () => {
+  it('cria a tabela num banco com dados, sem perder nada e podendo repetir', async () => {
+    const db = await createLegacyDatabase()
+    seedLegacyContent(db)
+    migrateSchema(db)
+    db.exec('DROP TABLE ai_model_usage; DELETE FROM schema_migrations WHERE version = 79')
+    const before = db.prepare('SELECT * FROM scripts ORDER BY id').all()
+    migrateSchema(db)
+    migrateSchema(db)
+    expect(db.prepare('SELECT * FROM scripts ORDER BY id').all()).toEqual(before)
+    expect(db.prepare('SELECT COUNT(*) AS c FROM ai_model_usage').get()).toEqual({ c: 0 })
+    expect(() => db.prepare(
+      `INSERT INTO ai_model_usage (id, created_at, task_id, provider, requested_model, data_class, outcome, cost_class)
+       VALUES ('1', '2026-12-26', 'provider.test', 'groq', 'm', 'public', 'talvez', 'unknown')`,
+    ).run()).toThrow()
+  })
+})
