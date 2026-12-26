@@ -1,6 +1,6 @@
 # IA multimodelo no Atlas: auditoria, oportunidades e proposta
 
-26/12/2026 · branch `feat/ia-multimodelo` (base `7c4c8bc`) · **proposta; só a prova descartável da fase 0 foi feita (seção 11)**
+26/12/2026 · branch `feat/ia-multimodelo` (base `7c4c8bc`) · **fase 0 concluída (seção 11); fase 1 programada, falta o teste com chaves reais; fases 2 a 6 são proposta**
 
 ## 1. Resumo
 
@@ -179,7 +179,7 @@ Valor não informado pelo provedor aparece como "não informado", nunca como zer
 | Fase | Entrega | Só termina quando |
 |---|---|---|
 | 0 | Prova descartável do serviço dentro do Electron | Inicia, responde e encerra sem deixar processo; tamanho no instalador medido |
-| 1 | Central, chaves, política, registro e tela básica | Chave real testada; provedor não aprovado e custo desconhecido bloqueados em teste |
+| 1 (programada; falta a chave real) | Central, chaves, política, registro e tela básica | Chave real testada; provedor não aprovado e custo desconhecido bloqueados em teste |
 | 2 | Medições com casos do Atlas | Resultados repetíveis e comparados com o assistente atual |
 | 3 | Funções 1 a 4 | Cada função empata ou supera o critério e funciona sem o Antigravity |
 | 4 | Funções 5 a 8 | Busca por sentido supera a atual em consultas reais |

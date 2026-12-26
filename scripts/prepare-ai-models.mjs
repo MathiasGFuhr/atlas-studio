@@ -26,7 +26,7 @@ export const AI_MODELS_SPEC = {
 
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex')
 
-function hostHash() {
+export function hostHash() {
   return sha256(['host.ts', 'egressFence.ts', 'quiet.ts'].map((name) => fs.readFileSync(path.join(HOST_DIR, name), 'utf8').replace(/\r\n/g, '\n')).join('\0'))
 }
 
@@ -44,6 +44,15 @@ export function isStagedAiModelsValid(dir = AI_MODELS_SPEC.targetDir) {
   } catch {
     return false
   }
+}
+
+/** Copia para o aplicativo só os arquivos aprovados; o pacote de teste nunca vai junto. */
+export function stageAiModels(source, resourcesDir) {
+  if (!isStagedAiModelsValid(source)) throw new Error(`Modelos gratuitos não preparados em ${source}. Rode "npm run runtime:bundle" antes de empacotar.`)
+  const target = path.join(resourcesDir, 'ai-models')
+  fs.rmSync(target, { recursive: true, force: true })
+  fs.mkdirSync(target, { recursive: true })
+  for (const name of ['service.mjs', 'LICENSE', 'THIRD_PARTY_LICENSES.txt', MANIFEST]) fs.copyFileSync(path.join(source, name), path.join(target, name))
 }
 
 async function download(tmpDir) {

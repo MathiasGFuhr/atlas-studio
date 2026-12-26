@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -9,6 +10,21 @@ import {
   isStagedUvValid,
   verifySha256Buffer,
 } from './prepare-bundled-runtimes.mjs'
+import { AI_MODELS_SPEC, hostHash, isStagedAiModelsValid, stageAiModels } from './prepare-ai-models.mjs'
+
+function writeAiModels(dir, manifest = {}) {
+  const service = '// serviço'
+  fs.writeFileSync(path.join(dir, 'service.mjs'), service)
+  fs.writeFileSync(path.join(dir, 'LICENSE'), 'MIT')
+  fs.writeFileSync(path.join(dir, 'THIRD_PARTY_LICENSES.txt'), 'licenças')
+  fs.writeFileSync(path.join(dir, '.atlas-bundle-manifest.json'), JSON.stringify({
+    tool: 'ai-models',
+    commit: AI_MODELS_SPEC.commit,
+    hostSha256: hostHash(),
+    serviceSha256: createHash('sha256').update(service).digest('hex'),
+    ...manifest,
+  }))
+}
 
 test('verifySha256Buffer validates exact hex digests', () => {
   const sample = Buffer.from('atlas-studio-runtime')
@@ -54,6 +70,40 @@ test('isStagedFlowPilotValid and isStagedUvValid verify required runtime files a
       }),
     )
     assert.equal(isStagedUvValid(uvDir), true)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('isStagedAiModelsValid refuses an empty folder, another commit and a changed file', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-ai-models-'))
+  try {
+    assert.equal(isStagedAiModelsValid(dir), false)
+    writeAiModels(dir)
+    assert.equal(isStagedAiModelsValid(dir), true)
+    writeAiModels(dir, { commit: '0'.repeat(40) })
+    assert.equal(isStagedAiModelsValid(dir), false)
+    writeAiModels(dir)
+    fs.appendFileSync(path.join(dir, 'service.mjs'), '// alterado')
+    assert.equal(isStagedAiModelsValid(dir), false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('stageAiModels copies only the approved files into resources', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-ai-stage-'))
+  try {
+    const source = path.join(root, 'ai-models')
+    const resources = path.join(root, 'resources')
+    assert.throws(() => stageAiModels(source, resources), /runtime:bundle/)
+    fs.mkdirSync(source)
+    writeAiModels(source)
+    fs.writeFileSync(path.join(source, 'service-test.mjs'), '// teste')
+    stageAiModels(source, resources)
+    assert.deepEqual(fs.readdirSync(path.join(resources, 'ai-models')).sort(), ['.atlas-bundle-manifest.json', 'LICENSE', 'THIRD_PARTY_LICENSES.txt', 'service.mjs'])
+    fs.appendFileSync(path.join(source, 'service.mjs'), '// alterado')
+    assert.throws(() => stageAiModels(source, resources), /runtime:bundle/)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
