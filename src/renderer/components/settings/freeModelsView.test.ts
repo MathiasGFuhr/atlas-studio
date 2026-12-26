@@ -1,0 +1,41 @@
+import { describe, expect, it } from 'vitest'
+import type { AiProviderView, AiUsageEntry } from '@shared/aiModels/contracts'
+import { providerStatusView, usageRow } from './freeModelsView'
+
+const ok: AiUsageEntry = {
+  id: '1', createdAt: new Date(2026, 11, 26, 14, 2).toISOString(), taskId: 'provider.test', provider: 'groq', requestedModel: 'openai/gpt-oss-20b',
+  servedBy: 'groq/openai/gpt-oss-20b', dataClass: 'public', outcome: 'ok', reasonCode: null, inputTokens: 11, outputTokens: 7, durationMs: 812, costClass: 'free_metered',
+}
+const groq: AiProviderView = {
+  id: 'groq', name: 'Groq', status: 'connected', keyHint: '7f3a', usedToday: 2, dailyLimit: 50, pausedUntil: null, allowedClasses: ['public', 'internal'], keyUrl: 'https://a', privacyUrl: 'https://b',
+}
+
+describe('textos dos modelos gratuitos', () => {
+  it('mostra o uso como foi informado', () => {
+    expect(usageRow(ok)).toEqual({ when: '26/12 14:02', what: 'Teste', provider: 'Groq', model: 'gpt-oss-20b', tokens: '11 / 7', time: '0,8 s', result: 'Respondeu' })
+  })
+
+  it('não troca informação ausente por zero', () => {
+    expect(usageRow({ ...ok, inputTokens: null, outputTokens: null, durationMs: null })).toMatchObject({ tokens: '–', time: '–' })
+    expect(usageRow({ ...ok, outputTokens: null })).toMatchObject({ tokens: '11 / –' })
+    expect(usageRow({ ...ok, outputTokens: 0 })).toMatchObject({ tokens: '11 / 0' })
+  })
+
+  it('explica bloqueio, falha e desvio', () => {
+    expect(usageRow({ ...ok, outcome: 'blocked', reasonCode: 'disabled' }).result).toBe('Bloqueado: desligado')
+    expect(usageRow({ ...ok, outcome: 'failed', reasonCode: 'timeout' }).result).toBe('Falhou: o provedor demorou demais')
+    expect(usageRow({ ...ok, outcome: 'diverted', reasonCode: 'unexpected_provider' }).result).toBe('Descartado: outro provedor respondeu; modelos gratuitos desligados')
+  })
+
+  it('nomeia os seis estados', () => {
+    const label = (change: Partial<AiProviderView>) => { const view = providerStatusView({ ...groq, ...change }); return [view.label, view.tone] }
+    expect(label({ status: 'no_key' })).toEqual(['Sem chave', 'neutral'])
+    expect(label({ status: 'key_saved' })).toEqual(['Chave salva', 'neutral'])
+    expect(label({ status: 'connected' })).toEqual(['Conectado', 'success'])
+    expect(label({ status: 'key_refused' })).toEqual(['Chave recusada', 'danger'])
+    expect(label({ status: 'unavailable' })).toEqual(['Serviço indisponível', 'danger'])
+    const today = new Date(); today.setHours(23, 58, 0, 0)
+    expect(label({ status: 'paused', pausedUntil: today.toISOString() })).toEqual(['Em pausa até 23:58', 'caution'])
+    expect(label({ status: 'paused', pausedUntil: new Date(2027, 0, 2, 9, 5).toISOString() })).toEqual(['Em pausa até 02/01 09:05', 'caution'])
+  })
+})
