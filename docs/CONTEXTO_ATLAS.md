@@ -8,6 +8,8 @@
 
 - **Seedance Director removido (26/12/2026, desenvolvimento local):** tela, rota `/seedance`, canais `seedance:*`, serviço e regra de mídia saíram do código. As notas de versão abaixo que o citam são históricas. As produções já gravadas (`<pasta da música>/Seedance/` e `%userData%/seedance-director/`) não são apagadas. O Editor continua sincronizando vídeos feitos no Seedance fora do Atlas.
 
+- **Candidata 2.0.136 (26/12/2026):** construída sobre a base oficial 2.0.135 (`8dfb4e4`). No Atlas Preview: banda cadastrada e de frente para a plateia, imagem sem confirmação não para as outras, "Lembrar disso" no painel da cena, dupla com quem canta cada trecho, pedidos simultâneos à IA e espaço vazio. Remove o Seedance Director. Publicação condicionada à validação Windows e aos artefatos do atualizador.
+
 - **Candidata 2.0.135 (25/12/2026):** construída sobre a base oficial 2.0.134 (`13fc130`). A etapa Cenas do Atlas Preview resolve imagem sem confirmação do Flow e retoma a criação sozinha. Publicação condicionada à validação Windows e aos artefatos do atualizador.
 
 - **Candidata 2.0.134 (25/12/2026):** construída sobre a base oficial 2.0.133 (`114ced1`). O Atlas abre maximizado, inclusive a abertura (`showMaximized` em `src/main/splash.ts`), e o motor de motion descobre a porta do Chrome por `DevToolsActivePort` e encerra só o próprio perfil. Publicação condicionada à validação Windows e aos artefatos do atualizador.
