@@ -21,6 +21,7 @@ Ambiente: contêiner Linux na nuvem (`/home/user/atlas-studio`), branch `claude/
 | exportação | A janela de exportação avisa trechos sem imagem (tela preta) e canto fora de sincronia, sem bloquear. Conferido no app. |
 | fechar | Fechar o app logo após editar (menos de 0,8 s) perdia a última edição da timeline. Reproduzido no app, corrigido e reconferido (excluir clipe → fechar → reabrir). |
 | montagem IA | Montagem local: fade final no plano que encerra o vídeo; corte de aproximação na marcação musical, variando quando não há. Roteiro da IA conectada ganhou o critério editorial (corte por frase, sem quantidades). Só testes com dados sintéticos. |
+| fechar | Campos que salvam ao perder o foco (ex.: textos do Live Director) perdiam o que foi digitado ao fechar o app. O foco agora sai antes. Mecanismo reproduzido e reconferido no app com um campo de teste; a tela do Live Director não foi exercitada. |
 
 Conferido sem achar falha: corte do áudio por cena do Preview (busca em MP3 VBR/AAC sintéticos com erro máximo de 25 ms), montagem do Preview no Editor (`start` da cena, `inPoint` 0) e mistura de transições na exportação (lidas no código).
 
@@ -37,7 +38,6 @@ Suíte completa após a proteção do banco: 3.758 verdes, 27 falhas (mesma quan
 
 - Atlas Preview e Live Director na tela: restritos à estação autorizada (a checagem não foi contornada). O painel “Conferir as imagens” foi visto isolado, com os estilos do app e dados de teste; os botões de take do Live Director não foram vistos.
 
-- Não reproduzido: textos do Live Director são salvos ao sair do campo; fechar o app com o campo focado pode perder o que foi digitado.
 
 - Próximo: avaliar a montagem com IA real e música real.
 - Três opções geradas e comparadas lado a lado (custo de GPU) não foram implementadas: a escolha é feita antes de gerar.

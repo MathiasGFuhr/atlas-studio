@@ -10,6 +10,7 @@ import {
   isChunkLoadError,
 } from './lib/chunkRecovery'
 import './styles/globals.css'
+import { saveFocusedFieldOnClose } from './lib/saveFocusedFieldOnClose'
 
 // Archivo, Inter e Instrument Serif são locais (globals.css + assets/fonts, OFL): nenhuma fonte vem da rede (Visual Renaissance I5).
 
@@ -185,6 +186,8 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, RootErrorBoun
     )
   }
 }
+
+saveFocusedFieldOnClose(window)
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
