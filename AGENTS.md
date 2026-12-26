@@ -35,6 +35,27 @@ Use primeiro o índice em `graphify-out/atlas/`. Ele roda no computador, sem IA 
 - **Limites:** resposta vazia não prova que algo não existe. `graphify tests` deixa passar testes e `callers` pode omitir chamadas dentro de testes, callbacks e canais IPC. Antes de apagar, renomear ou mudar uma assinatura, confirme com busca de texto. Evite `graphify query`: devolve listas longas e vagas.
 - `mapa.mjs atualizar` já executa o `graphify update . --no-cluster`; não é preciso rodar os dois. Não instale os hooks do Graphify nem envie o repositório à versão em nuvem sem pedido do usuário.
 
+## Ferramentas de programação (Graphify + Superpowers + ECC)
+
+Servem para programar o Atlas e não entram no aplicativo. Cada uma tem um papel: o **Graphify** (seção acima) mostra onde mexer e o que pode quebrar; o **Superpowers** define o processo (`brainstorming`, `systematic-debugging`, `test-driven-development`, `verification-before-completion`); o **ECC** entra com as revisões especializadas abaixo. No Claude Code, use os itens do ECC quando a situação aparecer, sem esperar o usuário pedir. O usuário autorizou o uso destes agentes.
+
+| Situação | ECC | Tipo |
+|---|---|---|
+| Mudança em Google Flow, LipSync, RunPod, filas ou gravação no banco; falha sem mensagem | `ecc:silent-failure-hunter` | agente |
+| Mudança relevante em `.ts` (serviços, IPC, contratos) | `ecc:typescript-reviewer` | agente |
+| Mudança relevante em `.tsx` ou hooks | `ecc:react-reviewer` | agente |
+| Login, segredos, atualização automática, preload/IPC, execução de comandos ou gasto de crédito/GPU | `ecc:security-reviewer` | agente |
+| Bug corrigido | `ecc:ai-regression-testing` | skill |
+| Botão ou fluxo que não termina no estado esperado; refatoração de estado compartilhado | `ecc:click-path-audit` | skill |
+| Travamento na timeline, na prévia ou em listas longas | `ecc:react-performance` | skill |
+| Novas repetições, tempos limite ou mensagens de erro | `ecc:error-handling` | skill |
+
+- **Proporção:** em ajuste pequeno (texto, estilo, uma linha), dispense os agentes. Nos demais, chame só os que correspondem ao diff e passe a eles os arquivos alterados e o `impacto`. Confirme cada achado no código antes de corrigir.
+- **Prioridade em conflito:** pedido do usuário → este arquivo → Superpowers → ECC. Não use os fluxos do ECC que repetem o Superpowers (`tdd-workflow`, `plan`, `verification-loop`) nem o `change-impact`, já coberto pelo `mapa.mjs impacto`.
+- **Adaptação ao Atlas:** ignore exemplos de Next.js, servidor web e PostgreSQL; aqui são Electron, React com Vite e SQLite. Mantenha os comandos da seção de validação. Não instale dependências nem rode `npm audit fix` por sugestão dessas ferramentas. Em repetições automáticas, preserve a autorização de custo e nunca reenvie uma geração paga de resultado incerto.
+- **Visual:** continuam valendo só Impeccable, Taste Skill e [DESIGN.md](DESIGN.md).
+- **Outros agentes:** o ECC está instalado no Claude Code. Onde ele ou o Superpowers não existirem, siga a tabela como lista de revisão, sem instalar nada.
+
 ## Validação local no Windows
 
 Em um checkout novo, gere primeiro o bundle do broker com `node scripts/build-ai-studio-mcp.mjs`. Os testes de concorrência executam esse arquivo em processos Node separados. Na raiz canônica, use `npm.cmd run typecheck`, `npm.cmd test -- --maxWorkers=2`, `npm.cmd run build` e `node scripts/check-build-freshness.mjs`. O Vitest cria um SQLite e um workspace temporários por worker. A cópia local das dependências corresponde ao ambiente do checkout unificado. O comando de build gera os bundles em `dist` e `dist-electron`.
