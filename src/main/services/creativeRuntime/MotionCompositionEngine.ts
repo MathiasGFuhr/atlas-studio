@@ -17,7 +17,8 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { promisify } from 'node:util'
 import { logger } from '../logging/logger'
 import { validateContainedPath } from '../security/networkAndPathGuards'
 import type {
@@ -155,6 +156,335 @@ async function startEphemeralCompositionServer(routes: Map<string, EphemeralRout
 interface CdpClient {
   send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>
   close: () => void
+}
+
+export interface DevToolsEndpoint {
+  port: number
+  browserWsUrl?: string
+}
+
+const execFileAsync = promisify(execFile)
+
+export function parseDevToolsActivePortContent(content: string): { port: number; browserWsPath?: string } | null {
+  if (!content) return null
+  const lines = content.split(/\r?\n/).map((line) => line.trim())
+  const portRaw = lines[0] || ''
+  if (!/^\d+$/.test(portRaw)) return null
+  const port = Number(portRaw)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null
+  const wsPath = lines[1] || ''
+  if (wsPath.startsWith('/devtools/')) {
+    return { port, browserWsPath: wsPath }
+  }
+  return { port }
+}
+
+export function readDevToolsActivePort(profileDir: string): DevToolsEndpoint | null {
+  try {
+    const raw = fs.readFileSync(path.join(profileDir, 'DevToolsActivePort'), 'utf8')
+    const parsed = parseDevToolsActivePortContent(raw)
+    if (!parsed) return null
+    return parsed.browserWsPath
+      ? { port: parsed.port, browserWsUrl: `ws://127.0.0.1:${parsed.port}${parsed.browserWsPath}` }
+      : { port: parsed.port }
+  } catch {
+    return null
+  }
+}
+
+export async function closeChromeViaDevTools(params: {
+  cdp: CdpClient | null
+  profileDir: string
+  endpoint?: DevToolsEndpoint | null
+  timeoutMs?: number
+}): Promise<boolean> {
+  const timeoutMs = Math.max(500, params.timeoutMs ?? 3_000)
+
+  if (params.cdp) {
+    let closedViaCdp = false
+    try {
+      closedViaCdp = await Promise.race([
+        params.cdp.send('Browser.close').then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), Math.min(2_000, timeoutMs))),
+      ])
+    } catch {
+      closedViaCdp = false
+    } finally {
+      params.cdp.close()
+    }
+    if (closedViaCdp) return true
+  }
+
+  let browserWsUrl =
+    params.endpoint?.browserWsUrl ||
+    readDevToolsActivePort(params.profileDir)?.browserWsUrl ||
+    null
+
+  if (!browserWsUrl) {
+    const port = params.endpoint?.port || readDevToolsActivePort(params.profileDir)?.port || null
+    if (port && port > 0) {
+      try {
+        const resp = await fetch(`http://127.0.0.1:${port}/json/version`, {
+          signal: AbortSignal.timeout(Math.min(1_500, timeoutMs)),
+        })
+        if (resp.ok) {
+          const info = (await resp.json()) as { webSocketDebuggerUrl?: string }
+          if (typeof info.webSocketDebuggerUrl === 'string' && info.webSocketDebuggerUrl.startsWith('ws://127.0.0.1:')) {
+            browserWsUrl = info.webSocketDebuggerUrl
+          }
+        }
+      } catch {
+        /* browser já pode ter encerrado */
+      }
+    }
+  }
+
+  if (!browserWsUrl) return false
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    let sent = false
+    let ws: WebSocket | null = null
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (ws) {
+        try {
+          ws.close()
+        } catch {
+          /* ignore */
+        }
+      }
+      resolve(ok)
+    }
+    const timer = setTimeout(() => finish(sent), timeoutMs)
+    try {
+      ws = new WebSocket(browserWsUrl)
+    } catch {
+      finish(false)
+      return
+    }
+    ws.addEventListener('open', () => {
+      try {
+        ws?.send(JSON.stringify({ id: 1, method: 'Browser.close', params: {} }))
+        sent = true
+      } catch {
+        finish(false)
+      }
+    })
+    ws.addEventListener('message', (event) => {
+      try {
+        const msg = JSON.parse(String(event.data)) as { id?: number }
+        if (msg.id === 1) {
+          setTimeout(() => finish(true), 80)
+        }
+      } catch {
+        /* ignore */
+      }
+    })
+    ws.addEventListener('close', () => finish(sent))
+    ws.addEventListener('error', () => finish(sent))
+  })
+}
+
+const ALLOWED_WINDOWS_CHROME_EXECUTABLES = new Set([
+  'chrome.exe',
+  'chromium.exe',
+  'msedge.exe',
+  'chrome-headless-shell.exe',
+  'headless_shell.exe',
+])
+
+const CHROME_PROFILE_FLAGS = ['--user-data-dir', '--database', '--metrics-dir'] as const
+
+function normalizeWindowsComparablePath(rawPath: string): string {
+  return rawPath.trim().replace(/^['"]+|['"]+$/g, '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+}
+
+function isAuthorizedEphemeralProfilePath(normalizedProfileDir: string): boolean {
+  const trimmed = normalizedProfileDir.trim()
+  if (trimmed.length < 16) return false
+  const clean = normalizeWindowsComparablePath(trimmed)
+  const lastSep = clean.lastIndexOf('\\')
+  const base = lastSep >= 0 ? clean.slice(lastSep + 1) : clean
+  return base === '.chrome-ephemeral'
+}
+
+/**
+ * Extrai valores dos flags `--user-data-dir`, `--database` e `--metrics-dir` de uma linha de comando
+ * (suportando `"--flag=valor com espaços"`, `flag="valor com espaços"`, `flag=valor`, `flag "valor"` e `flag valor`).
+ */
+function extractChromeFlagValues(commandLine: string): Array<{ flag: (typeof CHROME_PROFILE_FLAGS)[number]; value: string }> {
+  const results: Array<{ flag: (typeof CHROME_PROFILE_FLAGS)[number]; value: string }> = []
+  const lower = commandLine.toLowerCase()
+
+  for (const flag of CHROME_PROFILE_FLAGS) {
+    let searchFrom = 0
+    while (searchFrom < lower.length) {
+      const idx = lower.indexOf(flag, searchFrom)
+      if (idx < 0) break
+      const prevChar = idx > 0 ? commandLine[idx - 1]! : ' '
+      const afterFlagIdx = idx + flag.length
+      const nextChar = afterFlagIdx < commandLine.length ? commandLine[afterFlagIdx]! : ''
+      searchFrom = afterFlagIdx
+
+      // Exige limite de token antes do flag (início da linha, espaço ou aspa envolvendo o argumento inteiro)
+      if (idx > 0 && !/[\s"']/.test(prevChar)) continue
+      if (nextChar !== '=' && !/\s/.test(nextChar)) continue
+
+      const wrappedQuote = nextChar === '=' && (prevChar === '"' || prevChar === "'") ? prevChar : null
+
+      let valStart = afterFlagIdx
+      if (nextChar === '=') {
+        valStart += 1
+      } else {
+        while (valStart < commandLine.length && /\s/.test(commandLine[valStart]!)) valStart += 1
+      }
+      if (valStart >= commandLine.length) continue
+
+      const startChar = commandLine[valStart]
+      let value = ''
+      if (wrappedQuote) {
+        const closeIdx = commandLine.indexOf(wrappedQuote, valStart)
+        if (closeIdx < 0) continue
+        value = commandLine.slice(valStart, closeIdx)
+        searchFrom = closeIdx + 1
+      } else if (startChar === '"' || startChar === "'") {
+        const closeIdx = commandLine.indexOf(startChar, valStart + 1)
+        if (closeIdx < 0) continue
+        value = commandLine.slice(valStart + 1, closeIdx)
+        searchFrom = closeIdx + 1
+      } else {
+        let endIdx = valStart
+        while (endIdx < commandLine.length && !/\s/.test(commandLine[endIdx]!)) endIdx += 1
+        value = commandLine.slice(valStart, endIdx)
+        searchFrom = endIdx
+      }
+      if (value) {
+        results.push({ flag, value })
+      }
+    }
+  }
+  return results
+}
+
+/**
+ * Verifica deterministicamente se um processo Windows pertence estritamente ao perfil
+ * temporário `.chrome-ephemeral` autorizado para esta renderização.
+ * Rejeita colisões de prefixo (ex.: `.chrome-ephemeral-other`), perfis de terceiros e outros binários.
+ */
+export function isAuthorizedChromeProcessCommandLine(
+  executableName: string,
+  commandLine: string,
+  authorizedProfileDir: string,
+): boolean {
+  const exe = executableName.trim().toLowerCase()
+  if (!ALLOWED_WINDOWS_CHROME_EXECUTABLES.has(exe)) return false
+  if (!commandLine || !authorizedProfileDir) return false
+  if (!isAuthorizedEphemeralProfilePath(authorizedProfileDir)) return false
+
+  const target = normalizeWindowsComparablePath(authorizedProfileDir)
+  const targetPrefix = `${target}\\`
+
+  for (const { flag, value } of extractChromeFlagValues(commandLine)) {
+    const candidate = normalizeWindowsComparablePath(value)
+    if (!candidate) continue
+    if (flag === '--user-data-dir') {
+      if (candidate === target) return true
+    } else {
+      // --database / --metrics-dir (ex.: Crashpad filho) aceita o próprio perfil ou subdiretório estrito dele
+      if (candidate === target || candidate.startsWith(targetPrefix)) return true
+    }
+  }
+  return false
+}
+
+async function queryProfileChromePidsOnWindows(normalizedProfileDir: string): Promise<number[] | null> {
+  if (!isAuthorizedEphemeralProfilePath(normalizedProfileDir)) return []
+
+  const psScript = [
+    "$allowed = @('chrome.exe','chromium.exe','msedge.exe','chrome-headless-shell.exe','headless_shell.exe')",
+    "$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {",
+    "  $_.Name -and ($allowed -contains $_.Name.ToLowerInvariant()) -and $_.CommandLine -and",
+    "  ($_.CommandLine.IndexOf('.chrome-ephemeral', [System.StringComparison]::OrdinalIgnoreCase) -ge 0)",
+    "}",
+    "$rows = @($procs | ForEach-Object { [PSCustomObject]@{ pid = [int]$_.ProcessId; name = [string]$_.Name; cmd = [string]$_.CommandLine } })",
+    "if ($rows.Count -eq 0) { '[]' } else { $rows | ConvertTo-Json -Compress }",
+  ].join('\n')
+
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      {
+        env: { ...process.env, ATLAS_CHROME_PROFILE_DIR: normalizedProfileDir },
+        windowsHide: true,
+        timeout: 4_000,
+      },
+    )
+    const trimmed = stdout.trim()
+    if (!trimmed) return []
+    const parsed = JSON.parse(trimmed) as
+      | { pid?: number; name?: string; cmd?: string }
+      | Array<{ pid?: number; name?: string; cmd?: string }>
+    const rows = Array.isArray(parsed) ? parsed : [parsed]
+    const matchedPids: number[] = []
+    for (const row of rows) {
+      const pid = Number(row?.pid)
+      const name = String(row?.name || '')
+      const cmd = String(row?.cmd || '')
+      if (
+        Number.isInteger(pid) &&
+        pid > 0 &&
+        pid !== process.pid &&
+        isAuthorizedChromeProcessCommandLine(name, cmd, normalizedProfileDir)
+      ) {
+        matchedPids.push(pid)
+      }
+    }
+    return matchedPids
+  } catch (err) {
+    logger.warn('motion_composition.windows_pid_query_failed', {
+      profileDir: normalizedProfileDir,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return null
+  }
+}
+
+export async function ensureProfileProcessesExitedOnWindows(profileDir: string, timeoutMs = 5_000): Promise<void> {
+  if (process.platform !== 'win32') return
+  const normalized = path.resolve(profileDir)
+  // Guarda de especificidade: somente perfis efêmeros dedicados desta sessão (nunca raiz/perfil do usuário)
+  if (!isAuthorizedEphemeralProfilePath(normalized)) {
+    return
+  }
+
+  const deadline = Date.now() + Math.max(1_000, timeoutMs)
+  const drainUntil = Date.now() + Math.min(2_000, Math.floor(timeoutMs * 0.45))
+
+  while (Date.now() < drainUntil) {
+    const pids = await queryProfileChromePidsOnWindows(normalized)
+    if (pids !== null && pids.length === 0) return
+    await new Promise((r) => setTimeout(r, 150))
+  }
+
+  while (Date.now() < deadline) {
+    const pids = await queryProfileChromePidsOnWindows(normalized)
+    if (pids !== null && pids.length === 0) return
+    for (const pid of pids ?? []) {
+      try {
+        await execFileAsync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          windowsHide: true,
+          timeout: 3_000,
+        })
+      } catch {
+        /* processo pode ter encerrado entre a consulta e o encerramento */
+      }
+    }
+    await new Promise((r) => setTimeout(r, 150))
+  }
 }
 
 function escapeJsonForInlineScript(jsonText: string): string {
@@ -307,23 +637,70 @@ async function connectCdpWebSocket(wsUrl: string): Promise<CdpClient> {
   })
 }
 
-async function waitForDevToolsWsUrl(portFileOrStderrPort: () => number | null, timeoutMs = 15_000): Promise<string> {
+export async function waitForDevToolsWsUrl(
+  resolveEndpoint: () => DevToolsEndpoint | null,
+  options: {
+    timeoutMs?: number
+    pollIntervalMs?: number
+    onEndpointDiscovered?: (endpoint: DevToolsEndpoint) => void
+    shouldAbort?: () => Error | null
+  } = {},
+): Promise<{ pageWsUrl: string; port: number; browserWsUrl?: string }> {
+  const timeoutMs = options.timeoutMs ?? 15_000
+  const pollIntervalMs = Math.max(25, options.pollIntervalMs ?? 100)
   const deadline = Date.now() + timeoutMs
+  let firstHealthyListAt: number | null = null
+  let triedCreatePage = false
+
   while (Date.now() < deadline) {
-    const port = portFileOrStderrPort()
-    if (port && port > 0) {
+    const abortErr = options.shouldAbort?.()
+    if (abortErr) throw abortErr
+
+    const endpoint = resolveEndpoint()
+    if (endpoint && endpoint.port > 0) {
+      options.onEndpointDiscovered?.(endpoint)
       try {
-        const resp = await fetch(`http://127.0.0.1:${port}/json/list`)
+        const resp = await fetch(`http://127.0.0.1:${endpoint.port}/json/list`, {
+          signal: AbortSignal.timeout(1_500),
+        })
         if (resp.ok) {
+          if (firstHealthyListAt === null) firstHealthyListAt = Date.now()
           const targets = (await resp.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>
-          const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
-          if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl
+          const page = targets.find((t) => t.type === 'page' && typeof t.webSocketDebuggerUrl === 'string' && t.webSocketDebuggerUrl)
+          if (page?.webSocketDebuggerUrl) {
+            return {
+              pageWsUrl: page.webSocketDebuggerUrl,
+              port: endpoint.port,
+              ...(endpoint.browserWsUrl ? { browserWsUrl: endpoint.browserWsUrl } : {}),
+            }
+          }
+          if (!triedCreatePage && Date.now() - firstHealthyListAt >= 1_000) {
+            triedCreatePage = true
+            try {
+              const created = await fetch(`http://127.0.0.1:${endpoint.port}/json/new?about:blank`, {
+                method: 'PUT',
+                signal: AbortSignal.timeout(1_500),
+              })
+              if (created.ok) {
+                const target = (await created.json()) as { webSocketDebuggerUrl?: string }
+                if (typeof target.webSocketDebuggerUrl === 'string' && target.webSocketDebuggerUrl) {
+                  return {
+                    pageWsUrl: target.webSocketDebuggerUrl,
+                    port: endpoint.port,
+                    ...(endpoint.browserWsUrl ? { browserWsUrl: endpoint.browserWsUrl } : {}),
+                  }
+                }
+              }
+            } catch {
+              /* continua polling em /json/list */
+            }
+          }
         }
       } catch {
         /* aguarda subida */
       }
     }
-    await new Promise((r) => setTimeout(r, 120))
+    await new Promise((r) => setTimeout(r, pollIntervalMs))
   }
   throw new Error('Chromium headless não expôs endpoint DevTools CDP dentro do tempo limite.')
 }
@@ -529,6 +906,8 @@ ${spec.htmlSource}
     const chromeProfileDir = path.join(sourceProjectDir, '.chrome-ephemeral')
     fs.mkdirSync(framesDir, { recursive: true })
     fs.mkdirSync(chromeProfileDir, { recursive: true })
+    // Remove eventual DevToolsActivePort obsoleto antes de subir novo processo Chromium
+    fs.rmSync(path.join(chromeProfileDir, 'DevToolsActivePort'), { force: true })
 
     const htmlPath = path.join(sourceProjectDir, 'index.html')
     const parametersPath = path.join(sourceProjectDir, 'parameters.json')
@@ -661,10 +1040,39 @@ ${spec.htmlSource}
     })
 
     let cdp: CdpClient | null = null
+    let discoveredEndpoint: DevToolsEndpoint | null = null
     try {
-      const wsUrl = await waitForDevToolsWsUrl(() => detectedPort, Math.min(18_000, maxRenderTimeoutMs))
+      const devTools = await waitForDevToolsWsUrl(
+        () => {
+          const fromFile = readDevToolsActivePort(chromeProfileDir)
+          if (fromFile) return fromFile
+          if (detectedPort && detectedPort > 0) return { port: detectedPort }
+          return null
+        },
+        {
+          timeoutMs: Math.min(18_000, maxRenderTimeoutMs),
+          onEndpointDiscovered: (ep) => {
+            discoveredEndpoint = ep
+          },
+          shouldAbort: () => {
+            if (
+              (chromeProc.signalCode !== null || (chromeProc.exitCode !== null && chromeProc.exitCode !== 0)) &&
+              !readDevToolsActivePort(chromeProfileDir)
+            ) {
+              return new Error(
+                `Chromium headless encerrou prematuramente (${chromeProc.signalCode ? `signal ${chromeProc.signalCode}` : `código ${chromeProc.exitCode}`}).`,
+              )
+            }
+            return null
+          },
+        },
+      )
+      discoveredEndpoint = {
+        port: devTools.port,
+        ...(devTools.browserWsUrl ? { browserWsUrl: devTools.browserWsUrl } : {}),
+      }
       assertWithinTimeout('cdp_connect')
-      cdp = await connectCdpWebSocket(wsUrl)
+      cdp = await connectCdpWebSocket(devTools.pageWsUrl)
 
       await cdp.send('Page.enable')
       await cdp.send('Runtime.enable')
@@ -757,18 +1165,18 @@ ${spec.htmlSource}
         }
       }
     } finally {
-      if (cdp) {
-        try {
-          await Promise.race([
-            cdp.send('Browser.close').catch(() => undefined),
-            new Promise((r) => setTimeout(r, 1500)),
-          ])
-        } catch {
-          /* ignore */
-        }
-        cdp.close()
+      try {
+        await closeChromeViaDevTools({
+          cdp,
+          profileDir: chromeProfileDir,
+          endpoint: discoveredEndpoint,
+          timeoutMs: 3_000,
+        })
+      } catch {
+        /* nunca mascarar erro original */
       }
-      await terminateProcessTreeAndWait(chromeProc, 3000)
+      await terminateProcessTreeAndWait(chromeProc, 3_000)
+      await ensureProfileProcessesExitedOnWindows(chromeProfileDir, 5_000)
       await ephemeralServer.close().catch(() => undefined)
       // Limpa perfil efêmero do Chrome somente após a árvore de processos encerrar
       try {
