@@ -1,6 +1,6 @@
 # IA multimodelo no Atlas: auditoria, oportunidades e proposta
 
-26/12/2026 · branch `feat/ia-multimodelo` (base `7c4c8bc`) · **proposta, nada implementado**
+26/12/2026 · branch `feat/ia-multimodelo` (base `7c4c8bc`) · **proposta; só a prova descartável da fase 0 foi feita (seção 11)**
 
 ## 1. Resumo
 
@@ -193,6 +193,30 @@ Cada fase passa por `typecheck`, testes, build e smoke do `AGENTS.md`.
 1. Escolher a opção A, B ou C.
 2. Na fase 1, criar as contas gratuitas. Começaria por **Cloudflare e Groq**; o Gemini depois, só para conteúdo público.
 3. Na fase 2, liberar músicas já lançadas para os casos de teste.
+
+## 11. Resultado da prova (fase 0)
+
+26/12/2026. Rodou em pasta temporária, com o Electron 45.7.0 do Atlas (Node 24.23), o FreeLLMAPI `13acc91` e dois provedores falsos locais. **Nenhum código do Atlas mudou e nenhuma função foi integrada.**
+
+| Verificação | Resultado |
+|---|---|
+| Inicia dentro do Electron do Atlas | Sim: 0,6 s na primeira vez, 0,4 s ao reabrir |
+| Módulo nativo | Dispensável: usa o SQLite do próprio Node. O envio de imagem pequena funcionou sem o `sharp` |
+| Tamanho | 3,5 MB; cerca de 1 MB comprimido |
+| Memória | 102 MB após os testes |
+| Catálogo assinado | Aplicado |
+| Acesso sem chave ou sem sessão | Recusado |
+| Modelo do catálogo sem provedor cadastrado | Recusado, sem saída para a rede |
+| Chaves | Não aparecem em claro no banco nem no log. Com a chave-mestra errada, o serviço não responde |
+| Encerramento | Limpo em 0,1 s. Sem processo restante mesmo com o processo pai morto à força |
+
+**Regras que a prova tornou obrigatórias**
+
+1. **Fixar o modelo não fixa o provedor.** Com o mesmo modelo em dois provedores, a falha do primeiro mandou o pedido ao segundo. O endereço completo (`custom:modelo#provedor`) impediu isso. Sem ele, a regra de privacidade falha.
+2. **A configuração de fábrica liga provedores sozinha.** Depois do catálogo, ligou nove: aihorde, aisense, classifierdev, halx, keenable, kilo, ovh, parallel e tanod. O Atlas precisa desativar isso antes da primeira sincronização.
+3. **O Atlas precisa de um iniciador próprio.** O padrão do projeto também liga verificações periódicas. O da prova só acessa a rede quando recebe um pedido ou uma ordem de sincronizar.
+
+**Ainda não provado:** resposta de provedor real (exige chave), trava por provedor nos provedores do catálogo (só testada em endereços personalizados), funcionamento dentro do instalador e uso por horas seguidas.
 
 ## Fontes
 
