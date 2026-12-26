@@ -240,6 +240,8 @@ export type EditorClip = {
   text: EditorTextContent | null
   /** Protege o clipe individualmente contra alterações automáticas da IA. */
   locked?: boolean
+  /** `start - inPoint` em que um take de canto bate com a música; mover o clipe para fora disso tira o sincronismo. */
+  syncAnchorSec?: number
   /** Metadados da cena na edição automática progressiva (estado, origem, fingerprint e sincronia). */
   aiSlot?: EditorClipAiSlotMeta | null
   /** Só na montagem temporária do Short: recorte seguindo o assunto e movimento de câmera. */

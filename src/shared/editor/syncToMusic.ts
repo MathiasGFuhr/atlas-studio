@@ -245,6 +245,7 @@ export function applyMusicSyncPlacement(
         ? {
             ...item,
             ...placement,
+            syncAnchorSec: Math.round((placement.start - placement.inPoint) * 1000) / 1000,
             muted: muteVideo,
             ...(!muteVideo && item.volume <= 0 ? { volume: 1 } : {}),
           }

@@ -222,6 +222,14 @@ describe('Produção de vídeo do Atlas Preview',()=>{
     expect(data.assets.get(clip.assetId)).toMatchObject({kind:'video',sourcePath:'/render.mp4'})
     expect(data.timeline.clips.filter(c=>!c.muted)).toHaveLength(1)
   })
+  it('marks where each sung take sits in the music, and leaves silent pictures free to move',()=>{
+    const video={path:'/render.mp4',url:'atlas-media://render',duration:8,width:1600,height:896,fps:30}
+    const singer=scene({id:'singer',start:1.25,end:6.75}),broll=scene({id:'broll',track:'broll',engine:'flow',start:6.75,end:10})
+    const {timeline}=projectTimeline(project([singer,broll]),new Map([['singer',video],['broll',{...video,path:'/b.mp4'}]]))
+    expect(timeline.clips.find(c=>c.id==='singer')!.syncAnchorSec).toBe(1.25)
+    expect(timeline.clips.find(c=>c.id==='broll')!.syncAnchorSec).toBeUndefined()
+    expect(projectTimeline(project([singer])).timeline.clips.find(c=>c.id==='singer')!.syncAnchorSec).toBeUndefined()
+  })
   it('displays granular LipSync/ComfyUI job stages while keeping standard labels for Flow and terminal scenes',()=>{
     const p={...project([scene()]),approvedRevision:1}
     const base=planPreviewVideos(p,'ltx-2.3-hq-a').scenes[0]

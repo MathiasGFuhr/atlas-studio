@@ -15,6 +15,7 @@ import {
   resolveEffectiveClipSlotStatus,
   type EditorSceneSlotStatus,
 } from '@shared/editor/progressiveEdit'
+import { lipSyncDriftSec } from '@shared/editor/lipSyncAnchor'
 import { editorTextTemplateById } from '@shared/editor/textTemplatesCatalog'
 import { editorTransitionById } from '@shared/editor/transitionsCatalog'
 import { formatDuration, type EditorAsset, type EditorClip, type EditorWaveform } from '@shared/editor/types'
@@ -241,11 +242,16 @@ export const TimelineClipView = memo(function TimelineClipView({
     ? ` · ${EDITOR_SCENE_SLOT_STATUS_LABELS[slotStatus]}${clip.aiSlot?.qcNote ? ` (${clip.aiSlot.qcNote})` : ''}`
     : ''
 
+  const drift = lipSyncDriftSec(clip)
+  const driftNote = drift
+    ? ` · Fora de sincronia: ${Math.abs(drift).toFixed(2)}s ${drift > 0 ? 'atrasado' : 'adiantado'} em relação à música`
+    : ''
+
   return (
     <div
       data-clip-id={clip.id}
       data-slot-status={slotStatus ?? undefined}
-      title={`${baseName} (${formatDuration(duration)})${slotTitleSuffix}`}
+      title={`${baseName} (${formatDuration(duration)})${slotTitleSuffix}${driftNote}`}
       onPointerDown={(event) => onPointerDown(event, clip, 'move')}
       className={cn(
         'group absolute top-[3px] select-none overflow-hidden rounded-[4px] border',
@@ -304,6 +310,12 @@ export const TimelineClipView = memo(function TimelineClipView({
           ) : null}
           {!effect && !text && !placeholder && clip.muted ? (
             <VolumeX className="h-3 w-3 shrink-0 opacity-75" />
+          ) : null}
+          {drift ? (
+            <span className="flex shrink-0 items-center gap-0.5 rounded-[3px] bg-danger/30 px-1 py-[1px] text-[9px] font-semibold leading-none text-danger">
+              <AlertTriangle className="h-2.5 w-2.5" />
+              {width > 82 ? 'Fora de sincronia' : null}
+            </span>
           ) : null}
           <span className="truncate">{label}</span>
           {slotStatus && width > 82 ? (

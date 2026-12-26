@@ -1930,6 +1930,7 @@ export function normalizeTimeline(raw: unknown, fallbackAspect: EditorAspect = '
       text,
       ...(item.locked ? { locked: true } : {}),
       ...(aiSlot ? { aiSlot } : {}),
+      ...(typeof item.syncAnchorSec === 'number' && Number.isFinite(item.syncAnchorSec) ? { syncAnchorSec: item.syncAnchorSec } : {}),
     })
   }
   const musicalCuts = normalizeMusicalCuts(source.musicalCuts)

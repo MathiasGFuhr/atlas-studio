@@ -15,10 +15,11 @@ Ambiente: contêiner Linux na nuvem (`/home/user/atlas-studio`), branch `claude/
 | `9248c72` | Planos do cantor passam a seguir a parte da música, variando entre projetos. |
 | `1c019ca` | Conferência de imagens: repetidas (local) e rosto/pose/boca (IA, por botão). |
 | sincronismo | Trocar o quadro provisório pelo take agora segue a posição do clipe: metade dividida ou quadro aparado continua a frase (antes recomeçava); take que não cobre o trecho não é adiantado. |
+| âncora | Takes de cantor/coro do Preview guardam onde ficam na música: o chat de IA não os desloca e a timeline avisa “Fora de sincronia” (aviso visual ainda não conferido no app). Montagens entregues antes disso não têm o campo. |
 
 Conferido sem achar falha: corte do áudio por cena do Preview (busca em MP3 VBR/AAC sintéticos com erro máximo de 25 ms), montagem do Preview no Editor (`start` da cena, `inPoint` 0) e mistura de transições na exportação (lidas no código).
 
 ## Pendências e próximo passo
 
-- Próximo: mover um clipe cantado no Editor tira o sincronismo sem aviso (clipes do Preview não têm `aiSlot`); depois, montagem da IA, recuperação de filas e validação no Electron.
+- Próximo: validação no Electron (build, inicialização, aviso na timeline, exportação e reabertura com mídia de teste); depois, recuperação de filas e montagem da IA.
 - Sem acesso aqui: Windows, Flow, RunPod/ComfyUI, contas de IA e mídia real do usuário.
