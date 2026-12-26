@@ -13,7 +13,7 @@ import {
 } from '../process/SilentProcessManager'
 import type { AiModelsSecretStore } from './AiModelsSecretStore'
 
-const START_TIMEOUT_MS = 15_000
+const START_TIMEOUT_MS = 30_000 // a primeira partida, com o antivírus lendo o arquivo, já levou 10 s
 const COMMAND_TIMEOUT_MS = 25_000
 const STOP_TIMEOUT_MS = 3_000
 
