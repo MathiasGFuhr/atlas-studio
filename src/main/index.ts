@@ -37,6 +37,7 @@ import {
   APP_BACKGROUND,
   MAIN_WINDOW_HEIGHT,
   MAIN_WINDOW_WIDTH,
+  showMaximized,
   SplashController,
   isSplashEnabled,
 } from './splash'
@@ -185,8 +186,7 @@ function createWindow() {
       splashController.notifyMainReady()
       return
     }
-    mainWindow.show()
-    mainWindow.focus()
+    showMaximized(mainWindow)
   }
 
   mainWindow.once('ready-to-show', revealMainWindow)
@@ -289,6 +289,7 @@ function createWindow() {
     }
   }
   mainWindow.webContents.on('did-finish-load', applyLayoutZoom)
+  mainWindow.on('maximize', applyLayoutZoom)
   mainWindow.on('resize', () => {
     if (layoutZoomTimer) clearTimeout(layoutZoomTimer)
     layoutZoomTimer = setTimeout(applyLayoutZoom, 150)

@@ -1,9 +1,10 @@
-import { BrowserWindow } from 'electron'
+import { BrowserWindow, screen } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getMainDir } from './paths'
 
 export const APP_BACKGROUND = '#0f0d0d'
+/** Tamanho ao restaurar; o Atlas abre maximizado. */
 export const MAIN_WINDOW_WIDTH = 1440
 export const MAIN_WINDOW_HEIGHT = 900
 
@@ -11,6 +12,13 @@ export const MAIN_WINDOW_HEIGHT = 900
 const SPLASH_MIN_MS = 600
 const SPLASH_EXIT_MS = 220
 const SPLASH_HINT_MS = 2000
+
+/** Abre ocupando o monitor, sem cobrir a barra de tarefas. `maximize` também exibe a janela oculta. */
+export function showMaximized(win: BrowserWindow): void {
+  win.maximize()
+  win.show()
+  win.focus()
+}
 
 export function isSplashEnabled(): boolean {
   if (process.env.ATLAS_E2E === '1' || process.env.ATLAS_STATUS_CHECK === '1') {
@@ -57,8 +65,8 @@ export class SplashController {
     }
 
     this.splash = new BrowserWindow({
-      width: MAIN_WINDOW_WIDTH,
-      height: MAIN_WINDOW_HEIGHT,
+      // Mesma área da janela maximizada, para a troca não mudar de tamanho.
+      ...screen.getPrimaryDisplay().workArea,
       frame: false,
       show: false,
       resizable: false,
@@ -94,7 +102,6 @@ export class SplashController {
 
     this.splash.once('ready-to-show', () => {
       if (!this.splash || this.splash.isDestroyed()) return
-      this.splash.center()
       this.splash.show()
       this.minTimer = setTimeout(() => {
         this.minElapsed = true
@@ -109,8 +116,7 @@ export class SplashController {
       this.splash = null
       if (!this.revealed && this.main && !this.main.isDestroyed()) {
         this.revealed = true
-        this.main.show()
-        this.main.focus()
+        showMaximized(this.main)
       }
     })
 
@@ -150,14 +156,12 @@ export class SplashController {
 
     const splash = this.splash && !this.splash.isDestroyed() ? this.splash : null
     if (!splash) {
-      main.show()
-      main.focus()
+      showMaximized(main)
       return
     }
 
-    main.setBounds(splash.getBounds())
     splash.setAlwaysOnTop(true)
-    main.showInactive()
+    main.maximize()
     void this.setHtmlClass('is-exiting', true)
 
     this.exitTimer = setTimeout(() => {
