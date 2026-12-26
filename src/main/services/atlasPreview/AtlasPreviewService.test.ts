@@ -24,6 +24,7 @@ vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
 import { applyPreviewBatchMutation, waitForPreviewIdle, shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { writePreviewVoices } from './previewVoiceStore'
 
 let remoteScenes:any[]
 beforeEach(()=>{
@@ -415,6 +416,25 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=await patchPreview(p.id,p.revision,{kind:'approveDisplayed'})
    p=await patchPreview(p.id,p.revision,{kind:'approve'})
    expect(p.approvedRevision).toBe(p.revision)
+ })
+ it('dupla só cria imagens com a lista de quem canta confirmada para o mesmo segundo cantor',async()=>{
+   castFixture()
+   const p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   const voices={previewId:p.id,secondaryChannelId:'second',source:'antigravity' as const,pitchChecked:true,turns:[{id:'a',start:3,end:6.5,voice:'secondary' as const,spoken:false,text:'',doubt:null}],error:null}
+   const message='Confira quem canta cada trecho antes de criar as imagens.'
+   for(const status of ['listening','review','failed'] as const){
+     writePreviewVoices(getPreviewProjectDir(p.id),{...voices,status})
+     await expect(startAutomaticPreview(p.id,p.revision,config,true,true)).rejects.toThrow(message)
+   }
+   writePreviewVoices(getPreviewProjectDir(p.id),{...voices,secondaryChannelId:'outro',status:'confirmed'})
+   await expect(startAutomaticPreview(p.id,p.revision,config,true,true)).rejects.toThrow(message)
+   vi.useFakeTimers()
+   writePreviewVoices(getPreviewProjectDir(p.id),{...voices,status:'confirmed'})
+   await startAutomaticPreview(p.id,p.revision,config,true,true)
+   await vi.advanceTimersByTimeAsync(1)
+   const scene=syncPreview(p.id).scenes.find(s=>s.track==='singer')!
+   expect(scene.voice).toBe('secondary')
+   expect(scene.imagePrompt).toContain('Only Segundo sings')
  })
  it('does not start generation without consent, or overwrite existing artistic direction',async()=>{
    castFixture()

@@ -22,6 +22,7 @@ import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt, spatia
 import { ensureSceneTiming,inspectPreviewMontage,planGapClose,planHiddenTrims,planShortGapRepairs,previewMontageGaps,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
 import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
+import { readPreviewVoices } from './previewVoiceStore'
 import { ownerStationGate } from '../security/ownerStationGate'
 
 const root=()=>path.join(getUserDataPath(),'atlas-preview')
@@ -616,6 +617,11 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   const main=readArtistCastForChannel(source.channelId)
   const second=config.formation==='duo'&&config.secondaryChannelId?readArtistCastForChannel(config.secondaryChannelId):null
   if(config.formation==='duo'&&(!second||second.channelId===source.channelId))throw new Error('Selecione o segundo cantor registrado, diferente do primeiro.')
+  if(config.formation==='duo'){
+    // Montagem que nunca foi ouvida (idle) segue com os dois cantando juntos.
+    const voices=readPreviewVoices(projectDir(id),id)
+    if(voices.status!=='idle'&&(voices.status!=='confirmed'||voices.secondaryChannelId!==config.secondaryChannelId))throw new Error('Confira quem canta cada trecho antes de criar as imagens.')
+  }
   if(config.withBand&&!main?.bandMembers.length)throw new Error('Cadastre a formação e instrumentos da banda no perfil do artista antes de gerar.')
   if(config.imageModel!==undefined)p.imageModel=config.imageModel??null
   p.sourceChannelId=source.channelId
@@ -816,7 +822,7 @@ async function advanceAutomatic(id:string){
       p=read(id);a=p.automation!
       const captions=resolvePreviewCaptions(p.sourceProjectId,p.trackId,p.duration,plan)
       if(captions.length)p.captions=captions
-      let drafts=automaticScenes(p,plan,a.config,stage(p,p.layoutId),captions)
+      let drafts=automaticScenes(p,plan,a.config,stage(p,p.layoutId),captions,readPreviewVoices(projectDir(id),id).turns)
       if(sceneWriter){
         a.direction={total:drafts.length,written:0,writing:true};save(p)
         const progress=(written:number)=>{const live=read(id);if(live.automation?.direction){live.automation.direction.written=written;save(live)}}

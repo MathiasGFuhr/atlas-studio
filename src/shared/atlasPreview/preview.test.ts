@@ -179,6 +179,15 @@ describe('Produção de vídeo do Atlas Preview',()=>{
     expect(planPreviewVideos(p).scenes[0]).toMatchObject({framePath:'/i.png',engine:'comfy',status:'waiting'})
     expect(()=>planPreviewVideos({...p,revision:2})).toThrow()
   })
+  it('refrão dos dois juntos usa o canto em dueto; verso de um só, o canto normal',()=>{
+    const p=project([scene()])
+    const prompt=(voice?:'primary'|'both')=>buildPreviewVideoPrompt(p,scene({voice}),'ltx-2.3-hq-a')
+    expect(prompt('both')).toContain('DUET VOCAL PRIORITY')
+    expect(prompt('primary')).not.toContain('DUET VOCAL PRIORITY')
+    expect(prompt('primary')).toBe(prompt())
+    expect(toSceneDraft(scene({voice:'primary'})).voice).toBe('primary')
+    expect(toSceneDraft(scene({voice:'primary',track:'band'}))).not.toHaveProperty('voice')
+  })
   it('normalizes legacy band scenes to ComfyUI and uses the specialized instrumental prompt',()=>{
     const s=scene({track:'band',engine:'flow',title:'Baterista',imagePrompt:'Drummer playing drums'})
     const p={...project([s]),approvedRevision:1}

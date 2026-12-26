@@ -94,6 +94,8 @@ export const SceneDraftSchema = z.object({
   locked: z.boolean(),
   /** Só vale na faixa Plateia: o público canta junto e o vídeo usa o áudio no ComfyUI. */
   singing: z.boolean().optional(),
+  /** Só vale na faixa do cantor, em dupla: quem canta neste trecho. */
+  voice: z.enum(['primary', 'secondary', 'both']).optional(),
 }).strict()
 export type SceneDraft = z.infer<typeof SceneDraftSchema>
 export interface PreviewReference {
@@ -229,7 +231,7 @@ export const PreviewEditSchema = z.discriminatedUnion('kind', [
 ])
 export type PreviewEdit = z.infer<typeof PreviewEditSchema>
 export function toSceneDraft(scene:PreviewScene):SceneDraft {
-  return structuredClone({track:scene.track,title:scene.title,start:scene.start,end:scene.end,imagePrompt:scene.imagePrompt,videoPrompt:scene.videoPrompt,engine:resolvePreviewVideoEngine(scene),layoutId:scene.layoutId,cameraId:scene.cameraId,referenceIds:scene.referenceIds,motion:scene.motion,locked:scene.locked,...(scene.track==='audience'?{singing:crowdSinging(scene)}:{})})
+  return structuredClone({track:scene.track,title:scene.title,start:scene.start,end:scene.end,imagePrompt:scene.imagePrompt,videoPrompt:scene.videoPrompt,engine:resolvePreviewVideoEngine(scene),layoutId:scene.layoutId,cameraId:scene.cameraId,referenceIds:scene.referenceIds,motion:scene.motion,locked:scene.locked,...(scene.track==='audience'?{singing:crowdSinging(scene)}:{}),...(scene.track==='singer'&&scene.voice?{voice:scene.voice}:{})})
 }
 export const trackLabel = (track: PreviewTrack) => PREVIEW_TRACKS.find(t => t.id === track)?.name ?? track
 export function selectedImage(scene: PreviewScene): PreviewImage | undefined {

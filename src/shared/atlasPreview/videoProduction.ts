@@ -62,7 +62,7 @@ export function buildPreviewVideoPrompt(p:PreviewProject,s:PreviewScene,preset?:
   }
   const vocals=(p.captions??[]).filter(c=>c.start<s.end&&c.end>s.start).map(c=>({startSec:Math.max(0,c.start-s.start),endSec:Math.min(duration,c.end-s.start)}))
   const hints=[s.title,s.videoPrompt,s.imagePrompt].join(' ')
-  const mode=s.track==='band'?inferInstrumentLtxMode([hints]):/\b(dueto|duet)\b/i.test(hints)?'duet':/\b(fala|spoken|speech|narration)\b/i.test(hints)?'speech':'singing'
+  const mode=s.track==='band'?inferInstrumentLtxMode([hints]):s.track==='singer'&&s.voice==='both'||/\b(dueto|duet)\b/i.test(hints)?'duet':/\b(fala|spoken|speech|narration)\b/i.test(hints)?'speech':'singing'
   const specialized=buildSpecializedLtxPerformancePrompt({mode,workflowPreset:normalizeLtxVersion(preset),generationDurationSec:duration,
     baseVisualPrompt:direction,cameraMotion:motion||undefined,cameraAngle:camera?.name,
     vocalIntervals:s.track==='singer'?(vocals.length?vocals:[{startSec:0,endSec:duration}]):[],

@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { defaultStage, spatialPrompt, stageForScene } from '../../../shared/atlasPreview/stageGeometry'
 import type { PreviewAutomaticConfig, PreviewProject } from '../../../shared/atlasPreview/contracts'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
-import { addDetailCameras, automaticScenes } from './automaticDirection'
+import { voiceTakes, type PreviewVoice, type PreviewVoiceTurn } from '../../../shared/atlasPreview/voices'
+import { addDetailCameras, automaticScenes, directAutomaticScene, splitCutsByVoice } from './automaticDirection'
 
 const config: PreviewAutomaticConfig = { formation: 'solo', secondaryChannelId: null, withBand: true, presentation: 'show', audience: true, brief: '', engine: 'flow' }
 
@@ -90,5 +91,86 @@ describe('plateia cantando na direção automática', () => {
   it('sem refrão ou sem plateia ninguém canta junto', () => {
     expect(scenes(['Verso', 'Verso']).filter((s) => s.singing)).toEqual([])
     expect(scenes(['Verso', 'Refrão', 'Refrão'], { audience: false }).filter((s) => s.track === 'audience')).toEqual([])
+  })
+})
+
+describe('dupla: cada cena mostra quem canta', () => {
+  const turn = (start: number, end: number, voice: PreviewVoice): PreviewVoiceTurn => ({ id: `t${start}`, start, end, voice, spoken: false, text: '', doubt: null })
+  /** Daniel, Livia, Daniel de novo no meio de um corte, e o refrão juntos. */
+  const turns = [turn(0.3, 9.7, 'primary'), turn(10.3, 16.8, 'secondary'), turn(16.8, 19.7, 'primary'), turn(20.3, 39.7, 'both')]
+  const duoConfig: PreviewAutomaticConfig = { ...config, formation: 'duo', secondaryChannelId: 'c2' }
+  function duo(list?: PreviewVoiceTurn[], cuts = 8) {
+    const captions = Array.from({ length: cuts }, (_, i) => ({ start: i * 5 + 0.3, end: i * 5 + 4.7, text: `verso ${i}` }))
+    const duration = cuts * 5
+    const plan = { durationSec: duration, bpm: 100, captions, cuts: captions.map((c, i) => ({ sceneNumber: i + 1, editStartSec: i * 5, editEndSec: i * 5 + 5, intervalClass: 'lead_vocal', requiresLipSync: true, section: i < 4 ? 'Verso' : 'Refrão', label: '', editorialLyricExcerpt: c.text })) } as unknown as FlowMusicPlan
+    let n = 0
+    const layout = defaultStage(() => `id${++n}`, ['Daniel', 'Livia'], [{ name: 'Zé', instrument: 'Violão' }])
+    addDetailCameras(layout, true)
+    return { layout, all: automaticScenes({ id: 'preview', duration, captions } as unknown as PreviewProject, plan, duoConfig, layout, captions, list) }
+  }
+  const singing = (list?: PreviewVoiceTurn[], cuts?: number) => duo(list, cuts).all.filter((s) => s.draft.track === 'singer')
+
+  it('sem lista, a dupla continua junta em todas as cenas', () => {
+    for (const list of [undefined, []]) for (const s of singing(list)) {
+      expect(s.keys[0]).toBe('duo')
+      expect(s.draft).not.toHaveProperty('voice')
+      expect(s.draft.title).toContain('Dupla')
+    }
+  })
+  it('usa a foto, a câmera e o texto de quem canta', () => {
+    const { layout, all } = duo(turns)
+    const of = (voice: PreviewVoice) => all.filter((s) => s.draft.voice === voice)
+    expect(all.filter((s) => s.draft.track !== 'singer').every((s) => s.draft.voice === undefined)).toBe(true)
+    const camera = (id: string) => layout.cameras.find((c) => c.id === id)!.name
+    for (const [voice, key, name, other] of [['primary', 'singer', 'Daniel', 'Livia'], ['secondary', 'singer2', 'Livia', 'Daniel']] as const) {
+      expect(of(voice).length).toBeGreaterThan(0)
+      for (const s of of(voice)) {
+        expect(s.keys[0]).toBe(key)
+        expect(s.draft.title).toContain(name)
+        expect(s.draft.imagePrompt).toContain(`Only ${name} sings`)
+        expect(s.draft.imagePrompt).toContain(`${other} is out of frame or softly out of focus with mouth closed`)
+        expect(s.draft.videoPrompt).toContain(`Only ${name} sings`)
+        expect(camera(s.draft.cameraId)).toContain(name)
+      }
+    }
+    expect(of('both').every((s) => s.keys[0] === 'duo')).toBe(true)
+  })
+  it('nenhuma cena do cantor passa da troca de voz e a música segue coberta', () => {
+    const { all } = duo(turns), takes = voiceTakes(turns)
+    for (const s of all.filter((x) => x.draft.track === 'singer')) for (const take of takes.filter((x) => x.voice !== s.draft.voice)) {
+      expect(Math.min(s.draft.end, take.end) - Math.max(s.draft.start, take.start)).toBeLessThanOrEqual(0.001)
+    }
+    let cursor = 0
+    for (const { draft } of [...all].sort((a, b) => a.draft.start - b.draft.start)) { expect(draft.start).toBeLessThanOrEqual(cursor + 0.001); cursor = Math.max(cursor, draft.end) }
+    expect(cursor).toBeCloseTo(40, 3)
+  })
+  it('na troca de cantor o corte é seco; plateia, banda e B-roll só entram de tempos em tempos', () => {
+    const trade = Array.from({ length: 12 }, (_, i) => turn(i * 5 + 0.3, i * 5 + 4.7, i % 2 ? 'secondary' : 'primary'))
+    const { all } = duo(trade, 12)
+    const covers = all.filter((s) => s.spec.overlay)
+    expect(covers.length).toBeGreaterThan(0)
+    expect(covers.length).toBeLessThan(8)
+    expect(new Set(all.filter((s) => s.draft.track === 'singer').map((s) => s.draft.voice))).toEqual(new Set(['primary', 'secondary']))
+  })
+  it('o plano escrito pela IA mantém quem canta', () => {
+    const { layout, all } = duo(turns)
+    const livia = all.find((s) => s.draft.voice === 'secondary')!
+    const written = directAutomaticScene(livia, { track: 'singer', title: 'Olhar', shot: 'Tight 85mm portrait', motion: 'Slow push', musician: '' }, duoConfig, layout)
+    expect(written.draft.voice).toBe('secondary')
+    expect(written.draft.imagePrompt).toContain('Only Livia sings')
+    expect(written.draft.imagePrompt).not.toContain('both at their assigned microphones')
+  })
+})
+
+describe('corte dividido onde a voz muda', () => {
+  const cut = (editStartSec: number, editEndSec: number) => ({ editStartSec, editEndSec })
+  const spans = (cuts: ReturnType<typeof cut>[]) => cuts.map((c) => [c.editStartSec, c.editEndSec])
+  const takes = (at: number) => [{ start: 0, end: at, voice: 'primary' as const }, { start: at + 0.4, end: 20, voice: 'secondary' as const }]
+  it('divide no meio da pausa entre os dois', () => {
+    expect(spans(splitCutsByVoice([cut(0, 6), cut(6, 12)], takes(8), () => true))).toEqual([[0, 6], [6, 8.2], [8.2, 12]])
+  })
+  it('não cria pedaço menor que 1 s nem mexe em corte instrumental', () => {
+    expect(spans(splitCutsByVoice([cut(0, 6), cut(6, 12)], takes(6.5), () => true))).toEqual([[0, 6], [6, 12]])
+    expect(spans(splitCutsByVoice([cut(0, 6), cut(6, 12)], takes(8), () => false))).toEqual([[0, 6], [6, 12]])
   })
 })
