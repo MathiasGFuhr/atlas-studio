@@ -4,7 +4,7 @@ import { directAutomaticScene, findMusician } from './automaticDirection'
 import { getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
 import { readArtistCastForChannel } from '../liveDirector/LiveDirectorService'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
-import { runReleaseAi } from '../production/releaseAi'
+import { assertReleaseAiReady, runReleaseAi } from '../production/releaseAi'
 import { getPreviewProjectDir, shotsFromOtherPreviews } from './AtlasPreviewService'
 import { formatAudioIntelligenceForPrompt } from './previewAudioIntelligence'
 import { collectFullPreviewSystemContext } from './previewChatContext'
@@ -78,10 +78,12 @@ function parse(raw: unknown): Map<number, WrittenScene> {
 
 /**
  * A IA escreve cada cena. Tempos, canto, referências e câmera do mapa continuam do Atlas, e o texto só entra
- * depois de passar pelas proteções. Falha da IA interrompe antes de qualquer envio ao Flow.
+ * depois de passar pelas proteções. Sem IA conectada, para antes de liberar o envio das imagens do visual.
  */
 export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralChatRuntimeDeps = {}): Promise<SceneWriterResult> {
   const { project, scenes, config, layout } = input
+  assertReleaseAiReady(deps)
+  input.onStart?.()
   const context = await collectFullPreviewSystemContext({ project, previewDir: getPreviewProjectDir(project.id), selectedSceneId: null })
   const secondId = config.formation === 'duo' ? config.secondaryChannelId : null
   const second = secondId ? readArtistCastForChannel(secondId) : null
@@ -159,6 +161,6 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
   }
   // Uma nova chance só para as recusadas; o que ainda não servir fica com o texto de proteção do Atlas.
   if (refused.size) await ask([...refused.keys()], refused)
-  if (!done.size) throw new Error('A IA não conseguiu escrever as cenas. Nada foi enviado ao Flow. Tente retomar a produção.')
+  if (!done.size) throw new Error('A IA não conseguiu escrever as cenas. As imagens já criadas estão guardadas. Tente retomar a produção.')
   return { scenes: result, provider, written: done.size, memories: memories.count }
 }

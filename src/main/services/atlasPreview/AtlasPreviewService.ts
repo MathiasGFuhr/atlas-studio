@@ -815,6 +815,33 @@ function setAutomaticFailure(id:string,err:unknown){
   const p=read(id);if(!p.automation)return
   p.automation.status='failed';p.automation.error=err instanceof Error?err.message:String(err);save(p)
 }
+/** Próximas referências que já podem ser enviadas; vazio enquanto uma onda está em andamento. */
+function nextReferenceWave(a:PreviewAutomation):PreviewReferenceJob[]{
+  if(a.references.some(j=>j.status==='queued'||j.status==='running'))return []
+  return a.references.filter(j=>j.status==='waiting'&&j.dependencies.every(k=>a.references.some(r=>r.key===k&&r.status==='ready'))).slice(0,3)
+}
+/**
+ * Cria as imagens do visual enquanto a IA escreve as cenas: elas dependem só da ideia e do mapa.
+ * Falha ou pausa apenas encerra os envios; a fase de referências confere o estado e avisa depois do texto pronto.
+ */
+async function sendReferencesWhileWriting(id:string,writing:Promise<unknown>):Promise<void>{
+  let finished=false
+  const end=writing.then(()=>{finished=true},()=>{finished=true})
+  try{
+    while(!finished&&!pauseRequested.has(id)){
+      await ownerStationGate.assertAllowed()
+      if(finished||pauseRequested.has(id))return
+      const p=read(id),a=p.automation!
+      syncReferenceJobs(p)
+      if(a.references.every(j=>j.status==='ready')||a.references.some(j=>j.status==='failed'||j.status==='uncertain'))return
+      const next=nextReferenceWave(a)
+      if(next.length)await queueReferenceWave(p,next)
+      let timer:ReturnType<typeof setTimeout>|undefined
+      await Promise.race([end,new Promise<void>(resolve=>{timer=setTimeout(resolve,1800);timer.unref?.()})])
+      clearTimeout(timer)
+    }
+  }catch{/* o estado de cada referência já foi gravado; a fase de referências trata */}
+}
 async function advanceAutomatic(id:string){
   await ownerStationGate.assertAllowed()
   // Uma cena pedida pelo usuário está sendo enviada: tenta de novo no próximo ciclo.
@@ -834,8 +861,12 @@ async function advanceAutomatic(id:string){
       if(sceneWriter){
         a.direction={total:drafts.length,written:0,writing:true};save(p)
         const progress=(written:number)=>{const live=read(id);if(live.automation?.direction){live.automation.direction.written=written;save(live)}}
-        let done:SceneWriterResult
-        try{done=await sceneWriter({project:p,scenes:drafts,config:a.config,layout:stage(p,p.layoutId),onProgress:progress})}
+        let done:SceneWriterResult,images:Promise<void>=Promise.resolve(),start=()=>{}
+        const started=new Promise<void>(resolve=>{start=resolve})
+        const writing=sceneWriter({project:p,scenes:drafts,config:a.config,layout:stage(p,p.layoutId),onStart:start,onProgress:progress})
+        void started.then(()=>{images=sendReferencesWhileWriting(id,writing)})
+        // O envio em andamento termina antes de qualquer outra etapa mexer no plano.
+        try{try{done=await writing}finally{await images}}
         catch(err){const live=read(id);if(live.automation){live.automation.direction=undefined;save(live)}throw err}
         drafts=done.scenes
         p=read(id);a=p.automation!
@@ -852,7 +883,7 @@ async function advanceAutomatic(id:string){
     if(a.references.some(j=>j.status==='failed'||j.status==='uncertain'))throw new Error('Uma referência não foi concluída. Confira o estado no Flow e retome quando estiver pronto.')
     if(a.references.some(j=>j.status==='queued'||j.status==='running'))return
     if(a.references.every(j=>j.status==='ready')){bindGeneratedReferences(p);return}
-    const next=a.references.filter(j=>j.status==='waiting'&&j.dependencies.every(k=>a.references.some(r=>r.key===k&&r.status==='ready'))).slice(0,3)
+    const next=nextReferenceWave(a)
     if(!next.length)throw new Error('Não foi possível resolver as dependências das referências.')
     active.add(id);try{await queueReferenceWave(p,next)}finally{active.delete(id)}
     return

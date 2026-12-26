@@ -50,7 +50,7 @@ export interface AutomaticSceneSpec {
 }
 export interface AutomaticScene {draft:SceneDraft;keys:string[];spec:AutomaticSceneSpec}
 export interface WrittenScene {track:SceneDraft['track'];title:string;shot:string;motion:string;musician:string}
-export interface SceneWriterInput {project:PreviewProject;scenes:AutomaticScene[];config:PreviewAutomaticConfig;layout:StageLayout;onProgress?:(written:number)=>void}
+export interface SceneWriterInput {project:PreviewProject;scenes:AutomaticScene[];config:PreviewAutomaticConfig;layout:StageLayout;/** Há IA conectada e a escrita vai começar: as imagens do visual já podem ser enviadas. */onStart?:()=>void;onProgress?:(written:number)=>void}
 export interface SceneWriterResult {scenes:AutomaticScene[];provider:string;written:number;memories:number}
 
 const closeCamera=(layout:StageLayout,name:string)=>layout.cameras.find(c=>c.name===stageDetailCameraName(name))?.id

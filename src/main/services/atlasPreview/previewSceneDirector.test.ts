@@ -3,8 +3,8 @@ import type { PreviewAutomaticConfig, PreviewProject } from '../../../shared/atl
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage } from '../../../shared/atlasPreview/stageGeometry'
 
-const m = vi.hoisted(() => ({ ai: vi.fn(), elsewhere: [] as { track: string; title: string; shot: string }[] }))
-vi.mock('../production/releaseAi', () => ({ runReleaseAi: m.ai }))
+const m = vi.hoisted(() => ({ ai: vi.fn(), ready: vi.fn(), elsewhere: [] as { track: string; title: string; shot: string }[] }))
+vi.mock('../production/releaseAi', () => ({ runReleaseAi: m.ai, assertReleaseAiReady: m.ready }))
 vi.mock('./AtlasPreviewService', () => ({ getPreviewProjectDir: () => '/tmp', shotsFromOtherPreviews: () => m.elsewhere }))
 vi.mock('./previewChatContext', () => ({ collectFullPreviewSystemContext: async () => ({ songLyrics: 'a letra inteira', artistCast: null, audioIntelligence: null, audioCachePath: '' }) }))
 vi.mock('./previewAudioIntelligence', () => ({ formatAudioIntelligenceForPrompt: () => 'violino aos 40s' }))
@@ -36,7 +36,7 @@ const good = (s: AutomaticScene, i: number) => ({ n: i + 1, track: s.spec.track,
 const asked = (prompt: string) => (/somente as cenas ([\d, ]+),/.exec(prompt)![1].split(', ')).map((v) => Number(v) - 1)
 
 const answer = (reply: (r: { prompt: string }) => unknown) => m.ai.mockImplementation((_d: unknown, r: { prompt: string }) => Promise.resolve(reply(r)))
-beforeEach(() => { m.ai.mockReset(); m.elsewhere = [] })
+beforeEach(() => { m.ai.mockReset(); m.ready.mockReset(); m.elsewhere = [] })
 
 describe('a IA escreve cada cena', () => {
   it('troca o texto de todas e mantém tempo, faixa, canto e proteções do Atlas', async () => {
@@ -56,6 +56,16 @@ describe('a IA escreve cada cena', () => {
     expect(prompt).toContain('a letra inteira')
     expect(prompt).toContain('nunca ponha plateia atrás deles')
     expect(prompt).toContain('canta: "linha cantada número 1')
+  })
+
+  it('só libera as imagens quando há IA conectada, antes de começar a escrever', async () => {
+    const scenes = skeleton(), onStart = vi.fn()
+    m.ready.mockImplementationOnce(() => { throw new Error('Conecte uma IA') })
+    await expect(writePreviewScenes({ project, scenes, config, layout, onStart })).rejects.toThrow('Conecte uma IA')
+    expect(onStart).not.toHaveBeenCalled()
+    answer((r) => { expect(onStart).toHaveBeenCalledTimes(1); return { provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => good(scenes[i], i)) } } })
+    await writePreviewScenes({ project, scenes, config, layout, onStart })
+    expect(onStart).toHaveBeenCalledTimes(1)
   })
 
   it('na dupla, a IA sabe quem canta em cada cena e não troca o cantor', async () => {
@@ -117,7 +127,7 @@ describe('a IA escreve cada cena', () => {
 
   it('sem nenhuma cena aproveitada, interrompe em vez de usar as fórmulas em silêncio', async () => {
     m.ai.mockResolvedValue({ provider: 'Codex', data: { scenes: [] } })
-    await expect(writePreviewScenes({ project, scenes: skeleton(), config, layout })).rejects.toThrow('Nada foi enviado ao Flow')
+    await expect(writePreviewScenes({ project, scenes: skeleton(), config, layout })).rejects.toThrow('As imagens já criadas estão guardadas')
   })
 })
 

@@ -23,7 +23,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { applyPreviewBatchMutation, waitForPreviewIdle, shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { readPreviewPlan, applyPreviewBatchMutation, waitForPreviewIdle, shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
 import { writePreviewVoices } from './previewVoiceStore'
 
 let remoteScenes:any[]
@@ -575,6 +575,70 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      expect(p.automation?.direction).toEqual({total:p.scenes.length,written:p.scenes.length,provider:'Codex',memories:3})
      expect(p.scenes.length).toBeGreaterThan(0)
    }finally{setPreviewSceneWriter(null)}
+ })
+ describe('imagens do visual enquanto a IA escreve as cenas',()=>{
+   const solo={...config,formation:'solo' as const,secondaryChannelId:null}
+   const written=(input:any)=>({scenes:input.scenes,provider:'Codex',written:input.scenes.length,memories:0})
+   afterEach(()=>setPreviewSceneWriter(null))
+   /** Escritor que só termina quando o teste manda, como a IA real que leva minutos. */
+   async function startWriting(){
+     vi.useFakeTimers();castFixture()
+     const calls:{finish:()=>void;fail:(e:Error)=>void}[]=[]
+     setPreviewSceneWriter((input:any)=>new Promise((resolve,reject)=>{input.onStart();calls.push({finish:()=>resolve(written(input)),fail:reject})}))
+     let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+     p=await startAutomaticPreview(p.id,p.revision,solo,true,true)
+     await vi.advanceTimersByTimeAsync(1)
+     return {id:p.id,calls}
+   }
+   const finishQueued=()=>remoteScenes.forEach((s,i)=>{if(s.status==='queued')finish(i)})
+   it('cria as imagens em ondas sem esperar o texto e não repete nenhuma depois',async()=>{
+     const {id,calls}=await startWriting()
+     expect(remoteScenes).toHaveLength(3)
+     expect(readPreviewPlan(id).automation).toMatchObject({phase:'analyzing',direction:{writing:true}})
+     finishQueued();await vi.advanceTimersByTimeAsync(1800)
+     expect(readPreviewPlan(id).automation!.references.filter(r=>r.status==='ready')).toHaveLength(3)
+     expect(remoteScenes.length).toBeGreaterThan(3)
+     calls[0].finish();await vi.advanceTimersByTimeAsync(1)
+     expect(readPreviewPlan(id).automation?.phase).toBe('references')
+     expect(readPreviewPlan(id).scenes.length).toBeGreaterThan(0)
+     for(let i=0;i<12&&readPreviewPlan(id).automation?.phase!=='frames';i++){finishQueued();await vi.advanceTimersByTimeAsync(1800)}
+     const a=readPreviewPlan(id).automation!
+     expect(a.phase).toBe('frames')
+     expect(new Set(a.references.map(r=>r.flowSceneId)).size).toBe(a.references.length)
+     expect(remoteScenes.filter(s=>!readPreviewPlan(id).scenes.some(x=>x.generation?.flowSceneId===s.id))).toHaveLength(a.references.length)
+   })
+   it('pausar durante a escrita impede a próxima onda',async()=>{
+     const {id,calls}=await startWriting()
+     pauseAutomaticPreview(id,readPreviewPlan(id).revision)
+     finishQueued();await vi.advanceTimersByTimeAsync(5400)
+     expect(remoteScenes).toHaveLength(3)
+     calls[0].finish();await vi.advanceTimersByTimeAsync(1)
+     expect(readPreviewPlan(id).automation).toMatchObject({status:'paused',phase:'references'})
+   })
+   it('se a escrita falhar no meio, a retomada aproveita as imagens já pedidas',async()=>{
+     const {id,calls}=await startWriting()
+     calls[0].fail(new Error('A IA caiu'));await vi.advanceTimersByTimeAsync(1)
+     expect(readPreviewPlan(id).automation).toMatchObject({status:'failed',phase:'analyzing',error:'A IA caiu'})
+     finishQueued()
+     const p=syncPreview(id)
+     expect(p.automation!.references.filter(r=>r.status==='ready')).toHaveLength(3)
+     resumeAutomaticPreview(id,p.revision,true,true);await vi.advanceTimersByTimeAsync(1)
+     const sent=readPreviewPlan(id).automation!.references.filter(r=>r.flowSceneId)
+     expect(remoteScenes).toHaveLength(sent.length)
+     expect(calls).toHaveLength(2)
+     calls[1].finish();await vi.advanceTimersByTimeAsync(1)
+     expect(readPreviewPlan(id).automation?.phase).toBe('references')
+   })
+   it('imagem que falha não perde o texto e é avisada quando ele termina',async()=>{
+     const {id,calls}=await startWriting()
+     remoteScenes[0].status='failed'
+     await vi.advanceTimersByTimeAsync(5400)
+     expect(remoteScenes).toHaveLength(3)
+     calls[0].finish();await vi.advanceTimersByTimeAsync(1801)
+     const p=readPreviewPlan(id)
+     expect(p.scenes.length).toBeGreaterThan(0)
+     expect(p.automation).toMatchObject({status:'failed',phase:'references'})
+   })
  })
  it('places cutaway scenes straddling the seam between consecutive LipSync scenes instead of mid-clip',async()=>{
    vi.useFakeTimers();castFixture()
