@@ -62,7 +62,8 @@ async function download(tmpDir) {
   if (sha256(bytes) !== AI_MODELS_SPEC.sha256) throw new Error(`SHA-256 inesperado do FreeLLMAPI: ${sha256(bytes)}`)
   const tarball = path.join(tmpDir, 'freellmapi.tar.gz')
   fs.writeFileSync(tarball, bytes)
-  execFileSync('tar', ['-xzf', tarball, '-C', tmpDir], { stdio: 'inherit', windowsHide: true })
+  // Nome relativo: o tar do Git Bash lê "C:" como nome de servidor.
+  execFileSync('tar', ['-xzf', path.basename(tarball)], { cwd: tmpDir, stdio: 'inherit', windowsHide: true })
   const source = path.join(tmpDir, `freellmapi-${AI_MODELS_SPEC.commit}`)
   const args = ['ci', '--ignore-scripts', '--no-fund', '--no-audit', '--workspace', 'server', '--include-workspace-root']
   if (process.platform === 'win32') execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm.cmd', ...args], { cwd: source, stdio: 'inherit', windowsHide: true })
@@ -109,6 +110,8 @@ async function bundle(source, entry, outfile) {
     external: ['better-sqlite3', 'sharp'],
     banner: { js: "import { createRequire as __atlasRequire } from 'node:module'; const require = __atlasRequire(import.meta.url);" },
   })
+  // O esbuild segue rodando de dentro da pasta temporária e impediria apagá-la no Windows.
+  await esbuild.stop()
   return result.metafile
 }
 
@@ -145,7 +148,7 @@ export async function prepareAiModels({ force = false, source = null } = {}) {
     if (!isStagedAiModelsValid()) throw new Error('Validação final dos modelos gratuitos falhou.')
     console.log(`[runtime:bundle] Modelos gratuitos prontos em ${targetDir}`)
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true })
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }
 }
 
