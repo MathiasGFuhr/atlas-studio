@@ -60,4 +60,11 @@ module.exports = async function afterPackBundledRuntimes(context) {
   console.log(
     `[afterPack] Runtimes embutidos verificados em ${resourcesDir} (FFmpeg + FlowPilot v0.1.5 + playwright-core + uv.exe).`,
   )
+
+  // Compilado aqui para medir o aplicativo já montado e existir antes do NSIS (build/installer.nsh o embute).
+  if (context.electronPlatformName === 'win32') {
+    const { compilar } = require('./installer/build-palco.cjs')
+    const palco = compilar({ versao: context.packager.appInfo.version, pastaDoApp: context.appOutDir })
+    console.log(`[afterPack] Palco do instalador compilado em ${palco}.`)
+  }
 }
