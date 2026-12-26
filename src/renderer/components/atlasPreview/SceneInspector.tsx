@@ -41,6 +41,8 @@ interface SceneInspectorProps {
   chat: PreviewAiChatSession
   chatDisabled: boolean
   onOpenChat: () => void
+  /** Dupla: quem canta nesta cena. */
+  singing?: string
   onChange: (draft: SceneDraft) => void
   onSave: () => void
   onDiscard: () => void
@@ -58,7 +60,7 @@ interface SceneInspectorProps {
 }
 
 /** Cena escolhida: pedir mudança, refazer a imagem e trocar a versão. Tempo e faixa mudam na linha do tempo. */
-export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDisabled, onOpenChat, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock, onReconcile, onRelease, reconcileBusy, gap }: SceneInspectorProps) {
+export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDisabled, onOpenChat, singing, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock, onReconcile, onRelease, reconcileBusy, gap }: SceneInspectorProps) {
   const dirty = scene ? JSON.stringify(toSceneDraft(scene)) !== JSON.stringify(draft) : true
   const [showText, setShowText] = useState(dirty || !scene?.images.length)
   const locked = !!scene?.locked
@@ -73,7 +75,7 @@ export function SceneInspector({ draft, scene, busy, generateBusy, chat, chatDis
   return (
     <aside className="ap-side" aria-label={scene ? 'Cena escolhida' : 'Nova cena'}>
       <div className="ap-side-head">
-        <div><h2>{scene ? draft.title : 'Nova cena'}</h2><p>{clock(draft.start)} a {clock(draft.end)} · {sceneLane(draft).name}{scene ? ` · ${sceneLabel(scene)}` : ''}</p></div>
+        <div><h2>{scene ? draft.title : 'Nova cena'}</h2><p>{clock(draft.start)} a {clock(draft.end)} · {sceneLane(draft).name}{scene ? ` · ${sceneLabel(scene)}` : ''}</p>{singing && <p>Canta: {singing}</p>}</div>
         <button type="button" className="ap-link" onClick={onCancel}>Fechar</button>
       </div>
       {scene?.generation?.error && !uncertain && <p className="ap-error">{scene.generation.error}</p>}

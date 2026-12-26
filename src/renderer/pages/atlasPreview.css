@@ -466,3 +466,25 @@
 .ap-request-ready strong,.ap-request-ready svg{color:var(--color-success)}
 .ap-request-unchanged strong{color:var(--color-caution)}
 .ap-request-reply{color:var(--color-text);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+
+/* Quem canta: versos da dupla. */
+.ap-voices{display:grid;gap:12px;width:min(100%,920px)}
+.ap-voices-head{display:flex;align-items:baseline;gap:4px 14px;flex-wrap:wrap}
+.ap-voices-head h2{font-size:20px;font-weight:700}
+.ap-voices-head p{display:inline-flex;align-items:center;gap:5px;font-size:14px;color:var(--color-muted)}
+.ap-voices-list{display:grid;max-height:min(52vh,520px);margin:0;padding:4px;overflow:auto;list-style:none;border-radius:14px;background:var(--color-surface)}
+.ap-voices-list li{display:grid;grid-template-columns:76px minmax(0,1fr) auto;gap:4px 12px;align-items:center;min-height:48px;padding:6px 10px;border-radius:10px}
+.ap-voices-list .ap-voice-now{background:var(--color-elevated)}
+.ap-voice-play{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:0 8px;border-radius:8px;font-size:13px;font-variant-numeric:tabular-nums;color:var(--color-text);cursor:pointer}
+.ap-voice-play:hover{background:var(--color-hover)}
+.ap-voice-text{min-width:0;font-size:14px;line-height:1.45;overflow-wrap:anywhere}
+.ap-voice-doubt{font-size:13px;color:var(--color-muted)}
+.ap-voice-doubt strong{color:var(--color-caution)}
+.ap-voice-who{font-size:13px;font-weight:600}
+.ap-voice-pick{display:flex;gap:2px;padding:2px;border-radius:10px;background:var(--color-input)}
+.ap-voice-pick button{min-height:34px;max-width:150px;padding:0 11px;border-radius:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--color-muted);cursor:pointer}
+.ap-voice-pick button:hover:not(:disabled){color:var(--color-text)}
+.ap-voice-pick button[aria-pressed=true]{background:var(--color-elevated);font-weight:650;color:var(--color-text);box-shadow:inset 0 0 0 1px var(--color-border-strong)}
+.ap-voice-pick button:disabled{cursor:not-allowed}
+.ap-voice-play:focus-visible,.ap-voice-pick button:focus-visible{outline:2px solid var(--color-accent);outline-offset:1px}
+@media(max-width:720px){.ap-voices-list li{grid-template-columns:76px minmax(0,1fr)}.ap-voice-pick,.ap-voice-who{grid-column:2;justify-self:start}}

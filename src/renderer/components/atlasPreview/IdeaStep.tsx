@@ -9,6 +9,9 @@ import { Button, Field } from './controls'
 import { hasManualDirection, type PreviewStep } from './previewSteps'
 import { StepAction } from './StepHeader'
 import { conceptErrorText, type PreviewConceptState } from './usePreviewConcept'
+import { usePreviewVoices } from './usePreviewVoices'
+import { VoicesPanel } from './VoicesPanel'
+import { voicesBlock } from './voicesView'
 
 const PRESENTATIONS: Record<PreviewAutomaticConfig['presentation'], string> = { show: 'Show ao vivo', studio: 'Estúdio', acoustic: 'Acústico', clip: 'Videoclipe' }
 
@@ -39,6 +42,11 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
   }, [])
   const singer = p.layouts.find((l) => l.id === p.layoutId)?.entities.find((e) => e.kind === 'singer')?.name ?? p.channelName ?? 'cantor'
   const locked = busy || concept.loading || concept.stage !== null
+  const duoConfig = a?.config ?? config
+  const secondId = duoConfig.formation === 'duo' ? duoConfig.secondaryChannelId ?? null : null
+  const voices = usePreviewVoices(p.id, secondId !== null)
+  const secondSinger = p.layouts.find((l) => l.id === p.layoutId)?.entities.filter((e) => e.kind === 'singer')[1]?.name ?? channels.find((c) => c.id === secondId)?.name ?? 'Segundo cantor'
+  const voicesPanel = secondId && <VoicesPanel state={voices} secondaryChannelId={secondId} primary={singer} secondary={secondSinger} masterUrl={p.masterUrl} readOnly={!!a} disabled={busy} />
   // O mapa acompanha a dupla escolhida, inclusive a que já estava salva ou veio da conversa.
   const duoChannel = !a && config.formation === 'duo' ? config.secondaryChannelId ?? null : null
   const syncedDuo = useRef('')
@@ -56,13 +64,15 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
       {a.config.concept
         ? <ApprovedConcept idea={a.config.concept} singer={singer} config={a.config} />
         : <div className="ap-blank"><h2>Esta montagem foi criada sem uma ideia escrita</h2><p>As imagens saíram direto da música e das escolhas do clipe.</p></div>}
+      {voicesPanel}
       <footer className="ap-step-footer"><span>{choicesText(a.config)}</span><Button secondary onClick={onOpenStage}><MapIcon size={15} /> Palco e câmeras</Button></footer>
     </>
   }
 
   const manual = hasManualDirection(p)
   const duoMissing = config.formation === 'duo' && !config.secondaryChannelId
-  const cannotGenerate = locked || manual || duoMissing || stageDirty
+  const waiting = duoMissing ? null : voicesBlock(config, voices.voices)
+  const cannotGenerate = locked || manual || duoMissing || stageDirty || waiting !== null || voices.busy
   const createIdea = () => void concept.ask().catch((e) => concept.setError(conceptErrorText(e)))
 
   return <>
@@ -76,6 +86,8 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
     {!manual && duoMissing && <div className="ap-notice-line" role="status"><p><strong>Falta escolher o segundo cantor.</strong></p><Button secondary disabled={locked} onClick={() => setDialog('choices')}>Escolher</Button></div>}
     {!manual && stageDirty && <div className="ap-notice-line" role="status"><p><strong>O palco tem mudanças não salvas.</strong> Salve ou descarte antes de criar as imagens.</p><Button secondary onClick={onOpenStage}>Abrir o palco</Button></div>}
 
+    {!manual && idea && waiting && voices.voices && <div className="ap-notice-line" role="status"><p><strong>{waiting}</strong> Depois disso o Atlas cria as imagens.</p><Button secondary onClick={() => { const title = document.getElementById('ap-voices-title'); title?.scrollIntoView({ block: 'start' }) }}>Ver quem canta</Button></div>}
+
     {concept.loading ? <div className="ap-blank" role="status"><Loader2 size={22} className="ap-spin" /><p>Abrindo a ideia…</p></div>
       : idea ? <ConceptPanel concept={concept} singer={singer} disabled={busy} />
         : <div className="ap-idea-start">
@@ -83,6 +95,8 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
           <p role="status">{concept.stage ? 'Pode levar alguns minutos. Se quiser, saia desta tela: a ideia continua sendo escrita.' : 'A IA ouve a música e propõe história, roupas, cenário e luz. Você lê, muda o que quiser, e só depois as imagens são criadas.'}</p>
           <Field label="Já tem algo em mente? (opcional)"><textarea rows={4} placeholder="Ex.: show ao ar livre no fim de tarde, palco de madeira, figurino elegante…" maxLength={2500} disabled={locked} value={config.brief} onChange={(e) => change({ brief: e.target.value })} /></Field>
         </div>}
+
+    {!manual && !concept.loading && voicesPanel}
 
     <footer className="ap-step-footer">
       <span>{choicesText(config)} <button type="button" className="ap-link" disabled={locked} aria-label="Mudar as escolhas do clipe" onClick={() => setDialog('choices')}>Mudar</button></span>
@@ -105,7 +119,7 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
       <div className="ap-shell ap-dialog-form">
         {modelField}
         <p className="ap-hint">Serão criados: cada cantor{config.withBand ? ', banda' : ''}, microfone, cenário vazio, palco em vários ângulos{config.audience ? ', plateia' : ''} e uma imagem por cena. Nos vídeos, quem canta e a banda saem no ComfyUI; o resto, no Flow.</p>
-        {!idea && !manual && <div className="ap-dialog-row"><p>Pular a leitura da ideia e criar as imagens direto da música.</p><Button secondary disabled={cannotGenerate} onClick={() => { setDialog(null); onStart(config) }}>Criar sem ver a ideia</Button></div>}
+        {!idea && !manual && <div className="ap-dialog-row"><p>{waiting ?? 'Pular a leitura da ideia e criar as imagens direto da música.'}</p><Button secondary disabled={cannotGenerate} onClick={() => { setDialog(null); onStart(config) }}>Criar sem ver a ideia</Button></div>}
       </div>
     </Modal>
   </>

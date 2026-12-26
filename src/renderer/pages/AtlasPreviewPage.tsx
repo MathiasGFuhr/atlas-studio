@@ -8,6 +8,7 @@ import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
 import { importPreviewSourceTrack,importSongAsSource, upsertPreviewSource } from '../lib/atlasPreviewSources'
 import { groupPreviewCatalog, previewCatalogGroupKey } from '../lib/atlasPreviewCatalogGroups'
 import type { Channel } from '../../shared/types'
+import { voiceLabel } from '../../shared/atlasPreview/voices'
 import { PageShell } from '../components/PageShell'
 import { PreviewPlayer } from '../components/editor/PreviewPlayer'
 import { createPlaybackStore, type PlaybackStore } from '../lib/editor/playbackStore'
@@ -120,6 +121,12 @@ function PreviewCaptionOverlay({captions,store,enabled}:{captions:PreviewCaption
 const shortName=(name:string)=>{const parts=name.split(' · ');return parts.length===2&&parts[0].trim().toLowerCase()===parts[1].trim().toLowerCase()?parts[1]:name}
 const minutes=(t:number)=>`${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`
 
+/** Dupla com a lista confirmada: nome de quem canta na cena. */
+function sceneSinger(p:PreviewProject,draft:SceneDraft):string|undefined{
+  if(draft.track!=='singer'||!draft.voice)return undefined
+  const [first,second]=(p.layouts.find(l=>l.id===draft.layoutId)??p.layouts[0]).entities.filter(e=>e.kind==='singer').map(e=>e.name)
+  return voiceLabel(draft.voice,{primary:first??'Cantor',secondary:second??'Segundo cantor'})
+}
 function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   const comfyQueue=useComfyQueue()
   const {ask,dialog}=useConfirm()
@@ -338,7 +345,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
       <div className={'ap-edit-grid'+(timelineOpen&&p.scenes.length?' ap-edit-compact':'')}><section className="ap-monitor" aria-label="Clipe"><div className="ap-player"><PreviewPlayer timeline={data.timeline} assets={data.assets} store={store}/><GapOverlay scenes={p.scenes} store={store}/><PreviewCaptionOverlay captions={p.captions??[]} store={store} enabled={showCaptions}/></div><PlayerBar store={store} duration={p.duration} captions={p.captions?.length?showCaptions:null} onCaptions={()=>setShowCaptions(v=>!v)}/></section>
       <div className="ap-side-stack">
         {sideMode==='chat'?<aside className="ap-side ap-chat-panel" aria-label="Conversa com a IA"><div className="ap-side-head"><h2>Conversa com a IA</h2><button type="button" className="ap-link" onClick={()=>setSideMode('inspector')}>{draft?'Voltar para a cena':'Fechar'}</button></div><PreviewAiChatPanel chat={chat} project={p} store={store} selectedScene={scene} disabled={busy} generateDisabled={generateBusy} unsavedScene={!!scene&&!!edits[scene.id]} readOnlyReason={readOnlyReason} onFocusScene={(sceneId,startSec)=>{if(sceneId){const target=p.scenes.find(s=>s.id===sceneId);if(target){pick(target);store.seek(target.start);return}};if(typeof startSec==='number')store.seek(startSec)}} onClearScene={closeScene} onGenerateScenes={generate} onRegenerateReference={askRegenerateReference}/></aside>
-          :draft?<SceneInspector key={selected??'new'} draft={draft} scene={scene} busy={editBusy} generateBusy={generateBusy||(!!scene&&autoRunning&&!scene.images.length&&!!p.automation?.sceneReferences[scene.id])} chat={chat} chatDisabled={busy} onOpenChat={openChat} onChange={changeDraft} onSave={()=>void saveScene()} onDiscard={()=>scene?setEdits(all=>dropSceneEdits(all,scene.id)):setNewDraft(null)} onCancel={closeScene} onGenerate={()=>selected&&generate([selected],edits[selected]?saveScene:undefined)} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onUnlock={()=>scene&&void patch({kind:'updateScene',sceneId:scene.id,scene:{...sceneDraft(scene),locked:false}})} onReconcile={()=>void reconcileFlow(false)} onRelease={askRelease} reconcileBusy={busy||autoRunning} gap={draftGap&&{possible:!!gapClose,onClose:()=>gapClose&&askCloseGap(draftGap,gapClose)}}/>
+          :draft?<SceneInspector key={selected??'new'} singing={sceneSinger(p,draft)} draft={draft} scene={scene} busy={editBusy} generateBusy={generateBusy||(!!scene&&autoRunning&&!scene.images.length&&!!p.automation?.sceneReferences[scene.id])} chat={chat} chatDisabled={busy} onOpenChat={openChat} onChange={changeDraft} onSave={()=>void saveScene()} onDiscard={()=>scene?setEdits(all=>dropSceneEdits(all,scene.id)):setNewDraft(null)} onCancel={closeScene} onGenerate={()=>selected&&generate([selected],edits[selected]?saveScene:undefined)} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onUnlock={()=>scene&&void patch({kind:'updateScene',sceneId:scene.id,scene:{...sceneDraft(scene),locked:false}})} onReconcile={()=>void reconcileFlow(false)} onRelease={askRelease} reconcileBusy={busy||autoRunning} gap={draftGap&&{possible:!!gapClose,onClose:()=>gapClose&&askCloseGap(draftGap,gapClose)}}/>
           :<aside className="ap-side" aria-label="Clipe inteiro"><div className="ap-side-head"><div><h2>Clipe inteiro</h2><p>Clique numa cena para mudar só ela.</p></div></div><SceneRequest chat={chat} disabled={busy} label="O que mudar no clipe?" onOpenChat={openChat}/></aside>}
       </div></div>
       {timelineOpen&&p.scenes.length>0?<PreviewTimeline playButton={false} asking={asking} creating={productionLocked} onFillGap={fillGap} p={p} unsaved={edits} videoProduction={videoProduction} focusRequest={focusRequest} store={store} selected={selected} editBusy={editBusy} onRetime={retime} onPick={s=>{pick(s);if(sideMode!=='chat')setSideMode('inspector')}} onCreate={create}/>

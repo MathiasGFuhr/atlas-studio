@@ -1,0 +1,18 @@
+import type { PreviewAutomaticConfig } from '../../../shared/atlasPreview/contracts'
+import type { PreviewVoiceNames, PreviewVoiceSnapshot } from '../../../shared/atlasPreview/voices'
+
+/** Motivo que impede criar as imagens de uma dupla, ou null quando está liberado. */
+export function voicesBlock(config: PreviewAutomaticConfig, voices: PreviewVoiceSnapshot | null): string | null {
+  if (config.formation !== 'duo') return null
+  if (!voices || voices.status === 'idle') return 'Falta descobrir quem canta cada trecho.'
+  if (voices.secondaryChannelId !== config.secondaryChannelId) return 'O segundo cantor mudou. Ouça a música de novo.'
+  if (voices.status === 'failed') return 'Falta descobrir quem canta cada trecho.'
+  if (voices.status === 'listening') return 'O Antigravity ainda está ouvindo a música.'
+  return voices.status === 'review' ? 'Confira quem canta cada trecho.' : null
+}
+
+/** Primeiro nome, quando ele basta para distinguir os dois. */
+export function buttonNames(primary: string, secondary: string): PreviewVoiceNames {
+  const first = (name: string) => name.trim().split(/\s+/)[0]
+  return first(primary).toLowerCase() === first(secondary).toLowerCase() ? { primary, secondary } : { primary: first(primary), secondary: first(secondary) }
+}
