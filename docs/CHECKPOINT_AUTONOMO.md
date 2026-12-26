@@ -34,8 +34,10 @@ Suíte completa após a proteção do banco: 3.758 verdes, 27 falhas (mesma quan
 
 ## Pendências e próximo passo
 
+- Atlas Preview e Live Director na tela: restritos à estação autorizada (a checagem não foi contornada). O painel “Conferir as imagens” foi visto isolado, com os estilos do app e dados de teste; os botões de take do Live Director não foram vistos.
+
 - Não reproduzido: textos do Live Director são salvos ao sair do campo; fechar o app com o campo focado pode perder o que foi digitado.
 
-- Próximo: conferir na tela a conferência de imagens do Preview e os botões de take do Live Director (exigem projetos com cenas); revisar a montagem da IA do Editor (abertura, encerramento, B-roll).
+- Próximo: revisar a montagem da IA do Editor (abertura, encerramento, B-roll).
 - Três opções geradas e comparadas lado a lado (custo de GPU) não foram implementadas: a escolha é feita antes de gerar.
 - Sem acesso aqui: Windows, Flow, RunPod/ComfyUI, contas de IA e mídia real do usuário.
