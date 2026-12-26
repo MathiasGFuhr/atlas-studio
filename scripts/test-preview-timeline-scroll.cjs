@@ -21,7 +21,7 @@ const fixture=[
   "import {createPlaybackStore} from './src/renderer/lib/editor/playbackStore'",
   "window.atlas={atlasPreview:{waveform:async()=>({peaks:[.1,.4,.8,.3]})}}",
   "const store=createPlaybackStore();store.setDuration(247.56)",
-  "const p={id:'navigation-fixture',name:'Música de teste',duration:247.56,revision:1,scenes:[{id:'clip',title:'Corte 1',track:'band',start:1,end:18,images:[],inputRevision:0,selectedImageId:null,locked:false,motion:[]}]}",
+  "const p={captions:[{start:3,end:12,text:'linha de teste'}],id:'navigation-fixture',name:'Música de teste',duration:247.56,revision:1,scenes:[{id:'clip',title:'Corte 1',track:'band',start:1,end:18,images:[],inputRevision:0,selectedImageId:null,locked:false,motion:[]}]}",
   "window.fixture={store,picks:0,creates:0,edits:0,project:p}",
   "function Fixture(){const [selected,setSelected]=useState(null);const [project,setProject]=useState(p);return <main id=\"page\" className=\"ap-shell\" style={{height:'100%',overflowY:'auto',padding:'12px',boxSizing:'border-box'}}><div style={{height:120}}/><PreviewTimeline p={project} store={store} selected={selected} editBusy={false} onRetime={async(id,timing,revision)=>{if(project.revision!==revision)return false;const next={...project,revision:revision+1,scenes:project.scenes.map(s=>s.id===id?{...s,...timing}:s)};window.fixture.edits++;window.fixture.project=next;setProject(next);setSelected(id);return true}} onPick={s=>{window.fixture.picks++;setSelected(s.id)}} onCreate={()=>window.fixture.creates++}/><div style={{height:850}}/></main>}",
   "createRoot(document.getElementById('root')).render(<Fixture/>)",
@@ -88,8 +88,20 @@ async function verify(){
   assert.equal(s.creates,before.creates,'drag does not create scene')
   await js("document.querySelector('.ap-timeline-scroll').scrollLeft=0")
   s=await check(s=>s.left===0,'reset time')
+  // A linha fica exatamente onde o usuário clicou, também em cima de uma cena ou da legenda.
+  const timeAt=x=>(Math.round(x)-s.x-104+s.left)/s.contentWidth*247.56
   await click(s.clipX,s.clipY)
-  s=await check(s=>s.picks===before.picks+1&&s.time===1,'ordinary clip click still picks and seeks')
+  s=await check(s=>s.picks===before.picks+1&&Math.abs(s.time-timeAt(s.clipX))<.05,'clip click picks the scene and leaves the playhead under the mouse')
+  assert.ok(s.time>1.5,'playhead must not jump to the scene start')
+  await click(s.clipX+30,s.clipY)
+  s=await check(s=>s.picks===before.picks+2&&Math.abs(s.time-timeAt(s.clipX+30))<.05,'second click on the same scene moves the playhead again')
+  const cue=await js("(()=>{const r=document.querySelector('.ap-caption-cue').getBoundingClientRect();document.querySelector('.ap-caption-cue').scrollIntoView({block:'center'});const q=document.querySelector('.ap-caption-cue').getBoundingClientRect();return {x:q.left+q.width*.7,y:q.top+q.height/2}})()")
+  await click(cue.x,cue.y)
+  s=await check(s=>Math.abs(s.time-timeAt(cue.x))<.05,'caption click leaves the playhead under the mouse')
+  await js("document.querySelector('.ap-clip').focus()")
+  await wc.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'})
+  await wc.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+  s=await check(s=>s.picks===before.picks+3&&s.time===1,'keyboard selection goes to the scene start')
   await click(s.blankX,s.blankY)
   s=await check(s=>s.time!==1&&s.creates===before.creates,'single empty track click only moves the playhead')
   await click(s.blankX,s.blankY,2)
@@ -98,7 +110,7 @@ async function verify(){
   await drag(s.clipX,s.clipY,48)
   s=await check(s=>s.edits===edits+1&&s.start>initialStart&&s.left===0,'left-drag moves scene rather than viewport')
   assert.ok(Math.abs(s.end-s.start-initialLength)<.001,'move preserves clip length')
-  assert.equal(s.picks,before.picks+1,'drag must not trigger a separate click')
+  assert.equal(s.picks,before.picks+3,'drag must not trigger a separate click')
   assert.equal(s.creates,before.creates+1,'drag must not create a scene')
   const movedEnd=s.end,movedStart=s.start
   await drag(s.clipStartX,s.clipY,24)
