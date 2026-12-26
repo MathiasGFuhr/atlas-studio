@@ -19,6 +19,7 @@ Ambiente: contêiner Linux na nuvem (`/home/user/atlas-studio`), branch `claude/
 | banco | Arquivo do banco vazio, cortado ou inválido agora é recusado com instrução de restaurar o backup. Antes, um arquivo vazio abria como banco novo, sem aviso, e o backup rotativo passaria a guardar o vazio. |
 | 3 takes | Live Director: blocos de canto a partir de 15 s oferecem Sustentado, Aproximação ou Presença no palco sobre a mesma imagem (só muda o prompt; nada é gerado). Testado em unidade; **botões não conferidos na tela** e nenhum vídeo real gerado com elas. |
 | exportação | A janela de exportação avisa trechos sem imagem (tela preta) e canto fora de sincronia, sem bloquear. Conferido no app. |
+| fechar | Fechar o app logo após editar (menos de 0,8 s) perdia a última edição da timeline. Reproduzido no app, corrigido e reconferido (excluir clipe → fechar → reabrir). |
 
 Conferido sem achar falha: corte do áudio por cena do Preview (busca em MP3 VBR/AAC sintéticos com erro máximo de 25 ms), montagem do Preview no Editor (`start` da cena, `inPoint` 0) e mistura de transições na exportação (lidas no código).
 
@@ -32,6 +33,8 @@ Conferido sem achar falha: corte do áudio por cena do Preview (busca em MP3 VBR
 Suíte completa após a proteção do banco: 3.758 verdes, 27 falhas (mesma quantidade e módulos de ambiente da linha de base).
 
 ## Pendências e próximo passo
+
+- Não reproduzido: textos do Live Director são salvos ao sair do campo; fechar o app com o campo focado pode perder o que foi digitado.
 
 - Próximo: conferir na tela a conferência de imagens do Preview e os botões de take do Live Director (exigem projetos com cenas); revisar a montagem da IA do Editor (abertura, encerramento, B-roll).
 - Três opções geradas e comparadas lado a lado (custo de GPU) não foram implementadas: a escolha é feita antes de gerar.

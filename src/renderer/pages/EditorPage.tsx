@@ -702,6 +702,15 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
   useEffect(() => () => void flush(), [flush])
 
+  // Fechar a janela não desmonta a tela: o que ainda esperava o salvamento automático é enviado agora.
+  useEffect(() => {
+    const saveOnClose = () => {
+      if (pendingRef.current) void api.editor.update(project.id, { timeline: pendingRef.current })
+    }
+    window.addEventListener('beforeunload', saveOnClose)
+    return () => window.removeEventListener('beforeunload', saveOnClose)
+  }, [api, project.id])
+
   // --- mídia ---
   const mergeAssets = useCallback((incoming: EditorAsset[]): EditorAsset[] => {
     const map = new Map(assetsRef.current.map((asset) => [asset.id, asset]))
