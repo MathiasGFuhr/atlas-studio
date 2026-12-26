@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest'
+import { PreviewVoiceSaveInputSchema, normalizeVoiceTurns, splitVoiceTurn, turnsFromCaptions, voiceAt, voiceTakes, type PreviewVoice, type PreviewVoiceTurn } from './voices'
+
+const names = { primary: 'Daniel de Jesus', secondary: 'Lívia Serafim' }
+let n = 0
+const t = (start: number, end: number, voice: PreviewVoice): PreviewVoiceTurn => ({ id: `t${++n}`, start, end, voice, spoken: false, text: '', doubt: null })
+const spans = (turns: { start: number; end: number }[]) => turns.map((x) => [x.start, x.end])
+
+describe('resposta da IA que ouviu a música', () => {
+  it('reconhece os nomes sem depender de acento, caixa ou sobrenome', () => {
+    const turns = normalizeVoiceTurns([
+      { start: 1, end: 4, quem: 'livia', tipo: 'canto', texto: 'a', confianca: 0.99 },
+      { start: 5, end: 9, quem: 'DANIEL DE JESUS', tipo: 'fala', texto: 'b', confianca: 0.9 },
+      { start: 10, end: 14, quem: 'Juntos', texto: 'c', confianca: 0.9 },
+      { start: 15, end: 19, quem: 'Daniel e Lívia', texto: 'd', confianca: 0.9 },
+    ], names, 60)
+    expect(turns.map((x) => x.voice)).toEqual(['secondary', 'primary', 'both', 'both'])
+    expect(turns.map((x) => x.spoken)).toEqual([false, true, false, false])
+    expect(turns.every((x) => x.doubt === null)).toBe(true)
+    expect(new Set(turns.map((x) => x.id)).size).toBe(4)
+  })
+  it('primeiro nome igual nos dois cantores não decide sozinho', () => {
+    const same = { primary: 'João Lima', secondary: 'João Souza' }
+    const turns = normalizeVoiceTurns([{ start: 1, end: 4, quem: 'João' }, { start: 5, end: 9, quem: 'João Souza' }], same, 60)
+    expect(turns[0].doubt).toBe('A IA não identificou a voz.')
+    expect(turns[1].voice).toBe('secondary')
+  })
+  it('põe em ordem, corta o que passa da música e tira a sobreposição', () => {
+    expect(spans(normalizeVoiceTurns([{ start: 50, end: 90, quem: 'Daniel' }, { start: 10, end: 20, quem: 'Livia' }, { start: 18, end: 25, quem: 'Daniel' }], names, 60))).toEqual([[10, 18], [18, 25], [50, 60]])
+  })
+  it('marca dúvida quando a IA não teve certeza ou não reconheceu', () => {
+    const turns = normalizeVoiceTurns([{ start: 1, end: 4, quem: '???' }, { start: 5, end: 9, quem: 'Livia', confianca: 0.6 }], names, 60)
+    expect(turns[0]).toMatchObject({ voice: 'both', doubt: 'A IA não identificou a voz.' })
+    expect(turns[1]).toMatchObject({ voice: 'secondary', doubt: 'A IA não teve certeza.' })
+  })
+  it('sem nenhum trecho aproveitável, avisa', () => {
+    const message = 'A IA não devolveu quem canta. Tente de novo ou marque à mão.'
+    expect(() => normalizeVoiceTurns([], names, 60)).toThrow(message)
+    expect(() => normalizeVoiceTurns('x', names, 60)).toThrow(message)
+    expect(() => normalizeVoiceTurns([{ start: 70, end: 80, quem: 'Daniel' }, { start: 'a', end: 4 }, null], names, 60)).toThrow(message)
+  })
+})
+
+describe('trechos usados nas cenas', () => {
+  it('troca muito rápida no refrão vira Juntos e verso longo fica separado', () => {
+    expect(voiceTakes([t(29.6, 43.3, 'primary'), t(45, 59.5, 'secondary'), t(60.2, 61.4, 'primary'), t(61.4, 63.9, 'both')]))
+      .toEqual([{ start: 29.6, end: 43.3, voice: 'primary' }, { start: 45, end: 59.5, voice: 'secondary' }, { start: 60.2, end: 63.9, voice: 'both' }])
+  })
+  it('trecho curto isolado continua de quem cantou', () => {
+    expect(voiceTakes([t(7, 7.8, 'primary'), t(12, 16, 'secondary')])).toEqual([{ start: 7, end: 7.8, voice: 'primary' }, { start: 12, end: 16, voice: 'secondary' }])
+  })
+  it('versos seguidos da mesma voz viram um trecho', () => {
+    expect(voiceTakes([t(10, 14, 'primary'), t(14.5, 19, 'primary')])).toEqual([{ start: 10, end: 19, voice: 'primary' }])
+  })
+  it('vale quem canta por mais tempo; sem lista, os dois', () => {
+    expect(voiceAt([], 0, 5)).toBe('both')
+    const takes = voiceTakes([t(0, 10, 'primary'), t(12, 20, 'secondary')])
+    expect(voiceAt(takes, 8, 14)).toBe('primary')
+    expect(voiceAt(takes, 9, 15)).toBe('secondary')
+    expect(voiceAt(takes, 30, 35)).toBe('both')
+  })
+})
+
+describe('ajuste à mão', () => {
+  it('divide no ponto da música e mantém quem canta', () => {
+    const turn = t(10, 20, 'primary')
+    const cut = splitVoiceTurn([turn], turn.id, 14)
+    expect(spans(cut)).toEqual([[10, 14], [14, 20]])
+    expect(cut.map((x) => x.voice)).toEqual(['primary', 'primary'])
+    expect(cut[0].id).not.toBe(cut[1].id)
+    expect(new Set(splitVoiceTurn(cut, turn.id, 12).map((x) => x.id)).size).toBe(3)
+    expect(splitVoiceTurn([turn], turn.id, 10.2)).toHaveLength(1)
+  })
+  it('a legenda vira lista para marcar à mão', () => {
+    expect(turnsFromCaptions([{ start: 1, end: 4, text: 'Na estrada' }])).toMatchObject([{ start: 1, end: 4, voice: 'both', text: 'Na estrada', doubt: null }])
+  })
+  it('só aceita trecho com começo antes do fim', () => {
+    expect(PreviewVoiceSaveInputSchema.safeParse({ previewId: 'p', confirmed: true, turns: [t(1, 4, 'both')] }).success).toBe(true)
+    expect(PreviewVoiceSaveInputSchema.safeParse({ previewId: 'p', confirmed: true, turns: [t(4, 4, 'both')] }).success).toBe(false)
+    expect(PreviewVoiceSaveInputSchema.safeParse({ previewId: 'p', confirmed: true, turns: Array.from({ length: 401 }, () => t(1, 4, 'both')) }).success).toBe(false)
+  })
+})
