@@ -2,7 +2,8 @@
 export const SPEAKABLE_MAX_CHARS = 1500
 const REMAINDER_NOTICE = 'O restante está no texto da conversa.'
 
-const EMOJI_RE = /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}\u{FE0F}\u{200D}\u{20E3}]/gu
+// Os caracteres de combinação ficam fora da classe: cada code point é removido isoladamente.
+const EMOJI_RE = /[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}]|\u{FE0F}|\u{200D}|\u{20E3}/gu
 
 /** Remove objetos JSON soltos (blocos de ação) respeitando chaves aninhadas. Texto comum entre chaves permanece. */
 function dropJsonBlocks(text: string): string {

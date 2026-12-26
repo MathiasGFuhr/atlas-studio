@@ -27,6 +27,17 @@ describe('toSpeakableText', () => {
     expect(toSpeakableText(null)).toBe('')
   })
 
+  it('remove emojis compostos por inteiro, sem deixar caracteres invisíveis', () => {
+    // Tom de pele, sequência com ZWJ, bandeira, keycap (o dígito permanece) e seletor de variação.
+    expect(
+      toSpeakableText(
+        'Boa \u{1F44D}\u{1F3FD} equipe \u{1F469}\u{200D}\u{1F680} do Brasil \u{1F1E7}\u{1F1F7} na cena 1\u{FE0F}\u{20E3} \u{2764}\u{FE0F}',
+      ),
+    ).toBe('Boa equipe do Brasil na cena 1.')
+    // Cada code point também é removido quando aparece isolado, fora de uma sequência.
+    expect(toSpeakableText('a\u{200D}b\u{FE0F}c\u{20E3}d \u{1F3FD} \u{1F1E7}')).toBe('abcd.')
+  })
+
   it('preserva multiplicação e nomes com sublinhado', () => {
     expect(toSpeakableText('Use 2 * 3 e lip_sync_final')).toBe('Use 2 * 3 e lip_sync_final.')
   })
