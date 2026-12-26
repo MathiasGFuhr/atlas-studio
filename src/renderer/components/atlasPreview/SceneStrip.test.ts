@@ -25,6 +25,13 @@ describe('faixa de cenas do Atlas Preview', () => {
     expect(sceneBadge(scene({ images: [image()], chosenImageId: 'img', inputRevision: 2 }), false)?.text).toBe('Refazer')
   })
 
+  it('mostra o pedido à IA que ainda não foi respondido', () => {
+    const ready = scene({ images: [image()], chosenImageId: 'img' })
+    expect(sceneBadge(ready, false, false, 'running')?.text).toBe('IA escrevendo')
+    expect(sceneBadge(ready, false, false, 'waiting')?.text).toBe('Na fila da IA')
+    expect(sceneBadge(ready, false, false, 'failed')?.text).toBe('Pedido falhou')
+  })
+
   it('texto não salvo e resposta sem confirmação aparecem antes do resto', () => {
     const uncertain = scene({ generation: { status: 'uncertain' } as PreviewScene['generation'] })
     expect(sceneBadge(uncertain, true)?.text).toBe('Não salva')

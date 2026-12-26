@@ -708,19 +708,6 @@ const api = {
     importObsidianMarkdown: (input: NeuralObsidianImportInput) =>
       ipcRenderer.invoke(IPC.neural.importObsidianMarkdown, input) as Promise<NeuralObsidianImportResult>,
   },
-  seedance: {
-    getWorkspace: (projectId: string) => ipcRenderer.invoke(IPC.seedance.getWorkspace, projectId) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
-    analyze: (input: import('../shared/seedance/director').SeedanceAnalyzeInput) => ipcRenderer.invoke(IPC.seedance.analyze, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
-    updateConfig: (input: import('../shared/seedance/director').SeedanceUpdateConfigInput) => ipcRenderer.invoke(IPC.seedance.updateConfig, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
-    importReference: (input: { projectId: string; role: import('../shared/seedance/director').SeedanceRole; filePath: string; asSource: boolean }) => ipcRenderer.invoke(IPC.seedance.importReference, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
-    generateReference: (input: { projectId: string; role: import('../shared/seedance/director').SeedanceRole; confirmed: true }) => ipcRenderer.invoke(IPC.seedance.generateReference, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
-    sendToFlow: (input: import('../shared/seedance/director').SeedanceSendToFlowInput) => ipcRenderer.invoke(IPC.seedance.sendToFlow, input) as Promise<import('../shared/seedance/director').SeedanceSendToFlowResult>,
-    syncFlow: (projectId: string) => ipcRenderer.invoke(IPC.seedance.syncFlow, projectId) as Promise<import('../shared/seedance/director').SeedanceSyncFlowResult>,
-    approveReference: (input: { projectId: string; role: import('../shared/seedance/director').SeedanceRole; assetId: string }) => ipcRenderer.invoke(IPC.seedance.approveReference, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
-    updateScene: (input: { projectId: string; sceneId: string; shot?: import('../shared/seedance/director').SeedanceShot; vocalist?: import('../shared/seedance/director').SeedanceVocalistFocus; prompt?: string }) => ipcRenderer.invoke(IPC.seedance.updateScene, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
-    importVideo: (input: { projectId: string; sceneId: string; filePath: string }) => ipcRenderer.invoke(IPC.seedance.importVideo, input) as Promise<import('../shared/seedance/director').SeedanceWorkspace>,
-    openFolder: (projectId: string) => ipcRenderer.invoke(IPC.seedance.openFolder, projectId) as Promise<boolean>,
-  },
   atlasPreview: {
     catalog: () => ipcRenderer.invoke(IPC.atlasPreview.catalog) as Promise<PreviewCatalog>,
     create: (input: { projectId: string; trackId: string; mode: PreviewProject['mode']; importLive: boolean }) => ipcRenderer.invoke(IPC.atlasPreview.create, input) as Promise<PreviewProject>,

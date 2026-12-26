@@ -20,7 +20,7 @@ describe('AppSidebar navigation', () => {
 
   it('mantém Projetos e Editor como entradas globais de produção e não redireciona pelo último projeto', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
-    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Atlas Preview','Live Director','Seedance','Editor','Canais','Atlas Neural'])
+    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Atlas Preview','Live Director','Editor','Canais','Atlas Neural'])
     expect(items.find(item=>item.label==='Projetos')).toMatchObject({to:'/musica',end:true})
     expect(items.find(item=>item.label==='Editor')).toMatchObject({to:'/editor'})
     const sidebar=readFileSync(new URL('./AppSidebar.tsx',import.meta.url),'utf8')
@@ -93,14 +93,6 @@ describe('AppSidebar navigation', () => {
     const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
     expect(app).toContain("atlasPreview: () => import('./pages/AtlasPreviewPage')")
     expect(app).toContain('<Route path="/atlas-preview" element={<OwnerStationRouteGate><AtlasPreviewPage /></OwnerStationRouteGate>} />')
-  })
-
-  it('mantém a aba Seedance isolada e exclusiva da estação autorizada', () => {
-    const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
-    expect(items.find(item => item.to === '/seedance')).toMatchObject({ label: 'Seedance', ownerOnly: true, end: true })
-    const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
-    expect(app).toContain('<Route path="/seedance" element={<OwnerStationRouteGate><SeedanceDirectorPage /></OwnerStationRouteGate>} />')
-    expect(app).toContain("seedance: () => import('./pages/SeedanceDirectorPage')")
   })
 
   it('oculta Clipe com IA do menu sem excluir a rota protegida nem os projetos antigos', () => {

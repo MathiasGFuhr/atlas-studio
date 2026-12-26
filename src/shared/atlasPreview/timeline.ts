@@ -79,6 +79,32 @@ export function planShortGapRepairs(project:PreviewProject):PreviewGapRepair[]{
   }
   return repairs
 }
+/** Duração máxima de uma cena esticada para fechar um trecho vazio. */
+const MAX_STRETCHED_SECONDS={flow:8,comfy:12} as const
+/** Fecha um trecho vazio de qualquer tamanho esticando as cenas ao lado; null quando elas não alcançam.
+ * O cantor só estica em último caso: no trecho vazio normalmente não há voz. */
+export function planGapClose(project:PreviewProject,gap:PreviewGap):PreviewGapRepair[]|null{
+  const size=gap.end-gap.start
+  const near=(edge:(s:PreviewScene)=>boolean)=>project.scenes.filter(s=>!s.locked&&!processingFrame(s)&&edge(s))
+    .map(s=>({scene:s,room:MAX_STRETCHED_SECONDS[resolvePreviewVideoEngine(s)]-(s.end-s.start)}))
+    .filter(n=>n.room>.01)
+    .sort((a,b)=>Number(a.scene.track==='singer')-Number(b.scene.track==='singer')||b.room-a.room||a.scene.id.localeCompare(b.scene.id))
+  const before=near(s=>Math.abs(s.end-gap.start)<=PREVIEW_GAP_TOLERANCE),after=near(s=>Math.abs(s.start-gap.end)<=PREVIEW_GAP_TOLERANCE)
+  const stretch=(s:PreviewScene,start:number,end:number):PreviewGapRepair=>{
+    const shift=s.start-start
+    return {gap,sceneId:s.id,draft:{...toSceneDraft(s),start,end,motion:s.motion.map(m=>({...m,start:m.start+shift,end:m.end+shift}))}}
+  }
+  const fits=(n:{room:number})=>n.room>=size-1e-8
+  const whole=[...before.filter(fits).map(n=>({...n,left:true})),...after.filter(fits).map(n=>({...n,left:false}))]
+    .sort((a,b)=>Number(a.scene.track==='singer')-Number(b.scene.track==='singer'))[0]
+  if(whole)return [whole.left?stretch(whole.scene,whole.scene.start,gap.end):stretch(whole.scene,gap.start,whole.scene.end)]
+  for(const l of before)for(const r of after){
+    if(l.room+r.room<size)continue
+    const cut=gap.start+Math.min(l.room,Math.max(size/2,size-r.room))
+    return [stretch(l.scene,l.scene.start,cut),stretch(r.scene,cut,r.scene.end)]
+  }
+  return null
+}
 /** Sobra mínima por baixo da cobertura: evita um quadro preto na troca. */
 export const HIDDEN_HANDLE=.1
 /** Com a folga do ComfyUI vira 4 s, o mínimo declarado do LTX-2.3. Tomada menor mantém parte da sobra escondida. */

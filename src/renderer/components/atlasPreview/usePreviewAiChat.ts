@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { getAtlasApi } from '../../lib/api'
 import type { PlaybackStore } from '../../lib/editor/playbackStore'
 import type { PreviewAiChatMessage, PreviewAiProvider, PreviewAiProviderStatus } from '../../../shared/atlasPreview/chat'
 import { formatPreviewError, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import type { VoiceAudioMeta } from '../../../shared/voice/voiceInput'
+import { PreviewChatQueue, type PreviewChatJob } from './previewChatQueue'
 import { useSessionState } from './useSessionState'
 
 export interface PreviewAiChatOptions {
@@ -14,6 +15,25 @@ export interface PreviewAiChatOptions {
   onProjectUpdate: (next: PreviewProject, focusSceneId: string | null, seekSec: number | null) => void
   onExternalSync: (flags: { videoProductionUpdated?: boolean; comfyConfigUpdated?: boolean }) => void
 }
+
+const queues = new Map<string, PreviewChatQueue>()
+function queueFor(previewId: string): PreviewChatQueue {
+  let queue = queues.get(previewId)
+  if (!queue) {
+    queue = new PreviewChatQueue(async (job) => {
+      const api = getAtlasApi().atlasPreview
+      // Um pedido da fila sai depois que outros já mudaram a montagem: vale a revisão de agora.
+      const { revision } = await api.get(previewId)
+      return api.chatSend({
+        previewId, revision, text: job.text, provider: job.provider, playheadSec: job.playheadSec, selectedSceneId: job.sceneId,
+        ...(job.voiceAudio ? { voiceAudio: job.voiceAudio } : {}),
+      })
+    })
+    queues.set(previewId, queue)
+  }
+  return queue
+}
+const active = (job: PreviewChatJob) => job.status !== 'failed'
 
 /**
  * Conversa com o Diretor IA. Vive na área de trabalho, não no painel: trocar de painel ou de aba
@@ -29,8 +49,8 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
   const [provider, setProvider] = useState<PreviewAiProvider | ''>('')
   const [input, setInput] = useSessionState(`atlas.preview.${project.id}.chat`, '')
   const [voiceDraft, setVoiceDraft] = useState<VoiceAudioMeta | null>(null)
-  const [pending, setPending] = useState<{ text: string; sceneId: string | null } | null>(null)
-  const sendingRef = useRef(false)
+  const queue = queueFor(project.id)
+  const jobs = useSyncExternalStore(queue.subscribe, queue.getSnapshot, queue.getSnapshot)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -56,12 +76,28 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
   const readyProviders = providers.filter((item) => item.ready)
   const effectiveProvider = provider || readyProviders[0]?.id || ''
 
+  useEffect(() => queue.onSettled((job, result) => {
+    if (!result) {
+      // A montagem pode ter mudado antes da falha: a tela volta a mostrar o que está salvo.
+      void getAtlasApi().atlasPreview.get(project.id).then((fresh) => latest.current.onProjectUpdate(fresh, null, null)).catch(() => undefined)
+      return
+    }
+    setMessages(result.snapshot.messages)
+    setProviders(result.snapshot.providers)
+    // Se o usuário já clicou em outra cena, a resposta não rouba a seleção dele.
+    const samePick = latest.current.selectedSceneId === job.sceneId
+    latest.current.onProjectUpdate(result.project, samePick ? result.focusSceneId : null, samePick ? result.seekSec : null)
+    if (result.videoProductionUpdated || result.comfyConfigUpdated) {
+      latest.current.onExternalSync({ videoProductionUpdated: result.videoProductionUpdated, comfyConfigUpdated: result.comfyConfigUpdated })
+    }
+  }), [queue, project.id])
+
   /** `spoken`: conversa por voz. O rascunho digitado fica intacto e a falha aparece no painel de voz. */
   async function submit(rawText: string, overrideVoiceAudio?: VoiceAudioMeta | null, spoken = false) {
     const text = rawText.trim()
-    const { project: current, selectedSceneId, disabled, store } = latest.current
-    if (spoken && (disabled || sendingRef.current)) throw new Error('Aguarde a operação atual terminar e tente de novo.')
-    if (!text || disabled || sendingRef.current) return
+    const { selectedSceneId, disabled, store } = latest.current
+    if (spoken && (disabled || queue.getSnapshot().some(active))) throw new Error('Aguarde a operação atual terminar e tente de novo.')
+    if (!text || disabled) return
     if (!effectiveProvider) {
       const message = 'Conecte Codex, Claude ou Antigravity em Configurações para usar o Chat IA.'
       if (spoken) throw new Error(message)
@@ -69,52 +105,27 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
       return
     }
     const voiceAudio = overrideVoiceAudio !== undefined ? overrideVoiceAudio : voiceDraft
-    sendingRef.current = true
-    setPending({ text, sceneId: selectedSceneId })
     setError('')
     if (!spoken) {
       setInput('')
       setVoiceDraft(null)
     }
-    try {
-      const res = await getAtlasApi().atlasPreview.chatSend({
-        previewId: current.id,
-        revision: current.revision,
-        text,
-        provider: effectiveProvider as PreviewAiProvider,
-        playheadSec: store.getTime(),
-        selectedSceneId,
-        ...(voiceAudio ? { voiceAudio } : {}),
-      })
-      setMessages(res.snapshot.messages)
-      setProviders(res.snapshot.providers)
-      // Se o usuário já clicou em outra cena, a resposta não rouba a seleção dele.
-      const samePick = latest.current.selectedSceneId === selectedSceneId
-      latest.current.onProjectUpdate(res.project, samePick ? res.focusSceneId : null, samePick ? res.seekSec : null)
-      if (res.videoProductionUpdated || res.comfyConfigUpdated) {
-        latest.current.onExternalSync({
-          videoProductionUpdated: res.videoProductionUpdated,
-          comfyConfigUpdated: res.comfyConfigUpdated,
-        })
-      }
-      return res.snapshot.messages.filter((item) => item.role === 'assistant').at(-1)
-    } catch (err) {
-      // Sem recarregar, o próximo envio sairia com a revisão antiga e falharia de novo.
-      await getAtlasApi().atlasPreview.get(current.id)
-        .then((fresh) => latest.current.onProjectUpdate(fresh, null, null))
-        .catch(() => undefined)
-      if (spoken) throw err
-      setInput((typed) => typed || text)
-      if (voiceAudio) setVoiceDraft((draft) => draft ?? voiceAudio)
-      setError(formatPreviewError(err))
-    } finally {
-      sendingRef.current = false
-      setPending(null)
-    }
+    const answer = queue.add({
+      text, sceneId: selectedSceneId, playheadSec: store.getTime(), provider: effectiveProvider as PreviewAiProvider,
+      ...(voiceAudio ? { voiceAudio } : {}),
+    })
+    // Digitado: a falha fica junto do pedido, com "Tentar de novo".
+    if (!spoken) return void answer.catch(() => undefined)
+    return (await answer).snapshot.messages.filter((item) => item.role === 'assistant').at(-1)
+  }
+
+  function discard(id: string) {
+    const job = queue.remove(id)
+    if (job?.voiceAudio) void getAtlasApi().voice.deleteClip(job.voiceAudio.path).catch(() => undefined)
   }
 
   async function clear() {
-    if (sendingRef.current) return
+    if (queue.getSnapshot().some(active)) return
     setError('')
     try {
       const snap = await getAtlasApi().atlasPreview.chatClear(project.id)
@@ -128,7 +139,8 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
   return {
     messages, providers, readyProviders, effectiveProvider, setProvider,
     input, setInput, voiceDraft, setVoiceDraft,
-    pending, sending: pending !== null, loading, error, submit, clear,
+    /** Pedidos em andamento, na fila ou com falha. `sending`: algum ainda vai responder. */
+    jobs, sending: jobs.some(active), loading, error, submit, clear, discard, retry: (id: string) => queue.retry(id),
   }
 }
 

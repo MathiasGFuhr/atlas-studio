@@ -457,10 +457,12 @@
 /* Com a linha do tempo aberta, clipe e faixas cabem juntos na janela. */
 @media(min-width:951px){
 .ap-edit-compact{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-auto-rows:minmax(300px,auto)}
-.ap-edit-compact .ap-monitor .ap-player{max-height:max(240px,calc(100vh - 590px))}
+.ap-edit-compact .ap-monitor .ap-player{max-height:max(240px,calc(100vh - 638px))}
 }
 .ap-request-state{display:grid;gap:6px;font-size:13px;line-height:1.5;color:var(--color-muted)}
 .ap-request-state svg{display:inline;vertical-align:-2px}
+.ap-request-job{font-size:13px;line-height:1.5;color:var(--color-muted)}
+.ap-request-job svg{display:inline;vertical-align:-2px}
 .ap-request-ready strong,.ap-request-ready svg{color:var(--color-success)}
 .ap-request-unchanged strong{color:var(--color-caution)}
 .ap-request-reply{color:var(--color-text);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}

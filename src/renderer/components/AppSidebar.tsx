@@ -72,7 +72,6 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
       { to: '/musica', label: 'Projetos', icon: FolderKanban, end: true },
       { to: '/atlas-preview', label: 'Atlas Preview', icon: MonitorPlay, end: true, ownerOnly: true },
       { to: '/live-director', label: 'Live Director', icon: Clapperboard, end: true, ownerOnly: true },
-      { to: '/seedance', label: 'Seedance', icon: Film, end: true, ownerOnly: true },
       { to: '/editor', label: 'Editor', icon: Film },
     ],
   },

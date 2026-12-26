@@ -236,7 +236,6 @@ import { FlowBrollArtisticReview } from '../services/creativeEngine/FlowBrollArt
 import { registerFlowStudioHandlers } from './flowStudioHandlers'
 import { registerAiStudioHandlers } from './aiStudioHandlers'
 import { registerNeuralHandlers } from './neuralHandlers'
-import { registerSeedanceHandlers } from './seedanceHandlers'
 import { registerAtlasPreviewHandlers } from './atlasPreviewHandlers'
 import { registerLiveDirectorHandlers } from './liveDirectorHandlers'
 import { isLiveDirectorManagedProject } from '../services/liveDirector/LiveDirectorService'
@@ -2220,7 +2219,6 @@ export function registerIpcHandlers(deps: {
     runtimeManager,
     antigravityService,
   })
-  registerSeedanceHandlers()
   registerAtlasPreviewHandlers({
     claudeService,
     codexService,

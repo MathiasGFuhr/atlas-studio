@@ -81,6 +81,41 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
     }
   }
 
+  it('pedidos simultâneos em cenas diferentes se somam, sem um apagar o outro', async () => {
+    let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+    const layout = p.layouts[0]!
+    for (const [i, title] of ['Um', 'Dois', 'Três'].entries()) {
+      p = await patchPreview(p.id, p.revision, { kind: 'addScene', scene: { track: 'broll', title, start: i * 4, end: i * 4 + 4, imagePrompt: 'antes', videoPrompt: '', engine: 'flow', layoutId: layout.id, cameraId: layout.cameras[0]!.id, referenceIds: [], motion: [], locked: false } })
+    }
+    const scenes = p.scenes.filter((s) => ['Um', 'Dois', 'Três'].includes(s.title))
+    const waiting: Array<() => void> = []
+    const send = (id: string, title: string) => sendPreviewChat(
+      { previewId: p.id, revision: p.revision, text: `muda ${title}`, provider: 'codex', selectedSceneId: id },
+      {
+        ...makeDeps(() => ''),
+        codexService: {
+          runChatPrompt: () => new Promise<string>((resolve) => waiting.push(() => resolve(JSON.stringify({ reply: `Mudei ${title}`, actions: [{ kind: 'update_scene', sceneId: id, imagePrompt: `Empty venue, version ${title}` }] })))),
+        },
+      },
+    )
+    const jobs = scenes.map((s) => send(s.id, s.title))
+    await vi.waitFor(() => expect(waiting).toHaveLength(3))
+    // A última a responder é a primeira pedida.
+    for (const answer of waiting.reverse()) answer()
+    await Promise.all(jobs)
+    // Uma tela com a revisão anterior ainda pode pedir mudança numa cena que existe.
+    const late = send(scenes[0]!.id, 'Um')
+    await vi.waitFor(() => expect(waiting).toHaveLength(4))
+    waiting[3]!()
+    const done = await late
+    for (const s of scenes) expect(done.project.scenes.find((x) => x.id === s.id)!.imagePrompt).toContain(`version ${s.title}`)
+    const messages = getPreviewChat(p.id).messages
+    expect(messages).toHaveLength(8)
+    messages.forEach((m, i) => expect(m.role).toBe(i % 2 ? 'assistant' : 'user'))
+    for (let i = 0; i < 8; i += 2) expect(messages[i + 1]!.text).toBe(messages[i]!.text.replace('muda', 'Mudei'))
+    await expect(send('nao-existe', 'X')).rejects.toThrow(/cena deste pedido não existe mais/)
+  })
+
   it('cria cena na agulha, aplica trava não-vocal, refaz prompt, move, divide, apaga e respeita cenas travadas', async () => {
     let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
     const refStage = path.join(mocks.root, 'stage.png')

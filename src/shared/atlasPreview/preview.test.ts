@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { defaultStage, projectEntities, projectPoint, spatialPrompt } from './stageGeometry'
-import { STAGE_NAME_MAX_LENGTH, StageLayoutSchema, dependentReferenceJobs, displayImage, formatPreviewError, selectedImage, toSceneDraft, type PreviewProject, type PreviewReferenceJob, type PreviewScene } from './contracts'
-import { visibleSpan, ensureSceneTiming, inspectPreviewMontage, planShortGapRepairs, previewMontageGaps, montageReady, projectTimeline, sceneAt, productionManifest } from './timeline'
+import { PREVIEW_LANES, sceneLane, STAGE_NAME_MAX_LENGTH, StageLayoutSchema, dependentReferenceJobs, displayImage, formatPreviewError, selectedImage, toSceneDraft, type PreviewProject, type PreviewReferenceJob, type PreviewScene } from './contracts'
+import { planGapClose, visibleSpan, ensureSceneTiming, inspectPreviewMontage, planShortGapRepairs, previewMontageGaps, montageReady, projectTimeline, sceneAt, productionManifest } from './timeline'
 let i=0
 const stage=defaultStage(()=>String(++i),['Lívia','Daniel'],[{name:'Músico',instrument:'Bateria'}])
 function scene(overrides:Partial<PreviewScene>={}):PreviewScene{
@@ -114,6 +114,27 @@ describe('Atlas Preview: montagem sem geração de vídeo',()=>{
   expect(planShortGapRepairs(project([{...a,locked:true},b]))).toEqual([])
   expect(planShortGapRepairs(project([{...a,chosenImageId:null},b]))).toEqual([])
   expect(planShortGapRepairs(project([scene({track:'audience',engine:'flow',start:.1,end:8.05}),scene({id:'b',track:'singer',start:8.05,end:10})]))).toEqual([])
+ })
+ it('fecha um trecho vazio esticando as vizinhas, sem criar cena',()=>{
+  const band=scene({id:'a',track:'band',start:0,end:3}),singer=scene({id:'b',start:5,end:10})
+  // Uma vizinha basta: banda antes do cantor, que cantaria sem voz.
+  expect(planGapClose(project([band,singer]),{start:3,end:5})).toMatchObject([{sceneId:'a',draft:{start:0,end:5}}])
+  // Sem espaço numa só (Flow vai até 8 s), as duas dividem e não sobra lacuna.
+  const flowA=scene({id:'a',track:'broll',engine:'flow',start:0,end:4}),flowB=scene({id:'b',track:'broll',engine:'flow',start:9,end:15})
+  const p={...project([flowA,flowB]),duration:15},plan=planGapClose(p,{start:4,end:9})!
+  expect(plan.map(r=>r.sceneId)).toEqual(['a','b'])
+  expect(previewMontageGaps({...p,scenes:p.scenes.map(s=>({...s,...plan.find(r=>r.sceneId===s.id)!.draft}))})).toEqual([])
+  for(const r of plan)expect(r.draft.end-r.draft.start).toBeLessThanOrEqual(8+1e-6)
+  // Travadas ou grande demais: não há como fechar.
+  expect(planGapClose(project([{...band,locked:true},{...singer,locked:true}]),{start:3,end:5})).toBeNull()
+  expect(planGapClose({...project([flowA]),duration:60},{start:4,end:60})).toBeNull()
+ })
+ it('separa a plateia que canta (LipSync) da que só reage (Flow)',()=>{
+  expect(sceneLane(scene({track:'audience',singing:true})).id).toBe('audience-lipsync')
+  expect(sceneLane(scene({track:'audience',singing:false})).id).toBe('audience-flow')
+  expect(sceneLane(scene({track:'audience',imagePrompt:'Fans singing along'})).id).toBe('audience-lipsync')
+  expect(sceneLane(scene({track:'band'})).id).toBe('band')
+  for(const lane of PREVIEW_LANES)expect(sceneLane({track:lane.track,singing:lane.singing}).id).toBe(lane.id)
  })
  it('distinguishes visible but unapproved frames from missing frames and outstanding jobs',()=>{
   const a=scene({id:'a',chosenImageId:null,start:0,end:5}),b=scene({id:'b',start:5,end:10})

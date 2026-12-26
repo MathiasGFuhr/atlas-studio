@@ -19,7 +19,7 @@ import { StageLayoutSchema,automationBlocksAiEdits, automationRunning,dependentR
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt, spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
-import { ensureSceneTiming,inspectPreviewMontage,planHiddenTrims,planShortGapRepairs,productionManifest } from '../../../shared/atlasPreview/timeline'
+import { ensureSceneTiming,inspectPreviewMontage,planGapClose,planHiddenTrims,planShortGapRepairs,previewMontageGaps,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
 import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
 import { ownerStationGate } from '../security/ownerStationGate'
@@ -394,10 +394,13 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     p.scenes=p.scenes.filter(s=>s.id!==op.sceneId)
   }else if(op.kind==='selectImage'){
     const s=p.scenes.find(s=>s.id===op.sceneId),image=s?.images.find(i=>i.id===op.imageId)
-    if(!s||!image||s.locked||image.inputRevision!==s.inputRevision)throw new Error('Escolha uma imagem da revisão atual e destrave a cena.')
+    if(!s||!image||s.locked)throw new Error('Escolha uma imagem desta cena e destrave a cena.')
     await approveRemoteFrame(p,image)
     const latest=read(id);checkRevision(latest,expected)
     const target=latest.scenes.find(x=>x.id===s.id);if(!target)throw new Error('Cena removida.')
+    // Escolher uma versão antiga é decisão da pessoa: a imagem passa a valer para o texto atual, sem gerar de novo.
+    const picked=target.images.find(i=>i.id===image.id);if(!picked)throw new Error('Imagem removida.')
+    picked.inputRevision=target.inputRevision
     target.chosenImageId=image.id;return save(latest,true)
   }else if(op.kind==='approveDisplayed'){
     if(p.scenes.some(s=>!displayImage(s)||displayImage(s)?.inputRevision!==s.inputRevision||['queued','running','uncertain'].includes(s.generation?.status??'')))throw new Error('Aguarde todos os frames da revisão atual.')
@@ -417,6 +420,18 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
   else if(op.kind==='repairShortGaps'){
     const repairs=planShortGapRepairs(p)
     if(!repairs.length)throw new Error('Não há lacunas de até 0,25 s que possam ser ajustadas com um frame aprovado e uma cena destravada.')
+    for(const repair of repairs){
+      const s=p.scenes.find(x=>x.id===repair.sceneId)!
+      validateScene(p,repair.draft,s.id)
+      Object.assign(s,repair.draft)
+    }
+    return save(p,true)
+  }
+  else if(op.kind==='closeGap'){
+    const gap=previewMontageGaps(p).find(g=>Math.abs(g.start-op.start)<.001&&Math.abs(g.end-op.end)<.001)
+    if(!gap)throw new Error('Esse trecho vazio não existe mais.')
+    const repairs=planGapClose(p,gap)
+    if(!repairs)throw new Error('As cenas ao lado não alcançam esse trecho. Crie uma cena nele ou destrave as vizinhas.')
     for(const repair of repairs){
       const s=p.scenes.find(x=>x.id===repair.sceneId)!
       validateScene(p,repair.draft,s.id)
@@ -454,6 +469,11 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
 export async function waitForAutomaticSend(id:string,timeoutMs=60_000):Promise<void>{
   const limit=Date.now()+timeoutMs
   while(active.has(id)&&automaticWorkers.has(id)&&Date.now()<limit)await new Promise(resolve=>setTimeout(resolve,250))
+}
+/** A resposta da IA espera qualquer envio em preparação, inclusive o de outra cena que a pessoa acabou de mandar gerar. */
+export async function waitForPreviewIdle(id:string,timeoutMs=60_000):Promise<void>{
+  const limit=Date.now()+timeoutMs
+  while(active.has(id)&&Date.now()<limit)await new Promise(resolve=>setTimeout(resolve,100))
 }
 export function applyPreviewBatchMutation<T>(
   id:string,

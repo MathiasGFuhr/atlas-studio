@@ -23,7 +23,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { applyPreviewBatchMutation, shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { applyPreviewBatchMutation, waitForPreviewIdle, shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
 
 let remoteScenes:any[]
 beforeEach(()=>{
@@ -195,6 +195,42 @@ describe('isolated Preview integration with mocked Flow',()=>{
   p=await patchPreview(p.id,p.revision,{kind:'approve'})
   expect(p.approvedRevision).toBe(p.revision)
   await expect(patchPreview(p.id,p.revision,{kind:'repairShortGaps'})).rejects.toThrow(/Não há lacunas/)
+ })
+ it('a resposta da IA espera o envio de outra cena terminar',async()=>{
+  let p=await newScene(),release=()=>{}
+  mocks.startBatch.mockImplementationOnce(()=>new Promise<void>(resolve=>{release=()=>resolve()}))
+  const sending=generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)
+  await vi.waitFor(()=>expect(mocks.startBatch).toHaveBeenCalled())
+  expect(()=>applyPreviewBatchMutation(p.id,syncPreview(p.id).revision,()=>({changed:false,result:null}))).toThrow(/Aguarde/)
+  const idle=waitForPreviewIdle(p.id);release();await sending;await idle
+  p=applyPreviewBatchMutation(p.id,syncPreview(p.id).revision,w=>{w.scenes[0].title='Mudou';return {changed:true,result:null}}).project
+  expect(p.scenes[0].title).toBe('Mudou')
+ })
+ it('usa uma versão antiga da imagem por escolha da pessoa, sem gerar de novo',async()=>{
+  let p=await newScene()
+  const id=p.scenes[0].id
+  p=await generatePreviewImages(p.id,p.revision,[id],true,true)
+  finish(0);p=syncPreview(p.id)
+  const old=p.scenes[0].images[0].id
+  p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:id,scene:{...toSceneDraft(p.scenes[0]),imagePrompt:'Outro texto'}})
+  p=await generatePreviewImages(p.id,p.revision,[id],true,true)
+  finish(1);p=syncPreview(p.id)
+  p=await patchPreview(p.id,p.revision,{kind:'selectImage',sceneId:id,imageId:old})
+  expect(p.scenes[0]).toMatchObject({chosenImageId:old,imagePrompt:'Outro texto'})
+  p=await patchPreview(p.id,p.revision,{kind:'approve'})
+  expect(p.approvedRevision).toBe(p.revision)
+  expect(syncPreview(p.id).scenes[0].images).toHaveLength(2)
+  expect(mocks.startBatch).toHaveBeenCalledTimes(2)
+ })
+ it('fecha um trecho vazio longo sem gerar imagem e recusa um trecho que não existe',async()=>{
+  let p=await newScene()
+  const s=p.scenes[0]
+  p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:s.id,scene:{...toSceneDraft(s),end:7}})
+  await expect(patchPreview(p.id,p.revision,{kind:'closeGap',start:2,end:4})).rejects.toThrow(/não existe mais/)
+  p=await patchPreview(p.id,p.revision,{kind:'closeGap',start:7,end:10})
+  expect(p.scenes).toHaveLength(1)
+  expect(p.scenes[0]).toMatchObject({start:0,end:10,inputRevision:s.inputRevision})
+  expect(mocks.startBatch).not.toHaveBeenCalled()
  })
  it('exclui só a montagem: pasta e projeto Flow interno saem, a música do projeto fica',async()=>{
   let p=await newScene()

@@ -70,7 +70,6 @@ const pageLoaders = {
   neural: () => import('./pages/AtlasNeuralPage'),
   atlasPreview: () => import('./pages/AtlasPreviewPage'),
   liveDirector: () => import('./pages/LiveDirectorPage'),
-  seedance: () => import('./pages/SeedanceDirectorPage'),
   artistIdentity: () => import('./pages/ArtistIdentityPage'),
   channelCalendar: () => import('./pages/ChannelCalendarPage'),
   channelAgenda: () => import('./pages/ChannelAgendaPage'),
@@ -148,7 +147,6 @@ const ProjectDetailPage = lazy(() =>
 )
 const ChannelsPage = lazy(() => pageLoaders.channels().then((m) => ({ default: m.ChannelsPage })))
 const AtlasNeuralPage = lazy(() => pageLoaders.neural().then((m) => ({ default: m.AtlasNeuralPage })))
-const SeedanceDirectorPage = lazy(() => pageLoaders.seedance().then((m) => ({ default: m.SeedanceDirectorPage })))
 const AtlasPreviewPage = lazy(() => pageLoaders.atlasPreview().then((m) => ({ default: m.AtlasPreviewPage })))
 const LiveDirectorPage = lazy(() => pageLoaders.liveDirector().then((m) => ({ default: m.LiveDirectorPage })))
 const ArtistIdentityPage = lazy(() =>
@@ -457,7 +455,6 @@ export default function App() {
                 <Route path="/neural" element={<OwnerStationRouteGate><AtlasNeuralPage /></OwnerStationRouteGate>} />
                 <Route path="/atlas-preview" element={<OwnerStationRouteGate><AtlasPreviewPage /></OwnerStationRouteGate>} />
                 <Route path="/live-director" element={<OwnerStationRouteGate><LiveDirectorPage /></OwnerStationRouteGate>} />
-                <Route path="/seedance" element={<OwnerStationRouteGate><SeedanceDirectorPage /></OwnerStationRouteGate>} />
                 <Route path="/canais" element={<ChannelsPage />} />
                 <Route path="/canais/agenda" element={<ChannelAgendaPage />} />
                 <Route path="/canais/publicados" element={<ChannelPublishedVideosPage />} />

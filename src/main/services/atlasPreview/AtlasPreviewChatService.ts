@@ -42,7 +42,7 @@ import { saveComfyConfig } from '../comfy'
 import { analyzeFlowMusic } from '../flow/FlowMusicPlanService'
 import {
   applyPreviewBatchMutation,
-  waitForAutomaticSend,
+  waitForPreviewIdle,
   shotsFromOtherPreviews,
   getPreviewProjectDir,
   patchPreview,
@@ -1731,7 +1731,11 @@ export async function sendPreviewChat(
   deps: PreviewChatRuntimeDeps = {},
 ): Promise<PreviewAiSendResult> {
   const currentProject = syncPreview(input.previewId)
-  if (currentProject.revision !== input.revision) {
+  // Pedido de uma cena vale sobre a montagem de agora: outros pedidos podem ter respondido antes deste sair.
+  if (input.selectedSceneId && !currentProject.scenes.some((s) => s.id === input.selectedSceneId)) {
+    throw new Error('A cena deste pedido não existe mais.')
+  }
+  if (!input.selectedSceneId && currentProject.revision !== input.revision) {
     throw new Error('A montagem mudou antes do envio. Tente novamente.')
   }
   const providers = listPreviewAiProviders(deps)
@@ -1788,6 +1792,29 @@ export async function sendPreviewChat(
   })
 
   const raw = await runPreviewAiProvider(chosenProvider, prompt, context, deps)
+  return inApplyOrder(input.previewId, () => applyPreviewReply(input, deps, { raw, userMessage, chosenProvider, voiceAudio, memoryCount: memories.count }))
+}
+
+/** Várias respostas podem chegar juntas: cada uma altera a montagem e grava a conversa só depois da anterior. */
+const applyTails = new Map<string, Promise<unknown>>()
+function inApplyOrder<T>(previewId: string, apply: () => Promise<T>): Promise<T> {
+  const turn = (applyTails.get(previewId) ?? Promise.resolve()).then(apply, apply)
+  applyTails.set(previewId, turn)
+  void turn.catch(() => undefined).then(() => { if (applyTails.get(previewId) === turn) applyTails.delete(previewId) })
+  return turn
+}
+
+async function applyPreviewReply(
+  input: PreviewAiSendInput,
+  deps: PreviewChatRuntimeDeps,
+  { raw, userMessage, chosenProvider, voiceAudio, memoryCount }: {
+    raw: string | Record<string, unknown>
+    userMessage: PreviewAiChatMessage
+    chosenProvider: PreviewAiProvider
+    voiceAudio: PreviewAiChatMessage['voiceAudio'] | null
+    memoryCount: number
+  },
+): Promise<PreviewAiSendResult> {
   const parsed = parsePreviewAiReply(raw)
 
   let updatedProject = syncPreview(input.previewId)
@@ -1816,7 +1843,7 @@ export async function sendPreviewChat(
       }
       let mutated
       try {
-        await waitForAutomaticSend(input.previewId)
+        await waitForPreviewIdle(input.previewId)
         mutated = applyPreviewBatchMutation(
           input.previewId,
           syncPreview(input.previewId).revision,
@@ -1880,7 +1907,7 @@ export async function sendPreviewChat(
           continue
         }
         const candidates = target.images.filter((img) => img.inputRevision === target.inputRevision)
-        let chosen = action.imageId ? candidates.find((i) => i.id === action.imageId) : undefined
+        let chosen = action.imageId ? target.images.find((i) => i.id === action.imageId) : undefined
         if (!chosen && typeof action.version === 'number') {
           chosen = candidates[action.version - 1]
         } else if (!chosen && action.version === 'previous') {
@@ -2050,7 +2077,7 @@ export async function sendPreviewChat(
         : parsed.reply,
     createdAt: new Date().toISOString(),
     provider: chosenProvider,
-    ...(memories.count > 0 ? { usedMemories: memories.count } : {}),
+    ...(memoryCount > 0 ? { usedMemories: memoryCount } : {}),
     ...(appliedActions.length > 0 ? { actions: appliedActions } : {}),
     ...(recommendedGenerateSceneIds.length > 0 ? { recommendedGenerateSceneIds } : {}),
     ...(recommendedRegenerateRefKeys.length > 0 ? { recommendedRegenerateRefKeys } : {}),

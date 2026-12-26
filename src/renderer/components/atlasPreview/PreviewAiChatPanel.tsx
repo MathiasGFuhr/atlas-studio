@@ -12,6 +12,7 @@ import { VoiceConversationButton, VoiceConversationPanel } from '../voice/VoiceC
 import { VoiceAudioPlayer } from '../voice/VoiceAudioPlayer'
 import { VoiceErrorNotice, VoiceRecordButton, VoiceRecordingBar } from '../voice/VoiceComposerControls'
 import { Button } from './controls'
+import { ChatRequestStatus } from './ChatRequests'
 import { RememberRule } from './RememberRule'
 import type { PreviewAiChatSession } from './usePreviewAiChat'
 
@@ -50,7 +51,7 @@ export function PreviewAiChatPanel({
   onGenerateScenes,
   onRegenerateReference,
 }: PreviewAiChatPanelProps) {
-  const { messages, providers, readyProviders, effectiveProvider, setProvider, input, setInput, voiceDraft, setVoiceDraft, pending, sending, loading, error, submit: submitText } = chat
+  const { messages, providers, readyProviders, effectiveProvider, setProvider, input, setInput, voiceDraft, setVoiceDraft, jobs, sending, loading, error, submit: submitText } = chat
   const { ask, dialog } = useConfirm()
   const voice = useVoiceRecorder()
   const threadRef = useRef<HTMLDivElement>(null)
@@ -61,9 +62,9 @@ export function PreviewAiChatPanel({
   useEffect(() => {
     const el = threadRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [messages.length, sending])
+  }, [messages.length, jobs.length])
 
-  const canSend = !disabled && !sending && !loading && !voice.isActive && Boolean(effectiveProvider) && input.trim().length > 0
+  const canSend = !disabled && !loading && !voice.isActive && Boolean(effectiveProvider) && input.trim().length > 0
 
   // A transcrição demora alguns segundos: o envio usa a revisão e o texto do momento em que ela termina.
   const submitTextRef = useRef(submitText)
@@ -193,7 +194,7 @@ export function PreviewAiChatPanel({
           <select
             aria-label="Provedor de IA"
             value={effectiveProvider}
-            disabled={sending || loading || readyProviders.length === 0}
+            disabled={loading || readyProviders.length === 0}
             onChange={(e) => setProvider(e.target.value as PreviewAiProvider)}
           >
             {providers.length === 0 && <option value="">Carregando IA…</option>}
@@ -245,7 +246,7 @@ export function PreviewAiChatPanel({
           <p className="ap-chat-empty">
             <Loader2 size={14} className="ap-spin" /> Carregando conversa…
           </p>
-        ) : messages.length === 0 && !pending ? (
+        ) : messages.length === 0 && !jobs.length ? (
           <div className="ap-chat-welcome">
             <p>
               Acesso total ao projeto: áudio e análise espectral, legenda, letra, StageSheet/câmeras, cenas,
@@ -257,7 +258,7 @@ export function PreviewAiChatPanel({
                   key={item.label}
                   type="button"
                   className="ap-chat-chip"
-                  disabled={disabled || sending || !effectiveProvider}
+                  disabled={disabled || !effectiveProvider}
                   onClick={() => void submitText(item.text)}
                 >
                   <Sparkles size={12} />
@@ -270,7 +271,7 @@ export function PreviewAiChatPanel({
           messages.map((msg) => {
             const genIds = eligibleGenerateIds(msg.recommendedGenerateSceneIds)
             const refKeys = eligibleRefKeys(msg.recommendedRegenerateRefKeys)
-            const actionDisabled = (generateDisabled ?? disabled) || sending
+            const actionDisabled = (generateDisabled ?? disabled) || jobs.some((j) => j.status !== 'failed' && (!j.sceneId || genIds.includes(j.sceneId)))
             return (
               <div key={msg.id} className={'ap-chat-msg ap-chat-msg-' + msg.role}>
                 <div className="ap-chat-msg-head">
@@ -336,19 +337,21 @@ export function PreviewAiChatPanel({
             )
           })
         )}
-        {pending && (
-          <div className="ap-chat-msg ap-chat-msg-user">
-            <div className="ap-chat-msg-head"><span>Você</span></div>
-            <p className="ap-chat-msg-text">{pending.text}</p>
-          </div>
-        )}
-        {sending && (
-          <div className="ap-chat-msg ap-chat-msg-assistant">
-            <p className="ap-chat-empty" role="status">
-              <Loader2 size={14} className="ap-spin" /> Analisando a música, o projeto e a memória…
-            </p>
-          </div>
-        )}
+        {jobs.map((job) => {
+          const target = job.sceneId ? project.scenes.find((s) => s.id === job.sceneId) : undefined
+          return (
+            <div key={job.id} className="ap-chat-msg ap-chat-msg-user">
+              <div className="ap-chat-msg-head"><span>Você</span></div>
+              {target && (
+                <button type="button" className="ap-chat-msg-scene" title="Ir para esta cena" onClick={() => onFocusScene(target.id, target.start)}>
+                  {target.title} · {clock(target.start)}
+                </button>
+              )}
+              <p className="ap-chat-msg-text">{job.text}</p>
+              <ChatRequestStatus job={job} chat={chat} />
+            </div>
+          )
+        })}
       </div>
 
       <form
@@ -384,7 +387,6 @@ export function PreviewAiChatPanel({
             audio={voiceDraft}
             variant="draft"
             label="Áudio gravado"
-            disabled={sending}
             onRemove={clearVoiceDraft}
           />
         ) : null}
@@ -403,7 +405,7 @@ export function PreviewAiChatPanel({
           ref={textareaRef}
           rows={2}
           value={input}
-          disabled={disabled || sending || !effectiveProvider}
+          disabled={disabled || !effectiveProvider}
           placeholder={
             disabled
               ? 'Aguarde a operação atual terminar…'
@@ -424,7 +426,7 @@ export function PreviewAiChatPanel({
             <>
               <VoiceRecordButton
                 size="icon"
-                disabled={disabled || sending || loading || !effectiveProvider}
+                disabled={disabled || loading || !effectiveProvider}
                 onClick={() => void voice.startRecording()}
               />
               <VoiceConversationButton
@@ -434,7 +436,7 @@ export function PreviewAiChatPanel({
             </>
           ) : null}
           <Button type="submit" disabled={!canSend} aria-label="Enviar comando para o Diretor IA">
-            {sending ? <Loader2 size={14} className="ap-spin" /> : <Send size={14} />} Enviar
+            <Send size={14} /> Enviar
           </Button>
         </div>
       </form>

@@ -22,6 +22,17 @@ export const crowdSinging = (s: EngineScene): boolean => {
 }
 /** Regra fixa do vídeo: cantor, banda e plateia cantando no ComfyUI; todo o resto no Flow. Os frames são sempre do Flow. */
 export const resolvePreviewVideoEngine = (s: EngineScene): PreviewEngine => s.track === 'singer' || s.track === 'band' || crowdSinging(s) ? 'comfy' : 'flow'
+/** Faixas como aparecem na tela: a plateia que canta usa LipSync no ComfyUI, a que só reage vai para o Flow. Nos dados é uma faixa só. */
+export interface PreviewLane { id: 'broll' | 'audience-lipsync' | 'audience-flow' | 'band' | 'singer'; track: PreviewTrack; name: string; hint: string; singing?: boolean }
+export const PREVIEW_LANES: readonly PreviewLane[] = [
+  { id: 'broll', track: 'broll', name: 'B-roll', hint: 'Lugar' },
+  { id: 'audience-lipsync', track: 'audience', name: 'Plateia canta', hint: 'LipSync', singing: true },
+  { id: 'audience-flow', track: 'audience', name: 'Plateia reage', hint: 'Flow', singing: false },
+  { id: 'band', track: 'band', name: 'Banda', hint: 'Músicos' },
+  { id: 'singer', track: 'singer', name: 'LipSync', hint: 'Cantor' },
+]
+export const sceneLane = (s: EngineScene): PreviewLane =>
+  PREVIEW_LANES.find((l) => l.track === s.track && (l.singing === undefined || l.singing === crowdSinging(s)))!
 const id = z.string().min(1).max(128)
 export const STAGE_NAME_MAX_LENGTH = 240
 const STAGE_ENTITY_FALLBACK_NAME = {
@@ -207,6 +218,7 @@ export const PreviewEditSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('approveDisplayed') }).strict(),
   z.object({ kind: z.literal('repairShortGaps') }).strict(),
   z.object({ kind: z.literal('trimHidden') }).strict(),
+  z.object({ kind: z.literal('closeGap'), start: z.number().finite().min(0), end: z.number().finite().positive() }).strict(),
 ])
 export type PreviewEdit = z.infer<typeof PreviewEditSchema>
 export function toSceneDraft(scene:PreviewScene):SceneDraft {
