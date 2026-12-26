@@ -334,6 +334,12 @@ export const mockApi = {
     conceptGet: async (id: string) => ({ previewId: id, config: null, idea: null, ideaConfig: null, previous: null, messages: [], provider: null, basis: [], stage: null, error: null }),
     conceptSave: async () => undefined,
     conceptAsk: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
+    voicesGet: async (id: string) => ({ previewId: id, secondaryChannelId: null, status: 'idle', source: null, pitchChecked: false, turns: [], error: null }),
+    voicesListen: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
+    voicesCancel: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
+    voicesSave: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
+    voicesManual: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
+    voicesTogether: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
   },
   projects: {
     productionGet:async(id:string,_syncNamedArtworks=false)=>mockProductionSnapshot(id),
