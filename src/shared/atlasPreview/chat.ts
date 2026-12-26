@@ -250,7 +250,7 @@ export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('update_automation_config'),
     brief: z.string().trim().max(2500).optional(),
-    presentation: z.enum(['show', 'studio', 'acoustic', 'clip']).optional(),
+    presentation: z.enum(['show', 'dvd', 'studio', 'clip', 'solo', 'acoustic']).optional(),
     formation: z.enum(['solo', 'duo']).optional(),
     withBand: z.boolean().optional(),
     audience: z.boolean().optional(),

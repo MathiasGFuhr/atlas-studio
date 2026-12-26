@@ -126,7 +126,7 @@ export const PreviewAutomaticConfigSchema = z.object({
   formation: z.enum(['solo','duo']),
   secondaryChannelId: id.nullable(),
   withBand: z.boolean(),
-  presentation: z.enum(['show','studio','acoustic','clip']),
+  presentation: z.enum(['show','dvd','studio','clip','solo','acoustic']),
   audience: z.boolean(),
   brief: z.string().trim().max(2500),
   engine: PreviewEngineSchema,

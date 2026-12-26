@@ -22,6 +22,7 @@ import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt,cameraF
 import { ensureSceneTiming,inspectPreviewMontage,planGapClose,planHiddenTrims,planShortGapRepairs,previewMontageGaps,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
 import { BROLL_PROMPT,REALISM_PROMPT,brollMayShowPerformance } from '../../../shared/atlasPreview/sceneRealism'
+import { fitPresentation,tellsStory } from '../../../shared/atlasPreview/presentations'
 import { isOpeningScene } from './previewOpening'
 import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
 import { readPreviewVoices } from './previewVoiceStore'
@@ -608,6 +609,8 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       const layout=stage(p,s.layoutId),camera=layout.cameras.find(c=>c.id===s.cameraId)
       if(!camera)throw new Error('Câmera não encontrada.')
       const broll=s.track==='broll'
+      // No clipe com história, cantor e B-roll saem do palco: sem banda ao fundo, sem guia do mapa e sem lugar único.
+      const story=tellsStory(p.automation?.config.presentation)&&(broll||s.track==='singer')
       // B-roll nunca puxa sozinho o cantor, a banda ou a foto da câmera (que mostra os dois): só o que foi escolhido, ou o cenário.
       const explicitRefs=new Set(s.exactReferences||broll&&s.referenceIds.length?s.referenceIds:broll?[...(layout.backdropRefId?[layout.backdropRefId]:[])]:[...s.referenceIds,...(camera.photoRefId?[camera.photoRefId]:[]),...(layout.backdropRefId?[layout.backdropRefId]:[]),...projectEntities(layout,camera).flatMap(e=>e.entity.referenceIds)])
       // A foto do palco vazio só mostra um lado do lugar; na banda vista por trás, a vista da plateia mostra o outro. Com a câmera virada para o palco, ela punha o público atrás dos músicos.
@@ -616,7 +619,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       if(s.track==='band'&&cameraFacesHouse(camera)&&setRef&&houseRef&&explicitRefs.has(setRef)&&explicitRefs.size<3)explicitRefs.add(houseRef)
       // A banda aparece atrás do cantor: sem a prancha e a foto do palco completo, o gerador inventa outros músicos.
       const bandRef=p.automation?.config.withBand===false?undefined:jobRef('band')??p.references.find(r=>r.role==='band')?.id
-      const withBand=!!bandRef&&(s.track==='singer'||s.track==='band')&&layout.entities.some(e=>e.kind==='musician')
+      const withBand=!!bandRef&&!story&&(s.track==='singer'||s.track==='band')&&layout.entities.some(e=>e.kind==='musician')
       if(withBand){
         explicitRefs.add(bandRef)
         const cast=jobRef(cameraFacesHouse(camera)?'rear':'front')
@@ -625,12 +628,12 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       // A foto do palco vazio e o guia (câmera em cima do palco) punham o fã, gigante, no vão entre o palco e a grade.
       if(s.track==='audience'&&setRef&&houseRef&&explicitRefs.has(houseRef))explicitRefs.delete(setRef)
       const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
-      const place=hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience'),cameraFacesHouse(camera)):''
+      const place=hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience'),cameraFacesHouse(camera),story):''
       // Vale também para B-roll do Chat ou escrito à mão; só cede quando alguém anexou a foto do cantor ou da banda.
       const brollLock=broll&&!brollMayShowPerformance(p.automation?.config.presentation)&&!p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='singer'||r.role==='band'))
       const shown=stageForScene(layout,s,p.references.filter(r=>explicitRefs.has(r.id)))
       // B-roll automático mostra o lugar, não o palco marcado: a foto do cenário basta, e o guia puxaria de volta o plano aberto.
-      const useGuide=!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)
+      const useGuide=!(story&&explicitRefs.size)&&!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)
       const registeredGuide=useGuide?flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:guideFile(p,shown.layout,camera),name:'Guia espacial · '+camera.name,type:'cenario',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true}):null
       const ids:string[]=registeredGuide?[registeredGuide.id]:[]
       for(const rid of explicitRefs){
@@ -654,6 +657,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
 /** Prepare one independent visual continuity package. Only untouched musical cuts can be replaced. */
 export async function startAutomaticPreview(id:string,expected:number,config:PreviewAutomaticConfig,confirmedPaidRun:boolean,uploadConsent:boolean):Promise<PreviewProject>{
   if(!confirmedPaidRun||!uploadConsent)throw new Error('Confirme a geração de imagens e o direito de uso das referências.')
+  config=fitPresentation(config)
   if(active.has(id)||automaticWorkers.has(id))throw new Error('Já existe uma produção automática em andamento.')
   const p=syncPreview(id);checkRevision(p,expected)
   if(p.automation)throw new Error('Este Preview já tem uma produção automática. Retome-a ou crie outro Preview.')
@@ -682,7 +686,7 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   const primary=layout.entities.find(e=>e.kind==='singer')
   if(!primary)throw new Error('Adicione o cantor ao StageSheet antes de gerar.')
   if(layout.entities.filter(e=>e.kind==='singer').length>2)throw new Error('O modo automático aceita um ou dois cantores no StageSheet.')
-  if(!layout.entities.some(e=>e.kind==='prop'&&/microfone/i.test(e.name)))layout.entities.push({id:randomUUID(),name:'Microfone',kind:'prop',position:{x:primary.position.x,y:clampCoord(primary.position.y-.4,-100,100),z:0},height:1.45,rotation:0,locked:false,referenceIds:[]})
+  if(!tellsStory(config.presentation)&&!layout.entities.some(e=>e.kind==='prop'&&/microfone/i.test(e.name)))layout.entities.push({id:randomUUID(),name:'Microfone',kind:'prop',position:{x:primary.position.x,y:clampCoord(primary.position.y-.4,-100,100),z:0},height:1.45,rotation:0,locked:false,referenceIds:[]})
   const primaryId=getSource('singer',main?.characterSheetPath??main?.primaryPhotoPath,'Identidade · '+primary.name,primary.referenceIds)
   if(!primaryId)throw new Error('Importe o CharacterSheet ou foto oficial do cantor em Cenário e câmeras.')
   let secondaryId:string|undefined
@@ -716,6 +720,7 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   if(layout.cameras.length<4){
     for(const camera of defaultStage(randomUUID,[],[]).cameras.slice(layout.cameras.length))layout.cameras.push(camera)
   }
+  if(tellsStory(config.presentation))layout.entities=layout.entities.filter(e=>!(e.kind==='prop'&&/microfone/i.test(e.name)))
   addDetailCameras(layout,config.audience)
   const validatedLayout=StageLayoutSchema.parse(normalizeStageLayout(layout))
   validateLayout(p,validatedLayout)
@@ -725,7 +730,7 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
     microphone:validatedLayout.entities.filter(e=>e.kind==='prop'&&/microfone/i.test(e.name)).flatMap(e=>e.referenceIds).find(r=>p.references.some(x=>x.id===r&&x.role==='object'))
   })
   const stageJob=references.find(r=>r.key==='stage')!
-  stageJob.prompt+=' Fixed equipment positions, in meters relative to the stage center: '+validatedLayout.entities.filter(e=>e.kind!=='audience').map(e=>e.name+': X='+e.position.x+', Y='+e.position.y).join('; ')+'. For the empty set render equipment only, no performers.'
+  if(!tellsStory(config.presentation))stageJob.prompt+=' Fixed equipment positions, in meters relative to the stage center: '+validatedLayout.entities.filter(e=>e.kind!=='audience').map(e=>e.name+': X='+e.position.x+', Y='+e.position.y).join('; ')+'. For the empty set render equipment only, no performers.'
   p.automation={config,status:'analyzing',phase:'analyzing',references,sceneReferences:{}}
   save(p,true);launchAutomatic(id);return p
 }

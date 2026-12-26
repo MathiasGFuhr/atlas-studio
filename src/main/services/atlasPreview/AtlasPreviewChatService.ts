@@ -33,6 +33,7 @@ import {
   type StageEntity,
   type StageLayout,
 } from '../../../shared/atlasPreview/contracts'
+import { fitPresentation, PRESENTATIONS } from '../../../shared/atlasPreview/presentations'
 import { retimeMotion, splitMotion } from '../../../shared/atlasPreview/timeline'
 import { captionsInRange, filterHallucinatedPreviewCaptions } from '../../../shared/atlasPreview/captions'
 import { projectRepository } from '../../repositories/projectRepository'
@@ -616,8 +617,7 @@ function allowedCoverTracks(project: PreviewProject, tracks: readonly PreviewTra
   return allowed.length ? allowed : ['broll']
 }
 
-const COVER_SETTING = { show: 'live concert', studio: 'studio session', acoustic: 'intimate acoustic session', clip: 'music video set' } as const
-const coverSetting = (project: PreviewProject) => COVER_SETTING[project.automation?.config.presentation ?? 'show']
+const coverSetting = (project: PreviewProject) => PRESENTATIONS[project.automation?.config.presentation ?? 'show'].cover
 const EMPTY_COVER = 'Real photographic cutaway of the surroundings of this same location, at the same time of day and in the same natural light: architecture, vegetation, street or sky, whichever truly belongs there, with gentle natural movement. No people, no silhouettes, no musical instruments, no microphones, no stage equipment.'
 
 const sameDraft = (a: SceneDraft, b: SceneDraft) => JSON.stringify(a) === JSON.stringify(b)
@@ -1676,6 +1676,7 @@ export function executePreviewAiActions(params: {
         if (action.formation !== undefined) project.automation.config.formation = action.formation
         if (action.withBand !== undefined) project.automation.config.withBand = action.withBand
         if (action.audience !== undefined) project.automation.config.audience = action.audience
+        project.automation.config = fitPresentation(project.automation.config)
         detailsChanged = true
         applied.push({
           kind: action.kind,

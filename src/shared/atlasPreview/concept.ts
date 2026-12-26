@@ -67,7 +67,7 @@ export const PREVIEW_CONCEPT_AI_SCHEMA = {
     idea: { type: 'object', additionalProperties: false, required: Object.keys(ideaProperties), properties: ideaProperties },
     settings: {
       type: 'object', additionalProperties: false, required: ['presentation', 'withBand', 'audience'],
-      properties: { presentation: { type: 'string', enum: ['show', 'studio', 'acoustic', 'clip'] }, withBand: { type: 'boolean' }, audience: { type: 'boolean' } },
+      properties: { presentation: { type: 'string', enum: ['show', 'dvd', 'studio', 'clip', 'solo', 'acoustic'] }, withBand: { type: 'boolean' }, audience: { type: 'boolean' } },
     },
   },
 }

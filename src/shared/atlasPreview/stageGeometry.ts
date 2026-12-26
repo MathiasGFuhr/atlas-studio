@@ -97,7 +97,9 @@ export function stageForScene(layout:StageLayout,scene:Pick<PreviewScene,'track'
 /** A frente do palco é o Y menor: a câmera que aponta para lá vê o público; as outras veem o fundo do palco. */
 export const cameraFacesHouse=(camera:Pick<StageCamera,'position'|'target'>)=>camera.target.y<camera.position.y
 /** As fotos da banda e do cantor podem ter outro lugar ao fundo, que o gerador copia para a cena. Diz qual foto manda no lugar e mantém o elenco no palco. */
-export function locationPrompt(track:PreviewScene['track'],houseView:boolean,hasAudience:boolean,facesHouse:boolean):string{
+export function locationPrompt(track:PreviewScene['track'],houseView:boolean,hasAudience:boolean,facesHouse:boolean,story=false):string{
+  // No clipe com história o cantor sai do cenário principal: a trava de lugar único o prenderia lá.
+  if(story&&(track==='singer'||track==='broll'))return '\nSTORY LOCATION: this is a narrative music video, not a concert. The scene happens in the place the shot describes. If that is the place in the attached set photo, match it exactly: same architecture, materials and landscape. If it is another place, it is a real location of the same story and region, with a matching color treatment. Never a concert stage, stage lighting, an audience or a microphone stand. Reference photos of the singer give ONLY face, body and clothing: completely ignore the place, objects and light behind them.'
   const lock='\nLOCATION LOCK: the attached set photo is the one and only location of this whole video. Same building or landscape, floor, backdrop, structure, time of day and light.'
   if(track==='broll')return '\nLOCATION LOCK: this shot happens in the same region, time of day, weather and light as the attached set photo, in that place or in its real surroundings. Do not copy the framing of the photo.'+(hasAudience&&!houseView?' Never show the audience area or empty seats: frame another part of the place.':'')
   // A foto de cenário é do lugar vazio; sem isto as cadeiras saem vazias quando a câmera olha para o público.

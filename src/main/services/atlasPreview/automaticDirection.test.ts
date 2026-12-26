@@ -3,7 +3,7 @@ import { defaultStage, spatialPrompt, stageForScene } from '../../../shared/atla
 import type { PreviewAutomaticConfig, PreviewProject } from '../../../shared/atlasPreview/contracts'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { voiceTakes, type PreviewVoice, type PreviewVoiceTurn } from '../../../shared/atlasPreview/voices'
-import { addDetailCameras, automaticScenes, directAutomaticScene, splitCutsByVoice } from './automaticDirection'
+import { addDetailCameras, automaticScenes, directAutomaticScene, referencePlan, splitCutsByVoice } from './automaticDirection'
 
 const config: PreviewAutomaticConfig = { formation: 'solo', secondaryChannelId: null, withBand: true, presentation: 'show', audience: true, brief: '', engine: 'flow' }
 
@@ -232,5 +232,39 @@ describe('corte dividido onde a voz muda', () => {
   it('não cria pedaço menor que 1 s nem mexe em corte instrumental', () => {
     expect(spans(splitCutsByVoice([cut(0, 6), cut(6, 12)], takes(6.5), () => true))).toEqual([[0, 6], [6, 12]])
     expect(spans(splitCutsByVoice([cut(0, 6), cut(6, 12)], takes(8), () => false))).toEqual([[0, 6], [6, 12]])
+  })
+})
+
+describe('tipos de clipe na direção automática', () => {
+  const song = ['Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão']
+  it('clipe musical: o cantor canta fora do palco e aparece vivendo a história sem cantar', () => {
+    const all = scenes(song, { presentation: 'clip', withBand: false, audience: false })
+    const sung = all.filter((s) => s.track === 'singer'), living = all.filter((s) => s.imagePrompt.includes('ACTING SHOT'))
+    expect(sung.length).toBeGreaterThan(0)
+    for (const s of sung) {
+      expect(s.imagePrompt).toContain('singing with real emotion inside the story')
+      expect(s.imagePrompt).not.toContain('exact microphone')
+    }
+    expect(living.length).toBeGreaterThan(0)
+    for (const s of living) {
+      expect([s.track, s.engine]).toEqual(['broll', 'flow'])
+      expect(s.imagePrompt).not.toContain('EMPTY FRAME')
+      expect(s.videoPrompt).not.toContain('Nobody enters')
+    }
+    expect(all.some((s) => s.imagePrompt.includes('EMPTY FRAME'))).toBe(true)
+  })
+  it('DVD e Solo mantêm o B-roll sem ninguém e levam o próprio visual', () => {
+    const dvd = scenes(song, { presentation: 'dvd' }), solo = scenes(song, { presentation: 'solo', withBand: false, audience: false })
+    expect(dvd.some((s) => s.imagePrompt.includes('filmed for a DVD release'))).toBe(true)
+    expect(solo.every((s) => s.track === 'singer' || s.track === 'broll')).toBe(true)
+    expect(solo.some((s) => s.imagePrompt.includes('completely alone'))).toBe(true)
+    for (const s of [...dvd, ...solo].filter((x) => x.track === 'broll')) expect(s.imagePrompt).toContain('EMPTY FRAME')
+  })
+  it('clipe musical não gera microfone nem vistas de palco', () => {
+    let n = 0
+    const layout = defaultStage(() => `r${++n}`, ['Marcos'], [])
+    const keys = (presentation: PreviewAutomaticConfig['presentation']) => referencePlan({ ...config, presentation, withBand: false, audience: false }, layout, null, null, { main: 'ref' }).map((r) => r.key)
+    expect(keys('clip')).toEqual(['singer', 'stage'])
+    expect(keys('dvd')).toEqual(['singer', 'microphone', 'stage', 'front', 'rear', 'left', 'right'])
   })
 })

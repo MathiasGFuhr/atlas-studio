@@ -2,18 +2,18 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Loader2, Map as MapIcon, SlidersHorizontal, Sparkles } from 'lucide-react'
 import type { Channel } from '../../../shared/types'
 import type { PreviewAutomaticConfig, PreviewProject } from '../../../shared/atlasPreview/contracts'
+import { choosePresentation, PRESENTATIONS, type PreviewPresentation, tellsStory } from '../../../shared/atlasPreview/presentations'
 import { getAtlasApi } from '../../lib/api'
 import { Modal } from '../Modal'
 import { ApprovedConcept, ConceptPanel, conceptStageText } from './ConceptPanel'
 import { Button, Field } from './controls'
 import { hasManualDirection, type PreviewStep } from './previewSteps'
+import { PresentationPicker } from './PresentationPicker'
 import { StepAction } from './StepHeader'
 import { conceptErrorText, type PreviewConceptState } from './usePreviewConcept'
 import { usePreviewVoices } from './usePreviewVoices'
 import { VoicesPanel } from './VoicesPanel'
 import { voicesBlock } from './voicesView'
-
-const PRESENTATIONS: Record<PreviewAutomaticConfig['presentation'], string> = { show: 'Show ao vivo', studio: 'Estúdio', acoustic: 'Acústico', clip: 'Videoclipe' }
 
 interface IdeaStepProps {
   p: PreviewProject
@@ -60,6 +60,16 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
     onSecondSinger(duoChannel)
   }, [duoChannel, locked, stageDirty, p.layoutId, onSecondSinger])
 
+  const stageEntities = p.layouts.find((l) => l.id === p.layoutId)?.entities ?? []
+  const singersOnStage = stageEntities.filter((e) => e.kind === 'singer').length
+  // Solo escolhido na tela ou na conversa: o segundo cantor sai do mapa.
+  const syncedSolo = useRef('')
+  useEffect(() => {
+    if (a || config.presentation !== 'solo' || singersOnStage < 2 || locked || stageDirty || syncedSolo.current === p.layoutId) return
+    syncedSolo.current = p.layoutId
+    onSecondSinger(null)
+  }, [a, config.presentation, singersOnStage, locked, stageDirty, p.layoutId, onSecondSinger])
+
   if (a) {
     return <>
       <StepAction slot={slot}><Button onClick={() => onStep('visual')}>Ver o visual</Button></StepAction>
@@ -75,6 +85,8 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
   const duoMissing = config.formation === 'duo' && !config.secondaryChannelId
   const waiting = duoMissing ? null : voicesBlock(config, voices.voices)
   const cannotGenerate = locked || manual || duoMissing || stageDirty || waiting !== null || voices.busy
+  const alone = config.presentation === 'solo'
+  const picker = <PresentationPicker value={config.presentation} disabled={locked} soloBlocked={stageDirty && singersOnStage > 1} onPick={(presentation: PreviewPresentation) => change(choosePresentation(config, presentation, stageEntities.some((e) => e.kind === 'musician')))} />
   const createIdea = () => void concept.ask().catch((e) => concept.setError(conceptErrorText(e)))
 
   return <>
@@ -94,7 +106,8 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
       : idea ? <ConceptPanel concept={concept} singer={singer} disabled={busy} />
         : <div className="ap-idea-start">
           <h2>{concept.stage ? conceptStageText[concept.stage] : 'Primeiro, a ideia do clipe'}</h2>
-          <p role="status">{concept.stage ? 'Pode levar alguns minutos. Se quiser, saia desta tela: a ideia continua sendo escrita.' : 'A IA ouve a música e propõe história, roupas, cenário e luz. Você lê, muda o que quiser, e só depois as imagens são criadas.'}</p>
+          <p role="status">{concept.stage ? 'Pode levar alguns minutos. Se quiser, saia desta tela: a ideia continua sendo escrita.' : 'Escolha o tipo de clipe. A IA ouve a música e propõe história, roupas, cenário e luz. Você lê, muda o que quiser, e só depois as imagens são criadas.'}</p>
+          {!manual && picker}
           <Field label="Já tem algo em mente? (opcional)"><textarea rows={4} placeholder="Ex.: show ao ar livre no fim de tarde, palco de madeira, figurino elegante…" maxLength={2500} disabled={locked} value={config.brief} onChange={(e) => change({ brief: e.target.value })} /></Field>
         </div>}
 
@@ -108,19 +121,21 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
 
     <Modal open={dialog === 'choices'} title="Escolhas do clipe" onClose={() => setDialog(null)} footer={<div className="ap-shell"><Button onClick={() => setDialog(null)}>Pronto</Button></div>}>
       <div className="ap-shell ap-dialog-form">
-        <Field label="Tipo de apresentação"><select value={config.presentation} disabled={locked} onChange={(e) => { const presentation = e.target.value as PreviewAutomaticConfig['presentation']; change({ presentation, audience: presentation === 'show' }) }}>{Object.entries(PRESENTATIONS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></Field>
+        {picker}
+        {alone ? <p className="ap-hint">No Solo aparece só o cantor. Para ter dupla, banda ou plateia, escolha outro tipo.</p> : <>
         <Field label="Quem canta"><select value={config.formation} disabled={locked || stageDirty} onChange={(e) => { const formation = e.target.value as PreviewAutomaticConfig['formation']; change({ formation, secondaryChannelId: null }); if (formation === 'solo') onSecondSinger(null) }}><option value="solo">Cantor solo</option><option value="duo">Dupla ou participação</option></select></Field>
         {config.formation === 'duo' && <Field label="Segundo cantor"><select value={config.secondaryChannelId ?? ''} disabled={locked || stageDirty} onChange={(e) => change({ secondaryChannelId: e.target.value || null })}><option value="">Selecione o cantor</option>{channels.filter((c) => c.id !== p.sourceChannelId && c.name !== p.channelName).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>{channelsError && <small>{channelsError}</small>}</Field>}
         {stageDirty && <p className="ap-hint">Salve as mudanças do palco para poder trocar quem canta.</p>}
         <label className="ap-check"><input type="checkbox" checked={config.withBand} disabled={locked} onChange={(e) => change({ withBand: e.target.checked })} /> Com banda</label>
         <label className="ap-check"><input type="checkbox" checked={config.audience} disabled={locked} onChange={(e) => change({ audience: e.target.checked })} /> Com plateia</label>
+        </>}
         {idea && <Field label="O que você já tinha em mente (opcional)"><textarea rows={3} maxLength={2500} disabled={locked} value={config.brief} onChange={(e) => change({ brief: e.target.value })} /></Field>}
       </div>
     </Modal>
     <Modal open={dialog === 'advanced'} title="Opções avançadas" onClose={() => setDialog(null)}>
       <div className="ap-shell ap-dialog-form">
         {modelField}
-        <p className="ap-hint">Serão criados: cada cantor{config.withBand ? ', banda' : ''}, microfone, cenário vazio, palco em vários ângulos{config.audience ? ', plateia' : ''} e uma imagem por cena. Nos vídeos, quem canta e a banda saem no ComfyUI; o resto, no Flow.</p>
+        <p className="ap-hint">Serão criados: cada cantor{config.withBand ? ', banda' : ''}{tellsStory(config.presentation) ? ', cenário principal da história' : ', microfone, cenário vazio, palco em vários ângulos'}{config.audience ? ', plateia' : ''} e uma imagem por cena. Nos vídeos, quem canta e a banda saem no ComfyUI; o resto, no Flow.</p>
         {!idea && !manual && <div className="ap-dialog-row"><p>{waiting ?? 'Pular a leitura da ideia e criar as imagens direto da música.'}</p><Button secondary disabled={cannotGenerate} onClick={() => { setDialog(null); onStart(config) }}>Criar sem ver a ideia</Button></div>}
       </div>
     </Modal>
@@ -128,5 +143,6 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
 }
 
 function choicesText(c: PreviewAutomaticConfig): string {
-  return [PRESENTATIONS[c.presentation], c.formation === 'duo' ? 'Dupla' : 'Solo', c.withBand ? 'Com banda' : 'Sem banda', c.audience ? 'Com plateia' : 'Sem plateia'].join(' · ')
+  if (c.presentation === 'solo') return 'Solo · só o cantor'
+  return [PRESENTATIONS[c.presentation].label, c.formation === 'duo' ? 'Dupla' : 'Um cantor', c.withBand ? 'Com banda' : 'Sem banda', c.audience ? 'Com plateia' : 'Sem plateia'].join(' · ')
 }

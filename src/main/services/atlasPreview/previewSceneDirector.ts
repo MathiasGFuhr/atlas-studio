@@ -1,5 +1,6 @@
 import type { PreviewCaption } from '../../../shared/atlasPreview/contracts'
 import { brollMayShowPerformance, mentionsPerformance } from '../../../shared/atlasPreview/sceneRealism'
+import { PRESENTATIONS, tellsStory } from '../../../shared/atlasPreview/presentations'
 import { mentionsSinger } from '../../../shared/atlasPreview/voices'
 import type { AutomaticScene, SceneWriterInput, SceneWriterResult, WrittenScene } from './automaticDirection'
 import { directAutomaticScene, findMusician } from './automaticDirection'
@@ -30,6 +31,8 @@ const SCHEMA = {
 }
 
 const PEOPLE = /\b(singers?|vocalists?|musicians?|guitarists?|drummers?|bassists?|the band|bandmates?|crowds?|audiences?|people|persons?|man|men|woman|women|child|children|hands?(?!-)|fingers?|silhouettes?|figures?|faces|performers?|fans)\b/i
+const SINGS = /\b(sing|sings|singing|lip[- ]?sync\w*)\b/i
+const CONCERT = /\b(microphones?|mics?|mic stands?|concert|on ?stage|stages?|backstage|crowds?|audiences?|bandmates?|the band)\b/i
 const FAR = /\b(wide shot|long shot|full[- ]body|full[- ]length|silhouettes?|from behind|back to (the )?camera|rear view)\b/i
 
 /** Proteções fixas: devolve o motivo da recusa, ou null quando o texto da IA pode ser usado. */
@@ -39,7 +42,10 @@ export function rejectWrittenScene(scene: AutomaticScene, written: WrittenScene,
   if (!scene.spec.choices.includes(written.track)) return `a faixa precisa ser uma destas: ${scene.spec.choices.join(', ')}`
   if (written.shot.trim().length < 40 || !written.motion.trim() || !written.title.trim()) return 'faltou descrever o plano, o movimento ou o título'
   const namesSinger = singers.some((name) => name.trim() && all.toLowerCase().includes(name.trim().toLowerCase()))
-  if (written.track === 'broll' && (PEOPLE.test(body) || namesSinger)) return 'B-roll não pode citar pessoas, mãos, silhuetas, banda nem plateia, nem para dizer que não aparecem'
+  const living = written.track === 'broll' && Boolean(scene.spec.living)
+  if (living && (SINGS.test(body) || CONCERT.test(body))) return 'nesta cena o cantor vive a história: sem cantar, sem microfone, palco, banda ou plateia'
+  if (performanceInBroll && written.track === 'singer' && CONCERT.test(body)) return 'no clipe musical o cantor canta dentro da história, sem microfone, palco, banda ou plateia'
+  if (written.track === 'broll' && !living && (PEOPLE.test(body) || namesSinger)) return 'B-roll não pode citar pessoas, mãos, silhuetas, banda nem plateia, nem para dizer que não aparecem'
   if (written.track === 'broll' && !performanceInBroll && mentionsPerformance(all)) return 'B-roll não pode mostrar nada da banda, do cantor ou do palco: sem instrumentos, microfone, equipamento ou luzes de show. Mostre o mundo real da letra ou do lugar'
   if (written.track === 'band' && (/\b(lead singer|vocalist|singing|sings)\b/i.test(body) || namesSinger)) return 'cena de banda mostra só o músico, sem o cantor'
   if (written.track === 'band' && !findMusician(musicians, written.musician)) return `"musician" precisa ser um destes: ${musicians.join(', ')}`
@@ -60,6 +66,7 @@ function describeScene(scene: AutomaticScene, n: number, singers: readonly strin
   return [
     `${n}. ${spec.start.toFixed(2)}-${spec.end.toFixed(2)}s | faixa sugerida: ${spec.track}${spec.choices.length > 1 ? ` (pode trocar por: ${spec.choices.filter((c) => c !== spec.track).join(', ')})` : ' (fixa)'} | ${spec.section}`,
     isOpeningScene(spec) ? 'ABERTURA DO VÍDEO' : '',
+    spec.living ? 'VIVENDO A HISTÓRIA: o cantor aparece, sem cantar' : '',
     spec.overlay ? 'entra por cima da troca entre dois cortes' : '',
     spec.voice ? `quem canta: ${spec.voice === 'both' ? 'os dois juntos' : singers[spec.voice === 'primary' ? 0 : 1]}` : '',
     spec.lyric && spec.crowdOnly ? `o público canta: "${spec.lyric.slice(0, 260)}"` : spec.lyric ? `canta: "${spec.lyric.slice(0, 260)}"` : '',
@@ -100,12 +107,13 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
   const performances = shotsFromOtherPreviews(project.id, 24, ['singer', 'band'])
   const captions = project.captions ?? []
   const performanceInBroll = brollMayShowPerformance(config.presentation)
+  const story = tellsStory(config.presentation)
   const opening = scenes.findIndex((s) => isOpeningScene(s.spec))
   const usedTitles = new Set(elsewhere.map((s) => s.title.trim().toLowerCase()))
 
   const brief = [
     `Você é o diretor de fotografia e montagem deste clipe. O usuário já aprovou a produção; agora você escreve cada cena. Você só escreve: não gera nada e não usa ferramentas.`,
-    `MÚSICA: "${project.name}", ${project.duration.toFixed(1)} s${bpm ? `, ${Math.round(bpm)} BPM` : ''}. Apresentação: ${({ show: 'show ao vivo', studio: 'estúdio', acoustic: 'acústico intimista', clip: 'videoclipe' })[config.presentation]}.`,
+    `MÚSICA: "${project.name}", ${project.duration.toFixed(1)} s${bpm ? `, ${Math.round(bpm)} BPM` : ''}. TIPO DE CLIPE escolhido pelo usuário: ${PRESENTATIONS[config.presentation].direction}.`,
     `ELENCO: ${singers.join(' e ')}${musicians.length ? `. Músicos: ${musicians.join(', ')}` : '. Sem banda'}. ${config.audience ? 'Com plateia.' : 'Sem plateia: nunca cite público.'}`,
     [cast?.musicalStyleNotes ? `Estilo: ${cast.musicalStyleNotes.slice(0, 700)}` : '', second?.musicalStyleNotes ? `Estilo do segundo cantor: ${second.musicalStyleNotes.slice(0, 500)}` : ''].filter(Boolean).join('\n'),
     config.brief ? `PEDIDO DO USUÁRIO (prevalece sobre o seu gosto):\n${config.brief}` : '',
@@ -122,15 +130,15 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
 - title: nome curto em português. shot: um único plano fotográfico em inglês, de 30 a 70 palavras, com enquadramento, lente, o que a pessoa ou o objeto faz, expressão, luz e um detalhe concreto. motion: em inglês, um movimento de câmera e o que se mexe, possível dentro da duração da cena.
 - Cada cena nasce do que a letra e a música fazem naquele trecho. Se a letra traz uma imagem, traduza em gesto, olhar, luz ou objeto; não ilustre ao pé da letra.
 - Pense na sequência: varie distância focal, gesto, luz, primeiro plano e movimento entre cenas vizinhas, e cresça e descanse junto com a música. Nenhuma cena pode parecer cópia de outra.
-- singer: ${!duo ? 'do peito para cima ou mais perto' : scenes.some((s) => s.spec.voice) ? 'mostra só quem a cena indica em "quem canta", do peito para cima ou mais perto, sem citar o outro; em "os dois juntos", os dois do peito para cima' : 'os dois juntos, do peito para cima'}, rosto e boca grandes e visíveis no microfone, cantando. A câmera do mapa fica à frente, perto e na altura dos olhos. Nunca de costas, de longe, em silhueta ou com algo cobrindo a boca.
+- singer: ${!duo ? 'do peito para cima ou mais perto' : scenes.some((s) => s.spec.voice) ? 'mostra só quem a cena indica em "quem canta", do peito para cima ou mais perto, sem citar o outro; em "os dois juntos", os dois do peito para cima' : 'os dois juntos, do peito para cima'}, rosto e boca grandes e visíveis${story ? ', cantando dentro da história, no lugar onde ela acontece, sem microfone e sem palco. Varie os lugares, a ação e a luz entre as cenas cantadas' : ' no microfone, cantando'}. A câmera do mapa fica à frente, perto e na altura dos olhos. Nunca de costas, de longe, em silhueta ou com algo cobrindo a boca.
 - band: um único músico da lista, com o nome exato em "musician", tocando o próprio instrumento no lugar dele. Sem o cantor. Distribua entre todos os músicos. Nas outras faixas, "musician" fica vazio.
 - audience: plateia de frente para o palco, com uma pequena história humana concreta, vista de dentro do público: a câmera fica entre as pessoas, nunca em cima do palco, e quem está em destaque aparece cercado pelos vizinhos, no mesmo tamanho deles. Só canta quando a cena diz que canta. Em "SÓ A PLATEIA CANTA", de três a seis pessoas do público, de perto, com rostos e bocas grandes e livres, cantando a letra com emoção; o cantor não canta nem é o assunto.
 - REALISMO em todas as faixas: só escreva o que uma equipe conseguiria filmar hoje, com câmera de verdade, naquele lugar. Gente comum, gesto espontâneo, luz que vem de uma fonte do lugar, objetos usados, pequenas imperfeições, proporções reais. Diga o que se vê, com nomes concretos; nada de metáfora visual, efeito mágico, objeto flutuando, brilho sem fonte, abstração, pose, sorriso de propaganda ou imagem genérica de banco. No shot, não use palavras vazias como "epic", "ethereal", "dreamlike" ou "magical".
 - broll é o mundo real da música, fora da apresentação. Leia "letra ouvida aqui e ao redor" e mostre algo concreto que essa letra cita ou que a história dela deixaria naquele lugar: estrada, casa, janela, mesa, carta, bota, café, chuva, animal, carro, árvore, rua. Quem ouve o verso precisa entender na hora por que a imagem está ali. Assunto reconhecível de imediato, em distância natural de câmera (plano aberto, médio ou detalhe), com um acontecimento simples e real dentro do plano: vento, água, fumaça, luz do dia mudando, algo caindo, uma porta batendo. Se a letra não ajudar, use o lugar e os arredores verdadeiros. Nunca abstração, textura solta ou macro que não dá para reconhecer.
-- broll: ${performanceInBroll ? 'este é um clipe com história: objetos da banda e do cantor podem aparecer quando a história pedir, mas sem pessoas, porque esta faixa não recebe foto delas.' : 'PROIBIDO mostrar qualquer coisa da banda, do cantor ou do palco: sem instrumentos, microfone, equipamento, luzes de show, palco ou bastidor.'} SEM NINGUÉM: não cite pessoas, mãos, silhuetas, banda ou plateia, nem para dizer que não aparecem.
+- broll: ${performanceInBroll ? 'este é um clipe com história: objetos da banda e do cantor podem aparecer quando a história pedir, mas sem pessoas, porque esta faixa não recebe foto delas.' : 'PROIBIDO mostrar qualquer coisa da banda, do cantor ou do palco: sem instrumentos, microfone, equipamento, luzes de show, palco ou bastidor.'} SEM NINGUÉM${story ? ', menos nas cenas marcadas "VIVENDO A HISTÓRIA"' : ''}: não cite pessoas, mãos, silhuetas, banda ou plateia, nem para dizer que não aparecem.
 - broll pode sair do palco para os arredores, mas na mesma região, hora do dia, clima e luz da foto de cenário.
-- Mantenha a faixa sugerida; troque só quando a cena permitir e a troca contar melhor o trecho.
-- O lugar é um só, o da foto de cenário: nunca descreva outra locação, paisagem ou hora do dia em cenas de singer, band e audience. Havendo palco, cantor e músicos ficam sempre em cima dele; a plateia, à frente e fora dele. Prefira câmera voltada para o palco; evite "over-the-shoulder" de músico.${config.audience ? ' Cantor e músicos tocam de frente para a plateia: nunca ponha plateia atrás deles; atrás fica só o fundo do palco. Se a área do público aparecer, mesmo desfocada, ela está lotada, de frente para o palco; nunca cadeiras vazias.' : ''}
+${story ? `- VIVENDO A HISTÓRIA (faixa broll): aqui o cantor É o assunto, como personagem. Mostre uma ação concreta que conta este trecho da letra, com começo e consequência, de qualquer distância, sem olhar para a câmera. Chame-o de "the singer". Ele não canta nem fala: não escreva sobre canto, microfone, palco, banda ou plateia. Outras pessoas da história só de costas, de longe ou desfocadas, porque não há foto delas. As cenas formam uma história que avança do começo ao fim da música, e as cenas cantadas acontecem dentro dela.\n` : ''}- Mantenha a faixa sugerida; troque só quando a cena permitir e a troca contar melhor o trecho.
+${story ? '- Os lugares são os da história, na mesma região: o principal é o da foto de cenário, e o cantor pode estar em outros lugares reais que a letra ou a ideia aprovada pedem. Escreva em cada cena onde ela acontece. Cenas de band e audience ficam no cenário principal.' : '- O lugar é um só, o da foto de cenário: nunca descreva outra locação, paisagem ou hora do dia em cenas de singer, band e audience.'} Havendo palco, cantor e músicos ficam sempre em cima dele; a plateia, à frente e fora dele. Prefira câmera voltada para o palco; evite "over-the-shoulder" de músico.${config.audience ? ' Cantor e músicos tocam de frente para a plateia: nunca ponha plateia atrás deles; atrás fica só o fundo do palco. Se a área do público aparecer, mesmo desfocada, ela está lotada, de frente para o palco; nunca cadeiras vazias.' : ''}
 - Não descreva rosto, idade, corpo nem troque roupa ou instrumento: isso vem das imagens de referência. Sem textos, letreiros ou logotipos.`,
   ].filter(Boolean).join('\n\n')
 

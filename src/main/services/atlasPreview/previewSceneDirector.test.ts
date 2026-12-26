@@ -206,3 +206,24 @@ describe('proteções do texto da IA', () => {
     expect(check(of('band'), text('band', 'Tight 85mm on strings vibrating under amber light, eyes down', musicians[0].split('·')[0]))).toBeNull()
   })
 })
+
+describe('clipe musical com história', () => {
+  it('a IA sabe onde o cantor vive a cena, e canto ou palco ali é recusado', async () => {
+    const clip: PreviewAutomaticConfig = { ...config, presentation: 'clip', withBand: false, audience: false }
+    const list = automaticScenes(project, plan, clip, layout)
+    answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => good(list[i], i)) } }))
+    const out = await writePreviewScenes({ project, scenes: list, config: clip, layout })
+    const prompt = m.ai.mock.calls[0][1].prompt as string
+    expect(prompt).toContain('VIVENDO A HISTÓRIA: o cantor aparece, sem cantar')
+    expect(prompt).toContain('cantando dentro da história')
+    expect(prompt).not.toContain('O lugar é um só')
+    const at = list.findIndex((s) => s.spec.living), living = list[at]
+    expect(out.scenes[at].draft.imagePrompt).toContain('ACTING SHOT')
+    expect(out.scenes[at].keys).toEqual(['singer', 'stage'])
+    const check = (s: AutomaticScene, shot: string) => rejectWrittenScene(s, { track: s.spec.track, title: 'x', shot, motion: 'Slow push-in', musician: '' }, [], ['Marcos'], [], true)
+    expect(check(living, 'Medium 50mm shot of the singer folding an old letter at the kitchen table by the window')).toBeNull()
+    expect(check(living, 'Medium 50mm shot of the singer singing softly at the kitchen table by the window')).toMatch(/sem cantar/)
+    expect(check(list.find((s) => s.spec.track === 'singer')!, 'Tight 85mm portrait of the singer at the microphone, warm window light on the face')).toMatch(/dentro da história/)
+    expect(check(list.find((s) => s.spec.track === 'broll' && !s.spec.living)!, 'Medium 50mm shot of a man folding an old letter at the kitchen table')).toMatch(/B-roll/)
+  })
+})
