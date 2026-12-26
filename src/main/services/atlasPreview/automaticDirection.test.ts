@@ -188,3 +188,55 @@ describe('corte dividido onde a voz muda', () => {
     expect(spans(splitCutsByVoice([cut(0, 6), cut(6, 12)], takes(8), () => false))).toEqual([[0, 6], [6, 12]])
   })
 })
+
+describe('o que foi escolhido no editor de música decide a cena', () => {
+  type Cut = { choice?: 'canto' | 'instrumental' | 'plateia' | 'banda_instrumental'; subtype?: string; sung?: boolean; caption?: boolean }
+  function direct(list: Cut[], patch: Partial<PreviewAutomaticConfig> = {}) {
+    const duration = list.length * 6
+    const captions = list.flatMap((c, i) => c.caption ? [{ start: i * 6 + 0.3, end: i * 6 + 5.7, text: `linha cantada número ${i}` }] : [])
+    const plan = {
+      durationSec: duration, bpm: 100, captions,
+      cuts: list.map((c, i) => ({ sceneNumber: i + 1, editStartSec: i * 6, editEndSec: (i + 1) * 6, intervalClass: c.sung ? 'lead_vocal' : 'instrumental', requiresLipSync: !!c.sung, section: 'Verso', label: 'Verso', editorialLyricExcerpt: '', editorChoice: c.choice, editorSubtype: c.subtype })),
+    } as unknown as FlowMusicPlan
+    let n = 0
+    const layout = defaultStage(() => `id${++n}`, ['Marcos'], [{ name: 'Zé', instrument: 'Violão' }, { name: 'Bia', instrument: 'Bateria' }])
+    addDetailCameras(layout, true)
+    const drafts = automaticScenes({ id: 'preview', duration, captions } as unknown as PreviewProject, plan, { ...config, ...patch }, layout).map((s) => s.draft)
+    /** Faixa que cobre a maior parte do trecho `i`. */
+    const at = (i: number) => drafts.filter((s) => s.start <= i * 6 + 3 && s.end > i * 6 + 3)
+    return { drafts, at }
+  }
+
+  it('canto marcado vai para o cantor mesmo sem legenda da análise', () => {
+    const { at } = direct([{ choice: 'canto', sung: true }, { choice: 'canto', sung: true, caption: true }])
+    expect(at(0).map((s) => s.track)).toContain('singer')
+  })
+
+  it('banda + instrumental mostra músico, inclusive na abertura', () => {
+    const { at } = direct([{ choice: 'banda_instrumental' }, { choice: 'canto', sung: true, caption: true }])
+    expect(at(0).map((s) => s.track)).toEqual(['band'])
+  })
+
+  it('instrumental não põe músico nem cantor: mostra o lugar', () => {
+    const { at } = direct([{ choice: 'canto', sung: true, caption: true }, { choice: 'instrumental' }, { choice: 'instrumental' }], { audience: false })
+    expect(at(1).map((s) => s.track)).toEqual(['broll'])
+    expect(at(2).map((s) => s.track)).toEqual(['broll'])
+  })
+
+  it('plateia marcada vai para a plateia, cantando só quando há canto no trecho', () => {
+    const { at } = direct([{ choice: 'canto', sung: true, caption: true }, { choice: 'plateia', caption: true }, { choice: 'plateia' }])
+    expect(at(1)).toMatchObject([{ track: 'audience', singing: true }])
+    expect(at(2)).toMatchObject([{ track: 'audience', singing: false }])
+  })
+
+  it('plateia em clipe sem público vira B-roll, nunca plateia inventada', () => {
+    const { drafts } = direct([{ choice: 'plateia' }], { audience: false })
+    expect(drafts.map((s) => s.track)).toEqual(['broll'])
+  })
+
+  it('solo marcado chama o instrumento certo', () => {
+    const { at } = direct([{ choice: 'canto', sung: true, caption: true }, { choice: 'banda_instrumental', subtype: 'DRUM_SOLO' }, { choice: 'banda_instrumental', subtype: 'ACOUSTIC_GUITAR_SOLO' }])
+    expect(at(1)[0]!.title).toContain('Bia')
+    expect(at(2)[0]!.title).toContain('Zé')
+  })
+})

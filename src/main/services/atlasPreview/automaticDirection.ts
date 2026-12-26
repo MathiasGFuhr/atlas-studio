@@ -167,7 +167,7 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
     result.push(composeScene({track,title,start,end,shot,cameraId,keys,motion,section,lyric,singing,choices,overlay,...(voice?{voice}:{})},config,layout))
   }
   const baseScene:(AutomaticScene|undefined)[]=[]
-  const baseMeta:{track:SceneDraft['track'];start:number;end:number;vocal:boolean;section:string;lyric:string;seg:typeof segments[number];cutIndex:number;voice?:PreviewVoice}[]=[]
+  const baseMeta:{track:SceneDraft['track'];start:number;end:number;vocal:boolean;section:string;lyric:string;seg:typeof segments[number];cutIndex:number;voice?:PreviewVoice;choice?:string}[]=[]
   for(let i=0;i<cuts.length;i++){
     const cut=cuts[i],seg=segments[i]
     // Keep exact cut boundaries except harmless duration/rounding discrepancies.
@@ -182,6 +182,10 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
     const lyric=vocal?(matchedLyrics||cut.editorialLyricExcerpt||''):''
     const voice=vocal&&takes.length?voiceAt(takes,start,end):undefined
     let baseTrack:SceneDraft['track']
+    // Fora do canto, a escolha do editor decide: banda mostra músico, instrumental mostra o lugar, plateia mostra o público.
+    const choice=vocal?undefined:cut.editorChoice
+    const hasBand=config.withBand&&musicians.length>0
+    const inserted=i===0?'Abertura · ':section+' · '
     if(vocal){
       baseTrack='singer'
       const solo=soloVoice(voice,layout),duo=singers.length>1&&!solo,who=solo?.name??singers[0].name
@@ -189,20 +193,24 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
         ? `Intimate cinematic medium-close two-shot (chest-up, 75mm-85mm) of ${singers.map(s=>s.name).join(' and ')}, both remaining at their assigned microphones; show both faces and mouths large and clearly readable, no invented attribution of which voice sings`
         : `Expressive ${['70mm chest-up close-up','85mm face close-up','three-quarter 75mm close portrait'][n]} of ${who}, face and mouth large and clearly visible at their exact microphone${solo?'. '+soloCue(solo):''}`
       add('singer',section+' · '+(duo?'Dupla':solo?solo.name:'Voz'),start,end,shot,duo?camera(n).id:closeCamera(layout,who)??camera(n).id,[solo?voice==='secondary'?'singer2':'singer':group,photo(n),'microphone'],['Slow dolly-in','Subtle lateral slide','Gentle camera hold'][n],section,lyric,false,undefined,false,voice)
-    }else if(i===0||!config.withBand||!musicians.length){
+    }else if(choice==='plateia'&&config.audience){
+      baseTrack='audience'
+      const sung=captionsInRange(cleanCaptions,start,end,.35).length>0
+      add('audience',section+' · Plateia',start,end,`Intimate documentary view from inside the crowd, a small concrete human moment among the fans. Actual audience from the reference, facing stage; ${audienceCue(sung)}`,audienceCam,['audience','stage'],'Gentle handheld drift through the crowd',section,'',sung)
+    }else if(choice!=='banda_instrumental'&&(choice||i===0||!hasBand)||!hasBand){
       baseTrack='broll'
       // Nunca anexar photo(n) (com cantor no microfone) nem prancha solta de microfone em B-roll instrumental.
-      addInsert(i===0?'Abertura · ':section+' · ',start,end,camera(n).id,section)
+      addInsert(inserted,start,end,camera(n).id,section)
     }else{
       baseTrack='band'
       // Select only registered performers, with section-specific prioritization.
-      const match=seg?.trigger==='drum_fill'?musicians.find(m=>/bater|drum/i.test(m.name)):['solo','riff'].includes(seg?.trigger??'')?musicians.find(m=>/guit|viol|guitar/i.test(m.name)):undefined
+      const match=soloPlayer(musicians,cut.editorSubtype)??(seg?.trigger==='drum_fill'?musicians.find(m=>/bater|drum/i.test(m.name)):['solo','riff'].includes(seg?.trigger??'')?musicians.find(m=>/guit|viol|guitar/i.test(m.name)):undefined)
       const m=match??musicians[(seed+i)%musicians.length]
       // Usa apenas BandSheet + cenário vazio para focar no músico/instrumento sem puxar o cantor cantando.
-      add('band',section+' · '+m.name,start,end,`Cinematic ${['low-angle 50mm','three-quarter front 65mm','tight 85mm instrument-and-face'][n]} performance shot focused strictly on ${m.name} playing their exact instrument at the assigned position, excluding the lead singer from the frame`,closeCam(m.id)??camera(n).id,['band','stage'],['Low lateral tracking','Slow push toward instrument','Subtle rack focus'][n],section,'',false,['band','broll'])
+      add('band',section+' · '+m.name,start,end,`Cinematic ${['low-angle 50mm','three-quarter front 65mm','tight 85mm instrument-and-face'][n]} performance shot focused strictly on ${m.name} playing their exact instrument at the assigned position, excluding the lead singer from the frame`,closeCam(m.id)??camera(n).id,['band','stage'],['Low lateral tracking','Slow push toward instrument','Subtle rack focus'][n],section,'',false,choice?['band']:['band','broll'])
     }
     baseScene.push(result.at(-1))
-    baseMeta.push({track:baseTrack,start,end,vocal,section,lyric,seg,cutIndex:i,voice})
+    baseMeta.push({track:baseTrack,start,end,vocal,section,lyric,seg,cutIndex:i,voice,choice})
   }
 
   // Passada 2: cenas de cobertura (Plateia / Banda / B-roll) posicionadas ENTRE a troca das cenas de LipSync
@@ -298,7 +306,7 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
         }
       }
       if(placeBridge(left,right,ordered,singing)){takeStart=runStart=lastOverlayEnd;vocalBridgeCount++;if(singing&&lastOverlayTrack==='audience')sungChoruses.add(chorusOf[i])}
-    }else if(config.audience&&!left.vocal&&!right.vocal&&i>0&&left.end-left.start>=3&&right.end-right.start>=3){
+    }else if(config.audience&&!left.vocal&&!right.vocal&&!left.choice&&!right.choice&&i>0&&left.end-left.start>=3&&right.end-right.start>=3){
       // Em trechos instrumentais longos, insere reações silenciosas da plateia também sobre a troca de planos
       if(instrumentalBridgeCount%2===0){
         placeBridge(left,right,['audience'],false)
@@ -308,11 +316,12 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   }
 
   // Fallback para músicas muito curtas (1 único corte vocal sem emenda LipSync→LipSync): mantém reação da plateia na troca de saída do canto.
-  if(config.audience&&audiencePlaced===0){
-    const vocalIdx=baseMeta.findIndex((b,idx)=>b.vocal&&idx<baseMeta.length-1)
+  // A reação de reserva nunca cobre um trecho que o usuário classificou como outra coisa.
+  if(config.audience&&audiencePlaced===0&&!baseMeta.some(b=>b.track==='audience')){
+    const vocalIdx=baseMeta.findIndex((b,idx)=>b.vocal&&idx<baseMeta.length-1&&!baseMeta[idx+1].choice)
     if(vocalIdx>=0){
       placeBridge(baseMeta[vocalIdx],baseMeta[vocalIdx+1],['audience'],false)
-    }else if(baseMeta.length>=2){
+    }else if(baseMeta.length>=2&&!baseMeta[0].choice&&!baseMeta[1].choice){
       placeBridge(baseMeta[0],baseMeta[1],['audience'],false)
     }
   }
@@ -333,6 +342,17 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
     const lyric=s.spec.lyric&&captionsInRange(cleanCaptions,span.start+.15,span.end-.15).map(c=>c.text).join(' ').trim()||s.spec.lyric
     return [composeScene({...s.spec,...span,lyric},config,layout)]
   })
+}
+
+/** Solo marcado no editor chama quem toca aquele instrumento, na ordem de preferência. */
+const SOLO_PLAYERS:[RegExp,RegExp[]][]=[
+  [/^DRUM/,[/bater|drum|percuss/i]],[/^BASS/,[/baix|bass/i]],[/^(PIANO|KEYBOARD)/,[/piano|tecla|keyboard/i]],
+  [/^ACOUSTIC_GUITAR/,[/viol[aã]o|acoustic/i,/guit/i]],[/^GUITAR/,[/guit/i,/viol[aã]o/i]],
+]
+function soloPlayer<T extends {name:string}>(musicians:T[],subtype:string|undefined):T|undefined{
+  const patterns=SOLO_PLAYERS.find(([kind])=>kind.test(subtype?.toUpperCase()??''))?.[1]??[]
+  for(const pattern of patterns){const found=musicians.find(m=>pattern.test(m.name));if(found)return found}
+  return undefined
 }
 
 const clampCoord=(v:number,min:number,max:number)=>Math.min(max,Math.max(min,v))

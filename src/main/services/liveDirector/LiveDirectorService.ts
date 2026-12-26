@@ -110,7 +110,7 @@ import {
   listLiveDirectorActiveTasks,
   runLiveDirectorTrackedTask,
 } from './liveDirectorTaskRegistry'
-import { getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
+import { classifiedMusicPlan, getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
 import { flowVideoQueueService } from '../flow/video/FlowVideoQueueService'
 import { diagnoseMusicEnvironment, separateAudioSources } from '../musicIntelligence/SourceSeparationService'
 import { isNeuralEnabled } from '../neural/NeuralAccessPolicy'
@@ -509,7 +509,7 @@ function readLiveMusicPlan(projectId: string, trackId: string, deps: LiveDirecto
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as FlowMusicPlan
     const src = sourceFingerprintOf(projectId, trackId)
     if (src && parsed.sourceFingerprint !== src.fingerprint) return null
-    return parsed.projectId === projectId && parsed.trackId === trackId ? parsed : null
+    return parsed.projectId === projectId && parsed.trackId === trackId ? classifiedMusicPlan(parsed, trackId) : null
   } catch {
     return null
   }
@@ -2296,11 +2296,12 @@ async function analyzeLiveDirectorMusicImpl(
   fs.renameSync(tmp, targetFile)
 
   const ws = await getLiveDirectorWorkspace(input.projectId, deps)
+  const plan = classifiedMusicPlan(flowPlan, input.trackId)
   const autoVocalAssignments =
     ws.secondaryArtistCast && src.lyrics.trim()
       ? inferLiveDirectorCutVocalists({
           lyrics: src.lyrics,
-          cuts: flowPlan.cuts,
+          cuts: plan.cuts,
           primarySingerName: ws.artistCast?.stageName,
           secondarySingerName: ws.secondaryArtistCast.stageName,
           existingAssignments: ws.plan.cutVocalAssignments,
@@ -2324,7 +2325,7 @@ async function analyzeLiveDirectorMusicImpl(
       () => undefined,
     )
   }
-  return { ...ws, plan: updated, musicPlan: flowPlan, activeTasks: listLiveDirectorActiveTasks(input.projectId) }
+  return { ...ws, plan: updated, musicPlan: plan, activeTasks: listLiveDirectorActiveTasks(input.projectId) }
 }
 
 export function saveLiveDirectorPlan(

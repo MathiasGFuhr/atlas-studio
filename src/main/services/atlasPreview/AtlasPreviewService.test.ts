@@ -23,7 +23,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { applyPreviewBatchMutation, waitForPreviewIdle, shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { applyPreviewBatchMutation, waitForPreviewIdle, shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview,seedMusicCuts, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
 import { writePreviewVoices } from './previewVoiceStore'
 
 let remoteScenes:any[]
@@ -372,6 +372,16 @@ describe('isolated Preview integration with mocked Flow',()=>{
   p=await generatePreviewImages(p.id,p.revision,[p.scenes[0].id],true,true)
   expect(p.scenes[0].generation?.status).toBe('queued')
   expect(mocks.addScene.mock.calls.every(([,s])=>s.mode==='image_only')).toBe(true)
+ })
+})
+
+describe('cortes da música na montagem manual',()=>{
+ it('leva para a faixa o que foi escolhido no editor de música',async()=>{
+   const cut=(n:number,sung:boolean,editorChoice?:string)=>({sceneNumber:n,editStartSec:(n-1)*2,editEndSec:n*2,intervalClass:sung?'lead_vocal':'instrumental',requiresLipSync:sung,editorialLyricExcerpt:'',editorChoice})
+   mocks.musicPlan.mockReturnValue({durationSec:10,bpm:90,cuts:[cut(1,false,'banda_instrumental'),cut(2,true,'canto'),cut(3,false,'instrumental'),cut(4,false,'plateia'),cut(5,false)]})
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
+   p=await seedMusicCuts(p.id,p.revision,false)
+   expect(p.scenes.map(s=>s.track)).toEqual(['band','singer','broll','audience','band'])
  })
 })
 

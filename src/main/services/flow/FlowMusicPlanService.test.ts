@@ -2,11 +2,11 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-const fixture = vi.hoisted(() => ({ root: '', audio: '', projectDir: '', lyrics: '', run: vi.fn(), cut: vi.fn() }))
+const fixture = vi.hoisted(() => ({ root: '', audio: '', projectDir: '', lyrics: '', run: vi.fn(), cut: vi.fn(), cuts: [] as unknown[] }))
 vi.mock('../../paths', () => ({ getUserDataPath: () => fixture.root }))
 vi.mock('../../repositories/projectRepository', () => ({ projectRepository: { get: (id: string) => id === 'project' ? { id, songLyrics: fixture.lyrics, projectFolderPath: fixture.projectDir } : null } }))
 vi.mock('../../repositories/musicRepository', () => ({ musicRepository: {
-  get: (id: string) => id === 'track' ? { id, name: 'Song', projectId: 'project', originalPath: fixture.audio, previewPath: '', duration: 21 } : null,
+  get: (id: string) => id === 'track' ? { id, name: 'Song', projectId: 'project', originalPath: fixture.audio, previewPath: '', duration: 21, cuts: fixture.cuts } : null,
   exportSegment: (...args: unknown[]) => { fixture.cut(...args); fs.writeFileSync(String(args[3]), 'audio-cut'); return Promise.resolve(args[3]) },
 } }))
 vi.mock('../audio/audioProbe', () => ({ probeAudioDuration: async () => 21 }))
@@ -38,5 +38,22 @@ describe('Flow music plan service', () => {
     fixture.lyrics = 'New lyrics'
     expect(getFlowMusicSnapshot('project','track').plan).toBeNull()
     await expect(exportFlowMusicCuts('project','track',plan.id)).rejects.toThrow('Analise')
+  })
+
+  it('aplica o Canto/Banda do editor de música ao plano já salvo, sem analisar de novo', async () => {
+    const input = { projectId: 'project', trackId: 'track', language: 'en', maxCutSec: 8 }
+    await analyzeFlowMusic(input)
+    const runs = fixture.run.mock.calls.length
+    const raw = getFlowMusicSnapshot('project', 'track').plan!
+    expect(raw.cuts.some((cut) => cut.requiresLipSync)).toBe(false)
+
+    fixture.cuts = [{ id: 'm1', start: 0, end: 21, label: 'Voz', source: 'manual', kind: 'canto' }]
+    const marked = getFlowMusicSnapshot('project', 'track').plan!
+    expect(marked.cuts.every((cut) => cut.requiresLipSync && cut.editorChoice === 'canto')).toBe(true)
+    expect((await analyzeFlowMusic(input)).cuts).toEqual(marked.cuts)
+    expect(fixture.run.mock.calls.length).toBe(runs)
+
+    fixture.cuts = []
+    expect(getFlowMusicSnapshot('project', 'track').plan!.cuts).toEqual(raw.cuts)
   })
 })

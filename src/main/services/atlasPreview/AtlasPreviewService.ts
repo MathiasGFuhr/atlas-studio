@@ -519,7 +519,8 @@ export async function seedMusicCuts(id:string,expected:number,analyze:boolean):P
     const cut=plan.cuts[i]
     const start=cut.editStartSec,end=Math.min(p.duration,cut.editEndSec);if(end-start<.05)continue
     const sung=isCutActivelySung(cut,plan.cuts,i,captions)
-    const draft:SceneDraft={track:sung?'singer':i===0?'broll':'band',title:'Corte '+cut.sceneNumber,start,end,imagePrompt:'',videoPrompt:'',engine:'comfy',layoutId:l.id,cameraId:l.cameras[0].id,referenceIds:[],motion:[],locked:false}
+    const chosen=cut.editorChoice==='plateia'?'audience':cut.editorChoice==='instrumental'?'broll':cut.editorChoice==='banda_instrumental'?'band':null
+    const draft:SceneDraft={track:sung?'singer':chosen??(i===0?'broll':'band'),title:'Corte '+cut.sceneNumber,start,end,imagePrompt:'',videoPrompt:'',engine:'comfy',layoutId:l.id,cameraId:l.cameras[0].id,referenceIds:[],motion:[],locked:false}
     validateScene(p,draft);p.scenes.push(makeScene(draft))
   }
   return save(p,true)

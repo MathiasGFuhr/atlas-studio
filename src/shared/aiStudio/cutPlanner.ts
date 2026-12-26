@@ -32,6 +32,9 @@ export interface PlannedMusicCut {
   recommendedVideoEngine?: PlannedCutRecommendedVideoEngine
   /** Evidência acústica vocal independente medida neste intervalo (0..1). */
   acousticVocalScore?: number
+  /** Classificação escolhida no editor de música, quando houver: manda sobre a análise automática. */
+  editorChoice?: import('../musicAnalysis').MusicStructureChoice
+  editorSubtype?: string
   /** Fronteira exata na timeline principal (soma cobre [0, masterDurationSec] sem lacunas). */
   editStart: number
   editEnd: number
