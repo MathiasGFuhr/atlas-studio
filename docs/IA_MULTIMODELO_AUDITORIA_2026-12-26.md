@@ -1,6 +1,6 @@
 # IA multimodelo no Atlas: auditoria, oportunidades e proposta
 
-26/12/2026 · branch `feat/ia-multimodelo` (base `7c4c8bc`) · **fase 0 concluída (seção 11); fase 1 programada, sem teste com chaves reais (seção 12); fase 2 não começa antes desse teste; fases 2 a 6 são proposta**
+26/12/2026 · branch `feat/ia-multimodelo` (base `7c4c8bc`) · **fase 0 concluída (seção 11); fase 1 testada com chave real da Groq, falta a Cloudflare (seção 12); fase 2 não começa antes de a fase 1 fechar; fases 2 a 6 são proposta**
 
 ## 1. Resumo
 
@@ -179,7 +179,7 @@ Valor não informado pelo provedor aparece como "não informado", nunca como zer
 | Fase | Entrega | Só termina quando |
 |---|---|---|
 | 0 | Prova descartável do serviço dentro do Electron | Inicia, responde e encerra sem deixar processo; tamanho no instalador medido |
-| 1 (programada, sem teste real) | Central, chaves, política, registro e tela básica | Chave real testada; provedor não aprovado e custo desconhecido bloqueados em teste |
+| 1 (Groq testada; falta a Cloudflare) | Central, chaves, política, registro e tela básica | Chave real testada; provedor não aprovado e custo desconhecido bloqueados em teste |
 | 2 | Medições com casos do Atlas | Resultados repetíveis e comparados com o assistente atual |
 | 3 | Funções 1 a 4 | Cada função empata ou supera o critério e funciona sem o Antigravity |
 | 4 | Funções 5 a 8 | Busca por sentido supera a atual em consultas reais |
@@ -222,16 +222,18 @@ Cada fase passa por `typecheck`, testes, build e smoke do `AGENTS.md`.
 
 ## 12. Estado da fase 1 em 26/12/2026
 
-**Programada, sem teste com chaves reais.** O teste foi adiado por decisão do usuário. A fase só é concluída, e a fase 2 só começa, depois dele.
+**Groq testada com chave real; falta a Cloudflare.** A fase 2 só começa quando a fase 1 fechar.
+
+**Comprovado com a Groq, em 26/12/2026 às 12:47:** um pedido, atendido por `groq/openai/gpt-oss-20b` em 452 ms, com 77 tokens de entrada e 47 de saída. O catálogo oficial foi baixado. A chave da Groq e a chave-mestra não apareceram em texto aberto (UTF-8, UTF-16 e base64) nos 86 arquivos lidos do perfil; três arquivos `LOCK` do Chromium estavam em uso e não foram lidos.
 
 **Comprovado com provedores simulados:** rota única por provedor, bloqueios, causa real das falhas, nada de pedido, resposta ou chave no banco do serviço, remoção completa da chave e recuperação de banco danificado. O aplicativo montado inicia e encerra o serviço, e o Atlas abre sem erros. Suíte: 3.823 aprovados e 2 falhas fora desta mudança (`ComfyModelSyncService.test.ts`, atalho não permitido no Windows; `imagesFirstVideosSecond.acceptance.test.ts`, limite de 85 s, com tempos iguais aos da base `7c4c8bc` em 4 pares).
 
 **Não comprovado:**
-- Resposta real da Groq e da Cloudflare, e se o `gpt-oss-20b` está no plano gratuito da Cloudflare.
-- Busca das chaves reais em texto aberto num perfil usado.
+- Resposta real da Cloudflare, e se o `gpt-oss-20b` está no plano gratuito da Cloudflare.
+- Teste com o recurso desligado usando chave real (o bloqueio passou nos testes automáticos).
 - Instalador: só a pasta do aplicativo foi montada.
 
-**Para concluir:** abrir o Atlas num perfil separado, salvar as duas chaves de contas sem cartão, testar cada uma (`ok` no registro, com o provedor certo), testar desligado ("bloqueado, desligado") e procurar as chaves no perfil sem exibi-las. Reler o contrato da Cloudflare, que muda em 15/01/2027.
+**Para concluir:** abrir o Atlas num perfil separado, salvar o token da Cloudflare de uma conta sem cartão, testar (`ok` no registro, com o provedor certo), testar desligado ("bloqueado, desligado") e repetir a busca das chaves no perfil sem exibi-las. Reler o contrato da Cloudflare, que muda em 15/01/2027.
 
 **Pendências menores:** fechar o Atlas durante um teste deixa o envio fora do registro e do limite do dia; serviço travado só é trocado ao desligar ou após 10 min parado, e cada teste espera 25 s; preparar o pacote depende de baixar o catálogo usado só nos testes.
 
