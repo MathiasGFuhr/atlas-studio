@@ -1043,6 +1043,20 @@ export function parseEditorAiDirectorPlan(raw: string | Record<string, unknown>)
 }
 
 /** Plano determinístico completo 100% local (quando o usuário escolhe "Edição local (sem IA)"). */
+/**
+ * Onde o take longo muda de plano: na marcação musical mais próxima do meio.
+ * Sem marcação por perto, o ponto varia de um take ao outro para não virar um padrão.
+ */
+function punchInPoint(clip: EditorClip, cuts: readonly { timeSec: number }[], index: number): number {
+  const length = clipDuration(clip)
+  const middle = clip.start + length / 2
+  const phrase = cuts
+    .map((cut) => cut.timeSec)
+    .filter((time) => time >= clip.start + length * 0.35 && time <= clip.start + length * 0.65)
+    .sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle))[0]
+  return round2(phrase ?? clip.start + length * [0.52, 0.4, 0.61][index % 3]!)
+}
+
 export function buildLocalDeterministicAiPlan(input: {
   projectName: string
   timeline: EditorTimeline
@@ -1229,8 +1243,9 @@ export function buildLocalDeterministicAiPlan(input: {
 
     // 3. Abertura e encerramento com fade visual real em clipes multi-cena (e respiro 0.3s nos B-rolls)
     if (videoClips.length >= 2) {
-      const firstClip = videoClips[0]!
-      const lastClip = videoClips[videoClips.length - 1]!
+      // Abre e encerra o vídeo quem começa primeiro e quem termina por último, em qualquer faixa.
+      const firstClip = videoClips.reduce((best, c) => (c.start < best.start ? c : best))
+      const lastClip = videoClips.reduce((best, c) => (c.start + clipDuration(c) > best.start + clipDuration(best) ? c : best))
       operations.push({
         type: 'set_fades',
         clipId: firstClip.id,
@@ -1315,7 +1330,7 @@ export function buildLocalDeterministicAiPlan(input: {
     // 5. Cortes multicâmera com punch-in em takes longos (>= 5.2s), preservando 100% do LipSync
     const longClips = videoClips.filter((c) => clipDuration(c) >= 5.2).slice(0, 8)
     longClips.forEach((clip, idx) => {
-      const splitAtSec = round2(clip.start + clipDuration(clip) * 0.52)
+      const splitAtSec = punchInPoint(clip, input.timeline.musicalCuts ?? [], idx)
       const isBroll = brollClips.includes(clip)
       operations.push({
         type: 'split_and_punch_clip',
