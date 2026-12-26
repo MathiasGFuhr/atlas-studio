@@ -1,7 +1,7 @@
-import { beatLightsPrompt, REALISM_MOTION } from './sceneRealism'
-import { buildSpecializedLtxPerformancePrompt, inferInstrumentLtxMode, normalizeLtxVersion } from '../aiStudio/ltxPerformancePromptEngine'
+import { REALISM_MOTION } from './sceneRealism'
+import { buildPreviewComfyPrompt } from './comfyPrompt'
 import type { ComfyBatchStatus, ComfyBatchView, ComfyJobStatus, ComfyTiming } from '../comfy'
-import { PREVIEW_TRACKS, selectedImage, beatStage, crowdSinging, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
+import { PREVIEW_TRACKS, selectedImage, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
 import { productionManifest } from './timeline'
 
 /** `release`: o usuário conferiu no provedor e solta as cenas incertas. Nada é reenviado. */
@@ -48,32 +48,21 @@ export function fullyCovered(scene:PreviewScene,scenes:PreviewScene[]):boolean {
 }
 
 export function buildPreviewVideoPrompt(p:PreviewProject,s:PreviewScene,preset?:string):string {
-  const duration=s.end-s.start
+  if(resolvePreviewVideoEngine(s)==='comfy')return buildPreviewComfyPrompt(p,s,preset)
   const camera=p.layouts.find(l=>l.id===s.layoutId)?.cameras.find(c=>c.id===s.cameraId)
   const motion=s.motion.map(m=>`${m.start.toFixed(2)}–${m.end.toFixed(2)}s: ${m.camera}; ${m.action}`).join('\n')
   const direction=[s.videoPrompt.trim()||s.imagePrompt.trim()||s.title,motion].filter(Boolean).join('\n')
   const continuity='Animate the exact approved first frame. Preserve every visible identity, wardrobe, instrument, microphone, stage layout, lighting and spatial relationship. Do not relocate performers or create new people or props. Maintain a continuous shot and follow only the requested camera movement. '+REALISM_MOTION
-  if(crowdSinging(s)){
-    // O texto genérico de cena sem canto contradiz o coro que o áudio pede.
-    const crowd=direction.replace(/Pure non-vocal[^.]*\./gi,'').trim()
-    return [crowd,continuity,'The audience members already in the frame sing along together with the vocals heard in the provided audio: natural mouths opening and closing in time with the words, varied expressions, no exaggerated jaws. Any performer on stage stays distant or out of focus. When the vocals pause, the crowd closes their mouths and sways.',camera?`Starting camera: ${camera.name}.`:''].filter(Boolean).join('\n')
-  }
-  if(beatStage(s)){
-    // O texto genérico de LipSync faria o cantor, minúsculo no palco, virar assunto da cena.
-    const lights=/in time with the music/i.test(direction)?'':beatLightsPrompt(null)+'.'
-    return [direction,continuity,lights,'Keep the whole distant stage in frame for the entire shot, never pushing in to the performers. The tiny performers move naturally; the crowd sways gently with the music.'].filter(Boolean).join('\n')
-  }
-  if(resolvePreviewVideoEngine(s)==='flow'){
-    return [direction,continuity,s.track==='audience'?'Natural audience reactions timed to the musical energy; no invented dialogue.':s.track==='broll'?'Natural cinematic motion; no invented dialogue.':'',camera?`Starting camera: ${camera.name}.`:''].filter(Boolean).join('\n')
-  }
-  const vocals=(p.captions??[]).filter(c=>c.start<s.end&&c.end>s.start).map(c=>({startSec:Math.max(0,c.start-s.start),endSec:Math.min(duration,c.end-s.start)}))
-  const hints=[s.title,s.videoPrompt,s.imagePrompt].join(' ')
-  const mode=s.track==='band'?inferInstrumentLtxMode([hints]):(s.track==='singer'&&s.voice?s.voice==='both':/\b(dueto|duet)\b/i.test(hints))?'duet':/\b(fala|spoken|speech|narration)\b/i.test(hints)?'speech':'singing'
-  const specialized=buildSpecializedLtxPerformancePrompt({mode,workflowPreset:normalizeLtxVersion(preset),generationDurationSec:duration,
-    baseVisualPrompt:direction,cameraMotion:motion||undefined,cameraAngle:camera?.name,
-    vocalIntervals:s.track==='singer'?(vocals.length?vocals:[{startSec:0,endSec:duration}]):[],
-    experimentalIncludeLyrics:false})
-  return [specialized.prompt,direction,continuity].filter(Boolean).join('\n')
+  return [direction,continuity,s.track==='audience'?'Natural audience reactions timed to the musical energy; no invented dialogue.':s.track==='broll'?'Natural cinematic motion; no invented dialogue.':'',camera?`Starting camera: ${camera.name}.`:''].filter(Boolean).join('\n')
+}
+
+/** Marca dos textos do ComfyUI anteriores à revisão que os encurtou. */
+const FORMER_COMFY_PROMPT='Animate the exact approved first frame. Preserve every visible identity'
+export const formerComfyPrompt=(prompt:string)=>prompt.includes(FORMER_COMFY_PROMPT)
+/** O vídeo foi feito com o texto antigo desta mesma cena? Então a mudança é só do Atlas e não justifica pagar outra geração. */
+export function sameSceneInFormerPrompt(prompt:string,s:PreviewScene):boolean {
+  const motion=s.motion.map(m=>`${m.start.toFixed(2)}–${m.end.toFixed(2)}s: ${m.camera}; ${m.action}`).join('\n')
+  return formerComfyPrompt(prompt)&&prompt.includes([s.videoPrompt.trim()||s.imagePrompt.trim()||s.title,motion].filter(Boolean).join('\n')+'\n'+FORMER_COMFY_PROMPT)
 }
 
 export function planPreviewVideos(p:PreviewProject,preset?:string):PreviewVideoProduction {

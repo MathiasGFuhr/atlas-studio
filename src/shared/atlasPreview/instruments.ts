@@ -12,3 +12,16 @@ export function instrumentOf(name: string): InstrumentKind {
   if (/viol|viola|ukulele|cavaquinho|banjo/.test(n)) return 'guitar'
   return null
 }
+
+const ENGLISH: [RegExp, string][] = [
+  [/bateria|baterista|drum/, 'drum kit'], [/percuss|cajon|conga|pandeiro|bongo/, 'hand percussion'], [/sanfon|acordeo|gaita|accordion/, 'accordion'],
+  [/teclad|sintetiz|keyboard/, 'stage keyboard'], [/orgao/, 'organ'], [/piano/, 'piano'], [/violoncel/, 'cello'], [/violin|rabeca/, 'violin'],
+  [/trompet/, 'trumpet'], [/trombon/, 'trombone'], [/clarinet/, 'clarinet'], [/flaut/, 'flute'], [/sax/, 'saxophone'],
+  [/baixo|baixista|bass/, 'electric bass'], [/guitarra|guitarrist/, 'electric guitar'], [/ukulele|cavaquinho/, 'small four-string acoustic guitar'], [/banjo/, 'banjo'],
+  [/viola(?!o)/, 'ten-string acoustic guitar'], [/viol|guitar/, 'acoustic guitar'],
+]
+/** O mesmo instrumento em inglês, para os textos que vão aos geradores de vídeo. */
+export function instrumentEnglish(name: string): string | null {
+  const n = name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  return ENGLISH.find(([rule]) => rule.test(n))?.[1] ?? null
+}

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
-import { planPreviewVideos, type PreviewComfyProgress, type PreviewVideoAction, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
+import { formerComfyPrompt, planPreviewVideos, sameSceneInFormerPrompt, type PreviewComfyProgress, type PreviewVideoAction, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
 import { countComfyJobs, type ComfyBatchView } from '../../../shared/comfy'
 import { projectTimeline } from '../../../shared/atlasPreview/timeline'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
@@ -90,7 +90,8 @@ function alignEngines(p:PreviewProject,state:PreviewVideoProduction,statuses:Pre
   let changed=false
   for(const s of pending){
     const next=planned.get(s.sceneId)
-    if(!next||next.engine===s.engine)continue
+    // O texto do ComfyUI foi reescrito: o que ainda não saiu já vai com o novo.
+    if(!next||next.engine===s.engine&&!(s.engine==='comfy'&&formerComfyPrompt(s.prompt)))continue
     s.engine=next.engine;s.prompt=next.prompt
     s.fingerprint=fingerprint(next,next.engine==='comfy'?state.comfySettingsKey:state.flowSettingsKey)
     changed=true
@@ -116,11 +117,13 @@ export async function preparePreviewVideos(id:string,revision:number){
     if(old?.batch||old?.status==='running'||old?.status==='uncertain')throw new Error('Resolva ou encerre o lote anterior antes de preparar outra revisão.')
     const state=Object.assign(planPreviewVideos(p,keys.comfyPreset),keys)
     if(old?.revision===revision)state.deliveryNumber=old.deliveryNumber+1
+    // Texto reescrito pelo Atlas não é mudança do usuário: o vídeo pronto continua valendo, sem gerar de novo.
+    const sameAsBefore=(x:PreviewVideoScene,s:PreviewVideoScene)=>x.engine==='comfy'&&s.engine==='comfy'&&old?.comfySettingsKey===keys.comfySettingsKey&&x.track===s.track&&x.start===s.start&&x.end===s.end&&x.framePath===s.framePath&&sameSceneInFormerPrompt(x.prompt,p.scenes.find(v=>v.id===s.sceneId)!)
     // Reuse only exact unchanged generated inputs with verified files from the old revision.
     for(const s of state.scenes){
       s.fingerprint=fingerprint(s,s.engine==='comfy'?keys.comfySettingsKey:keys.flowSettingsKey)
-      const previous=old?.scenes.find(x=>x.sceneId===s.sceneId&&x.fingerprint===s.fingerprint&&x.status==='ready'&&x.video&&exists(x.video.path))
-      if(previous&&s.status==='waiting'){s.status='ready';s.video=previous.video}
+      const previous=old?.scenes.find(x=>x.sceneId===s.sceneId&&x.status==='ready'&&x.video&&exists(x.video.path)&&(x.fingerprint===s.fingerprint||sameAsBefore(x,s)))
+      if(previous&&s.status==='waiting'){s.status='ready';s.video=previous.video;s.prompt=previous.prompt}
       const otherEngine=old?.scenes.find(x=>x.sceneId===s.sceneId&&x.engine!==s.engine&&x.status==='ready'&&x.video&&exists(x.video.path)&&x.start===s.start&&x.end===s.end&&x.framePath===s.framePath&&(old.revision===revision||x.prompt===s.prompt))
       if(otherEngine&&s.status==='waiting')Object.assign(s,{status:'ready',video:otherEngine.video,engine:otherEngine.engine,fingerprint:otherEngine.fingerprint,prompt:otherEngine.prompt})
     }

@@ -1,6 +1,7 @@
 import type { PreviewCaption } from '../../../shared/atlasPreview/contracts'
 import { brollMayShowPerformance, mentionsPerformance } from '../../../shared/atlasPreview/sceneRealism'
 import { PRESENTATIONS, tellsStory } from '../../../shared/atlasPreview/presentations'
+import { hasPortuguese } from '../../../shared/atlasPreview/promptLanguage'
 import { mentionsSinger } from '../../../shared/atlasPreview/voices'
 import type { AutomaticScene, SceneWriterInput, SceneWriterResult, WrittenScene } from './automaticDirection'
 import { directAutomaticScene, findMusician } from './automaticDirection'
@@ -42,6 +43,7 @@ export function rejectWrittenScene(scene: AutomaticScene, written: WrittenScene,
   const body = `${written.shot} ${written.motion}`
   if (!scene.spec.choices.includes(written.track)) return `a faixa precisa ser uma destas: ${scene.spec.choices.join(', ')}`
   if (written.shot.trim().length < 40 || !written.motion.trim() || !written.title.trim()) return 'faltou descrever o plano, o movimento ou o título'
+  if (hasPortuguese(written.shot, [...singers, ...musicians]) || hasPortuguese(written.motion, [...singers, ...musicians])) return '"shot" e "motion" precisam estar em inglês'
   const namesSinger = singers.some((name) => name.trim() && all.toLowerCase().includes(name.trim().toLowerCase()))
   const living = written.track === 'broll' && Boolean(scene.spec.living)
   const far = written.track === 'broll' && Boolean(scene.spec.stageLights)
