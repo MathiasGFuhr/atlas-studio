@@ -54,6 +54,7 @@ describe('a IA escreve cada cena', () => {
     const prompt = m.ai.mock.calls[0][1].prompt as string
     expect(prompt).toContain('nunca usar luz verde')
     expect(prompt).toContain('a letra inteira')
+    expect(prompt).toContain('nunca ponha plateia atrás deles')
     expect(prompt).toContain('canta: "linha cantada número 1')
   })
 
@@ -73,6 +74,8 @@ describe('a IA escreve cada cena', () => {
     const written: WrittenScene = { ...good(livia, 3), track: 'singer', shot: 'Tight 85mm portrait of Daniel leaning into the microphone, warm rim light' }
     expect(rejectWrittenScene(livia, written, [], ['Daniel', 'Livia'], [])).toBe('nesta cena quem aparece cantando é só Livia')
     expect(rejectWrittenScene(livia, { ...written, shot: written.shot.replace('Daniel', 'Livia') }, [], ['Daniel', 'Livia'], [])).toBeNull()
+    expect(rejectWrittenScene(livia, { ...written, shot: 'Focused 85mm portrait of Livia leaning into the microphone, warm light' }, [], ['Ed Lima', 'Livia'], [])).toBeNull()
+    expect(rejectWrittenScene(livia, { ...written, shot: 'Tight 85mm portrait, MC Daniel singing beside her at the microphone' }, [], ['MC Daniel', 'MC Livia'], [])).toContain('só MC Livia')
   })
 
   it('não repete ideia de plateia ou B-roll que já está em outro clipe', async () => {

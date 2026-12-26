@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PreviewScene } from '../../../shared/atlasPreview/contracts'
 import type { PreviewAiChatMessage } from '../../../shared/atlasPreview/chat'
-import { lastSceneReply, sceneRequestPhase } from './sceneRequest'
+import { lastSceneAsk, lastSceneReply, sceneRequestPhase } from './sceneRequest'
 
 const scene = (over: Partial<PreviewScene> = {}): PreviewScene =>
   ({ id: 's', inputRevision: 1, chosenImageId: 'i', images: [{ id: 'i', inputRevision: 1, createdAt: '2026-12-25T10:00:00Z' }], ...over }) as unknown as PreviewScene
@@ -40,5 +40,12 @@ describe('pedido de mudança da cena', () => {
     const chat = [message('user', '2026-12-25T11:00:00Z', 's'), message('assistant', '2026-12-25T11:01:00Z'), message('user', '2026-12-25T11:02:00Z', 'outra'), message('assistant', '2026-12-25T11:03:00Z')]
     expect(lastSceneReply(chat, scene())?.createdAt).toBe('2026-12-25T11:01:00Z')
     expect(lastSceneReply(chat, scene({ id: 'x' }))).toBeNull()
+  })
+
+  it('oferece lembrar o último pedido desta cena, mesmo antes da resposta', () => {
+    const chat = [{ ...message('user', '2026-12-25T11:00:00Z', 's'), text: 'banda de frente' }, message('assistant', '2026-12-25T11:01:00Z'), { ...message('user', '2026-12-25T11:02:00Z', 'outra'), text: 'mais luz' }]
+    expect(lastSceneAsk(chat, [], 's')).toBe('banda de frente')
+    expect(lastSceneAsk(chat, [{ sceneId: 's', text: 'mais perto' }, { sceneId: 'outra', text: 'x' }], 's')).toBe('mais perto')
+    expect(lastSceneAsk(chat, [], 'nova')).toBeNull()
   })
 })

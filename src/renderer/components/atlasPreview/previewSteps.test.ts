@@ -85,7 +85,9 @@ describe('imagem sem confirmação do Flow', () => {
   })
   it('só continua a criação quando nada mais está em dúvida', () => {
     expect(resumesAfterReconcile(project({ automation: automation('frames', 'frames'), scenes: [stuck] }))).toBe(false)
-    expect(resumesAfterReconcile(project({ automation: automation('frames', 'frames'), scenes: [scene()] }))).toBe(true)
+    // Ainda criando as outras: o ciclo pega a cena liberada sozinho.
+    expect(resumesAfterReconcile(project({ automation: automation('frames', 'frames'), scenes: [scene()] }))).toBe(false)
+    expect(resumesAfterReconcile(project({ automation: { ...automation('frames', 'frames')!, interrupted: true }, scenes: [scene()] }))).toBe(true)
     expect(resumesAfterReconcile(project({ automation: automation('failed', 'frames'), scenes: [scene()] }))).toBe(true)
   })
   it('respeita a pausa pedida e não religa uma produção encerrada ou manual', () => {

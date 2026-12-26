@@ -185,6 +185,9 @@ describe('Produção de vídeo do Atlas Preview',()=>{
     expect(prompt('both')).toContain('DUET VOCAL PRIORITY')
     expect(prompt('primary')).not.toContain('DUET VOCAL PRIORITY')
     expect(prompt('primary')).toBe(prompt())
+    const brief='Dueto romântico ao entardecer'
+    expect(buildPreviewVideoPrompt(p,scene({voice:'secondary',imagePrompt:brief}),'ltx-2.3-hq-a')).not.toContain('DUET VOCAL PRIORITY')
+    expect(buildPreviewVideoPrompt(p,scene({imagePrompt:brief}),'ltx-2.3-hq-a')).toContain('DUET VOCAL PRIORITY')
     expect(toSceneDraft(scene({voice:'primary'})).voice).toBe('primary')
     expect(toSceneDraft(scene({voice:'primary',track:'band'}))).not.toHaveProperty('voice')
   })

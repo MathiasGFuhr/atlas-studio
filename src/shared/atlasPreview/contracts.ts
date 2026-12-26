@@ -180,6 +180,13 @@ export interface PreviewAutomation {
 }
 /** Com as referências prontas, a IA já pode mudar cenas: a criação automática lê o plano de novo a cada envio. */
 export const automationBlocksAiEdits = (a: PreviewAutomation|undefined) => !!a && a.status!=='review' && a.phase!=='frames'
+/** Com tantas imagens sem confirmação ao mesmo tempo, o problema é do Flow: enviar mais só aumentaria a lista. */
+export const MAX_UNCONFIRMED_FRAMES = 3
+/** Cenas do plano confirmado que nunca tiveram imagem e podem ser enviadas. A que espera confirmação fica de fora: reenviar poderia duplicar. */
+export function automaticFrameQueue(p: Pick<PreviewProject,'scenes'|'automation'>): PreviewScene[] {
+  if (p.scenes.filter(s => s.generation?.status==='uncertain').length >= MAX_UNCONFIRMED_FRAMES) return []
+  return p.scenes.filter(s => p.automation?.sceneReferences?.[s.id] && !s.images.length && !s.locked && s.imagePrompt.trim() && s.generation?.status!=='uncertain')
+}
 export const automationRunning = (a: PreviewAutomation|undefined) => !!a && ['analyzing','references','frames'].includes(a.status)
 export interface PreviewProject {
   schemaVersion: 1; id: string; sourceProjectId: string; trackId: string; name: string; channelName: string|null;

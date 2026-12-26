@@ -1,4 +1,4 @@
-import { displayImage, type PreviewProject, type PreviewScene } from '../../../shared/atlasPreview/contracts'
+import { automationRunning, displayImage, type PreviewProject, type PreviewScene } from '../../../shared/atlasPreview/contracts'
 import type { inspectPreviewMontage, planShortGapRepairs, PreviewGap } from '../../../shared/atlasPreview/timeline'
 import type { PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
 
@@ -50,7 +50,7 @@ const clock = (t: number): string => `${Math.floor(t / 60)}:${String(Math.floor(
 
 export interface UncertainImage { label: string; detail?: string; scene?: PreviewScene }
 
-/** Imagens enviadas que o Flow não confirmou: a criação automática só continua depois de resolvê-las. */
+/** Imagens enviadas que o Flow não confirmou: as outras cenas seguem, e a produção só termina depois de resolvê-las. */
 export function uncertainImages(p: PreviewProject): UncertainImage[] {
   return [
     ...(p.automation?.references.filter((j) => j.status === 'uncertain').map((j) => ({ label: j.title, detail: j.error })) ?? []),
@@ -67,10 +67,10 @@ export function uncertainNames(items: readonly UncertainImage[]): string {
   return items.slice(0, 3).map((i) => i.label).join(', ') + (items.length > 3 ? ` e mais ${items.length - 3}` : '')
 }
 
-/** A criação parou por falta de confirmação e já pode seguir. Uma pausa pedida pela pessoa continua valendo. */
+/** A criação parou por falta de confirmação e já pode seguir. Se ainda está criando, ela pega a cena liberada sozinha. Uma pausa pedida pela pessoa continua valendo. */
 export function resumesAfterReconcile(p: PreviewProject): boolean {
   const status = p.automation?.status
-  return !!status && status !== 'review' && status !== 'paused' && uncertainImages(p).length === 0
+  return !!status && !(automationRunning(p.automation) && !p.automation?.interrupted) && status !== 'review' && status !== 'paused' && uncertainImages(p).length === 0
 }
 
 /** Cenas com texto pronto e sem imagem atual. */

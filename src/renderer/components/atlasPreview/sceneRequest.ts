@@ -15,6 +15,13 @@ export function lastSceneReply(messages: readonly PreviewAiChatMessage[], scene:
   return Date.parse(reply.createdAt) > newest ? reply : null
 }
 
+/** Último pedido feito para esta cena, respondido ou ainda na fila: é o que pode virar regra do Atlas Neural. */
+export function lastSceneAsk(messages: readonly PreviewAiChatMessage[], jobs: readonly { sceneId: string | null; text: string }[], sceneId: string): string | null {
+  return jobs.filter((j) => j.sceneId === sceneId).at(-1)?.text
+    ?? messages.filter((m) => m.role === 'user' && m.scene?.id === sceneId).at(-1)?.text
+    ?? null
+}
+
 export type SceneRequestPhase = 'first' | 'ask' | 'writing' | 'ready' | 'unchanged'
 
 /**

@@ -59,6 +59,48 @@ function whoSings(raw: unknown, names: PreviewVoiceNames): PreviewVoice | null {
   return primary ? 'primary' : secondary ? 'secondary' : null
 }
 
+const NAME_TITLES = new Set(['mc', 'dj', 'dr', 'dra', 'pr', 'pra', 'pastor', 'pastora', 'padre', 'irmao', 'irma', 'cantor', 'cantora', 'ministro', 'ministra', 'banda'])
+const nameKey = (name: string) => plain(name).split(' ').find((word) => !NAME_TITLES.has(word)) ?? ''
+
+/** O texto cita este cantor, e não o outro da dupla? Só palavras inteiras; o primeiro nome precisa de maiúscula ("Sol" não é "sol"). */
+export function mentionsSinger(text: string, name: string, other: string): boolean {
+  const full = plain(name), mine = plain(other)
+  if (!full) return false
+  const said = ` ${plain(text)} `
+  if ((mine.includes(full) ? said.replaceAll(` ${mine} `, ' ') : said).includes(` ${full} `) && full.includes(' ')) return true
+  const key = nameKey(name)
+  if (!key || key === nameKey(other)) return false
+  return (text.match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).some((word) => plain(word) === key && word[0] !== word[0].toLowerCase())
+}
+
+/** Quem canta segundo o texto novo de uma cena; se ele não deixa claro, vale quem já cantava. */
+export function voiceFromText(text: string, names: PreviewVoiceNames, current: PreviewVoice): PreviewVoice {
+  const primary = mentionsSinger(text, names.primary, names.secondary), secondary = mentionsSinger(text, names.secondary, names.primary)
+  return primary === secondary ? current : primary ? 'primary' : 'secondary'
+}
+
+type HeardTurn = Omit<PreviewVoiceTurn, 'id'>
+/** Vozes diferentes ao mesmo tempo viram Juntos; sobra pequena de um verso no outro é só imprecisão da IA. */
+function withoutOverlaps(found: HeardTurn[]): HeardTurn[] {
+  const queue = [...found], out: HeardTurn[] = []
+  const order = () => queue.sort((a, b) => a.start - b.start || b.end - a.end)
+  while (order().length) {
+    const a = queue.shift()!, b = queue[0]
+    if (!b || b.start >= a.end) { out.push(a); continue }
+    queue.shift()
+    if (b.start > a.start) out.push({ ...a, end: b.start })
+    const until = Math.min(a.end, b.end), nested = b.end <= a.end
+    const together = a.voice !== b.voice && (nested || until - b.start >= MIN_TAKE)
+    if (!together) queue.push(b)
+    else {
+      queue.push({ start: b.start, end: until, voice: 'both', spoken: a.spoken && b.spoken, text: [...new Set([a.text, b.text])].filter(Boolean).join(' / ').slice(0, 400), doubt: 'A IA ouviu os dois ao mesmo tempo.' })
+      if (b.end > until) queue.push({ ...b, start: until })
+    }
+    if (a.end > b.end) queue.push({ ...a, start: b.end, doubt: a.voice === b.voice ? a.doubt : a.doubt ?? 'A IA misturou os tempos neste ponto.' })
+  }
+  return out
+}
+
 /** Ajusta tempos e nomes da resposta da IA que ouviu a música. */
 export function normalizeVoiceTurns(raw: unknown, names: PreviewVoiceNames, duration: number): PreviewVoiceTurn[] {
   const round = (value: number) => Math.round(Math.min(duration, Math.max(0, value)) * 100) / 100
@@ -71,10 +113,8 @@ export function normalizeVoiceTurns(raw: unknown, names: PreviewVoiceNames, dura
       start: round(r.start), end: round(r.end), voice: who ?? ('both' as const), spoken: r.tipo === 'fala',
       text: String(r.texto ?? '').trim().slice(0, 400), doubt: who === null ? 'A IA não identificou a voz.' : unsure ? 'A IA não teve certeza.' : null,
     }]
-  }).sort((a, b) => a.start - b.start)
-  const turns = found
-    .map((turn, i) => ({ ...turn, end: Math.min(turn.end, found[i + 1]?.start ?? turn.end) }))
-    .filter((turn) => turn.end > turn.start)
+  }).filter((turn) => turn.end > turn.start).slice(0, MAX_VOICE_TURNS)
+  const turns = withoutOverlaps(found)
     .slice(0, MAX_VOICE_TURNS)
     .map((turn, i) => ({ id: `v${i + 1}`, ...turn }))
   if (!turns.length) throw new Error('A IA não devolveu quem canta. Tente de novo ou marque à mão.')

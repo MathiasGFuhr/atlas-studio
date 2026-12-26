@@ -129,8 +129,10 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   if(!plan.cuts.length||Math.abs(plan.durationSec-p.duration)>.3)throw new Error('A análise musical não corresponde ao áudio do Preview.')
   const cleanCaptions=filterHallucinatedPreviewCaptions(captionsInput??plan.captions??p.captions??[],p.duration)
   const takes=config.formation==='duo'&&singers.length>1&&turns?.length?voiceTakes(turns):[]
-  const cuts=takes.length?splitCutsByVoice(plan.cuts,takes,(c,i)=>isCutActivelySung(c,plan.cuts,i,cleanCaptions)).map((c,i)=>({...c,sceneNumber:i+1})):plan.cuts
-  const segments=analyzeMusicalStructure({cuts:cuts.map((c,idx)=>{const sung=isCutActivelySung(c,cuts,idx,cleanCaptions);return{sceneNumber:c.sceneNumber,startSec:c.editStartSec,endSec:c.editEndSec,requiresLipSync:sung,intervalClass:sung?c.intervalClass:'instrumental',lyricText:sung?(c.editorialLyricExcerpt??''):'',sectionLabel:c.section??c.label}}),durationSec:p.duration,bpm:plan.bpm,bandInstruments:musicians.map(m=>m.name)})
+  // O canto é decidido no corte inteiro: o pedaço da resposta do outro cantor pode não ter legenda.
+  const heard=plan.cuts.map((c,i)=>({...c,sung:isCutActivelySung(c,plan.cuts,i,cleanCaptions)}))
+  const cuts=takes.length?splitCutsByVoice(heard,takes,c=>c.sung).map((c,i)=>({...c,sceneNumber:i+1})):heard
+  const segments=analyzeMusicalStructure({cuts:cuts.map(c=>{const sung=c.sung;return{sceneNumber:c.sceneNumber,startSec:c.editStartSec,endSec:c.editEndSec,requiresLipSync:sung,intervalClass:sung?c.intervalClass:'instrumental',lyricText:sung?(c.editorialLyricExcerpt??''):'',sectionLabel:c.section??c.label}}),durationSec:p.duration,bpm:plan.bpm,bandInstruments:musicians.map(m=>m.name)})
   const result:AutomaticScene[]=[]
   const used=new Set<string>()
   const seed=[...p.id].reduce((n,v)=>n+v.charCodeAt(0),0)
@@ -174,7 +176,7 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
     if(end-start<.05)throw new Error('Corte musical inválido.')
     cursor=end
     const n=(seed+i)%3
-    const vocal=isCutActivelySung(cut,cuts,i,cleanCaptions)
+    const vocal=cut.sung
     const section=vocal?(seg?.labelPt??cut.section??cut.label):(i===0?'Abertura instrumental':seg?.labelPt??'Trecho instrumental')
     const matchedLyrics=captionsInRange(cleanCaptions,start,end).map(c=>c.text).join(' ').trim()
     const lyric=vocal?(matchedLyrics||cut.editorialLyricExcerpt||''):''

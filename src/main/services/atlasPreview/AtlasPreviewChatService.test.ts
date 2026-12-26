@@ -116,6 +116,23 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
     await expect(send('nao-existe', 'X')).rejects.toThrow(/cena deste pedido não existe mais/)
   })
 
+  it('na dupla, mudar o cantor pela conversa muda quem canta na cena e a foto dele', async () => {
+    mocks.cast.mockImplementation((id: string) => ({ channelId: id, stageName: id === 'ch-2' ? 'Livia' : 'Daniel', characterSheetPath: null, bandSheetPath: null, bandMembers: [], musicalStyleNotes: '' }))
+    let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false, secondaryChannelId: 'ch-2' })
+    const layout = p.layouts.find((l) => l.id === p.layoutId)!
+    p = await patchPreview(p.id, p.revision, { kind: 'addScene', scene: { track: 'singer', title: 'Verso', start: 10, end: 18, imagePrompt: 'Close-up of Daniel', videoPrompt: '', engine: 'comfy', layoutId: layout.id, cameraId: layout.cameras[0]!.id, referenceIds: [], motion: [], locked: false, voice: 'primary' } })
+    const id = p.scenes[0]!.id
+    const send = async (action: object) => {
+      const out = await sendPreviewChat({ previewId: p.id, revision: p.revision, text: 'muda', provider: 'codex', selectedSceneId: id }, makeDeps(() => JSON.stringify({ reply: 'ok', actions: [action] })))
+      p = out.project
+      return p.scenes.find((s) => s.id === id)!.voice
+    }
+    expect(await send({ kind: 'update_scene', sceneId: id, imagePrompt: 'Close-up of Daniel, warmer light' })).toBe('primary')
+    expect(await send({ kind: 'update_scene', sceneId: id, imagePrompt: 'Close-up of Livia at her microphone' })).toBe('secondary')
+    expect(await send({ kind: 'update_scene', sceneId: id, imagePrompt: 'Two-shot at the microphones', voice: 'both' })).toBe('both')
+    expect(await send({ kind: 'bulk_update_scenes', sceneIds: [id], voice: 'primary' })).toBe('primary')
+  })
+
   it('cria cena na agulha, aplica trava não-vocal, refaz prompt, move, divide, apaga e respeita cenas travadas', async () => {
     let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
     const refStage = path.join(mocks.root, 'stage.png')

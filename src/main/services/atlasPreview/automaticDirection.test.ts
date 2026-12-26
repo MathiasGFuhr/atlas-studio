@@ -163,6 +163,20 @@ describe('dupla: cada cena mostra quem canta', () => {
 })
 
 describe('corte dividido onde a voz muda', () => {
+  it('resposta do segundo cantor sem legenda continua sendo cena dele', () => {
+    const captions = [{ start: 0.3, end: 7.7, text: 'verso inteiro' }, { start: 8.3, end: 10.5, text: 'só a primeira parte' }]
+    const plan = { durationSec: 16, bpm: 100, captions, cuts: [[0, 8], [8, 16]].map(([a, b], i) => ({ sceneNumber: i + 1, editStartSec: a, editEndSec: b, intervalClass: 'lead_vocal', requiresLipSync: true, section: 'Verso', label: '', editorialLyricExcerpt: '' })) } as unknown as FlowMusicPlan
+    let n = 0
+    const layout = defaultStage(() => `id${++n}`, ['Daniel', 'Livia'], [{ name: 'Zé', instrument: 'Violão' }])
+    addDetailCameras(layout, true)
+    const turn = (start: number, end: number, voice: PreviewVoice): PreviewVoiceTurn => ({ id: `t${start}`, start, end, voice, spoken: false, text: '', doubt: null })
+    const all = automaticScenes({ id: 'preview', duration: 16, captions } as unknown as PreviewProject, plan, { ...config, formation: 'duo', secondaryChannelId: 'c2' }, layout, captions, [turn(0.3, 10.8, 'primary'), turn(12, 15.8, 'secondary')])
+    const livia = all.find((s) => s.draft.voice === 'secondary')
+    expect(livia?.draft).toMatchObject({ track: 'singer', end: 16 })
+    // O começo pode ficar sob a cena de cobertura da troca.
+    expect(livia!.draft.start).toBeGreaterThanOrEqual(11.39)
+    expect(livia!.draft.start).toBeLessThan(13.5)
+  })
   const cut = (editStartSec: number, editEndSec: number) => ({ editStartSec, editEndSec })
   const spans = (cuts: ReturnType<typeof cut>[]) => cuts.map((c) => [c.editStartSec, c.editEndSec])
   const takes = (at: number) => [{ start: 0, end: at, voice: 'primary' as const }, { start: at + 0.4, end: 20, voice: 'secondary' as const }]
