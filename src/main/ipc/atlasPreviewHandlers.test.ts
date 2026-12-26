@@ -51,12 +51,14 @@ describe('Atlas Preview – todos os IPCs restritos à estação autorizada', ()
     expect(spies.openDialog).not.toHaveBeenCalled()
     for (const spy of [spies.create, spies.listen, spies.cancel, spies.remove]) expect(spy).not.toHaveBeenCalled()
   })
-  it('criar em dupla já começa a ouvir; falha ao ouvir não impede a criação', async () => {
+  it('criar já começa a ouvir, no solo e na dupla; falha ao ouvir não impede a criação', async () => {
     const create = spies.handlers.get(IPC.atlasPreview.create)!
     const input = { projectId: 'p', trackId: 't', mode: 'automatic', importLive: false }
     spies.create.mockResolvedValue({ id: 'novo' })
-    await create(null, input)
+    await create(null, { ...input, mode: 'manual' })
     expect(spies.listen).not.toHaveBeenCalled()
+    await create(null, input)
+    expect(spies.listen).toHaveBeenCalledWith('novo', null, expect.anything())
     spies.listen.mockImplementation(() => { throw new Error('sem Antigravity') })
     expect(await create(null, { ...input, secondaryChannelId: 'c2' })).toEqual({ id: 'novo' })
     expect(spies.listen).toHaveBeenCalledWith('novo', 'c2', expect.anything())

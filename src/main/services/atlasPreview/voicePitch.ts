@@ -57,7 +57,7 @@ export function medianPitch(samples: Float32Array, rate: number, start: number, 
 
 /** Compara cada trecho com a altura habitual das duas vozes. Só opina quando elas são bem diferentes. */
 export function flagPitchDoubts(turns: PreviewVoiceTurn[], pitchOf: (turn: PreviewVoiceTurn) => number | null): { turns: PreviewVoiceTurn[]; checked: boolean } {
-  const pitches = new Map(turns.map((turn) => [turn.id, turn.voice === 'both' ? null : pitchOf(turn)]))
+  const pitches = new Map(turns.map((turn) => [turn.id, turn.voice === 'both' || turn.voice === 'crowd' ? null : pitchOf(turn)]))
   const center = (voice: 'primary' | 'secondary') => {
     const anchors = turns.filter((t) => t.voice === voice && (t.spoken || t.end - t.start >= 4)).flatMap((t) => pitches.get(t.id) ?? [])
     return anchors.length < 2 ? null : median(anchors)
@@ -71,7 +71,7 @@ export function flagPitchDoubts(turns: PreviewVoiceTurn[], pitchOf: (turn: Previ
     checked: true,
     turns: turns.map((turn) => {
       const pitch = pitches.get(turn.id) ?? null
-      if (turn.doubt || turn.voice === 'both' || pitch === null || turn.end - turn.start < 1) return turn
+      if (turn.doubt || turn.voice === 'both' || turn.voice === 'crowd' || pitch === null || turn.end - turn.start < 1) return turn
       // Cantor grave sobe muito no refrão: só estranha quando passa da voz aguda.
       const wrong = turn.voice === lowVoice ? pitch > high * 1.25 : pitch < Math.sqrt(low * high)
       return wrong ? { ...turn, doubt: 'A voz medida parece de outra pessoa.' } : turn

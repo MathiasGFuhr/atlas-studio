@@ -1,9 +1,10 @@
 import type { PreviewAutomaticConfig } from '../../../shared/atlasPreview/contracts'
 import type { PreviewVoiceNames, PreviewVoiceSnapshot } from '../../../shared/atlasPreview/voices'
 
-/** Motivo que impede criar as imagens de uma dupla, ou null quando está liberado. */
+/** Motivo que impede criar as imagens, ou null quando está liberado. */
 export function voicesBlock(config: PreviewAutomaticConfig, voices: PreviewVoiceSnapshot | null): string | null {
-  if (config.formation !== 'duo') return null
+  // No solo a lista só melhora as cenas da plateia: espera a escuta em andamento, sem exigir conferência.
+  if (config.formation !== 'duo') return config.audience && voices?.status === 'listening' && !voices.secondaryChannelId ? 'O Atlas ainda está ouvindo onde a plateia canta.' : null
   if (!voices || voices.status === 'idle') return 'Falta descobrir quem canta cada trecho.'
   if (voices.secondaryChannelId !== config.secondaryChannelId) return 'O segundo cantor mudou. Ouça a música de novo.'
   if (voices.status === 'failed') return 'Falta descobrir quem canta cada trecho.'

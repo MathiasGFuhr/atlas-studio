@@ -9,15 +9,15 @@ export interface PreviewVoicesState {
   voices: PreviewVoiceSnapshot | null
   busy: boolean
   error: string
-  listen: (secondaryChannelId: string) => void
+  listen: (secondaryChannelId: string | null) => void
   cancel: () => void
-  manual: (secondaryChannelId: string) => void
-  together: (secondaryChannelId: string) => void
+  manual: (secondaryChannelId: string | null) => void
+  together: (secondaryChannelId: string | null) => void
   /** Cada correção é salva na hora; `confirmed` libera a criação das imagens. */
   save: (turns: PreviewVoiceTurn[], confirmed: boolean) => void
 }
 
-/** Quem canta cada trecho da dupla. A escuta segue no Atlas mesmo com esta tela fechada. */
+/** Quem canta cada trecho: a dupla e a plateia. A escuta segue no Atlas mesmo com esta tela fechada. */
 export function usePreviewVoices(previewId: string, enabled: boolean): PreviewVoicesState {
   const [voices, setVoices] = useState<PreviewVoiceSnapshot | null>(null)
   const [busy, setBusy] = useState(false)

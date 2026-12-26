@@ -12,7 +12,8 @@ import type {
   PreviewAiSendResult,
 } from '../../../shared/atlasPreview/chat'
 import { PreviewAiActionSchema } from '../../../shared/atlasPreview/chat'
-import { voiceFromText, type PreviewVoice } from '../../../shared/atlasPreview/voices'
+import { usableVoiceTurns, voiceFromText, voiceTakes, type PreviewVoice } from '../../../shared/atlasPreview/voices'
+import { readPreviewVoices } from './previewVoiceStore'
 import {
   StageLayoutSchema,
   normalizeStageLayout,
@@ -1810,6 +1811,7 @@ export async function sendPreviewChat(
     memories: memories.block,
     usedElsewhere: shotsFromOtherPreviews(input.previewId, 50),
     openings: openingsFromOtherPreviews(input.previewId),
+    crowdTakes: currentProject.automation?.config.audience === false ? [] : voiceTakes(usableVoiceTurns(readPreviewVoices(getPreviewProjectDir(input.previewId), input.previewId))).filter((t) => t.voice === 'crowd'),
     history,
     userText: userMessage.text,
     playheadSec: input.playheadSec ?? null,

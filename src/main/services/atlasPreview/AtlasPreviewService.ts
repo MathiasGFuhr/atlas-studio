@@ -25,6 +25,7 @@ import { BROLL_PROMPT,REALISM_PROMPT,brollMayShowPerformance } from '../../../sh
 import { isOpeningScene } from './previewOpening'
 import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
 import { readPreviewVoices } from './previewVoiceStore'
+import { usableVoiceTurns } from '../../../shared/atlasPreview/voices'
 import { ownerStationGate } from '../security/ownerStationGate'
 
 const root=()=>path.join(getUserDataPath(),'atlas-preview')
@@ -850,7 +851,7 @@ async function advanceAutomatic(id:string){
       p=read(id);a=p.automation!
       const captions=resolvePreviewCaptions(p.sourceProjectId,p.trackId,p.duration,plan)
       if(captions.length)p.captions=captions
-      let drafts=automaticScenes(p,plan,a.config,stage(p,p.layoutId),captions,readPreviewVoices(projectDir(id),id).turns)
+      let drafts=automaticScenes(p,plan,a.config,stage(p,p.layoutId),captions,usableVoiceTurns(readPreviewVoices(projectDir(id),id)))
       if(sceneWriter){
         a.direction={total:drafts.length,written:0,writing:true};save(p)
         const progress=(written:number)=>{const live=read(id);if(live.automation?.direction){live.automation.direction.written=written;save(live)}}

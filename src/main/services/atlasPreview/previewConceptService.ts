@@ -15,7 +15,7 @@ import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 import { readArtistCastForChannel } from '../liveDirector/LiveDirectorService'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
 import { runReleaseAi } from '../production/releaseAi'
-import { describeVoices } from '../../../shared/atlasPreview/voices'
+import { describeVoices, usableVoiceTurns } from '../../../shared/atlasPreview/voices'
 import { ensurePreviewMusicPlan } from './previewMusicPlan'
 import { readPreviewVoices } from './previewVoiceStore'
 import { previewNeuralMemories } from './previewNeuralMemories'
@@ -84,7 +84,7 @@ export function buildPreviewConceptPrompt(params: {
   idea: PreviewConceptIdea | null
   messages: PreviewConceptMessage[]
   memories: string
-  /** Quem canta cada trecho, em dupla. */
+  /** Quem canta cada trecho: a dupla e a plateia. */
   voices?: string
   /** Aberturas dos outros clipes, que não devem voltar. */
   openings?: readonly OpeningShot[]
@@ -126,8 +126,8 @@ export function buildPreviewConceptPrompt(params: {
 - As imagens fora da apresentação (B-roll) mostram o mundo da letra: lugares, objetos e natureza.${config.presentation === 'clip' ? '' : ' Nunca banda, cantor, instrumentos, microfone ou palco vazio.'}
 - title: nome curto da ideia. story: o que acontece do começo ao fim. mood: sentimento e energia.
 - wardrobeSinger: roupa completa do cantor (peças, tecido, cor, calçado, acessórios), um único figurino do começo ao fim. wardrobeSecond: do segundo cantor, vazio se for solo. wardrobeBand: da banda, vazio se não houver.
-- scenery: lugar, hora do dia, arquitetura, materiais, um único cenário. props: microfone e objetos de cena. lighting, palette e camera: luz, cores e linguagem de câmera. audience: quem é e como reage, vazio se não houver plateia. O público canta junto só em um ou outro refrão; no resto, escuta e reage.
-- moments: de 5 a 12 trechos em ordem, com start e end em segundos dentro da duração, seguindo as partes reais da música. Cada um diz o que se vê ali; o primeiro começa em 0 e é a abertura do vídeo, com a imagem única que prende o espectador. Nos trechos cantados o cantor aparece de perto; nos instrumentais, sem canto.
+- scenery: lugar, hora do dia, arquitetura, materiais, um único cenário. props: microfone e objetos de cena. lighting, palette e camera: luz, cores e linguagem de câmera. audience: quem é e como reage, vazio se não houver plateia. Onde a lista diz "Só a plateia", o cantor fica calado e o momento é do público cantando, de perto. Fora disso, o público canta junto em um ou outro refrão; no resto, escuta e reage.
+- moments: de 5 a 12 trechos em ordem, com start e end em segundos dentro da duração, seguindo as partes reais da música. Cada um diz o que se vê ali; o primeiro começa em 0 e é a abertura do vídeo, com a imagem única que prende o espectador. Nos trechos cantados pelo cantor ele aparece de perto; nos instrumentais, sem canto.
 - Não mude rosto, idade nem corpo dos artistas. Não coloque textos, letreiros ou logotipos.`,
   ].filter(Boolean).join('\n\n')
 }
@@ -151,8 +151,9 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     const stored = read(id)
     const cast = context.artistCast
     const heard = readPreviewVoices(getPreviewProjectDir(id), id)
-    const voices = config.formation === 'duo' && heard.status !== 'listening' && heard.secondaryChannelId === config.secondaryChannelId
-      ? describeVoices(heard.turns, { primary: cast?.stageName ?? project.channelName ?? 'Cantor 1', secondary: second?.stageName ?? 'Segundo cantor' }) : ''
+    const listed = heard.status !== 'listening' && heard.secondaryChannelId === (config.formation === 'duo' ? config.secondaryChannelId : null) ? usableVoiceTurns(heard) : []
+    const voices = config.formation === 'duo' || config.audience && listed.some((t) => t.voice === 'crowd')
+      ? describeVoices(listed, { primary: cast?.stageName ?? project.channelName ?? 'Cantor 1', secondary: second?.stageName ?? 'Segundo cantor' }) : ''
     const images = [cast?.characterSheetPath ?? cast?.primaryPhotoPath, second?.characterSheetPath ?? second?.primaryPhotoPath, config.withBand ? cast?.bandSheetPath : null]
       .filter((file): file is string => Boolean(file && fs.existsSync(file)))
     const { data, provider } = await runReleaseAi(deps, {

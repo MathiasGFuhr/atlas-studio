@@ -96,6 +96,50 @@ describe('plateia cantando na direção automática', () => {
   })
 })
 
+describe('só a plateia canta', () => {
+  const turn = (start: number, end: number, voice: PreviewVoiceTurn['voice'], withCrowd = false): PreviewVoiceTurn => ({ id: `t${start}`, start, end, voice, withCrowd, spoken: false, text: '', doubt: null })
+  function show(turns: PreviewVoiceTurn[], patch: Partial<PreviewAutomaticConfig> = {}, section = 'Verso') {
+    const captions = Array.from({ length: 8 }, (_, i) => ({ start: i * 5 + 0.3, end: i * 5 + 4.7, text: `verso ${i}` }))
+    const plan = { durationSec: 40, bpm: 100, captions, cuts: captions.map((c, i) => ({ sceneNumber: i + 1, editStartSec: i * 5, editEndSec: i * 5 + 5, intervalClass: 'lead_vocal', requiresLipSync: true, section, label: '', editorialLyricExcerpt: c.text })) } as unknown as FlowMusicPlan
+    let n = 0
+    const layout = defaultStage(() => `id${++n}`, ['Marcos'], [{ name: 'Zé', instrument: 'Violão' }])
+    addDetailCameras(layout, true)
+    return automaticScenes({ id: 'preview', duration: 40, captions } as unknown as PreviewProject, plan, { ...config, ...patch }, layout, captions, turns)
+  }
+  const turns = [turn(0, 12, 'primary'), turn(12, 23, 'crowd'), turn(23, 40, 'primary')]
+
+  it('o trecho vira LipSync da plateia, sem cantor junto, e a música segue coberta', () => {
+    const all = show(turns)
+    const crowd = all.filter((s) => s.spec.crowdOnly)
+    expect(crowd[0].draft.start).toBe(12)
+    expect(crowd.at(-1)!.draft.end).toBe(23)
+    for (const s of crowd) {
+      expect(s.draft).toMatchObject({ track: 'audience', singing: true, engine: 'comfy' })
+      expect(s.draft.imagePrompt).toContain('the audience alone is singing')
+      expect(s.spec.choices).toEqual(['audience'])
+      expect(s.spec.lyric).toContain('verso')
+    }
+    for (const s of all.filter((x) => x.draft.track === 'singer')) expect(Math.min(s.draft.end, 23) - Math.max(s.draft.start, 12)).toBeLessThanOrEqual(0.001)
+    let cursor = 0
+    for (const { draft } of [...all].sort((a, b) => a.draft.start - b.draft.start)) { expect(draft.start).toBeLessThanOrEqual(cursor + 0.001); cursor = Math.max(cursor, draft.end) }
+    expect(cursor).toBeCloseTo(40, 3)
+    const audience = all.filter((s) => s.draft.track === 'audience').map((s) => s.draft).sort((a, b) => a.start - b.start)
+    audience.slice(1).forEach((s, i) => expect(s.start).toBeGreaterThanOrEqual(audience[i].end - 0.001))
+  })
+  it('sem plateia no clipe, ou sem trecho dela, nada muda', () => {
+    const strip = (list: ReturnType<typeof show>) => list.map((s) => ({ ...s.draft, cameraId: '' }))
+    expect(strip(show(turns, { audience: false }))).toEqual(strip(show([], { audience: false })))
+    expect(strip(show([turn(0, 40, 'primary')]))).toEqual(strip(show([])))
+  })
+  it('onde o público canta com o cantor, a plateia também aparece cantando', () => {
+    const singing = (list: ReturnType<typeof show>) => list.filter((s) => s.draft.singing && !s.spec.crowdOnly)
+    expect(singing(show([turn(0, 40, 'primary')]))).toEqual([])
+    const all = show([turn(0, 40, 'primary', true)])
+    expect(singing(all).length).toBeGreaterThan(0)
+    expect(all.filter((s) => s.draft.track === 'singer').length).toBeGreaterThan(0)
+  })
+})
+
 describe('dupla: cada cena mostra quem canta', () => {
   const turn = (start: number, end: number, voice: PreviewVoice): PreviewVoiceTurn => ({ id: `t${start}`, start, end, voice, spoken: false, text: '', doubt: null })
   /** Daniel, Livia, Daniel de novo no meio de um corte, e o refrão juntos. */

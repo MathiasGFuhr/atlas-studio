@@ -7,15 +7,22 @@ export const MAX_VOICE_TURNS = 400
 const MIN_TAKE = 2.5
 const JOIN_GAP = 1.5
 const MIN_SPLIT = 0.5
+/** A resposta do público costuma ser curta e ainda assim merece a cena dela. */
+const MIN_CROWD = 1.5
 
 export const PreviewVoiceSchema = z.enum(['primary', 'secondary', 'both'])
 export type PreviewVoice = z.infer<typeof PreviewVoiceSchema>
+/** Num trecho da música também pode cantar só a plateia; a cena dela vai para a faixa Plateia, não para a do cantor. */
+export const PreviewTurnVoiceSchema = z.enum([...PreviewVoiceSchema.options, 'crowd'])
+export type PreviewTurnVoice = z.infer<typeof PreviewTurnVoiceSchema>
 
 export const PreviewVoiceTurnSchema = z.object({
   id,
   start: z.number().finite().min(0),
   end: z.number().finite().positive(),
-  voice: PreviewVoiceSchema,
+  voice: PreviewTurnVoiceSchema,
+  /** A plateia canta junto com quem canta. */
+  withCrowd: z.boolean().optional(),
   spoken: z.boolean(),
   text: z.string().max(400),
   doubt: z.string().max(200).nullable(),
@@ -24,7 +31,7 @@ export type PreviewVoiceTurn = z.infer<typeof PreviewVoiceTurnSchema>
 
 export interface PreviewVoiceSnapshot {
   previewId: string
-  /** Dupla para a qual a lista vale. */
+  /** Dupla para a qual a lista vale; nulo no cantor solo. */
   secondaryChannelId: string | null
   status: 'idle' | 'listening' | 'review' | 'confirmed' | 'failed'
   source: 'antigravity' | 'manual' | null
@@ -42,7 +49,7 @@ export const PreviewVoiceSaveInputSchema = z.object({
 export type PreviewVoiceSaveInput = z.infer<typeof PreviewVoiceSaveInputSchema>
 
 export interface PreviewVoiceNames { primary: string; secondary: string }
-export interface PreviewVoiceTake { start: number; end: number; voice: PreviewVoice }
+export interface PreviewVoiceTake { start: number; end: number; voice: PreviewTurnVoice }
 
 const plain = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 
@@ -79,6 +86,8 @@ export function voiceFromText(text: string, names: PreviewVoiceNames, current: P
   return primary === secondary ? current : primary ? 'primary' : 'secondary'
 }
 
+const CROWD = / (plateia|publico|audiencia|multidao|galera|crowd|audience) /
+
 type HeardTurn = Omit<PreviewVoiceTurn, 'id'>
 /** Vozes diferentes ao mesmo tempo viram Juntos; sobra pequena de um verso no outro é só imprecisão da IA. */
 function withoutOverlaps(found: HeardTurn[]): HeardTurn[] {
@@ -92,6 +101,14 @@ function withoutOverlaps(found: HeardTurn[]): HeardTurn[] {
     const until = Math.min(a.end, b.end), nested = b.end <= a.end
     const together = a.voice !== b.voice && (nested || until - b.start >= MIN_TAKE)
     if (!together) queue.push(b)
+    else if (a.voice === 'crowd' || b.voice === 'crowd') {
+      // Cantor e plateia ao mesmo tempo: a cena é do cantor, com o público junto.
+      const lead = a.voice === 'crowd' ? b : a
+      queue.push({ ...lead, start: b.start, end: until, withCrowd: true })
+      if (b.end > until) queue.push({ ...b, start: until })
+      if (a.end > b.end) queue.push({ ...a, start: b.end })
+      continue
+    }
     else {
       queue.push({ start: b.start, end: until, voice: 'both', spoken: a.spoken && b.spoken, text: [...new Set([a.text, b.text])].filter(Boolean).join(' / ').slice(0, 400), doubt: 'A IA ouviu os dois ao mesmo tempo.' })
       if (b.end > until) queue.push({ ...b, start: until })
@@ -107,10 +124,14 @@ export function normalizeVoiceTurns(raw: unknown, names: PreviewVoiceNames, dura
   const found = (Array.isArray(raw) ? raw : []).flatMap((item) => {
     const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
     if (typeof r.start !== 'number' || typeof r.end !== 'number' || !Number.isFinite(r.start) || !Number.isFinite(r.end)) return []
-    const who = whoSings(r.quem, names)
+    const crowd = CROWD.test(` ${plain(String(r.quem ?? ''))} `)
+    const named = whoSings(r.quem, names)
+    // Solo: "juntos" só pode ser o cantor com o público.
+    const solo = !names.secondary
+    const who: PreviewTurnVoice | null = crowd && !named ? 'crowd' : solo && named === 'both' ? 'primary' : named
     const unsure = typeof r.confianca === 'number' && r.confianca < 0.8
     return [{
-      start: round(r.start), end: round(r.end), voice: who ?? ('both' as const), spoken: r.tipo === 'fala',
+      start: round(r.start), end: round(r.end), voice: who ?? (solo ? ('primary' as const) : ('both' as const)), ...(crowd && who !== 'crowd' ? { withCrowd: true } : {}), spoken: r.tipo === 'fala',
       text: String(r.texto ?? '').trim().slice(0, 400), doubt: who === null ? 'A IA não identificou a voz.' : unsure ? 'A IA não teve certeza.' : null,
     }]
   }).filter((turn) => turn.end > turn.start).slice(0, MAX_VOICE_TURNS)
@@ -122,9 +143,9 @@ export function normalizeVoiceTurns(raw: unknown, names: PreviewVoiceNames, dura
 }
 
 /** Ponto de partida para marcar à mão. */
-export function turnsFromCaptions(captions: PreviewCaption[]): PreviewVoiceTurn[] {
+export function turnsFromCaptions(captions: PreviewCaption[], voice: PreviewTurnVoice = 'both'): PreviewVoiceTurn[] {
   return captions.filter((c) => c.end > c.start).slice(0, MAX_VOICE_TURNS)
-    .map((c, i) => ({ id: `c${i + 1}`, start: c.start, end: c.end, voice: 'both', spoken: false, text: c.text.slice(0, 400), doubt: null }))
+    .map((c, i) => ({ id: `c${i + 1}`, start: c.start, end: c.end, voice, spoken: false, text: c.text.slice(0, 400), doubt: null }))
 }
 
 export function splitVoiceTurn(turns: PreviewVoiceTurn[], turnId: string, at: number): PreviewVoiceTurn[] {
@@ -146,16 +167,19 @@ export function voiceTakes(turns: PreviewVoiceTurn[]): PreviewVoiceTake[] {
     else groups.push([{ start, end, voice }])
   }
   const length = (take: PreviewVoiceTake | undefined) => (take ? take.end - take.start : Infinity)
+  const enough = (take: PreviewVoiceTake) => length(take) / (take.voice === 'crowd' ? MIN_CROWD : MIN_TAKE)
+  /** Plateia e cantor nunca viram "Juntos": fica quem ocupa mais tempo. */
+  const mixed = (a: PreviewVoiceTake, b: PreviewVoiceTake): PreviewTurnVoice => (a.voice === b.voice ? a.voice : a.voice === 'crowd' || b.voice === 'crowd' ? (length(b) > length(a) ? b : a).voice : 'both')
   const merge = (group: PreviewVoiceTake[], i: number) => {
     const [a, b] = [group[i], group[i + 1]]
-    group.splice(i, 2, { start: a.start, end: Math.max(a.end, b.end), voice: a.voice === b.voice ? a.voice : 'both' })
+    group.splice(i, 2, { start: a.start, end: Math.max(a.end, b.end), voice: mixed(a, b) })
   }
   for (const group of groups) {
     // Versos seguidos da mesma voz contam juntos antes de julgar o que é curto.
     for (let i = group.length - 2; i >= 0; i--) if (group[i].voice === group[i + 1].voice) merge(group, i)
     while (group.length > 1) {
-      const short = group.reduce((best, take, i) => (length(take) < length(group[best]) ? i : best), 0)
-      if (length(group[short]) >= MIN_TAKE - 1e-6) break
+      const short = group.reduce((best, take, i) => (enough(take) < enough(group[best]) ? i : best), 0)
+      if (enough(group[short]) >= 1 - 1e-6) break
       merge(group, length(group[short - 1]) <= length(group[short + 1]) ? short - 1 : short)
       for (let i = group.length - 2; i >= 0; i--) if (group[i].voice === group[i + 1].voice) merge(group, i)
     }
@@ -163,7 +187,7 @@ export function voiceTakes(turns: PreviewVoiceTurn[]): PreviewVoiceTake[] {
   return groups.flat()
 }
 
-export const voiceLabel = (voice: PreviewVoice, names: PreviewVoiceNames): string => (voice === 'both' ? 'Juntos' : names[voice])
+export const voiceLabel = (voice: PreviewTurnVoice, names: PreviewVoiceNames): string => (voice === 'both' ? 'Juntos' : voice === 'crowd' ? 'Só a plateia' : names[voice])
 
 /** Uma linha por trecho, para a IA e para leitura. */
 export function describeVoices(turns: PreviewVoiceTurn[], names: PreviewVoiceNames): string {
@@ -173,7 +197,27 @@ export function describeVoices(turns: PreviewVoiceTurn[], names: PreviewVoiceNam
 /** Quem canta por mais tempo no intervalo; sem informação, os dois. */
 export function voiceAt(takes: PreviewVoiceTake[], start: number, end: number): PreviewVoice {
   const time = { primary: 0, secondary: 0, both: 0 }
-  for (const take of takes) time[take.voice] += Math.max(0, Math.min(end, take.end) - Math.max(start, take.start))
+  for (const take of takes) if (take.voice !== 'crowd') time[take.voice] += Math.max(0, Math.min(end, take.end) - Math.max(start, take.start))
   const best = (Object.keys(time) as PreviewVoice[]).reduce((a, b) => (time[b] > time[a] ? b : a))
   return time[best] > 0 ? best : 'both'
+}
+
+/** Separa, dentro dos cortes, os trechos em que só a plateia canta. Pedaço menor que 1 s fica com o vizinho. */
+export function splitCutsByCrowd<C extends { editStartSec: number; editEndSec: number }>(cuts: C[], takes: PreviewVoiceTake[]): (C & { crowd: boolean })[] {
+  const crowd = takes.filter((t) => t.voice === 'crowd')
+  return cuts.flatMap((cut) => {
+    const points = [cut.editStartSec]
+    for (const at of crowd.flatMap((t) => [t.start, t.end])) if (at - points.at(-1)! >= 1 && cut.editEndSec - at >= 1) points.push(at)
+    return points.map((start, i) => {
+      const end = points[i + 1] ?? cut.editEndSec
+      const sung = crowd.reduce((sum, t) => sum + Math.max(0, Math.min(end, t.end) - Math.max(start, t.start)), 0)
+      return { ...cut, editStartSec: start, editEndSec: end, crowd: sung > (end - start) / 2 }
+    })
+  })
+}
+
+/** O que vale para as cenas: "só a plateia" com dúvida, sem conferência, continua com o cantor. */
+export function usableVoiceTurns(value: Pick<PreviewVoiceSnapshot, 'turns' | 'status' | 'secondaryChannelId'>): PreviewVoiceTurn[] {
+  if (value.status === 'confirmed') return value.turns
+  return value.turns.map((t) => (t.voice === 'crowd' && t.doubt ? { ...t, voice: value.secondaryChannelId ? 'both' as const : 'primary' as const, withCrowd: true } : t))
 }

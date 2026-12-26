@@ -29,7 +29,8 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps & Prev
     const data=z.object({projectId:id,trackId:id,mode:PreviewModeSchema,importLive:z.boolean(),secondaryChannelId:id.nullable().optional()}).strict().parse(input)
     const created=await createPreview(data)
     // A montagem já existe: se a escuta não começar, a etapa Ideia oferece tentar de novo.
-    if(data.secondaryChannelId)try{listenPreviewVoices(created.id,data.secondaryChannelId,deps)}catch(error){logger.warn('atlas_preview.voice_listen_not_started',{message:error instanceof Error?error.message:String(error)})}
+    // No solo a escuta acha onde a plateia canta.
+    if(data.secondaryChannelId||data.mode==='automatic')try{listenPreviewVoices(created.id,data.secondaryChannelId??null,deps)}catch(error){logger.warn('atlas_preview.voice_listen_not_started',{message:error instanceof Error?error.message:String(error)})}
     return created
   })
   ipcMain.handle(IPC.atlasPreview.get,async(_e,p)=>{await ownerStationGate.assertAllowed();return syncPreview(id.parse(p))})
@@ -77,9 +78,9 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps & Prev
   ipcMain.handle(IPC.atlasPreview.conceptSave,async(_e,input)=>{await ownerStationGate.assertAllowed();savePreviewConcept(PreviewConceptSaveInputSchema.parse(input))})
   ipcMain.handle(IPC.atlasPreview.conceptAsk,async(_e,input)=>{await ownerStationGate.assertAllowed();return askPreviewConcept(PreviewConceptAskInputSchema.parse(input),deps)})
   ipcMain.handle(IPC.atlasPreview.voicesGet,async(_e,p)=>{await ownerStationGate.assertAllowed();return getPreviewVoices(id.parse(p))})
-  ipcMain.handle(IPC.atlasPreview.voicesListen,async(_e,p,c)=>{await ownerStationGate.assertAllowed();return listenPreviewVoices(id.parse(p),id.parse(c),deps)})
+  ipcMain.handle(IPC.atlasPreview.voicesListen,async(_e,p,c)=>{await ownerStationGate.assertAllowed();return listenPreviewVoices(id.parse(p),id.nullable().parse(c),deps)})
   ipcMain.handle(IPC.atlasPreview.voicesCancel,async(_e,p)=>{await ownerStationGate.assertAllowed();return cancelPreviewVoices(id.parse(p))})
   ipcMain.handle(IPC.atlasPreview.voicesSave,async(_e,input)=>{await ownerStationGate.assertAllowed();return savePreviewVoices(PreviewVoiceSaveInputSchema.parse(input))})
-  ipcMain.handle(IPC.atlasPreview.voicesManual,async(_e,p,c)=>{await ownerStationGate.assertAllowed();return startManualVoices(id.parse(p),id.parse(c))})
-  ipcMain.handle(IPC.atlasPreview.voicesTogether,async(_e,p,c)=>{await ownerStationGate.assertAllowed();return allTogether(id.parse(p),id.parse(c))})
+  ipcMain.handle(IPC.atlasPreview.voicesManual,async(_e,p,c)=>{await ownerStationGate.assertAllowed();return startManualVoices(id.parse(p),id.nullable().parse(c))})
+  ipcMain.handle(IPC.atlasPreview.voicesTogether,async(_e,p,c)=>{await ownerStationGate.assertAllowed();return allTogether(id.parse(p),id.nullable().parse(c))})
 }

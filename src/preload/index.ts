@@ -737,11 +737,11 @@ const api = {
     conceptSave: (input: import('../shared/atlasPreview/concept').PreviewConceptSaveInput) => ipcRenderer.invoke(IPC.atlasPreview.conceptSave, input) as Promise<void>,
     conceptAsk: (input: import('../shared/atlasPreview/concept').PreviewConceptAskInput) => ipcRenderer.invoke(IPC.atlasPreview.conceptAsk, input) as Promise<import('../shared/atlasPreview/concept').PreviewConceptSnapshot>,
     voicesGet: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.voicesGet, id) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
-    voicesListen: (id: string, secondaryChannelId: string) => ipcRenderer.invoke(IPC.atlasPreview.voicesListen, id, secondaryChannelId) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
+    voicesListen: (id: string, secondaryChannelId: string | null) => ipcRenderer.invoke(IPC.atlasPreview.voicesListen, id, secondaryChannelId) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
     voicesCancel: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.voicesCancel, id) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
     voicesSave: (input: import('../shared/atlasPreview/voices').PreviewVoiceSaveInput) => ipcRenderer.invoke(IPC.atlasPreview.voicesSave, input) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
-    voicesManual: (id: string, secondaryChannelId: string) => ipcRenderer.invoke(IPC.atlasPreview.voicesManual, id, secondaryChannelId) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
-    voicesTogether: (id: string, secondaryChannelId: string) => ipcRenderer.invoke(IPC.atlasPreview.voicesTogether, id, secondaryChannelId) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
+    voicesManual: (id: string, secondaryChannelId: string | null) => ipcRenderer.invoke(IPC.atlasPreview.voicesManual, id, secondaryChannelId) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
+    voicesTogether: (id: string, secondaryChannelId: string | null) => ipcRenderer.invoke(IPC.atlasPreview.voicesTogether, id, secondaryChannelId) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
   },
   liveDirector: {
     getWorkspace: (projectId: string) =>

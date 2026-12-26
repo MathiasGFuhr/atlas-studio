@@ -44,9 +44,11 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
   const locked = busy || concept.loading || concept.stage !== null
   const duoConfig = a?.config ?? config
   const secondId = duoConfig.formation === 'duo' ? duoConfig.secondaryChannelId ?? null : null
-  const voices = usePreviewVoices(p.id, secondId !== null)
+  // No solo a lista mostra onde a plateia canta; a dupla ainda sem o segundo cantor espera a escolha.
+  const showVoices = secondId !== null || (duoConfig.formation === 'solo' && duoConfig.audience && (!!a || !hasManualDirection(p)))
+  const voices = usePreviewVoices(p.id, showVoices)
   const secondSinger = p.layouts.find((l) => l.id === p.layoutId)?.entities.filter((e) => e.kind === 'singer')[1]?.name ?? channels.find((c) => c.id === secondId)?.name ?? 'Segundo cantor'
-  const voicesPanel = secondId && <VoicesPanel state={voices} secondaryChannelId={secondId} primary={singer} secondary={secondSinger} masterUrl={p.masterUrl} readOnly={!!a} disabled={busy} />
+  const voicesPanel = showVoices && <VoicesPanel state={voices} secondaryChannelId={secondId} primary={singer} secondary={secondId ? secondSinger : ''} audience={duoConfig.audience} masterUrl={p.masterUrl} readOnly={!!a} disabled={busy} />
   // O mapa acompanha a dupla escolhida, inclusive a que já estava salva ou veio da conversa.
   const duoChannel = !a && config.formation === 'duo' ? config.secondaryChannelId ?? null : null
   const syncedDuo = useRef('')

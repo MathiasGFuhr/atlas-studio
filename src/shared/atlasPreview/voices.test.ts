@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { PreviewVoiceSaveInputSchema, describeVoices, mentionsSinger, voiceFromText, normalizeVoiceTurns, splitVoiceTurn, turnsFromCaptions, voiceAt, voiceTakes, type PreviewVoice, type PreviewVoiceTurn } from './voices'
+import { PreviewVoiceSaveInputSchema, describeVoices, mentionsSinger, voiceFromText, normalizeVoiceTurns, splitCutsByCrowd, splitVoiceTurn, turnsFromCaptions, usableVoiceTurns, voiceAt, voiceTakes, type PreviewTurnVoice, type PreviewVoiceTurn } from './voices'
 
 const names = { primary: 'Daniel de Jesus', secondary: 'Lívia Serafim' }
 let n = 0
-const t = (start: number, end: number, voice: PreviewVoice): PreviewVoiceTurn => ({ id: `t${++n}`, start, end, voice, spoken: false, text: '', doubt: null })
+const t = (start: number, end: number, voice: PreviewTurnVoice): PreviewVoiceTurn => ({ id: `t${++n}`, start, end, voice, spoken: false, text: '', doubt: null })
 const spans = (turns: { start: number; end: number }[]) => turns.map((x) => [x.start, x.end])
 
 describe('resposta da IA que ouviu a música', () => {
@@ -78,6 +78,32 @@ describe('trechos usados nas cenas', () => {
 
 it('descreve quem canta em uma linha por trecho', () => {
   expect(describeVoices([t(29.6, 43.3, 'primary'), t(45, 59.5, 'secondary'), t(70, 79, 'both')], { primary: 'Daniel', secondary: 'Livia' })).toBe('29.6-43.3s Daniel\n45.0-59.5s Livia\n70.0-79.0s Juntos')
+})
+
+describe('plateia que canta', () => {
+  it('separa só a plateia de cantor com a plateia, no solo e na dupla', () => {
+    const raw = [{ start: 0, end: 5, quem: 'Daniel' }, { start: 5, end: 9, quem: 'Plateia' }, { start: 10, end: 14, quem: 'Daniel e Plateia' }, { start: 15, end: 19, quem: 'Juntos' }]
+    expect(normalizeVoiceTurns(raw, names, 60).map((x) => [x.voice, !!x.withCrowd])).toEqual([['primary', false], ['crowd', false], ['primary', true], ['both', false]])
+    expect(normalizeVoiceTurns(raw, { primary: 'Daniel de Jesus', secondary: '' }, 60).map((x) => x.voice)).toEqual(['primary', 'crowd', 'primary', 'primary'])
+  })
+  it('público por cima do cantor não vira Juntos', () => {
+    const turns = normalizeVoiceTurns([{ start: 0, end: 20, quem: 'Daniel' }, { start: 8, end: 12, quem: 'Plateia' }], names, 60)
+    expect(turns.map((x) => [x.start, x.end, x.voice, !!x.withCrowd])).toEqual([[0, 8, 'primary', false], [8, 12, 'primary', true], [12, 20, 'primary', false]])
+  })
+  it('resposta curta do público continua dele; menor que isso fica com o cantor', () => {
+    expect(voiceTakes([t(0, 8, 'primary'), t(8, 10, 'crowd'), t(10, 18, 'primary')]).map((x) => x.voice)).toEqual(['primary', 'crowd', 'primary'])
+    expect(voiceTakes([t(0, 8, 'primary'), t(8, 9, 'crowd'), t(9, 18, 'primary')])).toEqual([{ start: 0, end: 18, voice: 'primary' }])
+  })
+  it('corta exatamente onde a plateia entra e sai', () => {
+    const cuts = [{ editStartSec: 0, editEndSec: 8 }, { editStartSec: 8, editEndSec: 16 }]
+    expect(splitCutsByCrowd(cuts, [{ start: 5, end: 12, voice: 'crowd' }]).map((c) => [c.editStartSec, c.editEndSec, c.crowd])).toEqual([[0, 5, false], [5, 8, true], [8, 12, true], [12, 16, false]])
+    expect(splitCutsByCrowd(cuts, [{ start: 0, end: 16, voice: 'primary' }]).map((c) => c.crowd)).toEqual([false, false])
+  })
+  it('plateia com dúvida e sem conferência continua com o cantor', () => {
+    const turns = [{ ...t(5, 9, 'crowd'), doubt: 'x' }, t(10, 14, 'crowd')]
+    expect(usableVoiceTurns({ turns, status: 'review', secondaryChannelId: null }).map((x) => x.voice)).toEqual(['primary', 'crowd'])
+    expect(usableVoiceTurns({ turns, status: 'confirmed', secondaryChannelId: null }).map((x) => x.voice)).toEqual(['crowd', 'crowd'])
+  })
 })
 
 describe('nome do cantor num texto em inglês', () => {

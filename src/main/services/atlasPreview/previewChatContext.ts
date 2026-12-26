@@ -284,6 +284,8 @@ export function buildFullPreviewDirectorPrompt(params: {
   memories?: string
   /** Ideias de plateia e B-roll dos outros clipes, que não devem voltar. */
   usedElsewhere?: readonly { track: string; title: string }[]
+  /** Trechos em que só a plateia canta. */
+  crowdTakes?: readonly { start: number; end: number }[]
   /** Aberturas dos outros clipes, que não devem voltar. */
   openings?: readonly OpeningShot[]
   userText: string
@@ -477,8 +479,9 @@ export function buildFullPreviewDirectorPrompt(params: {
       : 'Nenhuma cena selecionada no momento.',
     '',
     'REGRAS OBRIGATÓRIAS DE DIREÇÃO, CONTROLE E SEGURANÇA:',
-    '1. Faixas válidas: "broll" (B-roll, topo), "audience" (Plateia), "band" (Banda), "singer" (LipSync, base). Faixas acima cobrem faixas abaixo. O motor de vídeo é fixo e automático: cantor, banda e plateia CANTANDO (`"singing":true` na faixa audience) no ComfyUI; plateia só reagindo, B-roll e todo o resto no Flow. Plateia cantando é exceção: só em refrão ou clímax com voz, no máximo 3 na música inteira e nunca seguidas, a menos que o usuário peça mais. Nas outras cenas de plateia, o público reage de boca fechada.',
+    '1. Faixas válidas: "broll" (B-roll, topo), "audience" (Plateia), "band" (Banda), "singer" (LipSync, base). Faixas acima cobrem faixas abaixo. O motor de vídeo é fixo e automático: cantor, banda e plateia CANTANDO (`"singing":true` na faixa audience) no ComfyUI; plateia só reagindo, B-roll e todo o resto no Flow. Plateia cantando é exceção: só em refrão ou clímax com voz, no máximo 3 na música inteira e nunca seguidas, a menos que o usuário peça mais; não contam os trechos em que só a plateia canta. Nas outras cenas de plateia, o público reage de boca fechada.',
     '2. REGRA VOCAL ESTRITA: NUNCA coloque faixa "singer" (LipSync) em intervalos sem voz cantada na Legenda. Onde não há canto, use "band", "audience" ou "broll".',
+    ...(params.crowdTakes?.length ? [`SÓ A PLATEIA CANTA em ${params.crowdTakes.map((t) => `${t.start.toFixed(1)}-${t.end.toFixed(1)}s`).join(', ')}. Ali a cena é da faixa audience com "singing":true, com rostos e bocas do público de perto, e nunca da faixa singer, mesmo havendo letra na Legenda.`] : []),
     '3. Prompts (`imagePrompt` e `videoPrompt`) sempre em INGLÊS cinematográfico fotorealista coerente com a identidade visual do projeto. Em cenas NÃO vocais (`broll`, `audience`, `band`), exceto plateia com "singing":true, inclua SEMPRE "STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone" e NUNCA anexe referências `singer`/`object` (microfone) nem `Palco completo · frontal`. Em cenas `singer`, use enquadramento fechado de LipSync (70mm–85mm, rosto e boca grandes e legíveis).',
     `B-ROLL: é o mundo real da música, fora da apresentação: algo concreto que a letra daquele trecho cita (estrada, casa, janela, carta, chuva, animal, carro) ou o lugar e os arredores verdadeiros, reconhecível de imediato e com algo simples acontecendo. ${brollMayShowPerformance(project.automation?.config.presentation) ? 'Este é um clipe com história: banda e cantor só entram no B-roll se a história pedir, com a foto deles anexada.' : 'PROIBIDO mostrar banda, cantor, músicos, instrumentos, microfone, equipamento, palco, bastidor ou luzes de show no B-roll: eles já têm faixa própria. Se o usuário quiser vê-los, use as faixas band ou singer.'} Mantenha a mesma região, hora do dia e luz do cenário e escreva "no people, no silhouettes, no musical instruments, no microphones" no imagePrompt. Nunca abstração ou textura solta.`,
     'REALISMO em todas as faixas: escreva só o que uma equipe conseguiria filmar hoje com câmera de verdade: pele natural, mãos corretas, proporções reais, objetos usados, luz de uma fonte do lugar. Nada de CGI, efeito mágico, objeto flutuando, brilho sem fonte, pose ou imagem de banco.',
