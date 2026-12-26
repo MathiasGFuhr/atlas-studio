@@ -19,7 +19,8 @@ import { describeVoices } from '../../../shared/atlasPreview/voices'
 import { ensurePreviewMusicPlan } from './previewMusicPlan'
 import { readPreviewVoices } from './previewVoiceStore'
 import { previewNeuralMemories } from './previewNeuralMemories'
-import { getPreviewProjectDir, readPreviewPlan, syncPreview } from './AtlasPreviewService'
+import { getPreviewProjectDir, readPreviewPlan, syncPreview, ideasFromOtherPreviews, openingsFromOtherPreviews } from './AtlasPreviewService'
+import { openingRule, type OpeningShot } from './previewOpening'
 import { formatAudioIntelligenceForPrompt } from './previewAudioIntelligence'
 import { collectFullPreviewSystemContext, type FullPreviewSystemContext } from './previewChatContext'
 
@@ -85,6 +86,10 @@ export function buildPreviewConceptPrompt(params: {
   memories: string
   /** Quem canta cada trecho, em dupla. */
   voices?: string
+  /** Aberturas dos outros clipes, que não devem voltar. */
+  openings?: readonly OpeningShot[]
+  /** Ideias dos outros clipes: a nova precisa ser outra. */
+  otherIdeas?: readonly string[]
   text?: string
 }): string {
   const { project, context, second, config, idea, messages, memories, text } = params
@@ -113,12 +118,16 @@ export function buildPreviewConceptPrompt(params: {
     text
       ? `NOVA MENSAGEM DO USUÁRIO:\n${text}\n\nResponda à mensagem em "reply" (curto, falado, sem listas nem markdown) e devolva em "idea" a ideia completa. Mude só o que a mensagem pede e o que depende disso; copie o resto igual. Se for apenas uma pergunta, responda e devolva a ideia sem mudanças. Mude "settings" somente se o usuário pedir outro tipo de apresentação, tirar ou incluir banda ou plateia. Se ele pedir para gerar ou aprovar, diga que a geração começa no botão "Aprovar ideia e gerar prévia".`
       : `Apresente ${idea ? 'uma ideia claramente DIFERENTE da atual' : 'a sua ideia'}. Em "reply", conte em duas ou três frases o que a música transmite e por que a ideia combina com ela. Em "settings", repita as escolhas do usuário.`,
+    params.otherIdeas?.length ? `IDEIAS DOS OUTROS CLIPES DO USUÁRIO. Cada vídeo é único: não repita a história, o tipo de lugar, a luz nem a paleta, a não ser que o usuário peça:\n${params.otherIdeas.join('\n')}` : '',
+    openingRule(params.openings ?? []),
     `COMO ESCREVER A IDEIA:
 - Nasce desta letra e deste áudio, com detalhes concretos que uma câmera consegue mostrar. Nada de clichê que serviria a qualquer música.
+- Super-realista: lugares, luzes, roupas e objetos que existem e que uma equipe conseguiria filmar hoje. Nada de fantasia, cenário impossível, efeito mágico ou metáfora que não dá para fotografar.
+- As imagens fora da apresentação (B-roll) mostram o mundo da letra: lugares, objetos e natureza.${config.presentation === 'clip' ? '' : ' Nunca banda, cantor, instrumentos, microfone ou palco vazio.'}
 - title: nome curto da ideia. story: o que acontece do começo ao fim. mood: sentimento e energia.
 - wardrobeSinger: roupa completa do cantor (peças, tecido, cor, calçado, acessórios), um único figurino do começo ao fim. wardrobeSecond: do segundo cantor, vazio se for solo. wardrobeBand: da banda, vazio se não houver.
 - scenery: lugar, hora do dia, arquitetura, materiais, um único cenário. props: microfone e objetos de cena. lighting, palette e camera: luz, cores e linguagem de câmera. audience: quem é e como reage, vazio se não houver plateia. O público canta junto só em um ou outro refrão; no resto, escuta e reage.
-- moments: de 5 a 12 trechos em ordem, com start e end em segundos dentro da duração, seguindo as partes reais da música. Cada um diz o que se vê ali. Nos trechos cantados o cantor aparece de perto; nos instrumentais, sem canto.
+- moments: de 5 a 12 trechos em ordem, com start e end em segundos dentro da duração, seguindo as partes reais da música. Cada um diz o que se vê ali; o primeiro começa em 0 e é a abertura do vídeo, com a imagem única que prende o espectador. Nos trechos cantados o cantor aparece de perto; nos instrumentais, sem canto.
 - Não mude rosto, idade nem corpo dos artistas. Não coloque textos, letreiros ou logotipos.`,
   ].filter(Boolean).join('\n\n')
 }
@@ -148,7 +157,7 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
       .filter((file): file is string => Boolean(file && fs.existsSync(file)))
     const { data, provider } = await runReleaseAi(deps, {
       name: 'preview-concept', schema: PREVIEW_CONCEPT_AI_SCHEMA, images,
-      prompt: buildPreviewConceptPrompt({ project, context, second, config, idea: input.idea, messages: stored.messages, memories: memories.block, voices, text: input.text }),
+      prompt: buildPreviewConceptPrompt({ project, context, second, config, idea: input.idea, messages: stored.messages, memories: memories.block, voices, openings: openingsFromOtherPreviews(id), otherIdeas: ideasFromOtherPreviews(id), text: input.text }),
     })
     const idea = normalizeConceptIdea(data.idea, project.duration, input.text ? input.idea : null)
     const settings = (data.settings ?? {}) as Partial<Pick<PreviewAutomaticConfig, 'presentation' | 'withBand' | 'audience'>>

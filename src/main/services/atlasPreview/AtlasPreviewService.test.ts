@@ -23,7 +23,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { applyPreviewBatchMutation, waitForPreviewIdle, shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { applyPreviewBatchMutation, waitForPreviewIdle, openingsFromOtherPreviews,shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
 import { writePreviewVoices } from './previewVoiceStore'
 
 let remoteScenes:any[]
@@ -819,7 +819,12 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    const other=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
    expect(shotsFromOtherPreviews(other.id).map(s=>s.title)).toContain(p.scenes.find(s=>s.track==='audience')!.title)
    expect(shotsFromOtherPreviews(p.id)).toEqual([])
-   for(const o of sent('broll'))expect(o.imagePrompt).not.toContain('stand ON the stage floor')
+   expect(openingsFromOtherPreviews(other.id).map(s=>s.title)).toEqual([p.scenes.find(s=>s.start<.05)!.title])
+   expect(openingsFromOtherPreviews(p.id)).toEqual([])
+   expect(sent('broll').length).toBeGreaterThan(0)
+   for(const o of sent('broll')){expect(o.imagePrompt).not.toContain('stand ON the stage floor');expect(o.imagePrompt).toContain('B-ROLL LOCK')}
+   for(const track of ['band','singer','audience','broll'])for(const o of sent(track))expect(o.imagePrompt).toContain('REALISM: this is a real photograph')
+   for(const track of ['band','singer','audience'])for(const o of sent(track))expect(o.imagePrompt).not.toContain('B-ROLL LOCK')
    expect(p.automation!.references.find(r=>r.key==='band')!.prompt).toContain('Remove any place shown in the attached sheet')
  })
  it('cena do cantor que perdeu fotos na conversa ainda leva a banda e o palco',async()=>{

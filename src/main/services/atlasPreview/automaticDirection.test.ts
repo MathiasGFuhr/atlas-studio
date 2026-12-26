@@ -66,12 +66,14 @@ describe('plateia cantando na direção automática', () => {
   })
 
   it('B-roll mostra o show e o lugar, sem ninguém e sem repetir o plano seguido', () => {
-    const broll = scenes(['Verso', 'Refrão', 'Verso', 'Refrão', 'Verso']).filter((s) => s.track === 'broll')
+    const broll = scenes(['Verso', 'Refrão', 'Verso', 'Refrão', 'Verso'], { concept: { title: '', story: '', mood: '', wardrobeSinger: '', wardrobeSecond: '', wardrobeBand: '', scenery: 'Varanda aprovada', props: '', lighting: 'luz dourada', palette: '', camera: '', audience: '', moments: [] } }).filter((s) => s.track === 'broll')
     expect(broll.length).toBeGreaterThan(2)
     for (const s of broll) {
       expect(s.imagePrompt).toMatch(/EMPTY FRAME: absolutely no people/)
       expect(s.imagePrompt).not.toMatch(/identities|audience faces/)
       expect(s.videoPrompt).toContain('Nobody enters the frame')
+      expect(s.imagePrompt).toContain('No musical instruments, no microphones')
+      expect(s.imagePrompt).not.toMatch(/live concert|Varanda aprovada/)
     }
     broll.slice(1).forEach((s, i) => expect(s.title).not.toBe(broll[i]!.title))
   })

@@ -21,6 +21,8 @@ import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt,cameraFacesHouse,bandPrompt, spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { ensureSceneTiming,inspectPreviewMontage,planGapClose,planHiddenTrims,planShortGapRepairs,previewMontageGaps,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
+import { BROLL_PROMPT,REALISM_PROMPT,brollMayShowPerformance } from '../../../shared/atlasPreview/sceneRealism'
+import { isOpeningScene } from './previewOpening'
 import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
 import { readPreviewVoices } from './previewVoiceStore'
 import { ownerStationGate } from '../security/ownerStationGate'
@@ -61,14 +63,30 @@ function read(id:string):PreviewProject {
 }
 export const readPreviewPlan=(id:string)=>read(id)
 /** Ideias já usadas nos outros clipes, dos mais recentes para os mais antigos: a IA não pode repeti-las. */
-export function shotsFromOtherPreviews(id:string,limit=90):{track:PreviewScene['track'];title:string;shot:string}[]{
-  const root=path.dirname(projectDir(id))
-  const plans=(fs.existsSync(root)?fs.readdirSync(root):[]).filter(v=>v!==id).flatMap(v=>{try{return [read(v)]}catch{return []}})
+export function shotsFromOtherPreviews(id:string,limit=90,tracks:readonly PreviewScene['track'][]=['broll','audience']):{track:PreviewScene['track'];title:string;shot:string}[]{
   const seen=new Set<string>()
-  return plans.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).flatMap(p=>p.scenes).filter(s=>s.track==='broll'||s.track==='audience').flatMap(s=>{
+  return otherPreviews(id).flatMap(p=>p.scenes).filter(s=>tracks.includes(s.track)).flatMap(s=>{
     const key=s.track+s.title.toLowerCase()
     if(seen.has(key))return []
     seen.add(key);return [{track:s.track,title:s.title,shot:s.motion[0]?.action||s.imagePrompt.slice(0,300)}]
+  }).slice(0,limit)
+}
+function otherPreviews(id:string):PreviewProject[]{
+  const root=path.dirname(projectDir(id))
+  return (fs.existsSync(root)?fs.readdirSync(root):[]).filter(v=>v!==id).flatMap(v=>{try{return [read(v)]}catch{return []}}).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))
+}
+/** A primeira cena de cada outro clipe, de qualquer faixa: nenhuma abertura se repete. */
+export function openingsFromOtherPreviews(id:string,limit=40):{track:PreviewScene['track'];title:string;shot:string}[]{
+  return otherPreviews(id).flatMap(p=>{
+    const s=p.scenes.find(isOpeningScene),shot=s&&(s.motion[0]?.action||s.imagePrompt.slice(0,300))
+    return s&&shot?[{track:s.track,title:s.title,shot}]:[]
+  }).slice(0,limit)
+}
+/** Lugar, luz e história já usados nos outros clipes, para a próxima ideia ser outra. */
+export function ideasFromOtherPreviews(id:string,limit=12):string[]{
+  return otherPreviews(id).flatMap(p=>{
+    const c=p.automation?.config.concept
+    return c?[[c.title,c.story.slice(0,160),c.scenery.slice(0,160),c.lighting.slice(0,100),c.palette.slice(0,80)].filter(Boolean).join(' | ')]:[]
   }).slice(0,limit)
 }
 /** Mudar a montagem invalida a aprovação e abandonaria um lote já pago no meio do caminho. */
@@ -590,6 +608,8 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       if(s.track==='audience'&&setRef&&houseRef&&explicitRefs.has(houseRef))explicitRefs.delete(setRef)
       const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
       const place=hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience'),cameraFacesHouse(camera)):''
+      // Vale também para B-roll do Chat ou escrito à mão; só cede quando alguém anexou a foto do cantor ou da banda.
+      const brollLock=broll&&!brollMayShowPerformance(p.automation?.config.presentation)&&!p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='singer'||r.role==='band'))
       const shown=stageForScene(layout,s,p.references.filter(r=>explicitRefs.has(r.id)))
       // B-roll automático mostra o lugar, não o palco marcado: a foto do cenário basta, e o guia puxaria de volta o plano aberto.
       const useGuide=!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)
@@ -601,7 +621,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):''),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+REALISM_PROMPT+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):''),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}

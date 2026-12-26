@@ -1,3 +1,5 @@
+import { brollMayShowPerformance } from '../../../shared/atlasPreview/sceneRealism'
+import { openingRule, type OpeningShot } from './previewOpening'
 import { voiceLabel } from '../../../shared/atlasPreview/voices'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -282,6 +284,8 @@ export function buildFullPreviewDirectorPrompt(params: {
   memories?: string
   /** Ideias de plateia e B-roll dos outros clipes, que não devem voltar. */
   usedElsewhere?: readonly { track: string; title: string }[]
+  /** Aberturas dos outros clipes, que não devem voltar. */
+  openings?: readonly OpeningShot[]
   userText: string
   playheadSec: number | null
   selectedSceneId: string | null
@@ -476,11 +480,13 @@ export function buildFullPreviewDirectorPrompt(params: {
     '1. Faixas válidas: "broll" (B-roll, topo), "audience" (Plateia), "band" (Banda), "singer" (LipSync, base). Faixas acima cobrem faixas abaixo. O motor de vídeo é fixo e automático: cantor, banda e plateia CANTANDO (`"singing":true` na faixa audience) no ComfyUI; plateia só reagindo, B-roll e todo o resto no Flow. Plateia cantando é exceção: só em refrão ou clímax com voz, no máximo 3 na música inteira e nunca seguidas, a menos que o usuário peça mais. Nas outras cenas de plateia, o público reage de boca fechada.',
     '2. REGRA VOCAL ESTRITA: NUNCA coloque faixa "singer" (LipSync) em intervalos sem voz cantada na Legenda. Onde não há canto, use "band", "audience" ou "broll".',
     '3. Prompts (`imagePrompt` e `videoPrompt`) sempre em INGLÊS cinematográfico fotorealista coerente com a identidade visual do projeto. Em cenas NÃO vocais (`broll`, `audience`, `band`), exceto plateia com "singing":true, inclua SEMPRE "STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone" e NUNCA anexe referências `singer`/`object` (microfone) nem `Palco completo · frontal`. Em cenas `singer`, use enquadramento fechado de LipSync (70mm–85mm, rosto e boca grandes e legíveis).',
-    'B-ROLL: a faixa broll não recebe foto do cantor nem da banda, então qualquer pessoa ali sai com outro rosto. B-roll são cenas do SHOW e do LUGAR (fachada ou paisagem do local, bastidor vazio, mesa de som, luzes, névoa, objetos, texturas), nunca cantor, banda ou plateia, que já têm faixa própria. Mantenha o mesmo lugar e a mesma luz do cenário e escreva "no people, no silhouettes" no imagePrompt. Só coloque pessoas se o usuário pedir; se ele quiser ver o cantor, use a faixa singer onde há canto.',
+    `B-ROLL: é o mundo real da música, fora da apresentação: algo concreto que a letra daquele trecho cita (estrada, casa, janela, carta, chuva, animal, carro) ou o lugar e os arredores verdadeiros, reconhecível de imediato e com algo simples acontecendo. ${brollMayShowPerformance(project.automation?.config.presentation) ? 'Este é um clipe com história: banda e cantor só entram no B-roll se a história pedir, com a foto deles anexada.' : 'PROIBIDO mostrar banda, cantor, músicos, instrumentos, microfone, equipamento, palco, bastidor ou luzes de show no B-roll: eles já têm faixa própria. Se o usuário quiser vê-los, use as faixas band ou singer.'} Mantenha a mesma região, hora do dia e luz do cenário e escreva "no people, no silhouettes, no musical instruments, no microphones" no imagePrompt. Nunca abstração ou textura solta.`,
+    'REALISMO em todas as faixas: escreva só o que uma equipe conseguiria filmar hoje com câmera de verdade: pele natural, mãos corretas, proporções reais, objetos usados, luz de uma fonte do lugar. Nada de CGI, efeito mágico, objeto flutuando, brilho sem fonte, pose ou imagem de banco.',
     'LADO DO PÚBLICO: em clipe com plateia, cantor e banda tocam de frente para ela. Com a câmera virada para o palco, atrás deles fica só o fundo do palco, nunca plateia, cadeiras ou balcão; o público só aparece além deles quando a câmera está atrás do elenco, que então é visto de costas.',
     'PLATEIA: a câmera fica dentro do público, na altura dos olhos, nunca em cima do palco. Quem está em destaque aparece no meio das pessoas, atrás da grade, no mesmo tamanho dos vizinhos.',
-    'ORIGINALIDADE: cada clipe tem cenas próprias, nascidas da letra e do lugar, com cara de filmagem real: gente comum, gesto espontâneo, luz com origem visível, sem pose. No B-roll, uma ideia visual forte por cena, com escala, contraste, textura e movimento; evite microfone sozinho, palco vazio, feixe de luz na névoa, cabos e mesa de som.',
+    'ORIGINALIDADE: cada clipe tem cenas próprias, nascidas da letra e do lugar, com cara de filmagem real: gente comum, gesto espontâneo, luz com origem visível, sem pose. Se a cena serviria igual em outro clipe, troque por algo que só faz sentido nesta letra.',
     ...(params.usedElsewhere?.length ? [`Ideias já usadas em outros clipes do usuário, não repita: ${params.usedElsewhere.map((s) => `[${s.track}] ${s.title}`).join('; ')}.`] : []),
+    openingRule(params.openings ?? []),
     '4. Ao adicionar um novo instrumento/músico (ex.: violino/violinista, piano, saxofone), você pode: (a) adicioná-lo no StageSheet com `add_stage_entity` + `createDetailCamera: true`; (b) atualizar o prompt da referência `band` com `update_reference_prompt` (se relevante); e (c) criar ou atualizar as cenas na faixa `band` exatamente nos timestamps detectados na música!',
     '5. Nunca sobreponha duas cenas na mesma faixa (`autoFitOverlap: true` resolve encostos). Cenas travadas só mudam se você destravar explicitamente (`locked: false`).',
     '6. Alterações no projeto (cenas, StageSheet, câmeras, legendas, letra, configurações Flow/Comfy, preparar/pausar/cancelar/enviar vídeo, aprovar montagem, corrigir lacunas) são aplicadas IMEDIATAMENTE. Operações que gastam créditos/GPU (gerar imagens no Flow ou regenerar referências) são sinalizadas com `"requestGenerate": true` / `"requestRegenerate": true` para botão de confirmação 1-clique no chat.',

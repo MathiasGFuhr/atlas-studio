@@ -1,3 +1,4 @@
+import { REALISM_MOTION } from './sceneRealism'
 import { buildSpecializedLtxPerformancePrompt, inferInstrumentLtxMode, normalizeLtxVersion } from '../aiStudio/ltxPerformancePromptEngine'
 import type { ComfyBatchStatus, ComfyBatchView, ComfyJobStatus, ComfyTiming } from '../comfy'
 import { PREVIEW_TRACKS, selectedImage, crowdSinging, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
@@ -51,7 +52,7 @@ export function buildPreviewVideoPrompt(p:PreviewProject,s:PreviewScene,preset?:
   const camera=p.layouts.find(l=>l.id===s.layoutId)?.cameras.find(c=>c.id===s.cameraId)
   const motion=s.motion.map(m=>`${m.start.toFixed(2)}–${m.end.toFixed(2)}s: ${m.camera}; ${m.action}`).join('\n')
   const direction=[s.videoPrompt.trim()||s.imagePrompt.trim()||s.title,motion].filter(Boolean).join('\n')
-  const continuity='Animate the exact approved first frame. Preserve every visible identity, wardrobe, instrument, microphone, stage layout, lighting and spatial relationship. Do not relocate performers or create new people or props. Maintain a continuous shot and follow only the requested camera movement.'
+  const continuity='Animate the exact approved first frame. Preserve every visible identity, wardrobe, instrument, microphone, stage layout, lighting and spatial relationship. Do not relocate performers or create new people or props. Maintain a continuous shot and follow only the requested camera movement. '+REALISM_MOTION
   if(crowdSinging(s)){
     // O texto genérico de cena sem canto contradiz o coro que o áudio pede.
     const crowd=direction.replace(/Pure non-vocal[^.]*\./gi,'').trim()

@@ -1,3 +1,5 @@
+import type { PreviewCaption } from '../../../shared/atlasPreview/contracts'
+import { brollMayShowPerformance, mentionsPerformance } from '../../../shared/atlasPreview/sceneRealism'
 import { mentionsSinger } from '../../../shared/atlasPreview/voices'
 import type { AutomaticScene, SceneWriterInput, SceneWriterResult, WrittenScene } from './automaticDirection'
 import { directAutomaticScene, findMusician } from './automaticDirection'
@@ -5,10 +7,11 @@ import { getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
 import { readArtistCastForChannel } from '../liveDirector/LiveDirectorService'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
 import { runReleaseAi } from '../production/releaseAi'
-import { getPreviewProjectDir, shotsFromOtherPreviews } from './AtlasPreviewService'
+import { getPreviewProjectDir, openingsFromOtherPreviews, shotsFromOtherPreviews } from './AtlasPreviewService'
 import { formatAudioIntelligenceForPrompt } from './previewAudioIntelligence'
 import { collectFullPreviewSystemContext } from './previewChatContext'
 import { previewNeuralMemories } from './previewNeuralMemories'
+import { isOpeningScene, openingProblem, openingRule, similarShots } from './previewOpening'
 
 /** Cenas por resposta: cabe com folga no tempo da IA e cada bloco recebe o que os anteriores já usaram. */
 const BLOCK = 36
@@ -28,21 +31,16 @@ const SCHEMA = {
 
 const PEOPLE = /\b(singers?|vocalists?|musicians?|guitarists?|drummers?|bassists?|the band|bandmates?|crowds?|audiences?|people|persons?|man|men|woman|women|child|children|hands?(?!-)|fingers?|silhouettes?|figures?|faces|performers?|fans)\b/i
 const FAR = /\b(wide shot|long shot|full[- ]body|full[- ]length|silhouettes?|from behind|back to (the )?camera|rear view)\b/i
-const words = (s: string) => new Set(s.toLowerCase().match(/[a-zà-ú]{4,}/g) ?? [])
-function similar(a: string, b: string): boolean {
-  const x = words(a), y = words(b)
-  const shared = [...x].filter((w) => y.has(w)).length
-  return shared / Math.max(1, x.size + y.size - shared) > 0.7
-}
 
 /** Proteções fixas: devolve o motivo da recusa, ou null quando o texto da IA pode ser usado. */
-export function rejectWrittenScene(scene: AutomaticScene, written: WrittenScene, used: readonly string[], singers: readonly string[], musicians: readonly string[]): string | null {
+export function rejectWrittenScene(scene: AutomaticScene, written: WrittenScene, used: readonly string[], singers: readonly string[], musicians: readonly string[], performanceInBroll = false): string | null {
   const all = `${written.title} ${written.shot} ${written.motion}`
   const body = `${written.shot} ${written.motion}`
   if (!scene.spec.choices.includes(written.track)) return `a faixa precisa ser uma destas: ${scene.spec.choices.join(', ')}`
   if (written.shot.trim().length < 40 || !written.motion.trim() || !written.title.trim()) return 'faltou descrever o plano, o movimento ou o título'
   const namesSinger = singers.some((name) => name.trim() && all.toLowerCase().includes(name.trim().toLowerCase()))
   if (written.track === 'broll' && (PEOPLE.test(body) || namesSinger)) return 'B-roll não pode citar pessoas, mãos, silhuetas, banda nem plateia, nem para dizer que não aparecem'
+  if (written.track === 'broll' && !performanceInBroll && mentionsPerformance(all)) return 'B-roll não pode mostrar nada da banda, do cantor ou do palco: sem instrumentos, microfone, equipamento ou luzes de show. Mostre o mundo real da letra ou do lugar'
   if (written.track === 'band' && (/\b(lead singer|vocalist|singing|sings)\b/i.test(body) || namesSinger)) return 'cena de banda mostra só o músico, sem o cantor'
   if (written.track === 'band' && !findMusician(musicians, written.musician)) return `"musician" precisa ser um destes: ${musicians.join(', ')}`
   if (written.track === 'singer' && singers.length > 1 && scene.spec.voice && scene.spec.voice !== 'both') {
@@ -51,17 +49,21 @@ export function rejectWrittenScene(scene: AutomaticScene, written: WrittenScene,
   }
   if (written.track === 'singer' && FAR.test(body)) return 'cantor cantando fica de perto, com rosto e boca visíveis'
   if (written.track === 'audience' && !scene.spec.singing && /\b(sing|sings|singing|chant\w*)\b/i.test(body)) return 'nesta cena a plateia escuta e reage, sem cantar'
-  if (used.some((shot) => similar(shot, written.shot))) return 'ficou quase igual a outra cena'
+  if (used.some((shot) => similarShots(shot, written.shot))) return 'ficou quase igual a outra cena'
   return null
 }
 
-function describeScene(scene: AutomaticScene, n: number, singers: readonly string[]): string {
+function describeScene(scene: AutomaticScene, n: number, singers: readonly string[], captions: readonly PreviewCaption[]): string {
   const { spec } = scene
+  // Sem a letra ao redor, B-roll e plateia nasciam sem relação com o que se ouve ali.
+  const around = spec.track === 'singer' ? '' : captions.filter((c) => c.end > spec.start - 6 && c.start < spec.end + 6).map((c) => c.text).join(' / ').slice(0, 260)
   return [
     `${n}. ${spec.start.toFixed(2)}-${spec.end.toFixed(2)}s | faixa sugerida: ${spec.track}${spec.choices.length > 1 ? ` (pode trocar por: ${spec.choices.filter((c) => c !== spec.track).join(', ')})` : ' (fixa)'} | ${spec.section}`,
+    isOpeningScene(spec) ? 'ABERTURA DO VÍDEO' : '',
     spec.overlay ? 'entra por cima da troca entre dois cortes' : '',
     spec.voice ? `quem canta: ${spec.voice === 'both' ? 'os dois juntos' : singers[spec.voice === 'primary' ? 0 : 1]}` : '',
     spec.lyric ? `canta: "${spec.lyric.slice(0, 260)}"` : '',
+    around ? `letra ouvida aqui e ao redor: "${around}"` : '',
     spec.track === 'audience' ? (spec.singing ? 'a plateia canta junto' : 'a plateia escuta e reage, sem cantar') : '',
   ].filter(Boolean).join(' | ')
 }
@@ -94,6 +96,11 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
   const { moments, ...idea } = config.concept ?? { moments: [] }
 
   const elsewhere = shotsFromOtherPreviews(project.id)
+  const openings = openingsFromOtherPreviews(project.id)
+  const performances = shotsFromOtherPreviews(project.id, 24, ['singer', 'band'])
+  const captions = project.captions ?? []
+  const performanceInBroll = brollMayShowPerformance(config.presentation)
+  const opening = scenes.findIndex((s) => isOpeningScene(s.spec))
   const usedTitles = new Set(elsewhere.map((s) => s.title.trim().toLowerCase()))
 
   const brief = [
@@ -106,8 +113,11 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
     moments.length ? `MOMENTOS APROVADOS:\n${moments.map((m) => `${m.start}-${m.end}s ${m.title}: ${m.idea}`).join('\n')}` : '',
     memories.block ? `REGRAS QUE O USUÁRIO JÁ CONFIRMOU NO ATLAS NEURAL (respeite em todas as cenas; ideias de outra locação servem só de inspiração):\n${memories.block}` : '',
     elsewhere.length ? `JÁ USADO NOS OUTROS CLIPES DO USUÁRIO. Ele não quer o mesmo padrão em todo vídeo: não repita estas ideias, nem com outras palavras:\n${elsewhere.map((s) => `[${s.track}] ${s.title}: ${s.shot.slice(0, 110)}`).join('\n')}` : '',
+    performances.length ? `COMO CANTOR E BANDA FORAM FILMADOS NOS OUTROS CLIPES. Aqui filme de outro jeito (ângulo, gesto, luz, primeiro plano):\n${performances.map((s) => `[${s.track}] ${s.shot.slice(0, 90)}`).join('\n')}` : '',
     `LETRA:\n${context.songLyrics.trim().slice(0, 8000) || '(não cadastrada)'}`,
     `ANÁLISE DO ÁUDIO:\n${formatAudioIntelligenceForPrompt(context.audioIntelligence, context.audioCachePath).slice(0, 9000)}`,
+    `${openingRule(openings)}\nNa abertura, escolha entre as faixas permitidas a que prende mais: um rosto ou gesto humano intenso, ou um objeto ou acontecimento da letra. A faixa sugerida não tem preferência nela.`,
+    `ANTES DE ESCREVER, decida em silêncio a assinatura deste vídeo: que história a letra conta, que lugares, objetos e gestos concretos ela cita, que luz real existe ali e que jeito de filmar combina só com esta música. Todas as cenas seguem essa assinatura. Teste cada cena: se ela serviria igual em outro clipe, troque por algo que só faz sentido nesta letra.`,
     `COMO ESCREVER CADA CENA:
 - title: nome curto em português. shot: um único plano fotográfico em inglês, de 30 a 70 palavras, com enquadramento, lente, o que a pessoa ou o objeto faz, expressão, luz e um detalhe concreto. motion: em inglês, um movimento de câmera e o que se mexe, possível dentro da duração da cena.
 - Cada cena nasce do que a letra e a música fazem naquele trecho. Se a letra traz uma imagem, traduza em gesto, olhar, luz ou objeto; não ilustre ao pé da letra.
@@ -115,9 +125,10 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
 - singer: ${!duo ? 'do peito para cima ou mais perto' : scenes.some((s) => s.spec.voice) ? 'mostra só quem a cena indica em "quem canta", do peito para cima ou mais perto, sem citar o outro; em "os dois juntos", os dois do peito para cima' : 'os dois juntos, do peito para cima'}, rosto e boca grandes e visíveis no microfone, cantando. A câmera do mapa fica à frente, perto e na altura dos olhos. Nunca de costas, de longe, em silhueta ou com algo cobrindo a boca.
 - band: um único músico da lista, com o nome exato em "musician", tocando o próprio instrumento no lugar dele. Sem o cantor. Distribua entre todos os músicos. Nas outras faixas, "musician" fica vazio.
 - audience: plateia de frente para o palco, com uma pequena história humana concreta, vista de dentro do público: a câmera fica entre as pessoas, nunca em cima do palco, e quem está em destaque aparece cercado pelos vizinhos, no mesmo tamanho deles. Só canta quando a cena diz que canta.
-- Tudo precisa parecer filmado de verdade: gente comum, gesto espontâneo, luz que vem de uma fonte do lugar, pequenas imperfeições. Nada de pose, sorriso de propaganda ou imagem genérica de banco.
-- broll é onde o clipe impressiona. Cada um tem UMA ideia visual forte, nascida desta letra ou deste lugar, com escala surpreendente (macro extremo ou plano imenso), contraste de luz, profundidade, textura e algo acontecendo dentro do plano. Evite os clichês: microfone sozinho, palco vazio, feixe de luz na névoa, cabos, monitores, mesa de som e poeira na contraluz, a não ser que a letra peça.
-- broll: o lugar, a paisagem, o cenário, objetos e luz, SEM NINGUÉM. Não cite pessoas, mãos, silhuetas, banda ou plateia, nem para dizer que não aparecem.
+- REALISMO em todas as faixas: só escreva o que uma equipe conseguiria filmar hoje, com câmera de verdade, naquele lugar. Gente comum, gesto espontâneo, luz que vem de uma fonte do lugar, objetos usados, pequenas imperfeições, proporções reais. Diga o que se vê, com nomes concretos; nada de metáfora visual, efeito mágico, objeto flutuando, brilho sem fonte, abstração, pose, sorriso de propaganda ou imagem genérica de banco. No shot, não use palavras vazias como "epic", "ethereal", "dreamlike" ou "magical".
+- broll é o mundo real da música, fora da apresentação. Leia "letra ouvida aqui e ao redor" e mostre algo concreto que essa letra cita ou que a história dela deixaria naquele lugar: estrada, casa, janela, mesa, carta, bota, café, chuva, animal, carro, árvore, rua. Quem ouve o verso precisa entender na hora por que a imagem está ali. Assunto reconhecível de imediato, em distância natural de câmera (plano aberto, médio ou detalhe), com um acontecimento simples e real dentro do plano: vento, água, fumaça, luz do dia mudando, algo caindo, uma porta batendo. Se a letra não ajudar, use o lugar e os arredores verdadeiros. Nunca abstração, textura solta ou macro que não dá para reconhecer.
+- broll: ${performanceInBroll ? 'este é um clipe com história: objetos da banda e do cantor podem aparecer quando a história pedir, mas sem pessoas, porque esta faixa não recebe foto delas.' : 'PROIBIDO mostrar qualquer coisa da banda, do cantor ou do palco: sem instrumentos, microfone, equipamento, luzes de show, palco ou bastidor.'} SEM NINGUÉM: não cite pessoas, mãos, silhuetas, banda ou plateia, nem para dizer que não aparecem.
+- broll pode sair do palco para os arredores, mas na mesma região, hora do dia, clima e luz da foto de cenário.
 - Mantenha a faixa sugerida; troque só quando a cena permitir e a troca contar melhor o trecho.
 - O lugar é um só, o da foto de cenário: nunca descreva outra locação, paisagem ou hora do dia em cenas de singer, band e audience. Havendo palco, cantor e músicos ficam sempre em cima dele; a plateia, à frente e fora dele. Prefira câmera voltada para o palco; evite "over-the-shoulder" de músico.${config.audience ? ' Cantor e músicos tocam de frente para a plateia: nunca ponha plateia atrás deles; atrás fica só o fundo do palco. Se a área do público aparecer, mesmo desfocada, ela está lotada, de frente para o palco; nunca cadeiras vazias.' : ''}
 - Não descreva rosto, idade, corpo nem troque roupa ou instrumento: isso vem das imagens de referência. Sem textos, letreiros ou logotipos.`,
@@ -132,7 +143,7 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
       name: 'preview-scenes', schema: SCHEMA,
       prompt: [
         brief,
-        `TODAS AS CENAS, EM ORDEM:\n${scenes.map((s, i) => describeScene(s, i + 1, singers)).join('\n')}`,
+        `TODAS AS CENAS, EM ORDEM:\n${scenes.map((s, i) => describeScene(s, i + 1, singers, captions)).join('\n')}`,
         recent ? `JÁ ESCRITAS (não repita estes planos):\n${recent}` : '',
         reasons ? `Estas cenas foram recusadas. Reescreva cada uma corrigindo o motivo:\n${indexes.map((i) => `${i + 1}: ${reasons.get(i)}`).join('\n')}` : '',
         `ESCREVA AGORA somente as cenas ${indexes.map((i) => i + 1).join(', ')}, uma entrada para cada, com "n" igual ao número da cena.`,
@@ -143,7 +154,7 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
     const refused = new Map<number, string>()
     for (const i of indexes) {
       const written = answers.get(i + 1)
-      const reason = written ? rejectWrittenScene(scenes[i], written, [...done.values(), ...elsewhere].map((w) => w.shot), singers, musicians) ?? (['broll', 'audience'].includes(written.track) && usedTitles.has(written.title.trim().toLowerCase()) ? 'esta ideia já foi usada em outro clipe do usuário' : null) : 'a cena não veio na resposta'
+      const reason = written ? (i === opening ? openingProblem(written, openings) : null) ?? rejectWrittenScene(scenes[i], written, [...done.values(), ...elsewhere].map((w) => w.shot), singers, musicians, performanceInBroll) ?? (['broll', 'audience'].includes(written.track) && usedTitles.has(written.title.trim().toLowerCase()) ? 'esta ideia já foi usada em outro clipe do usuário' : null) : 'a cena não veio na resposta'
       if (!written || reason) { refused.set(i, reason!); continue }
       done.set(i, written)
       result[i] = directAutomaticScene(scenes[i], written, config, layout)
@@ -157,8 +168,16 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
     const indexes = scenes.slice(at, at + BLOCK).map((_, k) => at + k)
     for (const [i, reason] of await ask(indexes)) refused.set(i, reason)
   }
-  // Uma nova chance só para as recusadas; o que ainda não servir fica com o texto de proteção do Atlas.
-  if (refused.size) await ask([...refused.keys()], refused)
+  // Duas novas chances só para as recusadas; o que ainda não servir fica com o texto de proteção do Atlas.
+  for (let round = 0; refused.size && round < 2; round++) {
+    const again = await ask([...refused.keys()], refused)
+    refused.clear()
+    for (const [i, reason] of again) refused.set(i, reason)
+    if (!done.size) break
+  }
   if (!done.size) throw new Error('A IA não conseguiu escrever as cenas. Nada foi enviado ao Flow. Tente retomar a produção.')
+  // A abertura nunca usa o texto fixo, que seria igual em todo vídeo: insiste e, sem uma própria, para antes de gastar.
+  if (opening >= 0 && !done.has(opening)) await ask([opening], refused)
+  if (opening >= 0 && !done.has(opening)) throw new Error('A IA não conseguiu criar uma abertura única para este vídeo. Nada foi enviado ao Flow. Tente retomar a produção.')
   return { scenes: result, provider, written: done.size, memories: memories.count }
 }

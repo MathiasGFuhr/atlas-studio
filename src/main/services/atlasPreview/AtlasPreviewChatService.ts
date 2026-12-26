@@ -44,6 +44,7 @@ import { analyzeFlowMusic } from '../flow/FlowMusicPlanService'
 import {
   applyPreviewBatchMutation,
   waitForPreviewIdle,
+  openingsFromOtherPreviews,
   shotsFromOtherPreviews,
   getPreviewProjectDir,
   patchPreview,
@@ -616,7 +617,7 @@ function allowedCoverTracks(project: PreviewProject, tracks: readonly PreviewTra
 
 const COVER_SETTING = { show: 'live concert', studio: 'studio session', acoustic: 'intimate acoustic session', clip: 'music video set' } as const
 const coverSetting = (project: PreviewProject) => COVER_SETTING[project.automation?.config.presentation ?? 'show']
-const EMPTY_COVER = 'Photorealistic atmospheric detail of the light beams, haze and set architecture of this same location, matching its light and materials. No people, no silhouettes.'
+const EMPTY_COVER = 'Real photographic cutaway of the surroundings of this same location, at the same time of day and in the same natural light: architecture, vegetation, street or sky, whichever truly belongs there, with gentle natural movement. No people, no silhouettes, no musical instruments, no microphones, no stage equipment.'
 
 const sameDraft = (a: SceneDraft, b: SceneDraft) => JSON.stringify(a) === JSON.stringify(b)
 
@@ -1238,7 +1239,7 @@ export function executePreviewAiActions(params: {
           if (!fitted) continue
           const cameraId = resolveCameraId(layout, track)
           const referenceIds = resolveReferenceIds(project, track)
-          const title = track === 'audience' ? 'Plateia · transição' : track === 'band' ? 'Banda · transição' : 'Detalhe de palco · transição'
+          const title = track === 'audience' ? 'Plateia · transição' : track === 'band' ? 'Banda · transição' : 'Arredores · transição'
           const imagePrompt = enforceVocalPromptSafety(
             track,
             track === 'audience'
@@ -1808,6 +1809,7 @@ export async function sendPreviewChat(
     context,
     memories: memories.block,
     usedElsewhere: shotsFromOtherPreviews(input.previewId, 50),
+    openings: openingsFromOtherPreviews(input.previewId),
     history,
     userText: userMessage.text,
     playheadSec: input.playheadSec ?? null,
