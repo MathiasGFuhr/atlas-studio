@@ -3311,6 +3311,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         duration={duration}
         fps={timeline.fps}
         videoClipCount={timelineVideoClipCount}
+        timeline={timeline}
         selectedVideoClipIds={selectedVideoClipIds}
         selectedRange={shortRange}
         defaultScope={exportModalDefaultScope}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CheckCircle2, Film, FolderOpen, Loader2, Play, Scissors } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Film, FolderOpen, Loader2, Play, Scissors } from 'lucide-react'
 import { isExportJobInFlight } from '@shared/editor/exportJob'
 import {
   EDITOR_EXPORT_RESOLUTIONS,
@@ -8,9 +8,11 @@ import {
   formatDuration,
   formatTimecode,
   type EditorAspect,
+  type EditorTimeline,
   type EditorExportFormat,
   type EditorExportResolution,
 } from '@shared/editor/types'
+import { describeExportWarnings, exportWarnings } from '@shared/editor/exportWarnings'
 import type { ShortSelectionRange } from '@shared/editor/shortSelection'
 import { Button } from '../Button'
 import { Modal } from '../Modal'
@@ -31,6 +33,7 @@ export function ExportModal({
   duration,
   fps = 30,
   videoClipCount,
+  timeline,
   selectedVideoClipIds,
   selectedRange = null,
   defaultScope = 'full',
@@ -47,6 +50,7 @@ export function ExportModal({
   duration: number
   fps?: number
   videoClipCount: number
+  timeline: EditorTimeline
   selectedVideoClipIds: string[]
   selectedRange?: ShortSelectionRange | null
   defaultScope?: ExportScope
@@ -86,6 +90,11 @@ export function ExportModal({
   const effectiveAspect: EditorAspect = isRangeExport ? rangeAspect : aspect
   const effectiveDuration =
     isRangeExport && selectedRange ? Math.max(0, selectedRange.end - selectedRange.start) : duration
+
+  const warnings =
+    open && activeMode === 'single' && !running && !done
+      ? describeExportWarnings(exportWarnings(timeline, isRangeExport ? selectedRange : null))
+      : []
 
   useEffect(() => {
     editorExport.setModalOpen(projectId, open)
@@ -301,6 +310,18 @@ export function ExportModal({
             Cenas cortadas (CapCut)
           </button>
         </div>
+
+        {warnings.length ? (
+          <div role="status" className="flex items-start gap-2 rounded-xl border border-warning/40 bg-surface px-3 py-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-ivory">Confira antes de exportar</p>
+              {warnings.map((warning) => (
+                <p key={warning} className="text-xs leading-snug text-muted">{warning}</p>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
         {lastExportPath && !isRangeExport && !done && !running && !failed ? (
           <div
