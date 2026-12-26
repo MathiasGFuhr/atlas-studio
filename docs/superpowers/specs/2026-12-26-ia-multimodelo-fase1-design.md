@@ -1,6 +1,6 @@
 # Modelos gratuitos no Atlas, fase 1: chaves, bloqueios, registro e tela básica
 
-26/12/2026 · branch `feat/ia-multimodelo` · **aguardando aprovação; nada programado**
+26/12/2026 · branch `feat/ia-multimodelo` · **aprovado em 26/12/2026; nada programado** · [plano](../plans/2026-12-26-ia-multimodelo-fase1.md)
 
 Base: [auditoria e proposta](../../IA_MULTIMODELO_AUDITORIA_2026-12-26.md), opção C, com a prova da fase 0.
 
@@ -80,10 +80,11 @@ Todo pedido passa por esta ordem. O primeiro "não" encerra, **sem enviar nada a
 
 A Groq informa que pode guardar pedidos por até 30 dias para investigar falha ou abuso, com opção de sair. A tela terá o link dessa opção.
 
-**Provedor certo.** O pedido sempre sai como `provedor:modelo`. Na prova, com a rede bloqueada, `groq:modelo` tentou só a Groq, mas `groq/modelo` tentou também a Cloudflare. Por isso há três travas:
+**Provedor certo.** O pedido sempre sai como `provedor:modelo`. Na prova, com a rede bloqueada, `groq:modelo` tentou só a Groq, mas `groq/modelo` tentou também a Cloudflare. Por isso há quatro travas:
 
 - o Atlas monta o endereço; quem pede informa provedor e modelo em campos separados;
 - o serviço só conhece as chaves enviadas pelo Atlas;
+- durante um pedido, o serviço só consegue acessar o endereço do provedor escolhido;
 - o Atlas confere quem respondeu (`X-Routed-Via`). Se não for o esperado, ou se faltar a informação em uma resposta com sucesso, descarta a resposta, registra "desvio" e desliga os modelos gratuitos.
 
 **Gasto**
@@ -106,7 +107,7 @@ Tabela nova `ai_model_usage`, em migração aditiva com backup. Hoje a próxima 
 | `data_class` | Pública, interna ou sigilosa |
 | `outcome` | `ok`, `failed`, `blocked` ou `diverted` |
 | `reason_code` | Código do motivo, sem texto do provedor |
-| `input_tokens`, `output_tokens` | Vazio quando não informado |
+| `input_tokens`, `output_tokens` | Vazio quando não informado ou quando for só estimativa do serviço |
 | `duration_ms` | Tempo total |
 | `cost_class` | Classificação da política de custo |
 
@@ -178,9 +179,9 @@ Canais da ponte: `getSnapshot`, `setEnabled`, `saveKey`, `clearKey`, `testProvid
 
 Além disso, `typecheck`, testes, build e smoke do `AGENTS.md`, e nenhuma diferença nos arquivos protegidos.
 
-## Antes de ligar cada provedor
+## Contratos
 
-Os contratos completos de Groq e Cloudflare precisam ser lidos quanto a uso comercial no plano gratuito. É a primeira tarefa da fase 1. Se um deles não permitir, sai da lista e a tela mostra só o outro.
+Lidos em 26/12/2026: não achei proibição a uso comercial no plano gratuito da Groq nem da Cloudflare. As ressalvas estão no plano. A Cloudflare muda o contrato em 15/01/2027; reler antes de publicar. Se o Atlas for usado por outras pessoas, cada uma usa a própria conta.
 
 ## Fora desta fase
 
