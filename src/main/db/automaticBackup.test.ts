@@ -18,7 +18,7 @@ describe('backup automático do banco', () => {
     source = path.join(dir, 'atlas-studio.db')
     const db = new DatabaseSync(source)
     db.exec(`CREATE TABLE projects(id TEXT, name TEXT); INSERT INTO projects VALUES('1','Meu clipe');
-      CREATE TABLE settings(key TEXT, value TEXT); INSERT INTO settings VALUES('comfyRunpodApiKeyEnc','segredo-abc'),('comfyBatchAuth:1','segredo-abc'),('comfyConfig','{}');
+      CREATE TABLE settings(key TEXT, value TEXT); INSERT INTO settings VALUES('comfyRunpodApiKeyEnc','segredo-abc'),('comfyBatchAuth:1','segredo-abc'),('comfyConfig','{}'),('ai_models_groq_key_enc','segredo-abc'),('ai_models_cloudflare_key_enc','segredo-abc'),('ai_models_service_master_enc','segredo-abc');
       CREATE TABLE flow_commands(id TEXT, payload_json TEXT)`)
     db.prepare('INSERT INTO flow_commands VALUES(?,?)').run('c', JSON.stringify({ prompt: 'palco', list: [{ previewDataUrl: `data:image/png;base64,${'A'.repeat(900_000)}` }] }))
     db.close()
