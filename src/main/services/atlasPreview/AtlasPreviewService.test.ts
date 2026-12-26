@@ -23,7 +23,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { applyPreviewBatchMutation, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { applyPreviewBatchMutation, shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
 
 let remoteScenes:any[]
 beforeEach(()=>{
@@ -721,6 +721,15 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      }
    }
    for(const o of sent('band'))expect(o.refOverrides.includeIds).toEqual(expect.arrayContaining([path_('band'),path_('stage'),path_('audience')]))
+   expect(sent('audience').length).toBeGreaterThan(0)
+   for(const o of sent('audience')){
+     expect(o.refOverrides.includeIds).toEqual([path_('audience')])
+     expect(o.imagePrompt).toContain('CROWD SHOT')
+     expect(o.imagePrompt).not.toContain('Spatial layout reference')
+   }
+   const other=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
+   expect(shotsFromOtherPreviews(other.id).map(s=>s.title)).toContain(p.scenes.find(s=>s.track==='audience')!.title)
+   expect(shotsFromOtherPreviews(p.id)).toEqual([])
    for(const o of sent('broll'))expect(o.imagePrompt).not.toContain('stand ON the stage floor')
    expect(p.automation!.references.find(r=>r.key==='band')!.prompt).toContain('Remove any place shown in the attached sheet')
  })

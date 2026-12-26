@@ -59,6 +59,17 @@ function read(id:string):PreviewProject {
   return p
 }
 export const readPreviewPlan=(id:string)=>read(id)
+/** Ideias já usadas nos outros clipes, dos mais recentes para os mais antigos: a IA não pode repeti-las. */
+export function shotsFromOtherPreviews(id:string,limit=90):{track:PreviewScene['track'];title:string;shot:string}[]{
+  const root=path.dirname(projectDir(id))
+  const plans=(fs.existsSync(root)?fs.readdirSync(root):[]).filter(v=>v!==id).flatMap(v=>{try{return [read(v)]}catch{return []}})
+  const seen=new Set<string>()
+  return plans.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).flatMap(p=>p.scenes).filter(s=>s.track==='broll'||s.track==='audience').flatMap(s=>{
+    const key=s.track+s.title.toLowerCase()
+    if(seen.has(key))return []
+    seen.add(key);return [{track:s.track,title:s.title,shot:s.motion[0]?.action||s.imagePrompt.slice(0,300)}]
+  }).slice(0,limit)
+}
 /** Mudar a montagem invalida a aprovação e abandonaria um lote já pago no meio do caminho. */
 function assertVideosIdle(id:string){
   let state:{status?:string;batch?:unknown}
@@ -543,11 +554,13 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       const jobRef=(key:string)=>p.automation?.references.find(r=>r.key===key)?.referenceId
       const setRef=jobRef('stage'),houseRef=jobRef('audience')
       if(s.track==='band'&&setRef&&houseRef&&explicitRefs.has(setRef)&&explicitRefs.size<3)explicitRefs.add(houseRef)
+      // A foto do palco vazio e o guia (câmera em cima do palco) punham o fã, gigante, no vão entre o palco e a grade.
+      if(s.track==='audience'&&setRef&&houseRef&&explicitRefs.has(houseRef))explicitRefs.delete(setRef)
       const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
       const place=hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience')):''
       const shown=stageForScene(layout,s,p.references.filter(r=>explicitRefs.has(r.id)))
       // B-roll automático mostra o lugar, não o palco marcado: a foto do cenário basta, e o guia puxaria de volta o plano aberto.
-      const useGuide=!(broll&&shown.note&&explicitRefs.size)
+      const useGuide=!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)
       const registeredGuide=useGuide?flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:guideFile(p,shown.layout,camera),name:'Guia espacial · '+camera.name,type:'cenario',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true}):null
       const ids:string[]=registeredGuide?[registeredGuide.id]:[]
       for(const rid of explicitRefs){

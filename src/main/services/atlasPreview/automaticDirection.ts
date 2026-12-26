@@ -130,7 +130,7 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   const backstage:Insert={title:'Bastidor vazio',shot:'Deserted backstage passage with flight cases and coiled cables, colored light from the set leaking in through a gap at the end',motion:'Slow forward dolly toward the light'}
   const surroundings:Insert={title:'Entorno do cenário',shot:'Quiet detail of the surroundings of this set: architecture, window, foliage or sky, whichever truly belongs to the location in the set photo, in the same light',motion:'Gentle drift with natural movement of air and light'}
   const inserts:Insert[]={show:[place,lights,backstage,floor,desk,dust],studio:[desk,lights,material,dust,surroundings],acoustic:[surroundings,dust,material,place,lights],clip:[place,surroundings,lights,material,dust,floor]}[config.presentation]
-  let insertCount=0
+  let insertCount=seed
   const addInsert=(prefix:string,start:number,end:number,camId:string,section:string,choices:SceneDraft['track'][]=['broll'],overlay=false)=>{
     const v=inserts[insertCount++%inserts.length]
     add('broll',prefix+v.title,start,end,v.shot,camId,['stage'],v.motion,section,'',false,choices,overlay)

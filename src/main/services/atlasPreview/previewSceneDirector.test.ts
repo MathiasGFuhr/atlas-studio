@@ -3,9 +3,9 @@ import type { PreviewAutomaticConfig, PreviewProject } from '../../../shared/atl
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage } from '../../../shared/atlasPreview/stageGeometry'
 
-const m = vi.hoisted(() => ({ ai: vi.fn() }))
+const m = vi.hoisted(() => ({ ai: vi.fn(), elsewhere: [] as { track: string; title: string; shot: string }[] }))
 vi.mock('../production/releaseAi', () => ({ runReleaseAi: m.ai }))
-vi.mock('./AtlasPreviewService', () => ({ getPreviewProjectDir: () => '/tmp' }))
+vi.mock('./AtlasPreviewService', () => ({ getPreviewProjectDir: () => '/tmp', shotsFromOtherPreviews: () => m.elsewhere }))
 vi.mock('./previewChatContext', () => ({ collectFullPreviewSystemContext: async () => ({ songLyrics: 'a letra inteira', artistCast: null, audioIntelligence: null, audioCachePath: '' }) }))
 vi.mock('./previewAudioIntelligence', () => ({ formatAudioIntelligenceForPrompt: () => 'violino aos 40s' }))
 vi.mock('./previewNeuralMemories', () => ({ previewNeuralMemories: async () => ({ block: 'nunca usar luz verde', count: 2 }) }))
@@ -36,7 +36,7 @@ const good = (s: AutomaticScene, i: number) => ({ n: i + 1, track: s.spec.track,
 const asked = (prompt: string) => (/somente as cenas ([\d, ]+),/.exec(prompt)![1].split(', ')).map((v) => Number(v) - 1)
 
 const answer = (reply: (r: { prompt: string }) => unknown) => m.ai.mockImplementation((_d: unknown, r: { prompt: string }) => Promise.resolve(reply(r)))
-beforeEach(() => { m.ai.mockReset() })
+beforeEach(() => { m.ai.mockReset(); m.elsewhere = [] })
 
 describe('a IA escreve cada cena', () => {
   it('troca o texto de todas e mantém tempo, faixa, canto e proteções do Atlas', async () => {
@@ -55,6 +55,19 @@ describe('a IA escreve cada cena', () => {
     expect(prompt).toContain('nunca usar luz verde')
     expect(prompt).toContain('a letra inteira')
     expect(prompt).toContain('canta: "linha cantada número 1')
+  })
+
+  it('não repete ideia de plateia ou B-roll que já está em outro clipe', async () => {
+    const scenes = skeleton()
+    const crowd = scenes.findIndex((s) => s.spec.track === 'audience')
+    m.elsewhere = [{ track: 'audience', title: 'Fã enxugando lágrima', shot: 'A fan wipes a tear' }]
+    let round = 0
+    answer((r) => { round++; return { provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => ({ ...good(scenes[i], i), ...(i === crowd && round === 1 ? { title: 'Fã enxugando lágrima' } : {}) })) } } })
+    const out = await writePreviewScenes({ project, scenes, config, layout })
+    expect(m.ai.mock.calls[0][1].prompt).toContain('[audience] Fã enxugando lágrima')
+    expect(asked(m.ai.mock.calls[1][1].prompt)).toEqual([crowd])
+    expect(m.ai.mock.calls[1][1].prompt).toContain('já foi usada em outro clipe')
+    expect(out.scenes[crowd].draft.title).toBe(`Cena ${crowd + 1}`)
   })
 
   it('pede de novo só as recusadas e usa o texto de proteção no que ainda não servir', async () => {

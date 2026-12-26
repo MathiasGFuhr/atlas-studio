@@ -43,6 +43,7 @@ import { analyzeFlowMusic } from '../flow/FlowMusicPlanService'
 import {
   applyPreviewBatchMutation,
   waitForAutomaticSend,
+  shotsFromOtherPreviews,
   getPreviewProjectDir,
   patchPreview,
   seedMusicCuts,
@@ -1779,6 +1780,7 @@ export async function sendPreviewChat(
     project: currentProject,
     context,
     memories: memories.block,
+    usedElsewhere: shotsFromOtherPreviews(input.previewId, 50),
     history,
     userText: userMessage.text,
     playheadSec: input.playheadSec ?? null,
