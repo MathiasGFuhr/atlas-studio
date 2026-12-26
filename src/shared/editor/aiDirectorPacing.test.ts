@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildLocalDeterministicAiPlan, type EditorAiDirectorOperation } from './aiDirector'
+import { buildLocalDeterministicAiPlan, buildEditorAiDirectorPrompt, type EditorAiDirectorOperation } from './aiDirector'
 import type { EditorClip, EditorTimeline } from './types'
 
 const clip = (id: string, trackId: string, start: number, length: number): EditorClip =>
@@ -35,5 +35,17 @@ describe('montagem local: ritmo pela música e encerramento', () => {
     expect(new Set(points).size).toBeGreaterThan(1)
     for (const point of points) expect(point).toBeGreaterThanOrEqual(3.5)
     for (const point of points) expect(point).toBeLessThanOrEqual(6.5)
+  })
+})
+
+describe('roteiro para a IA conectada', () => {
+  it('pede corte pela frase musical, sem impor quantidades', () => {
+    const prompt = buildEditorAiDirectorPrompt({
+      projectName: 'Teste', assets: [], preset: 'auto_polish', instruction: '', autonomyMode: 'assisted',
+      timeline: { aspect: '16:9', fps: 30, watermarks: [], clips: [], tracks: [] },
+    })
+    expect(prompt).toContain('CRITÉRIO EDITORIAL')
+    expect(prompt).toContain('frase musical')
+    expect(prompt).toContain('NÃO há piso, teto')
   })
 })

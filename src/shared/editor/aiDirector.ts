@@ -717,6 +717,7 @@ export function buildEditorAiDirectorPrompt(input: {
     `   - textOverlay templateId: ${CURATED_TEXT_TEMPLATE_IDS.join(',')}`,
     `   - textOverlay motionId: ${CURATED_TEXT_MOTION_IDS.join(',')}`,
     ...userDirectives,
+    'CRITÉRIO EDITORIAL: monte o clipe inteiro, da abertura ao encerramento. Mude de plano pela frase musical e pela intenção da cena (use `cuts`), não a cada batida. Versos costumam sustentar o plano; refrões, solos e clímax aceitam mais troca. B-roll entra com motivo, e o canto visível permanece em sincronia.',
     ...buildTransitionVocabularyLines(),
     '6. Escreva `summary`, `editorialNotes` (4 a 8 notas ricas de direção) e cada `reason` em português do Brasil.',
     '',

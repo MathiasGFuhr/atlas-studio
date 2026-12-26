@@ -20,6 +20,7 @@ Ambiente: contêiner Linux na nuvem (`/home/user/atlas-studio`), branch `claude/
 | 3 takes | Live Director: blocos de canto a partir de 15 s oferecem Sustentado, Aproximação ou Presença no palco sobre a mesma imagem (só muda o prompt; nada é gerado). Testado em unidade; **botões não conferidos na tela** e nenhum vídeo real gerado com elas. |
 | exportação | A janela de exportação avisa trechos sem imagem (tela preta) e canto fora de sincronia, sem bloquear. Conferido no app. |
 | fechar | Fechar o app logo após editar (menos de 0,8 s) perdia a última edição da timeline. Reproduzido no app, corrigido e reconferido (excluir clipe → fechar → reabrir). |
+| montagem IA | Montagem local: fade final no plano que encerra o vídeo; corte de aproximação na marcação musical, variando quando não há. Roteiro da IA conectada ganhou o critério editorial (corte por frase, sem quantidades). Só testes com dados sintéticos. |
 
 Conferido sem achar falha: corte do áudio por cena do Preview (busca em MP3 VBR/AAC sintéticos com erro máximo de 25 ms), montagem do Preview no Editor (`start` da cena, `inPoint` 0) e mistura de transições na exportação (lidas no código).
 
@@ -38,6 +39,6 @@ Suíte completa após a proteção do banco: 3.758 verdes, 27 falhas (mesma quan
 
 - Não reproduzido: textos do Live Director são salvos ao sair do campo; fechar o app com o campo focado pode perder o que foi digitado.
 
-- Próximo: revisar a montagem da IA do Editor (abertura, encerramento, B-roll).
+- Próximo: avaliar a montagem com IA real e música real.
 - Três opções geradas e comparadas lado a lado (custo de GPU) não foram implementadas: a escolha é feita antes de gerar.
 - Sem acesso aqui: Windows, Flow, RunPod/ComfyUI, contas de IA e mídia real do usuário.
