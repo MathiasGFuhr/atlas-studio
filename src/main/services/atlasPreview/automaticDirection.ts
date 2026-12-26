@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { resolvePreviewVideoEngine, stageDetailCameraName, type PreviewAutomaticConfig, type PreviewCaption, type PreviewProject, type PreviewReferenceJob, type SceneDraft, type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { captionsInRange, filterHallucinatedPreviewCaptions, isCutActivelySung } from '../../../shared/atlasPreview/captions'
+import { singerShots } from '../../../shared/atlasPreview/shotGrammar'
 import { visibleSpan } from '../../../shared/atlasPreview/timeline'
 import { voiceAt, voiceTakes, type PreviewVoice, type PreviewVoiceTake, type PreviewVoiceTurn } from '../../../shared/atlasPreview/voices'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
@@ -44,6 +45,8 @@ export interface AutomaticSceneSpec {
   choices:SceneDraft['track'][]
   /** Cobre a troca entre dois cortes. */
   overlay:boolean
+  /** Função da cena na montagem, ligada à parte da música. */
+  role?:string
   /** Quem canta, quando a dupla tem a lista confirmada. */
   voice?:PreviewVoice
   written?:boolean
@@ -162,10 +165,12 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
     add('broll',prefix+v.title,start,end,v.shot,camId,['stage'],v.motion,section,'',false,choices,overlay)
   }
   let cursor=0
-  const add=(track:SceneDraft['track'],title:string,start:number,end:number,shot:string,cameraId:string,keys:string[],motion:string,section:string,lyric:string,singing=false,choices:SceneDraft['track'][]=[track],overlay=false,voice?:PreviewVoice)=>{
+  const add=(track:SceneDraft['track'],title:string,start:number,end:number,shot:string,cameraId:string,keys:string[],motion:string,section:string,lyric:string,singing=false,choices:SceneDraft['track'][]=[track],overlay=false,voice?:PreviewVoice,role?:string)=>{
     if(end-start<.05)return
-    result.push(composeScene({track,title,start,end,shot,cameraId,keys,motion,section,lyric,singing,choices,overlay,...(voice?{voice}:{})},config,layout))
+    result.push(composeScene({track,title,start,end,shot,cameraId,keys,motion,section,lyric,singing,choices,overlay,...(voice?{voice}:{}),...(role?{role}:{})},config,layout))
   }
+  const sungShots=singerShots(cuts.flatMap((c,i)=>c.sung?[{trigger:segments[i]?.trigger}]:[]),{seed:p.id,bpm:plan.bpm??null,withBand:config.withBand&&musicians.length>0,lightFromIdea:!!config.concept?.lighting?.trim()})
+  let sungCount=0
   const baseScene:(AutomaticScene|undefined)[]=[]
   const baseMeta:{track:SceneDraft['track'];start:number;end:number;vocal:boolean;section:string;lyric:string;seg:typeof segments[number];cutIndex:number;voice?:PreviewVoice;choice?:string}[]=[]
   for(let i=0;i<cuts.length;i++){
@@ -189,10 +194,11 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
     if(vocal){
       baseTrack='singer'
       const solo=soloVoice(voice,layout),duo=singers.length>1&&!solo,who=solo?.name??singers[0].name
-      const shot=duo
+      const look=sungShots[sungCount++]!
+      const shot=(duo
         ? `Intimate cinematic medium-close two-shot (chest-up, 75mm-85mm) of ${singers.map(s=>s.name).join(' and ')}, both remaining at their assigned microphones; show both faces and mouths large and clearly readable, no invented attribution of which voice sings`
-        : `Expressive ${['70mm chest-up close-up','85mm face close-up','three-quarter 75mm close portrait'][n]} of ${who}, face and mouth large and clearly visible at their exact microphone${solo?'. '+soloCue(solo):''}`
-      add('singer',section+' · '+(duo?'Dupla':solo?solo.name:'Voz'),start,end,shot,duo?camera(n).id:closeCamera(layout,who)??camera(n).id,[solo?voice==='secondary'?'singer2':'singer':group,photo(n),'microphone'],['Slow dolly-in','Subtle lateral slide','Gentle camera hold'][n],section,lyric,false,undefined,false,voice)
+        : `${look.framing} of ${who}, face and mouth large and clearly visible at their exact microphone${solo?'. '+soloCue(solo):''}`)+(look.light?`. Light accent consistent with the set: ${look.light}`:'')
+      add('singer',section+' · '+(duo?'Dupla':solo?solo.name:'Voz'),start,end,shot,duo?camera(n).id:closeCamera(layout,who)??camera(n).id,[solo?voice==='secondary'?'singer2':'singer':group,photo(n),'microphone'],look.movement,section,lyric,false,undefined,false,voice,look.purpose)
     }else if(choice==='plateia'&&config.audience){
       baseTrack='audience'
       const sung=captionsInRange(cleanCaptions,start,end,.35).length>0

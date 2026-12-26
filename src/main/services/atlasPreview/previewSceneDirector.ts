@@ -60,6 +60,8 @@ function describeScene(scene: AutomaticScene, n: number, singers: readonly strin
   return [
     `${n}. ${spec.start.toFixed(2)}-${spec.end.toFixed(2)}s | faixa sugerida: ${spec.track}${spec.choices.length > 1 ? ` (pode trocar por: ${spec.choices.filter((c) => c !== spec.track).join(', ')})` : ' (fixa)'} | ${spec.section}`,
     spec.overlay ? 'entra por cima da troca entre dois cortes' : '',
+    spec.role ? `função: ${spec.role}` : '',
+    spec.track === 'singer' ? `ponto de partida: ${spec.shot.split(' of ')[0]}; movimento: ${spec.motion}` : '',
     spec.voice ? `quem canta: ${spec.voice === 'both' ? 'os dois juntos' : singers[spec.voice === 'primary' ? 0 : 1]}` : '',
     spec.lyric ? `canta: "${spec.lyric.slice(0, 260)}"` : '',
     spec.track === 'audience' ? (spec.singing ? 'a plateia canta junto' : 'a plateia escuta e reage, sem cantar') : '',
@@ -112,6 +114,7 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
 - title: nome curto em português. shot: um único plano fotográfico em inglês, de 30 a 70 palavras, com enquadramento, lente, o que a pessoa ou o objeto faz, expressão, luz e um detalhe concreto. motion: em inglês, um movimento de câmera e o que se mexe, possível dentro da duração da cena.
 - Cada cena nasce do que a letra e a música fazem naquele trecho. Se a letra traz uma imagem, traduza em gesto, olhar, luz ou objeto; não ilustre ao pé da letra.
 - Pense na sequência: varie distância focal, gesto, luz, primeiro plano e movimento entre cenas vizinhas, e cresça e descanse junto com a música. Nenhuma cena pode parecer cópia de outra.
+- Cenas do cantor trazem "função" e "ponto de partida", tirados da parte da música: cumpra a função, refine o enquadramento com a letra daquele trecho e nunca abra o plano além do peito.
 - singer: ${!duo ? 'do peito para cima ou mais perto' : scenes.some((s) => s.spec.voice) ? 'mostra só quem a cena indica em "quem canta", do peito para cima ou mais perto, sem citar o outro; em "os dois juntos", os dois do peito para cima' : 'os dois juntos, do peito para cima'}, rosto e boca grandes e visíveis no microfone, cantando. A câmera do mapa fica à frente, perto e na altura dos olhos. Nunca de costas, de longe, em silhueta ou com algo cobrindo a boca.
 - band: um único músico da lista, com o nome exato em "musician", tocando o próprio instrumento no lugar dele. Sem o cantor. Distribua entre todos os músicos. Nas outras faixas, "musician" fica vazio.
 - audience: plateia de frente para o palco, com uma pequena história humana concreta, vista de dentro do público: a câmera fica entre as pessoas, nunca em cima do palco, e quem está em destaque aparece cercado pelos vizinhos, no mesmo tamanho deles. Só canta quando a cena diz que canta.
