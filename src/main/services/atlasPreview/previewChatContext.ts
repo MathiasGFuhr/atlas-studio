@@ -485,6 +485,7 @@ export function buildFullPreviewDirectorPrompt(params: {
     '6. Alterações no projeto (cenas, StageSheet, câmeras, legendas, letra, configurações Flow/Comfy, preparar/pausar/cancelar/enviar vídeo, aprovar montagem, corrigir lacunas) são aplicadas IMEDIATAMENTE. Operações que gastam créditos/GPU (gerar imagens no Flow ou regenerar referências) são sinalizadas com `"requestGenerate": true` / `"requestRegenerate": true` para botão de confirmação 1-clique no chat.',
     '7. Se o usuário só fizer uma pergunta ou diagnóstico sem pedir edição, devolva `"actions": []`.',
     '',
+    ...(secondSinger ? [`DUPLA: cenas "singer" levam "voice": "primary" (${firstSinger}), "secondary" (${secondSinger}) ou "both" (os dois). Só quem canta aparece com a boca aberta. Ao trocar quem canta numa cena, envie "voice" em add_scene, update_scene ou bulk_update_scenes.`, ''] : []),
     'AÇÕES COMPLETAS DISPONÍVEIS NO ARRAY "actions" (até 80 ações por turno):',
     '— TIMELINE E CENAS —',
     '- {"kind":"add_scene","track":"audience|band|broll|singer","title":"título PT","start":15.46,"end":18.8,"imagePrompt":"EN","videoPrompt":"EN","singing":false,"cameraName":"opcional","referenceRoles":["band","stage"],"autoFitOverlap":true,"requestGenerate":true}',

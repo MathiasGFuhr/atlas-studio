@@ -1,3 +1,4 @@
+import { mentionsSinger } from '../../../shared/atlasPreview/voices'
 import type { AutomaticScene, SceneWriterInput, SceneWriterResult, WrittenScene } from './automaticDirection'
 import { directAutomaticScene, findMusician } from './automaticDirection'
 import { getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
@@ -46,8 +47,7 @@ export function rejectWrittenScene(scene: AutomaticScene, written: WrittenScene,
   if (written.track === 'band' && !findMusician(musicians, written.musician)) return `"musician" precisa ser um destes: ${musicians.join(', ')}`
   if (written.track === 'singer' && singers.length > 1 && scene.spec.voice && scene.spec.voice !== 'both') {
     const [mine, other] = scene.spec.voice === 'primary' ? [singers[0], singers[1]] : [singers[1], singers[0]]
-    const first = (name: string) => name.trim().toLowerCase().split(/\s+/)[0]
-    if (first(mine) !== first(other) && all.toLowerCase().includes(first(other))) return `nesta cena quem aparece cantando é só ${mine}`
+    if (mentionsSinger(all, other, mine)) return `nesta cena quem aparece cantando é só ${mine}`
   }
   if (written.track === 'singer' && FAR.test(body)) return 'cantor cantando fica de perto, com rosto e boca visíveis'
   if (written.track === 'audience' && !scene.spec.singing && /\b(sing|sings|singing|chant\w*)\b/i.test(body)) return 'nesta cena a plateia escuta e reage, sem cantar'

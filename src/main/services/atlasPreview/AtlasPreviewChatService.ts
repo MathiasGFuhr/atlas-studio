@@ -12,6 +12,7 @@ import type {
   PreviewAiSendResult,
 } from '../../../shared/atlasPreview/chat'
 import { PreviewAiActionSchema } from '../../../shared/atlasPreview/chat'
+import { voiceFromText, type PreviewVoice } from '../../../shared/atlasPreview/voices'
 import {
   StageLayoutSchema,
   normalizeStageLayout,
@@ -510,6 +511,23 @@ const CROWD_SINGING_RULE = 'AUDIENCE SINGING SHOT: the crowd sings along with op
 const NON_VOCAL_RULE = /\s*STRICT NON-VOCAL SHOT:.*?oversized floating props\./gis
 const CROWD_RULE = /\s*AUDIENCE SINGING SHOT:.*?oversized floating props\./gis
 
+/** Dupla: quem canta na cena depois do pedido. Sem dupla no mapa ou fora da faixa do cantor, não há o que marcar. */
+function nextSceneVoice(layout: StageLayout, track: PreviewTrack, asked: PreviewVoice | undefined, current: PreviewVoice | undefined, newText: string | null): PreviewVoice | undefined {
+  const [primary, secondary] = layout.entities.filter((e) => e.kind === 'singer').map((e) => e.name)
+  if (track !== 'singer' || !secondary) return undefined
+  if (asked || !current || newText === null) return asked ?? current
+  return voiceFromText(newText, { primary, secondary }, current)
+}
+
+/** Trocou o cantor sem escolher fotos: a referência acompanha. */
+function referencesForVoice(project: PreviewProject, ids: string[], voice: PreviewVoice | undefined): string[] {
+  const ref = (key: string) => project.automation?.references.find((r) => r.key === key)?.referenceId
+  const wanted = voice && ref({ primary: 'singer', secondary: 'singer2', both: 'duo' }[voice])
+  if (!wanted) return ids
+  const singers = ['singer', 'singer2', 'duo'].map(ref)
+  return [...new Set(ids.map((id) => (singers.includes(id) ? wanted : id)))]
+}
+
 function enforceVocalPromptSafety(track: PreviewTrack, imagePrompt: string, singing = false): string {
   const crowd = track === 'audience' && singing
   const trimmed = imagePrompt.replace(CROWD_RULE, '').replace(crowd ? NON_VOCAL_RULE : /$^/, '').trim()
@@ -772,6 +790,7 @@ export function executePreviewAiActions(params: {
           videoPrompt: videoPrompt.slice(0, 8000),
           engine: resolvePreviewVideoEngine({ track: action.track, singing }),
           ...(action.track === 'audience' ? { singing } : {}),
+          voice: nextSceneVoice(layout, action.track, action.voice, undefined, null),
           layoutId: layout.id,
           cameraId,
           referenceIds,
@@ -848,6 +867,7 @@ export function executePreviewAiActions(params: {
             : nextTrack !== target.track || singing !== wasSinging
               ? enforceVocalPromptSafety(nextTrack, target.imagePrompt, singing)
               : target.imagePrompt
+        const voice = nextSceneVoice(nextLayout, nextTrack, action.voice, target.voice, action.imagePrompt ?? null)
         const nextDraft: SceneDraft = {
           ...toSceneDraft(target),
           track: nextTrack,
@@ -858,8 +878,9 @@ export function executePreviewAiActions(params: {
           videoPrompt: (action.videoPrompt ?? target.videoPrompt).slice(0, 8000),
           engine: resolvePreviewVideoEngine({ track: nextTrack, singing }),
           singing: nextTrack === 'audience' ? singing : undefined,
+          voice,
           cameraId: nextCameraId,
-          referenceIds: nextRefIds,
+          referenceIds: voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds,
           motion: action.motion
             ? retimeMotion(fitAiMotion(action.motion, wantStart, wantEnd - wantStart), wantEnd - wantStart, fitted.end - fitted.start)
             : retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start),
@@ -960,6 +981,7 @@ export function executePreviewAiActions(params: {
           const nextTitle = action.titlePrefix
             ? `${action.titlePrefix}${target.title}`.slice(0, 160)
             : target.title
+          const voice = nextSceneVoice(nextLayout, nextTrack, action.voice, target.voice, action.imagePrompt ?? action.appendImagePrompt ?? null)
           const nextDraft: SceneDraft = {
             ...toSceneDraft(target),
             track: nextTrack,
@@ -970,8 +992,9 @@ export function executePreviewAiActions(params: {
             videoPrompt: nextVideoPrompt,
             engine: resolvePreviewVideoEngine({ track: nextTrack, singing }),
             singing: nextTrack === 'audience' ? singing : undefined,
+            voice,
             cameraId: nextCameraId,
-            referenceIds: nextRefIds,
+            referenceIds: voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds,
             motion: retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start),
             locked: action.locked ?? target.locked,
           }

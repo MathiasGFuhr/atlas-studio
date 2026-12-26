@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PreviewVoiceSaveInputSchema, describeVoices, normalizeVoiceTurns, splitVoiceTurn, turnsFromCaptions, voiceAt, voiceTakes, type PreviewVoice, type PreviewVoiceTurn } from './voices'
+import { PreviewVoiceSaveInputSchema, describeVoices, mentionsSinger, voiceFromText, normalizeVoiceTurns, splitVoiceTurn, turnsFromCaptions, voiceAt, voiceTakes, type PreviewVoice, type PreviewVoiceTurn } from './voices'
 
 const names = { primary: 'Daniel de Jesus', secondary: 'Lívia Serafim' }
 let n = 0
@@ -27,6 +27,21 @@ describe('resposta da IA que ouviu a música', () => {
   })
   it('põe em ordem, corta o que passa da música e tira a sobreposição', () => {
     expect(spans(normalizeVoiceTurns([{ start: 50, end: 90, quem: 'Daniel' }, { start: 10, end: 20, quem: 'Livia' }, { start: 18, end: 25, quem: 'Daniel' }], names, 60))).toEqual([[10, 18], [18, 25], [50, 60]])
+  })
+  it('duas vozes no mesmo tempo viram Juntos e pedem conferência', () => {
+    const same = normalizeVoiceTurns([{ start: 10, end: 20, quem: 'Daniel', texto: 'a' }, { start: 10, end: 20, quem: 'Livia', texto: 'b' }], names, 60)
+    expect(same).toMatchObject([{ start: 10, end: 20, voice: 'both' }])
+    expect(same[0].doubt).toBeTruthy()
+    const partial = normalizeVoiceTurns([{ start: 10, end: 20, quem: 'Daniel' }, { start: 15, end: 25, quem: 'Livia' }], names, 60)
+    expect(partial.map((x) => [x.start, x.end, x.voice])).toEqual([[10, 15, 'primary'], [15, 20, 'both'], [20, 25, 'secondary']])
+  })
+  it('trecho dentro de outro não apaga o resto do verso', () => {
+    const turns = normalizeVoiceTurns([{ start: 10, end: 30, quem: 'Daniel' }, { start: 15, end: 18, quem: 'Livia' }], names, 60)
+    expect(turns.map((x) => [x.start, x.end, x.voice])).toEqual([[10, 15, 'primary'], [15, 18, 'both'], [18, 30, 'primary']])
+    expect(turns[1].doubt).toBeTruthy()
+    expect(turns[2].doubt).toBeTruthy()
+    expect(new Set(turns.map((x) => x.id)).size).toBe(3)
+    expect(spans(normalizeVoiceTurns([{ start: 10, end: 30, quem: 'Daniel' }, { start: 15, end: 18, quem: 'Daniel' }], names, 60)).at(-1)![1]).toBe(30)
   })
   it('marca dúvida quando a IA não teve certeza ou não reconheceu', () => {
     const turns = normalizeVoiceTurns([{ start: 1, end: 4, quem: '???' }, { start: 5, end: 9, quem: 'Livia', confianca: 0.6 }], names, 60)
@@ -63,6 +78,28 @@ describe('trechos usados nas cenas', () => {
 
 it('descreve quem canta em uma linha por trecho', () => {
   expect(describeVoices([t(29.6, 43.3, 'primary'), t(45, 59.5, 'secondary'), t(70, 79, 'both')], { primary: 'Daniel', secondary: 'Livia' })).toBe('29.6-43.3s Daniel\n45.0-59.5s Livia\n70.0-79.0s Juntos')
+})
+
+describe('nome do cantor num texto em inglês', () => {
+  it('compara palavras inteiras, sem depender de acento', () => {
+    for (const other of ['Ed Lima', 'Ana Castro', 'Sol']) expect(mentionsSinger('Focused portrait, banana leaves behind, solid wood and a sol glow', other, 'Daniel')).toBe(false)
+    expect(mentionsSinger('Tight portrait of Livia at the microphone', 'Lívia Serafim', 'Daniel')).toBe(true)
+  })
+  it('título antes do nome não conta como nome', () => {
+    expect(mentionsSinger('MC Livia singing beside him', 'MC Livia', 'MC Daniel')).toBe(true)
+    expect(mentionsSinger('MC Daniel singing', 'MC Livia', 'MC Daniel')).toBe(false)
+  })
+  it('primeiro nome igual só vale com o nome completo', () => {
+    expect(mentionsSinger('João at the microphone', 'João Souza', 'João Lima')).toBe(false)
+    expect(mentionsSinger('João Souza at the microphone', 'João Souza', 'João Lima')).toBe(true)
+    expect(mentionsSinger('João Pedro at the microphone', 'João', 'João Pedro')).toBe(false)
+  })
+  it('texto novo da cena diz quem canta; na dúvida, fica como estava', () => {
+    expect(voiceFromText('Livia alone at the microphone', names, 'primary')).toBe('secondary')
+    expect(voiceFromText('Daniel alone', names, 'both')).toBe('primary')
+    expect(voiceFromText('Only Daniel sings; Livia is out of frame', names, 'primary')).toBe('primary')
+    expect(voiceFromText('Warmer light', names, 'secondary')).toBe('secondary')
+  })
 })
 
 describe('ajuste à mão', () => {
