@@ -6,6 +6,8 @@
 
 ## 0. Ponto de partida rápido
 
+- **Candidata 2.0.134 (25/12/2026):** construída sobre a base oficial 2.0.133 (`114ced1`). O Atlas abre maximizado, inclusive a abertura (`showMaximized` em `src/main/splash.ts`), e o motor de motion descobre a porta do Chrome por `DevToolsActivePort` e encerra só o próprio perfil. Publicação condicionada à validação Windows e aos artefatos do atualizador.
+
 - **Candidata 2.0.133 (25/12/2026):** construída sobre a base oficial 2.0.132 (`cf341d4`). Instalador e atualização em tela cheia, geração direta no clique no Atlas Preview e correção da imagem presa sozinha na raia do Flow. Publicação condicionada à validação Windows e aos artefatos do atualizador.
 
 - **Candidata 2.0.132 (25/12/2026):** construída sobre a base oficial 2.0.131 (`90828e4`). Agulha no ponto clicado, plateia em escala real e ideias que não se repetem entre clipes. Publicação condicionada à validação Windows e aos artefatos do atualizador.
