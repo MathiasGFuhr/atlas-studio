@@ -16,6 +16,7 @@ Ambiente: contêiner Linux na nuvem (`/home/user/atlas-studio`), branch `claude/
 | `1c019ca` | Conferência de imagens: repetidas (local) e rosto/pose/boca (IA, por botão). |
 | sincronismo | Trocar o quadro provisório pelo take agora segue a posição do clipe: metade dividida ou quadro aparado continua a frase (antes recomeçava); take que não cobre o trecho não é adiantado. |
 | âncora | Takes de cantor/coro do Preview guardam onde ficam na música: o chat de IA não os desloca e a timeline avisa “Fora de sincronia” (aviso conferido no app). Montagens entregues antes disso não têm o campo. |
+| banco | Arquivo do banco vazio, cortado ou inválido agora é recusado com instrução de restaurar o backup. Antes, um arquivo vazio abria como banco novo, sem aviso, e o backup rotativo passaria a guardar o vazio. |
 
 Conferido sem achar falha: corte do áudio por cena do Preview (busca em MP3 VBR/AAC sintéticos com erro máximo de 25 ms), montagem do Preview no Editor (`start` da cena, `inPoint` 0) e mistura de transições na exportação (lidas no código).
 

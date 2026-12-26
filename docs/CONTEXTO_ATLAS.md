@@ -138,6 +138,8 @@
 | Caminhos | `src/main/paths.ts` | `getDatabasePath()` = `<userData>/atlas-studio.db`; workspace em `<userData>/workspace` |
 | API renderer | `src/renderer/lib/api.ts` | `getAtlasApi()` → `window.atlas` ou `mocks/mockApi.ts` fora do Electron |
 
+- **Abertura do banco (`src/main/db/database.ts`):** arquivo existente vazio, menor que o tamanho declarado no cabeçalho SQLite ou sem o cabeçalho é recusado e preservado; o erro manda restaurar o backup. Nunca recriar banco por cima de um arquivo existente.
+
 Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (WASM) + Zod 4. Vite alias: `@shared` → `src/shared` (`vite.config.ts`, `vitest.config.ts`).
 
 ### Moldura nativa da janela Windows (2.0.71)

@@ -167,6 +167,23 @@ export function getDb(): AppDatabase {
   return db
 }
 
+/**
+ * Um arquivo vazio abriria como banco novo (projetos sumidos sem aviso, e o backup passaria a guardar o vazio);
+ * um cortado falharia sem explicar. Nos dois casos o arquivo fica intacto para recuperação.
+ */
+function assertWholeDatabaseFile(data: Buffer, filePath: string): void {
+  const header = data.length >= 100 && data.subarray(0, 16).toString('latin1') === 'SQLite format 3\0'
+  // O tamanho declarado no cabeçalho só vale quando foi escrito junto com a última alteração.
+  const declared = header && data.readUInt32BE(24) === data.readUInt32BE(92)
+    ? (data.readUInt16BE(16) === 1 ? 65_536 : data.readUInt16BE(16)) * data.readUInt32BE(28)
+    : 0
+  if (header && data.length >= declared) return
+  throw new Error(
+    `O arquivo do banco de dados está danificado (${data.length} bytes) e não foi alterado: ${filePath}\n` +
+      'Restaure o backup mais recente (arquivo Atlas-backup-*.zip, o LEIA-ME dele explica como) antes de abrir o Atlas de novo.',
+  )
+}
+
 export async function initDatabase(workspaceRoot: string): Promise<AppDatabase> {
   const dbFilePath = getDatabasePath()
   fs.mkdirSync(path.dirname(dbFilePath), { recursive: true })
@@ -178,6 +195,7 @@ export async function initDatabase(workspaceRoot: string): Promise<AppDatabase> 
 
   if (fs.existsSync(dbFilePath)) {
     const fileBuffer = fs.readFileSync(dbFilePath)
+    assertWholeDatabaseFile(fileBuffer, dbFilePath)
     raw = new SQL.Database(fileBuffer)
   } else {
     raw = new SQL.Database()
