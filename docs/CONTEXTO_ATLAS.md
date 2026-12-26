@@ -227,7 +227,7 @@ Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (W
 
 ### Modelos gratuitos (fase 1, desenvolvimento local)
 
-- **Estado:** vem desligado e nenhuma função do Atlas usa estes modelos. A única chamada é o teste fixo de cada provedor, na tela Configurações → Assistentes de IA. Editor, Claude, Codex, Antigravity e MCPs não dependem dele.
+- **Estado:** programada, sem teste com chaves reais; a fase 2 não começa antes dele (`docs/IA_MULTIMODELO_AUDITORIA_2026-12-26.md`, seção 12). Vem desligado e nenhuma função do Atlas usa estes modelos. A única chamada é o teste fixo de cada provedor, na tela Configurações → Assistentes de IA. Editor, Claude, Codex, Antigravity e MCPs não dependem dele.
 - **Entrada única:** `src/main/services/aiModels/AiModelsHub.ts` aplica os bloqueios (`admission.ts`), chama o serviço, confere quem respondeu e registra. Código novo nunca fala direto com o serviço.
 - **Regra de rota:** todo pedido leva `provedor:modelo`. Resposta de outro provedor é descartada e desliga os modelos. Provedores, modelos e limites aprovados ficam só em `src/shared/aiModels/contracts.ts`.
 - **Serviço local:** FreeLLMAPI fixado por commit e SHA-256, num processo à parte (`ModelServiceManager.ts`, `scripts/ai-models/host.ts`), com cerca de rede por provedor. Inicia sob demanda e encerra após 10 min parado. Dados em `<perfil do Atlas>/ai-models/`, refeitos quando o banco falha e apagados ao trocar ou remover uma chave. O Atlas decide pela resposta real do provedor (`x-atlas-upstream`), não pelo 429 do FreeLLMAPI, que inventa pausas de até 24 h.
