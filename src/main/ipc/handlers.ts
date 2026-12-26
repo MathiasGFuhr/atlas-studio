@@ -241,6 +241,7 @@ import { registerLiveDirectorHandlers } from './liveDirectorHandlers'
 import { isLiveDirectorManagedProject } from '../services/liveDirector/LiveDirectorService'
 import { registerCreativeRuntimeHandlers } from './creativeRuntimeHandlers'
 import { registerLocalEnvironmentHandlers } from './localEnvironmentHandlers'
+import { registerAiModelsHandlers } from './aiModelsHandlers'
 import {
   deleteVoiceClip,
   getVoiceInputStatus,
@@ -2199,6 +2200,7 @@ export function registerIpcHandlers(deps: {
   })
   registerCreativeRuntimeHandlers()
   registerLocalEnvironmentHandlers(getMainWindow)
+  registerAiModelsHandlers()
 
   ipcMain.handle(IPC.voice.status, async () => {
     // Só a conversa por voz consulta o status, ao abrir.

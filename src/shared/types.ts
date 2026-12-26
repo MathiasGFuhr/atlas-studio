@@ -1492,6 +1492,15 @@ export const IPC = {
     removePersonalLibrary: 'stockMedia:removePersonalLibrary',
     search: 'stockMedia:search',
   },
+  aiModels: {
+    getSnapshot: 'aiModels:getSnapshot',
+    setEnabled: 'aiModels:setEnabled',
+    saveKey: 'aiModels:saveKey',
+    clearKey: 'aiModels:clearKey',
+    testProvider: 'aiModels:testProvider',
+    listUsage: 'aiModels:listUsage',
+    syncCatalog: 'aiModels:syncCatalog',
+  },
   localEnv: {
     getStatus: 'localEnv:getStatus',
     installAudio: 'localEnv:installAudio',

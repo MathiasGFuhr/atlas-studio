@@ -2251,6 +2251,22 @@ const api = {
     listReusableRecipes: () =>
       ipcRenderer.invoke(IPC.creativeRuntime.listReusableRecipes) as Promise<unknown[]>,
   },
+  aiModels: {
+    getSnapshot: () =>
+      ipcRenderer.invoke(IPC.aiModels.getSnapshot) as Promise<import('../shared/aiModels/contracts').AiModelsSnapshot>,
+    setEnabled: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC.aiModels.setEnabled, enabled) as Promise<import('../shared/aiModels/contracts').AiModelsSnapshot>,
+    saveKey: (input: import('../shared/aiModels/contracts').SaveKeyInput) =>
+      ipcRenderer.invoke(IPC.aiModels.saveKey, input) as Promise<import('../shared/aiModels/contracts').AiModelsSnapshot>,
+    clearKey: (provider: import('../shared/aiModels/contracts').AiProviderId) =>
+      ipcRenderer.invoke(IPC.aiModels.clearKey, provider) as Promise<import('../shared/aiModels/contracts').AiModelsSnapshot>,
+    testProvider: (provider: import('../shared/aiModels/contracts').AiProviderId) =>
+      ipcRenderer.invoke(IPC.aiModels.testProvider, provider) as Promise<import('../shared/aiModels/contracts').AiTestResult>,
+    listUsage: () =>
+      ipcRenderer.invoke(IPC.aiModels.listUsage) as Promise<import('../shared/aiModels/contracts').AiUsageEntry[]>,
+    syncCatalog: () =>
+      ipcRenderer.invoke(IPC.aiModels.syncCatalog) as Promise<import('../shared/aiModels/contracts').AiModelsSnapshot>,
+  },
   stockMedia: {
     getSnapshot: () =>
       ipcRenderer.invoke(IPC.stockMedia.getSnapshot) as Promise<
