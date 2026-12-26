@@ -30,7 +30,7 @@ import { draftWithEdits, dropSceneEdits, setSceneEdits, type SceneEdits } from '
 import { VideoProductionPanel } from '../components/atlasPreview/VideoProductionPanel'
 import { HiddenLipSyncPanel, MontageReadinessPanel, formatApprovalTime } from '../components/atlasPreview/MontageReadinessPanel'
 import { previewVideoLabel, type PreviewVideoProduction } from '../../shared/atlasPreview/videoProduction'
-import { StageLayoutEditor } from '../components/atlasPreview/StageLayoutEditor'
+import { StageStudio } from '../components/atlasPreview/StageLayoutEditor'
 import { usePreviewTimelineNavigation } from '../components/atlasPreview/usePreviewTimelineNavigation'
 import { PREVIEW_TIMELINE_HEADER } from '../components/atlasPreview/timelineNavigation'
 import { canEditPreviewClip,usePreviewClipEditing,type ClipEditCommit } from '../components/atlasPreview/usePreviewClipEditing'
@@ -355,7 +355,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
       {!productionLocked&&<HiddenLipSyncPanel trims={hiddenTrims} busy={editBusy} onTrim={askTrimHidden}/>}
       <footer className="ap-step-footer"><span>{!timelineOpen&&p.scenes.length?'Clique numa cena para ver e mudar.':''}</span>{p.scenes.length>0&&<Button secondary onClick={()=>setTimelineOpen(v=>!v)}><Rows3 size={15}/> {timelineOpen?'Ver só as cenas em sequência':'Ver a linha do tempo'}</Button>}<Button secondary onClick={openStage}><MapIcon size={15}/> Palco e câmeras</Button><details className="ap-more"><summary>Opções avançadas</summary><div>{modelField}</div></details></footer>
     </>}
-    <Modal open={stageOpen} size="2xl" title="Palco e câmeras" onClose={()=>setStageOpen(false)}><div className="ap-shell">{error&&<div role="alert" className="ap-error">{error}</div>}<StageLayoutEditor key={p.layoutId} layout={p.layouts.find(l=>l.id===p.layoutId)!} references={p.references} busy={editBusy} unsaved={stageDraft} onDraft={keepStageDraft} onSave={async(layout,applyToUnlocked)=>{await patch({kind:'layout',layout,applyToUnlocked})}} onImport={role=>void run(()=>api().importReference(p.id,p.revision,role))}/></div></Modal>
+    <Modal open={stageOpen} size="2xl" title="Palco e câmeras" onClose={()=>setStageOpen(false)}><div className="ap-shell">{error&&<div role="alert" className="ap-error">{error}</div>}<StageStudio aiAllowed={!!p.aiCameras} chat={chat} onAiAllowed={allowed=>void patch({kind:'aiCameras',allowed})} onRestore={async layoutId=>{await patch({kind:'restoreStage',layoutId})}} layout={p.layouts.find(l=>l.id===p.layoutId)!} references={p.references} busy={editBusy} unsaved={stageDraft} onDraft={keepStageDraft} onSave={async(layout,applyToUnlocked)=>{await patch({kind:'layout',layout,applyToUnlocked})}} onImport={role=>void run(()=>api().importReference(p.id,p.revision,role))}/></div></Modal>
   </div>
 }
 export function AtlasPreviewPage(){

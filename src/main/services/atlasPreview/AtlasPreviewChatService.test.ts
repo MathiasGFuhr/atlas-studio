@@ -45,7 +45,7 @@ vi.mock('../audio/audioProbe', () => ({ probeAudioDuration: async () => mocks.du
 vi.mock('../flow/FlowMusicPlanService', () => ({ getFlowMusicSnapshot: () => ({ plan: null }), analyzeFlowMusic: vi.fn() }))
 
 import { createPreview, importPreviewReference, patchPreview } from './AtlasPreviewService'
-import { clearPreviewChat, getPreviewChat, sendPreviewChat, type PreviewChatRuntimeDeps } from './AtlasPreviewChatService'
+import { clearPreviewChat, executePreviewAiActions, getPreviewChat, sendPreviewChat, type PreviewChatRuntimeDeps } from './AtlasPreviewChatService'
 
 describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
   beforeEach(() => {
@@ -333,6 +333,43 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
     expect(aud.end).toBeGreaterThan(18)
   })
 
+  it('a IA só mexe nas câmeras com permissão, nunca na travada, e dá para voltar como estava', async () => {
+    let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+    const layout = structuredClone(p.layouts.find((l) => l.id === p.layoutId)!)
+    layout.cameras[1].locked = true
+    p = await patchPreview(p.id, p.revision, { kind: 'layout', layout, applyToUnlocked: true })
+    p = await patchPreview(p.id, p.revision, { kind: 'addScene', scene: { title: 'A', track: 'broll', start: 0, end: 3, imagePrompt: 'x', videoPrompt: '', engine: 'flow', layoutId: p.layoutId, cameraId: layout.cameras[0].id, referenceIds: [], motion: [], locked: false } })
+    const before = p.layoutId, cameras = p.layouts.find((l) => l.id === before)!.cameras
+    const actions = [
+      { kind: 'update_camera' as const, cameraId: cameras[0].id, position: { x: 3, y: -4, z: 1.6 } },
+      { kind: 'update_camera' as const, cameraId: cameras[1].id, position: { x: 0, y: -4, z: 1.6 }, locked: false },
+      { kind: 'delete_camera' as const, cameraId: cameras[2].id },
+    ]
+    const act = (project: typeof p) => executePreviewAiActions({ project, actions, selectedSceneId: null, helpers: { validateScene: () => undefined, makeScene: () => { throw new Error('não usado') }, stage: (id) => project.layouts.find((l) => l.id === id)! } })
+    const denied = act(structuredClone(p))
+    expect(denied.changed).toBe(false)
+    expect(denied.applied.map((a) => a.status)).toEqual(['skipped', 'skipped', 'skipped'])
+    expect(denied.applied[0].summary).toContain('A IA pode mexer nas câmeras')
+
+    const revision = p.revision
+    p = await patchPreview(p.id, p.revision, { kind: 'aiCameras', allowed: true })
+    expect(p).toMatchObject({ aiCameras: true, revision })
+    const done = structuredClone(p), result = act(done)
+    expect(result.applied.map((a) => a.status)).toEqual(['applied', 'skipped', 'applied'])
+    const now = done.layouts.find((l) => l.id === done.layoutId)!.cameras
+    expect(now[0].position).toEqual({ x: 3, y: -4, z: 1.6 })
+    expect(now[1]).toEqual(cameras[1])
+    expect(now).toHaveLength(cameras.length - 1)
+
+    const moved = structuredClone(p.layouts.find((l) => l.id === p.layoutId)!)
+    moved.cameras[0].position.x = 3
+    p = await patchPreview(p.id, p.revision, { kind: 'layout', layout: moved, applyToUnlocked: true })
+    expect(p.scenes[0].layoutId).toBe(p.layoutId)
+    p = await patchPreview(p.id, p.revision, { kind: 'restoreStage', layoutId: before })
+    expect(p.layoutId).toBe(before)
+    expect(p.scenes[0].layoutId).toBe(before)
+  })
+
   it('expõe áudio/pastas reais ao provedor e executa ações de StageSheet (violino + câmera), legenda, letra e ComfyUI em um turno', async () => {
     const projectFolder = path.join(mocks.root, 'pasta-musica')
     fs.mkdirSync(projectFolder, { recursive: true })
@@ -351,7 +388,8 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
       lipsyncRunpodAutomatic: patch.lipsyncRunpodAutomatic ?? false,
     }))
 
-    const p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+    let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+    p = await patchPreview(p.id, p.revision, { kind: 'aiCameras', allowed: true })
     let capturedPrompt = ''
     let capturedReadableDirs: string[] | undefined
     let capturedCwd: string | null | undefined

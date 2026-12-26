@@ -364,6 +364,11 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     }
     return save(p,false)
   }
+  if(op.kind==='aiCameras'){
+    if((p.aiCameras??false)===op.allowed)return p
+    p.aiCameras=op.allowed
+    return save(p,false)
+  }
   if(p.automation&&p.automation.status!=='review')throw new Error('Conclua ou encerre a produção automática para editar a montagem.')
   if(op.kind==='mode'){if(p.mode===op.mode)return p;p.mode=op.mode;return save(p)}
   assertVideosIdle(id)
@@ -383,6 +388,18 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     next.id=randomUUID();StageLayoutSchema.parse(next);validateLayout(p,next)
     p.layouts.push(next);p.layoutId=next.id
     for(const s of p.scenes)if(!s.locked&&!s.images.length&&!s.generation)s.layoutId=next.id
+    return save(p,true)
+  }
+  if(op.kind==='restoreStage'){
+    // Desfaz o que a IA mudou no palco: cenas que acompanharam o mapa novo voltam para o anterior.
+    const now=stage(p,p.layoutId),before=stage(p,op.layoutId)
+    if(now.id===before.id)return p
+    for(const e of [...now.entities,...now.cameras].filter(e=>e.locked)){
+      const old=[...before.entities,...before.cameras].find(x=>x.id===e.id)
+      if(!old||!same({...old,locked:true},e))throw new Error('Destrave o item antes de desfazer a mudança.')
+    }
+    p.layoutId=before.id
+    for(const s of p.scenes)if(!s.locked&&s.layoutId===now.id&&before.cameras.some(c=>c.id===s.cameraId))s.layoutId=before.id
     return save(p,true)
   }
   if(op.kind==='layout'){

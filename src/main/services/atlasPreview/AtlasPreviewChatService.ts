@@ -753,6 +753,10 @@ export function executePreviewAiActions(params: {
   for (const action of actions) {
     const layout = helpers.stage(project.layoutId)
     try {
+      if (!project.aiCameras && (action.kind === 'add_camera' || action.kind === 'update_camera' || action.kind === 'delete_camera')) {
+        applied.push({ kind: action.kind, status: 'skipped', summary: 'As câmeras não mudaram: ligue "A IA pode mexer nas câmeras" em Palco e câmeras.', error: 'Sem permissão para mexer nas câmeras.' })
+        continue
+      }
       if (action.kind === 'add_scene') {
         const fitted = fitNonOverlappingInterval(
           project.scenes,
@@ -1383,7 +1387,7 @@ export function executePreviewAiActions(params: {
               referenceIds: [...new Set(refIds)],
             }
             draft.entities.push(entity)
-            if (action.createDetailCamera && draft.cameras.length < 32) {
+            if (action.createDetailCamera && project.aiCameras && draft.cameras.length < 32) {
               const camName = normalizeStageName(
                 action.detailCameraName ?? stageDetailCameraName(entityName),
                 'Close',
@@ -1522,8 +1526,9 @@ export function executePreviewAiActions(params: {
           applied.push({ kind: action.kind, status: 'skipped', summary: `Câmera "${action.cameraName ?? action.cameraId ?? '?'}" não encontrada.`, error: 'Câmera inexistente.' })
           continue
         }
-        if (existing.locked && action.locked !== false) {
-          applied.push({ kind: action.kind, status: 'skipped', summary: `Câmera "${existing.name}" está travada.`, error: 'Câmera travada.' })
+        // O cadeado é a garantia do usuário: só ele destrava.
+        if (existing.locked) {
+          applied.push({ kind: action.kind, status: 'skipped', summary: `Câmera "${existing.name}" está travada. Destrave em Palco e câmeras.`, error: 'Câmera travada.' })
           continue
         }
         let nextName = existing.name

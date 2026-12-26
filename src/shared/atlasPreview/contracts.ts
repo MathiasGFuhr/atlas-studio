@@ -194,6 +194,8 @@ export interface PreviewProject {
   revision: number; layoutId: string; layouts: StageLayout[]; references: PreviewReference[]; scenes: PreviewScene[];
   captions?: PreviewCaption[];
   imageModel?: string|null;
+  /** O usuário deixou a IA criar, mover e remover câmeras do palco. Sem isso, só ele mexe. */
+  aiCameras?: boolean;
   automation?: PreviewAutomation; sourceChannelId?: string|null;
   /** Segundo cantor escolhido ao criar a montagem. */
   secondaryChannelId?: string|null;
@@ -230,6 +232,8 @@ export const PreviewEditSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('mode'), mode: PreviewModeSchema }).strict(),
   z.object({ kind: z.literal('secondSinger'), channelId: z.string().min(1).max(128).nullable() }).strict(),
   z.object({ kind: z.literal('imageModel'), imageModel: z.string().trim().min(1).max(120).nullable() }).strict(),
+  z.object({ kind: z.literal('aiCameras'), allowed: z.boolean() }).strict(),
+  z.object({ kind: z.literal('restoreStage'), layoutId: id }).strict(),
   z.object({ kind: z.literal('approve') }).strict(),
   z.object({ kind: z.literal('approveDisplayed') }).strict(),
   z.object({ kind: z.literal('repairShortGaps') }).strict(),
