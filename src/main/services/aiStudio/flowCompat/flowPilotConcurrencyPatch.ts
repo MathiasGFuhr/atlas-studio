@@ -1152,7 +1152,12 @@ async function __atlasSafeImageFallbackWaitForResults(page, request, before, fal
     const inFlightOnLane = lane
         ? (typeof lane.inFlightGenerations === "number" ? lane.inFlightGenerations : lane.generating)
         : 0;
-    const hasRecentOrphan = Boolean(lane?.unverifiedOrphanUntilMs && lane.unverifiedOrphanUntilMs > Date.now());
+    // A marca que esta própria geração deixou ao não reconhecer o POST não é órfã de outra cena.
+    // Qualquer marca posterior de outra geração muda o valor e volta a bloquear.
+    const ownMark = ctx?.selfOrphanMark ?? null;
+    const isOwnMark = Boolean(ownMark && lane && lane.unverifiedOrphanUntilMs === ownMark.untilMs);
+    const orphanUntilMs = isOwnMark ? ownMark.priorUntilMs : (lane?.unverifiedOrphanUntilMs || 0);
+    const hasRecentOrphan = orphanUntilMs > Date.now();
     if (inFlightOnLane > 1 || hasRecentOrphan) {
         if (lane) {
             lane.unverifiedOrphanUntilMs = Math.max(lane.unverifiedOrphanUntilMs || 0, Date.now() + 90_000);
@@ -1174,6 +1179,10 @@ async function __atlasSafeImageFallbackWaitForResults(page, request, before, fal
             const mid = item?.mediaId || item?.id;
             if (mid) lane.claimedMediaIds.add(String(mid).toLowerCase());
         }
+    }
+    // Resultado encontrado: a geração deixou de ser órfã e não pode bloquear as próximas cenas.
+    if (isOwnMark && Array.isArray(items) && items.length > 0 && lane.unverifiedOrphanUntilMs === ownMark.untilMs) {
+        lane.unverifiedOrphanUntilMs = ownMark.priorUntilMs;
     }
     return items;
 }
@@ -2326,7 +2335,9 @@ globalThis.__atlasFlowPilotSubmitGate = {
                             if (ctx.lane) ctx.lane.pipelineCapable = false;
                             __atlasStats.sameProjectImageConcurrency = 1;
                         } else if (ctx.lane) {
-                            ctx.lane.unverifiedOrphanUntilMs = Math.max(ctx.lane.unverifiedOrphanUntilMs || 0, Date.now() + 90_000);
+                            const priorUntilMs = ctx.lane.unverifiedOrphanUntilMs || 0;
+                            ctx.lane.unverifiedOrphanUntilMs = Math.max(priorUntilMs, Date.now() + 90_000);
+                            ctx.selfOrphanMark = { untilMs: ctx.lane.unverifiedOrphanUntilMs, priorUntilMs };
                         }
                     }
                     return false;

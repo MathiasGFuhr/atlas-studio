@@ -1809,6 +1809,7 @@ globalThis.__blindFallbackCalls = 0;
 
 const MEDIA_SINGER = "11111111-1111-4111-8111-111111111111";
 const MEDIA_BAND = "22222222-2222-4222-8222-222222222222";
+const MEDIA_SOLO = "44444444-4444-4444-8444-444444444444";
 const MEDIA_MIC_ORPHAN = "d9c6f8c2-af6f-4a3e-886b-2c25d0c6d7df";
 const MEDIA_VENUE = "8dc1104f-7777-4777-8777-777777777777";
 const MEDIA_MIC_MULTI = "33333333-3333-4333-8333-333333333333";
@@ -1816,6 +1817,7 @@ const MEDIA_MIC_MULTI = "33333333-3333-4333-8333-333333333333";
 for (const [mid, tag] of [
   [MEDIA_SINGER, "SINGER"],
   [MEDIA_BAND, "BAND"],
+  [MEDIA_SOLO, "SOLO"],
   [MEDIA_MIC_ORPHAN, "MIC-ORPHAN"],
   [MEDIA_VENUE, "VENUE"],
   [MEDIA_MIC_MULTI, "MIC-MULTI"],
@@ -1917,6 +1919,13 @@ globalThis.__onSubmitAntiSteal = async (p) => {
     }, 65);
     return;
   }
+  if (prompt.includes("SOLO-UNCAPTURED")) {
+    // O POST não é reconhecido, mas a imagem aparece na grade e não há nenhuma outra geração na raia.
+    setTimeout(() => {
+      globalThis.__gridItems.unshift({ id: MEDIA_SOLO, mediaId: MEDIA_SOLO, src: "https://flow-content.google/image/" + MEDIA_SOLO });
+    }, 60);
+    return;
+  }
   if (prompt.includes("SCENE-6-UNCAPTURED")) {
     // Nenhum POST capturado -> tenta fallback cego de DOM, mas DEVE falhar fechado porque há geração órfã ativa na raia!
     return;
@@ -1931,6 +1940,11 @@ const q = new JobQueue(driver, store);
 // 1. Cena 1 comprova correlação na raia (sameProjectNetworkCorrelated >= 1)
 const j1 = q.enqueue({ type: "image", prompt: "SCENE-1-SINGER full body turnaround", project: "proj-emaus-0001", model: "Nano Banana 2.1", outputs: 1, upscale: "original", outDir });
 await q.waitFor(j1.id);
+
+// 1b. Geração sozinha na raia sem POST reconhecido: a própria marca de órfã não pode bloquear o resultado dela.
+const jSolo = q.enqueue({ type: "image", prompt: "SOLO-UNCAPTURED chest-up close portrait", project: "proj-emaus-0001", model: "Nano Banana 2.1", outputs: 1, upscale: "original", outDir });
+await q.waitFor(jSolo.id).catch(() => undefined);
+const blindAfterSolo = globalThis.__blindFallbackCalls;
 
 // 2. Cenas 2 (Banda), 3 (Microfone que falha 200 irreconhecível e vira órfão) e 4 (Empty Concert Site) em paralelo no mesmo projeto
 const j2 = q.enqueue({ type: "image", prompt: "SCENE-2-BAND four musicians white backdrop", project: "proj-emaus-0001", model: "Nano Banana 2.1", outputs: 1, upscale: "original", outDir });
@@ -1960,6 +1974,8 @@ console.log(JSON.stringify({
   j4: read(j4),
   j5: read(j5),
   j6: read(j6),
+  jSolo: read(jSolo),
+  blindAfterSolo,
   blindFallbackCalls: globalThis.__blindFallbackCalls,
   sameProjectImageConcurrency: stats.sameProjectImageConcurrency,
   sameProjectNetworkCorrelated: stats.sameProjectNetworkCorrelated,
@@ -1976,6 +1992,8 @@ console.log(JSON.stringify({
       j4: { status: string; errorCode: string | null; errorMsg: string | null; mediaId: string | null }
       j5: { status: string; errorCode: string | null; errorMsg: string | null; mediaId: string | null }
       j6: { status: string; errorCode: string | null; errorMsg: string | null; mediaId: string | null }
+      jSolo: { status: string; errorCode: string | null; errorMsg: string | null; mediaId: string | null }
+      blindAfterSolo: number
       blindFallbackCalls: number
       sameProjectImageConcurrency: number
       sameProjectNetworkCorrelated: number
@@ -1989,7 +2007,10 @@ console.log(JSON.stringify({
     expect(r.j5).toMatchObject({ status: 'done', mediaId: '33333333-3333-4333-8333-333333333333' })
     // Cena 6 falha fechado sem chamar waitForResults cego quando há órfão recente na raia!
     expect(r.j6).toMatchObject({ status: 'failed', errorCode: 'post_submit_uncertain', mediaId: null })
-    expect(r.blindFallbackCalls).toBe(0)
+    // Sozinha na raia: recupera a própria imagem pela grade, uma única vez; nenhuma outra cena usa a grade.
+    expect(r.jSolo).toMatchObject({ status: 'done', mediaId: '44444444-4444-4444-8444-444444444444' })
+    expect(r.blindAfterSolo).toBe(1)
+    expect(r.blindFallbackCalls).toBe(1)
     expect(r.sameProjectImageConcurrency).toBe(4)
     expect(r.sameProjectNetworkCorrelated).toBeGreaterThanOrEqual(4)
   })
