@@ -25,7 +25,7 @@ import { findThumbnailLibraryPrompt, findTitleLibraryPrompt } from '../../../sha
 import { contentLanguagePromptBlock, resolveContentLanguage } from '../../../shared/shortsLanguage'
 import type { ProductionCenterSnapshot } from '../../../shared/productionCenter'
 import type { Project } from '../../../shared/types'
-import { RELEASE_ART_SCHEMA, RELEASE_ART_SIZE, RELEASE_RESEARCH_SCHEMA, RELEASE_TEXTS_SCHEMA, buildReleaseArtPrompt, buildReleaseResearchPrompt, buildReleaseTextsPrompt, composeReleaseDescription, isReleaseArtActive,
+import { RELEASE_ART_SCHEMA, RELEASE_ART_SIZE, RELEASE_RESEARCH_SCHEMA, RELEASE_TEXTS_SCHEMA, buildReleaseArtPrompt, buildReleaseResearchPrompt, buildReleaseTextsPrompt, checkReleasePair, composeReleaseDescription, isReleaseArtActive,
   normalizeReleaseArt, normalizeReleaseResearch, normalizeReleaseTexts, releaseImagePrompt,
   type ReleaseArt, type ReleaseArtRequest, type ReleaseContext, type ReleaseReference, type ReleaseResearch, type ReleaseStage, type ReleaseTexts, type ReleaseView } from '../../../shared/releasePackage'
 
@@ -113,7 +113,7 @@ function sync(id: string): State {
   const state = read(id)
   let changed = false
   for (const art of state.art) {
-    if (!art.flowSceneId || (art.status === 'ready' && isFile(art.filePath))) continue
+    if (art.status === 'held' || !art.flowSceneId || (art.status === 'ready' && isFile(art.filePath))) continue
     const scene = flowVideoRepository.getScene(art.flowSceneId)
     const own = scene && scene.projectId === state.flowProjectId ? scene : null
     const asset = own?.assets.find(a => a.kind === 'generated_image' && a.approvalStatus !== 'rejected' && isFile(a.filePath))
@@ -247,15 +247,16 @@ export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps:
     }
     if (state.art.some(a => isReleaseArtActive(a.status) || a.status === 'uncertain')) throw new Error('Há imagens deste pacote ainda em geração. Aguarde ou confira no Atlas Flow.')
     const master = await masterPrompt(id, 'thumb'), input = await context(project), thumbs = recentThumbs(project)
-    const title = productionCenterRepository.snapshot(id).data.publication.title || state.texts?.titles[0]?.title || ''
+    const title = (typeof request.title === 'string' ? request.title.trim().slice(0, 250) : '') || productionCenterRepository.snapshot(id).data.publication.title || state.texts?.titles[0]?.title || ''
     const { data } = await runReleaseAi(deps, { name: 'release-art', schema: RELEASE_ART_SCHEMA, images: thumbs,
       prompt: buildReleaseArtPrompt(input, master, { title, used: usedDirections(project), hasRecentThumbs: thumbs.length > 0 }) })
     busy.set(id, 'sending')
     const createdAt = new Date().toISOString()
-    const fresh: ReleaseArt[] = normalizeReleaseArt(data, input.songName).map(a => ({ ...a, id: randomUUID(), flowSceneId: null, status: 'failed', createdAt }))
+    const fresh: ReleaseArt[] = normalizeReleaseArt(data, input.songName).map(a => ({ ...a, id: randomUUID(), flowSceneId: null, status: a.kind === 'thumbnail' && checkReleasePair(title, a.lettering).warnings.length ? 'held' : 'failed', createdAt }))
     const latest = read(id)
     save(id, { ...latest, art: [...fresh, ...latest.art.filter(a => a.status === 'ready')].slice(0, 60) })
-    await dispatch(project, fresh.map(a => a.id))
+    // A thumb com aviso espera a decisão do usuário antes de gastar crédito.
+    await dispatch(project, fresh.filter(a => a.status !== 'held').map(a => a.id))
     return view(id, null)
   })
 }
