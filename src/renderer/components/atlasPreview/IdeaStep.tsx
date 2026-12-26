@@ -135,7 +135,7 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
     <Modal open={dialog === 'advanced'} title="Opções avançadas" onClose={() => setDialog(null)}>
       <div className="ap-shell ap-dialog-form">
         {modelField}
-        <p className="ap-hint">Serão criados: cada cantor{config.withBand ? ', banda' : ''}{tellsStory(config.presentation) ? ', cenário principal da história' : ', microfone, cenário vazio, palco em vários ângulos'}{config.audience ? ', plateia' : ''} e uma imagem por cena. Nos vídeos, quem canta e a banda saem no ComfyUI; o resto, no Flow.</p>
+        <p className="ap-hint">Serão criados: cada cantor{config.withBand ? ', banda' : ''}{tellsStory(config.presentation) ? ', cenário principal da história' : ', microfone, cenário vazio, palco em vários ângulos'}{config.audience ? ', plateia' : ''} e uma imagem por cena. Nos vídeos, quem canta, a banda e o palco de longe saem no ComfyUI; o resto, no Flow.</p>
         {!idea && !manual && <div className="ap-dialog-row"><p>{waiting ?? 'Pular a leitura da ideia e criar as imagens direto da música.'}</p><Button secondary disabled={cannotGenerate} onClick={() => { setDialog(null); onStart(config) }}>Criar sem ver a ideia</Button></div>}
       </div>
     </Modal>

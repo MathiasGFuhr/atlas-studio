@@ -1,7 +1,7 @@
-import { REALISM_MOTION } from './sceneRealism'
+import { beatLightsPrompt, REALISM_MOTION } from './sceneRealism'
 import { buildSpecializedLtxPerformancePrompt, inferInstrumentLtxMode, normalizeLtxVersion } from '../aiStudio/ltxPerformancePromptEngine'
 import type { ComfyBatchStatus, ComfyBatchView, ComfyJobStatus, ComfyTiming } from '../comfy'
-import { PREVIEW_TRACKS, selectedImage, crowdSinging, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
+import { PREVIEW_TRACKS, selectedImage, beatStage, crowdSinging, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
 import { productionManifest } from './timeline'
 
 /** `release`: o usuário conferiu no provedor e solta as cenas incertas. Nada é reenviado. */
@@ -57,6 +57,11 @@ export function buildPreviewVideoPrompt(p:PreviewProject,s:PreviewScene,preset?:
     // O texto genérico de cena sem canto contradiz o coro que o áudio pede.
     const crowd=direction.replace(/Pure non-vocal[^.]*\./gi,'').trim()
     return [crowd,continuity,'The audience members already in the frame sing along together with the vocals heard in the provided audio: natural mouths opening and closing in time with the words, varied expressions, no exaggerated jaws. Any performer on stage stays distant or out of focus. When the vocals pause, the crowd closes their mouths and sways.',camera?`Starting camera: ${camera.name}.`:''].filter(Boolean).join('\n')
+  }
+  if(beatStage(s)){
+    // O texto genérico de LipSync faria o cantor, minúsculo no palco, virar assunto da cena.
+    const lights=/in time with the music/i.test(direction)?'':beatLightsPrompt(null)+'.'
+    return [direction,continuity,lights,'Keep the whole distant stage in frame for the entire shot, never pushing in to the performers. The tiny performers move naturally; the crowd sways gently with the music.'].filter(Boolean).join('\n')
   }
   if(resolvePreviewVideoEngine(s)==='flow'){
     return [direction,continuity,s.track==='audience'?'Natural audience reactions timed to the musical energy; no invented dialogue.':s.track==='broll'?'Natural cinematic motion; no invented dialogue.':'',camera?`Starting camera: ${camera.name}.`:''].filter(Boolean).join('\n')

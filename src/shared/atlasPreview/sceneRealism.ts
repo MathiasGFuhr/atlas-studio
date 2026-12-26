@@ -15,3 +15,15 @@ export const mentionsPerformance = (text: string) => BAND_THINGS.test(text)
 
 /** Última barreira do B-roll, no envio da imagem. */
 export const BROLL_PROMPT = '\nB-ROLL LOCK: this is a cutaway of the real world around the song, not of the performance. The band and the singer are not here: no singer, no musicians, no body parts of them, no musical instruments, no microphones, no amplifiers, no stage equipment and no stage view. If the attached set photo shows any of these, ignore them completely: use that photo only for time of day, light, color and materials.'
+
+/** Mais rápido que isto a luz vira estrobo: música acelerada pulsa a cada duas batidas. */
+const MAX_PULSES_PER_MINUTE = 150
+/** Como as luzes seguem a música. O ComfyUI ouve o trecho; o andamento ajuda a acertar o passo. */
+export function beatLightsPrompt(bpm: number | null | undefined): string {
+  let rate = bpm && bpm >= 40 && bpm <= 260 ? bpm : null
+  while (rate && rate > MAX_PULSES_PER_MINUTE) rate /= 2
+  return `The stage lights play in time with the music in the provided audio: on each strong drum hit the beams and wash swell brighter together, then ease down until the next hit${rate ? `, about ${Math.round(rate)} pulses per minute, one every ${(60 / rate).toFixed(2)} seconds` : ''}. Quiet passages keep the lights low and steady. Smooth concert lighting, never a strobe or a full blackout`
+}
+
+/** Palco de longe: única exceção em que o B-roll do show mostra o palco, com o elenco pequeno demais para ter rosto. */
+export const stageFarPrompt = (audience: boolean) => `\nSTAGE FROM AFAR: the camera is far away${audience ? ', at the very back of the audience area' : ' from the stage'}, looking at the whole stage, which is small in the distance. It is exactly the same stage, set, backdrop, lighting rig and place as in the attached photos, seen from much farther away. The performers are tiny figures at their own positions on the stage floor, with the same clothes and instruments, no readable faces. ${audience ? 'The space between camera and stage is packed with people seen from behind, all facing the stage: no empty seats, nobody facing the camera, no crowd behind the performers.' : 'No audience anywhere.'} The stage lights are the brightest thing in the frame, with visible beams in light haze. No close or medium framing.`

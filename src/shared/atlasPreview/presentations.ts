@@ -21,12 +21,12 @@ export const PRESENTATIONS: Record<PreviewPresentation, PresentationInfo> = {
   show: {
     label: 'Show ao vivo', hint: 'Cantor, banda e público no palco', withBand: true, audience: true,
     setting: 'cinematic live concert', cover: 'live concert',
-    direction: 'show ao vivo: um show de verdade acontecendo, com a energia e o imprevisto de estar lá',
+    direction: 'show ao vivo: um show de verdade acontecendo, com a energia e o imprevisto de estar lá. Em alguns momentos fortes, o palco inteiro é visto de longe, com as luzes batendo junto com a música',
   },
   dvd: {
     label: 'Gravação de DVD', hint: 'Grande produção, cenário próprio e muitas câmeras', withBand: true, audience: true,
     setting: 'large-scale live concert filmed for a DVD release, with a purpose-designed stage set, elaborate professional lighting and polished multi-camera coverage', cover: 'live concert film',
-    direction: 'gravação de DVD: noite especial de grande produção, com cenário desenhado para esta gravação, luz elaborada e cobertura de muitas câmeras (grua, trilho, câmera na mão, lentes longas). Elenco e público vestidos para a ocasião; acabamento impecável, mas real',
+    direction: 'gravação de DVD: noite especial de grande produção, com cenário desenhado para esta gravação, luz elaborada e cobertura de muitas câmeras (grua, trilho, câmera na mão, lentes longas). Elenco e público vestidos para a ocasião; acabamento impecável, mas real. Em alguns momentos fortes, o palco inteiro é visto de longe, com as luzes batendo junto com a música',
   },
   studio: {
     label: 'Estúdio', hint: 'Sessão gravada em estúdio, sem público', withBand: true, audience: false,
@@ -50,6 +50,9 @@ export const PRESENTATIONS: Record<PreviewPresentation, PresentationInfo> = {
   },
 }
 export const PRESENTATION_IDS = Object.keys(PRESENTATIONS) as PreviewPresentation[]
+
+/** Tipos com palco grande, onde cabe o plano de longe com as luzes na batida. */
+export const hasBigStage = (presentation: PreviewPresentation | undefined) => presentation === 'show' || presentation === 'dvd'
 
 /** O clipe em que o cantor vive a história: sai do palco, sem microfone, e aparece também sem cantar. */
 export const tellsStory = (presentation: PreviewPresentation | undefined) => presentation === 'clip'

@@ -12,7 +12,7 @@ export const PREVIEW_TRACKS: { id: PreviewTrack; name: string }[] = [
 export const PreviewModeSchema = z.enum(['manual', 'assisted', 'automatic'])
 export const PreviewEngineSchema = z.enum(['comfy', 'flow'])
 export type PreviewEngine = z.infer<typeof PreviewEngineSchema>
-type EngineScene = { track: PreviewTrack; singing?: boolean; title?: string; imagePrompt?: string; videoPrompt?: string }
+type EngineScene = { track: PreviewTrack; singing?: boolean; stageLights?: boolean; title?: string; imagePrompt?: string; videoPrompt?: string }
 /** Plateia cantando. Cenas antigas não têm a marca: o texto criado pelo Atlas revela o canto. */
 export const crowdSinging = (s: EngineScene): boolean => {
   if (s.track !== 'audience') return false
@@ -20,19 +20,22 @@ export const crowdSinging = (s: EngineScene): boolean => {
   const text = [s.title, s.imagePrompt, s.videoPrompt].join(' ')
   return /singing along|cantando (?:junto|em coro)/i.test(text) && !/closed mouths/i.test(text)
 }
-/** Regra fixa do vídeo: cantor, banda e plateia cantando no ComfyUI; todo o resto no Flow. Os frames são sempre do Flow. */
-export const resolvePreviewVideoEngine = (s: EngineScene): PreviewEngine => s.track === 'singer' || s.track === 'band' || crowdSinging(s) ? 'comfy' : 'flow'
-/** Faixas como aparecem na tela: a plateia que canta usa LipSync no ComfyUI, a que só reage vai para o Flow. Nos dados é uma faixa só. */
-export interface PreviewLane { id: 'broll' | 'audience-lipsync' | 'audience-flow' | 'band' | 'singer'; track: PreviewTrack; name: string; hint: string; singing?: boolean }
+/** Palco inteiro visto de longe, com as luzes na batida: o vídeo precisa ouvir a música. */
+export const beatStage = (s: EngineScene): boolean => s.track === 'broll' && s.stageLights === true
+/** Regra fixa do vídeo: cantor, banda, plateia cantando e palco de longe no ComfyUI, que recebe o áudio; todo o resto no Flow. Os frames são sempre do Flow. */
+export const resolvePreviewVideoEngine = (s: EngineScene): PreviewEngine => s.track === 'singer' || s.track === 'band' || crowdSinging(s) || beatStage(s) ? 'comfy' : 'flow'
+/** Faixas como aparecem na tela: a plateia que canta usa LipSync no ComfyUI, a que só reage vai para o Flow. O palco com luzes na batida divide a faixa com o B-roll. Nos dados é uma faixa só. */
+export interface PreviewLane { id: 'broll' | 'stage-far' | 'audience-lipsync' | 'audience-flow' | 'band' | 'singer'; track: PreviewTrack; name: string; hint: string; singing?: boolean; stageLights?: boolean }
 export const PREVIEW_LANES: readonly PreviewLane[] = [
-  { id: 'broll', track: 'broll', name: 'B-roll', hint: 'Lugar' },
+  { id: 'stage-far', track: 'broll', name: 'Palco + luzes', hint: 'Na batida', stageLights: true },
+  { id: 'broll', track: 'broll', name: 'B-roll', hint: 'Lugar', stageLights: false },
   { id: 'audience-lipsync', track: 'audience', name: 'Plateia canta', hint: 'LipSync', singing: true },
   { id: 'audience-flow', track: 'audience', name: 'Plateia reage', hint: 'Flow', singing: false },
   { id: 'band', track: 'band', name: 'Banda', hint: 'Músicos' },
   { id: 'singer', track: 'singer', name: 'LipSync', hint: 'Cantor' },
 ]
 export const sceneLane = (s: EngineScene): PreviewLane =>
-  PREVIEW_LANES.find((l) => l.track === s.track && (l.singing === undefined || l.singing === crowdSinging(s)))!
+  PREVIEW_LANES.find((l) => l.track === s.track && (l.singing === undefined || l.singing === crowdSinging(s)) && (l.stageLights === undefined || l.stageLights === beatStage(s)))!
 const id = z.string().min(1).max(128)
 export const STAGE_NAME_MAX_LENGTH = 240
 const STAGE_ENTITY_FALLBACK_NAME = {
@@ -94,6 +97,8 @@ export const SceneDraftSchema = z.object({
   locked: z.boolean(),
   /** Só vale na faixa Plateia: o público canta junto e o vídeo usa o áudio no ComfyUI. */
   singing: z.boolean().optional(),
+  /** Só vale no B-roll: palco inteiro de longe, com as luzes na batida; o vídeo usa o áudio no ComfyUI. */
+  stageLights: z.boolean().optional(),
   /** Só vale na faixa do cantor, em dupla: quem canta neste trecho. */
   voice: z.enum(['primary', 'secondary', 'both']).optional(),
 }).strict()
@@ -242,7 +247,7 @@ export const PreviewEditSchema = z.discriminatedUnion('kind', [
 ])
 export type PreviewEdit = z.infer<typeof PreviewEditSchema>
 export function toSceneDraft(scene:PreviewScene):SceneDraft {
-  return structuredClone({track:scene.track,title:scene.title,start:scene.start,end:scene.end,imagePrompt:scene.imagePrompt,videoPrompt:scene.videoPrompt,engine:resolvePreviewVideoEngine(scene),layoutId:scene.layoutId,cameraId:scene.cameraId,referenceIds:scene.referenceIds,motion:scene.motion,locked:scene.locked,...(scene.track==='audience'?{singing:crowdSinging(scene)}:{}),...(scene.track==='singer'&&scene.voice?{voice:scene.voice}:{})})
+  return structuredClone({track:scene.track,title:scene.title,start:scene.start,end:scene.end,imagePrompt:scene.imagePrompt,videoPrompt:scene.videoPrompt,engine:resolvePreviewVideoEngine(scene),layoutId:scene.layoutId,cameraId:scene.cameraId,referenceIds:scene.referenceIds,motion:scene.motion,locked:scene.locked,...(scene.track==='audience'?{singing:crowdSinging(scene)}:{}),...(beatStage(scene)?{stageLights:true}:{}),...(scene.track==='singer'&&scene.voice?{voice:scene.voice}:{})})
 }
 export const trackLabel = (track: PreviewTrack) => PREVIEW_TRACKS.find(t => t.id === track)?.name ?? track
 export function selectedImage(scene: PreviewScene): PreviewImage | undefined {

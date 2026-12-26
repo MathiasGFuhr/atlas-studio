@@ -61,12 +61,12 @@ describe('plateia cantando na direção automática', () => {
 
   it('cada tipo de cena usa o motor certo e a escolha antiga da tela não interfere', () => {
     const all = scenes(['Verso', 'Refrão', 'Verso', 'Refrão'], { engine: 'comfy' })
-    for (const s of all) expect([s.track, Boolean(s.singing), s.engine]).toEqual([s.track, Boolean(s.singing), s.track === 'singer' || s.track === 'band' || s.singing ? 'comfy' : 'flow'])
+    for (const s of all) expect([s.track, Boolean(s.singing), s.engine]).toEqual([s.track, Boolean(s.singing), s.track === 'singer' || s.track === 'band' || s.singing || s.stageLights ? 'comfy' : 'flow'])
     expect(all.some((s) => s.engine === 'flow')).toBe(true)
   })
 
   it('B-roll mostra o show e o lugar, sem ninguém e sem repetir o plano seguido', () => {
-    const broll = scenes(['Verso', 'Refrão', 'Verso', 'Refrão', 'Verso'], { concept: { title: '', story: '', mood: '', wardrobeSinger: '', wardrobeSecond: '', wardrobeBand: '', scenery: 'Varanda aprovada', props: '', lighting: 'luz dourada', palette: '', camera: '', audience: '', moments: [] } }).filter((s) => s.track === 'broll')
+    const broll = scenes(['Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão', 'Verso'], { concept: { title: '', story: '', mood: '', wardrobeSinger: '', wardrobeSecond: '', wardrobeBand: '', scenery: 'Varanda aprovada', props: '', lighting: 'luz dourada', palette: '', camera: '', audience: '', moments: [] } }).filter((s) => s.track === 'broll' && !s.stageLights)
     expect(broll.length).toBeGreaterThan(2)
     for (const s of broll) {
       expect(s.imagePrompt).toMatch(/EMPTY FRAME: absolutely no people/)
@@ -258,7 +258,7 @@ describe('tipos de clipe na direção automática', () => {
     expect(dvd.some((s) => s.imagePrompt.includes('filmed for a DVD release'))).toBe(true)
     expect(solo.every((s) => s.track === 'singer' || s.track === 'broll')).toBe(true)
     expect(solo.some((s) => s.imagePrompt.includes('completely alone'))).toBe(true)
-    for (const s of [...dvd, ...solo].filter((x) => x.track === 'broll')) expect(s.imagePrompt).toContain('EMPTY FRAME')
+    for (const s of [...dvd, ...solo].filter((x) => x.track === 'broll' && !x.stageLights)) expect(s.imagePrompt).toContain('EMPTY FRAME')
   })
   it('clipe musical não gera microfone nem vistas de palco', () => {
     let n = 0
@@ -266,5 +266,28 @@ describe('tipos de clipe na direção automática', () => {
     const keys = (presentation: PreviewAutomaticConfig['presentation']) => referencePlan({ ...config, presentation, withBand: false, audience: false }, layout, null, null, { main: 'ref' }).map((r) => r.key)
     expect(keys('clip')).toEqual(['singer', 'stage'])
     expect(keys('dvd')).toEqual(['singer', 'microphone', 'stage', 'front', 'rear', 'left', 'right'])
+  })
+})
+
+describe('palco de longe com as luzes na batida', () => {
+  const song = ['Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão']
+  const far = (patch: Partial<PreviewAutomaticConfig>) => scenes(song, patch).filter((s) => s.stageLights)
+  it('show e DVD ganham poucos planos, espaçados, nunca na abertura, no ComfyUI', () => {
+    for (const presentation of ['show', 'dvd'] as const) {
+      const list = far({ presentation }).sort((a, b) => a.start - b.start)
+      expect(list.length).toBeGreaterThanOrEqual(2)
+      expect(list.length).toBeLessThanOrEqual(5)
+      for (const s of list) {
+        expect([s.track, s.engine]).toEqual(['broll', 'comfy'])
+        expect(s.start).toBeGreaterThan(0)
+        expect(s.imagePrompt).toContain('STAGE FROM AFAR')
+        expect(s.imagePrompt).not.toMatch(/EMPTY FRAME|No audience in frame/)
+        expect(s.videoPrompt).toContain('about 100 pulses per minute')
+      }
+      list.slice(1).forEach((s, i) => expect(s.start - list[i]!.end).toBeGreaterThanOrEqual(12))
+    }
+  })
+  it('estúdio, clipe musical, solo e acústico não têm', () => {
+    for (const presentation of ['studio', 'clip', 'solo', 'acoustic'] as const) expect(far({ presentation, audience: false })).toEqual([])
   })
 })

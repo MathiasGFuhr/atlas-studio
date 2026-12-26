@@ -18,6 +18,7 @@ import {
   StageLayoutSchema,
   normalizeStageLayout,
   normalizeStageName,
+  beatStage,
   crowdSinging,
   resolvePreviewVideoEngine,
   stageDetailCameraName,
@@ -794,8 +795,9 @@ export function executePreviewAiActions(params: {
           end: fitted.end,
           imagePrompt,
           videoPrompt: videoPrompt.slice(0, 8000),
-          engine: resolvePreviewVideoEngine({ track: action.track, singing }),
+          engine: resolvePreviewVideoEngine({ track: action.track, singing, stageLights: action.stageLights }),
           ...(action.track === 'audience' ? { singing } : {}),
+          ...(action.track === 'broll' && action.stageLights ? { stageLights: true } : {}),
           voice: nextSceneVoice(layout, action.track, action.voice, undefined, null),
           layoutId: layout.id,
           cameraId,
@@ -882,7 +884,8 @@ export function executePreviewAiActions(params: {
           end: fitted.end,
           imagePrompt: nextImagePrompt,
           videoPrompt: (action.videoPrompt ?? target.videoPrompt).slice(0, 8000),
-          engine: resolvePreviewVideoEngine({ track: nextTrack, singing }),
+          engine: resolvePreviewVideoEngine({ track: nextTrack, singing, stageLights: action.stageLights ?? target.stageLights }),
+          stageLights: nextTrack === 'broll' ? action.stageLights ?? target.stageLights : undefined,
           singing: nextTrack === 'audience' ? singing : undefined,
           voice,
           cameraId: nextCameraId,
@@ -908,6 +911,7 @@ export function executePreviewAiActions(params: {
         const visualChanged =
           nextDraft.track !== target.track ||
           nextDraft.imagePrompt !== target.imagePrompt ||
+          Boolean(nextDraft.stageLights) !== beatStage(target) ||
           nextDraft.cameraId !== target.cameraId ||
           JSON.stringify(nextDraft.referenceIds) !== JSON.stringify(target.referenceIds)
         Object.assign(target, nextDraft)
@@ -996,7 +1000,8 @@ export function executePreviewAiActions(params: {
             end: fitted.end,
             imagePrompt: nextImagePrompt,
             videoPrompt: nextVideoPrompt,
-            engine: resolvePreviewVideoEngine({ track: nextTrack, singing }),
+            engine: resolvePreviewVideoEngine({ track: nextTrack, singing, stageLights: action.stageLights ?? target.stageLights }),
+            stageLights: nextTrack === 'broll' ? action.stageLights ?? target.stageLights : undefined,
             singing: nextTrack === 'audience' ? singing : undefined,
             voice,
             cameraId: nextCameraId,
@@ -1015,6 +1020,7 @@ export function executePreviewAiActions(params: {
           const visualChanged =
             nextDraft.track !== target.track ||
             nextDraft.imagePrompt !== target.imagePrompt ||
+            Boolean(nextDraft.stageLights) !== beatStage(target) ||
             nextDraft.cameraId !== target.cameraId ||
             JSON.stringify(nextDraft.referenceIds) !== JSON.stringify(target.referenceIds)
           Object.assign(target, nextDraft)
@@ -1078,7 +1084,7 @@ export function executePreviewAiActions(params: {
         const nextDraft: SceneDraft = {
           ...toSceneDraft(target),
           track: nextTrack,
-          engine: resolvePreviewVideoEngine({ track: nextTrack, singing: crowdSinging(target) }),
+          engine: resolvePreviewVideoEngine({ track: nextTrack, singing: crowdSinging(target), stageLights: target.stageLights }),
           singing: nextTrack === 'audience' ? crowdSinging(target) : undefined,
           start: fitted.start,
           end: fitted.end,

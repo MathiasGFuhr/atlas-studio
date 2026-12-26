@@ -73,7 +73,7 @@ export function PreviewTimeline({p,store,selected,onPick,onCreate,editBusy,onRet
   const playing=useSyncExternalStore(store.subscribe,store.isPlaying,store.isPlaying)
   const captions=p.captions??[]
   const step=[1,2,5,10,15,30,60,120,300,600,1800,3600].find(s=>s*zoom>=82)??3600
-  const freeTrack=PREVIEW_LANES.find(t=>t.id!=='audience-lipsync'&&!p.scenes.some(s=>s.track===t.track&&s.start<=time+.05&&s.end>time))
+  const freeTrack=PREVIEW_LANES.find(t=>t.id!=='audience-lipsync'&&t.id!=='stage-far'&&!p.scenes.some(s=>s.track===t.track&&s.start<=time+.05&&s.end>time))
   const cursor=(e:React.MouseEvent<HTMLElement>)=>Math.min(p.duration-.05,Math.max(0,(e.clientX-e.currentTarget.getBoundingClientRect().left)/w*p.duration))
   /** Clique em cima de uma cena ou legenda: a linha fica sob o mouse. Pelo teclado não há ponto clicado, então vai ao início. */
   const pointed=(e:React.MouseEvent<HTMLElement>,start:number)=>{const lane=e.detail?e.currentTarget.parentElement:null;return lane?Math.min(p.duration-.05,Math.max(0,(e.clientX-lane.getBoundingClientRect().left)/w*p.duration)):start}
@@ -81,7 +81,7 @@ export function PreviewTimeline({p,store,selected,onPick,onCreate,editBusy,onRet
     <div className="ap-panel-head"><div className="ap-stage-toolbar">{playButton&&<Button secondary onClick={()=>store.toggle()}>{playing?<Pause size={16}/>:<Play size={16}/>} {playing?'Pausar':'Reproduzir'}</Button>}{(playButton||clipEdit)&&<span className="ap-time">{clipEdit?`${clock(clipEdit.timing.start)} – ${clock(clipEdit.timing.end)} · ${(clipEdit.timing.end-clipEdit.timing.start).toFixed(2)} s`:`${clock(time)} / ${clock(p.duration)}`}</span>}<Button secondary disabled={editBusy||!freeTrack} title={freeTrack?'Criar uma cena na agulha':'Todas as faixas já têm cena na agulha'} onClick={()=>freeTrack&&onCreate(freeTrack,time)}><Plus size={15}/> Nova cena</Button></div><div className="ap-zoom"><Button secondary aria-label="Diminuir zoom" title="Diminuir zoom" disabled={zoom<=limits.min} onClick={()=>changeZoom(z=>z/1.25)}><Minus size={15}/></Button><label>Zoom <input aria-label="Zoom da timeline" type="range" min={limits.min} max={limits.max} step="any" value={zoom} onChange={e=>changeZoom(Number(e.target.value))}/></label><Button secondary aria-label="Aumentar zoom" title="Aumentar zoom" disabled={zoom>=limits.max} onClick={()=>changeZoom(z=>z*1.25)}><Plus size={15}/></Button><Button secondary title="Mostrar a música inteira" onClick={fit}><Maximize2 size={15}/> Ajustar</Button></div></div>
     <div className="ap-timeline-scroll" ref={scrollerRef}><div className="ap-timeline-grid" style={{gridTemplateColumns:`${PREVIEW_TIMELINE_HEADER}px ${w}px`}}>
       <div className="ap-track-label ap-ruler-label">Tempo</div><div className="ap-ruler" onClick={e=>store.seek(cursor(e))} title="Clique para navegar">{Array.from({length:Math.floor(p.duration/step)+1},(_,i)=><span key={i} style={{left:i*step/p.duration*100+'%'}}>{clock(i*step).slice(0,5)}</span>)}{gaps.map(g=><i aria-hidden="true" key={`${g.start}-${g.end}`} className="ap-gap-marker" title={`Lacuna ${formatApprovalTime(g.start)} – ${formatApprovalTime(g.end)}`} style={{left:g.start/p.duration*100+'%',width:Math.max(3,(g.end-g.start)/p.duration*w)}}/>)}</div>
-      {PREVIEW_LANES.map(t=><div key={t.id} className={'ap-track-row ap-track-row-'+t.track}><div className="ap-track-label"><span>{t.name}<small>{t.hint}</small></span></div><div className={'ap-track ap-track-'+t.track} onClick={e=>store.seek(cursor(e))} onDoubleClick={e=>{if((e.target as Element).closest('[data-preview-clip-id]'))return;onCreate(t,cursor(e))}} title={'Dê dois cliques num espaço vazio para criar uma cena em '+t.name}>
+      {PREVIEW_LANES.map(t=><div key={t.id} className={'ap-track-row ap-track-row-'+(t.stageLights?'stage-far':t.track)}><div className="ap-track-label"><span>{t.name}<small>{t.hint}</small></span></div><div className={'ap-track ap-track-'+t.track} onClick={e=>store.seek(cursor(e))} onDoubleClick={e=>{if((e.target as Element).closest('[data-preview-clip-id]'))return;onCreate(t,cursor(e))}} title={'Dê dois cliques num espaço vazio para criar uma cena em '+t.name}>
         {t.id==='broll'&&onFillGap&&gaps.map(g=><button type="button" key={`vazio-${g.start}`} className="ap-track-gap" disabled={editBusy} style={{left:g.start/p.duration*100+'%',width:Math.max(6,(g.end-g.start)/p.duration*w)}} aria-label={`Remover ou preencher o trecho vazio de ${clock(g.start).slice(0,5)} a ${clock(g.end).slice(0,5)}`} title="Trecho vazio: clique para remover ou preencher" onClick={e=>{e.stopPropagation();onFillGap(g)}}><Plus size={14}/><span>Vazio</span></button>)}
         {p.scenes.filter(s=>sceneLane(s).id===t.id).map(s=>{
           const image=displayImage(s),editing=clipEdit?.id===s.id,timing=editing?clipEdit.timing:s,editable=canEditPreviewClip(s,editBusy)
@@ -194,7 +194,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   function fillGap(gap:PreviewGap){
     if(editBusy)return
     const {start,end}=gapFill(gap)
-    openNewScene(PREVIEW_LANES[0],start,end);focusTime(start)
+    openNewScene(PREVIEW_LANES.find(l=>l.id==='broll')!,start,end);focusTime(start)
   }
   function closeScene(){setSelected(null);setNewDraft(null)}
   function focusTime(time:number){store.pause();store.seek(time);setFocusRequest({time})}
@@ -228,9 +228,9 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
     openNewScene(lane,start,end)
   }
   function openNewScene(lane:PreviewLane,start:number,end:number){
-    const {track,singing}=lane
+    const {track,singing,stageLights}=lane
     const layout=p.layouts.find(l=>l.id===p.layoutId)!
-    setSelected(null);setNewDraft({title:start===0?'Abertura · '+lane.name:lane.name,track,...(singing===undefined?{}:{singing}),start,end,imagePrompt:newDraft?.imagePrompt??'',videoPrompt:newDraft?.videoPrompt??'',engine:resolvePreviewVideoEngine({track,singing}),layoutId:layout.id,cameraId:layout.cameras[track==='audience'?Math.min(3,layout.cameras.length-1):0].id,referenceIds:[],motion:[],locked:false});setSideMode('inspector')
+    setSelected(null);setNewDraft({title:start===0?'Abertura · '+lane.name:lane.name,track,...(singing===undefined?{}:{singing}),...(stageLights?{stageLights}:{}),start,end,imagePrompt:newDraft?.imagePrompt??'',videoPrompt:newDraft?.videoPrompt??'',engine:resolvePreviewVideoEngine({track,singing,stageLights}),layoutId:layout.id,cameraId:layout.cameras[track==='audience'?Math.min(3,layout.cameras.length-1):0].id,referenceIds:[],motion:[],locked:false});setSideMode('inspector')
   }
   async function saveScene(){
     if(!draft)return

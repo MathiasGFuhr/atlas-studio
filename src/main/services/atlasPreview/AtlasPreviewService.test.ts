@@ -559,7 +559,8 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      const refKeys=p.automation!.sceneReferences[nonVocal.id]??[]
      expect(refKeys).not.toContain('singer')
      expect(refKeys).not.toContain('duo')
-     expect(refKeys).not.toContain('front')
+     // A exceção é o palco visto de longe, onde o elenco é minúsculo.
+     if(!nonVocal.stageLights)expect(refKeys).not.toContain('front')
      expect(refKeys).not.toContain('microphone')
    }
    // Na abertura instrumental (< 31.46s), nenhuma cena de plateia pede pessoas cantando

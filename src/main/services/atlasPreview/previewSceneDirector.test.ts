@@ -33,7 +33,7 @@ const skeleton = () => automaticScenes(project, plan, config, layout)
 
 /** Palavras próprias de cada cena, para nenhuma parecer cópia. */
 const unique = (i: number) => Array.from({ length: 9 }, (_, k) => `detail${String.fromCharCode(97 + (i % 26), 97 + k, 97 + ((i * 7 + k) % 26))}`).join(' ')
-const good = (s: AutomaticScene, i: number) => ({ n: i + 1, track: s.spec.track, title: `Cena ${i + 1}`, shot: `Tight 85mm frame with ${unique(i)}`, motion: 'Slow push-in', musician: s.spec.track === 'band' ? musicians[i % musicians.length] : '' })
+const good = (s: AutomaticScene, i: number) => ({ n: i + 1, track: s.spec.track, title: `Cena ${i + 1}`, shot: `${s.spec.stageLights ? 'Extreme wide view of the distant stage' : 'Tight 85mm frame'} with ${unique(i)}`, motion: 'Slow push-in', musician: s.spec.track === 'band' ? musicians[i % musicians.length] : '' })
 const asked = (prompt: string) => (/somente as cenas ([\d, ]+),/.exec(prompt)![1].split(', ')).map((v) => Number(v) - 1)
 
 const answer = (reply: (r: { prompt: string }) => unknown) => m.ai.mockImplementation((_d: unknown, r: { prompt: string }) => Promise.resolve(reply(r)))
@@ -49,7 +49,7 @@ describe('a IA escreve cada cena', () => {
       expect([s.draft.start, s.draft.end, s.draft.track, s.draft.singing]).toEqual([scenes[i].draft.start, scenes[i].draft.end, scenes[i].draft.track, scenes[i].draft.singing])
       expect(s.draft.imagePrompt).toContain(unique(i))
       expect(s.draft.motion.at(-1)!.end).toBeCloseTo(s.draft.end - s.draft.start, 6)
-      if (s.draft.track === 'broll') expect(s.draft.imagePrompt).toContain('EMPTY FRAME: absolutely no people')
+      if (s.draft.track === 'broll' && !s.draft.stageLights) expect(s.draft.imagePrompt).toContain('EMPTY FRAME: absolutely no people')
       if (s.draft.track === 'singer') expect(s.draft.imagePrompt).toContain('Close-up LipSync framing')
     })
     const prompt = m.ai.mock.calls[0][1].prompt as string
@@ -94,7 +94,7 @@ describe('a IA escreve cada cena', () => {
 
   it('pede de novo só as recusadas e usa o texto de proteção no que ainda não servir', async () => {
     const scenes = skeleton()
-    const broll = scenes.findIndex((s) => s.spec.track === 'broll' && s.spec.start > 0)
+    const broll = scenes.findIndex((s) => s.spec.track === 'broll' && !s.spec.stageLights && s.spec.start > 0)
     answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => (i === broll ? { ...good(scenes[i], i), shot: `Hands of a musician tuning strings, ${unique(i)}` } : good(scenes[i], i))) } }))
     const out = await writePreviewScenes({ project, scenes, config, layout })
     expect(m.ai).toHaveBeenCalledTimes(3)
@@ -225,5 +225,21 @@ describe('clipe musical com história', () => {
     expect(check(living, 'Medium 50mm shot of the singer singing softly at the kitchen table by the window')).toMatch(/sem cantar/)
     expect(check(list.find((s) => s.spec.track === 'singer')!, 'Tight 85mm portrait of the singer at the microphone, warm window light on the face')).toMatch(/dentro da história/)
     expect(check(list.find((s) => s.spec.track === 'broll' && !s.spec.living)!, 'Medium 50mm shot of a man folding an old letter at the kitchen table')).toMatch(/B-roll/)
+  })
+})
+
+describe('palco de longe', () => {
+  it('a IA recebe a exceção e só plano bem aberto, sem estrobo, é aceito', async () => {
+    const list = skeleton(), far = list.find((s) => s.spec.stageLights)!
+    answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => good(list[i], i)) } }))
+    const out = await writePreviewScenes({ project, scenes: list, config, layout })
+    expect(m.ai.mock.calls[0][1].prompt).toContain('PALCO DE LONGE: o palco inteiro, com as luzes na batida')
+    const scene = out.scenes[list.indexOf(far)]
+    expect(scene.keys).toEqual(['front', 'stage'])
+    expect(scene.draft).toMatchObject({ stageLights: true, engine: 'comfy' })
+    const check = (shot: string) => rejectWrittenScene(far, { track: 'broll', title: 'x', shot, motion: 'Camera locked', musician: '' }, [], ['Marcos'], musicians)
+    expect(check('Extreme wide shot over the crowd, the band tiny on the glowing stage under amber beams')).toBeNull()
+    expect(check('Close-up of the singer at the microphone with a distant row of amber lights behind')).toMatch(/bem longe/)
+    expect(check('Extreme wide shot over the crowd, strobe lights exploding over the tiny stage')).toMatch(/estrobo/)
   })
 })

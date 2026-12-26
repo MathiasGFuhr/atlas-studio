@@ -486,6 +486,7 @@
 .ap-timeline.ap-panel{padding:0;border:0;background:none}
 .ap-track-label{padding:2px 10px;gap:8px;line-height:1.35}
 .ap-track-label small{display:block;font-size:12px;font-weight:500;color:var(--color-muted)}
+.ap-track-row-stage-far{--faixa:var(--ap-accent)}
 .ap-track-row-broll{--faixa:var(--color-trecho-pre)}
 .ap-track-row-audience{--faixa:var(--color-trecho-final)}
 .ap-track-row-band{--faixa:var(--color-trecho-solo)}
