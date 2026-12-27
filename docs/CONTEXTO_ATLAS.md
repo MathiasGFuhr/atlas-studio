@@ -8,6 +8,8 @@
 
 - **Seedance Director removido (26/12/2026, desenvolvimento local):** tela, rota `/seedance`, canais `seedance:*`, serviço e regra de mídia saíram do código. As notas de versão abaixo que o citam são históricas. As produções já gravadas (`<pasta da música>/Seedance/` e `%userData%/seedance-director/`) não são apagadas. O Editor continua sincronizando vídeos feitos no Seedance fora do Atlas.
 
+- **Candidata 2.0.138 (27/12/2026):** construída sobre a base oficial 2.0.137 (`054bc74`). `/financeiro` volta ao menu lateral. Os lançamentos ficam no `localStorage` (`atlas.finance.ledger.v2`), fora do banco e do backup automático. Publicação condicionada à validação Windows e aos artefatos do atualizador.
+
 - **Candidata 2.0.137 (27/12/2026):** construída sobre a base oficial 2.0.136 (`f570ff3`). Takes por cena no Live Director, sincronia na exportação, artista e gênero corretos na edição com IA e proteções contra perda de dados. Publicação condicionada à validação Windows e aos artefatos do atualizador.
 
 - **Candidata 2.0.136 (26/12/2026):** construída sobre a base oficial 2.0.135 (`8dfb4e4`). No Atlas Preview: banda cadastrada e de frente para a plateia, imagem sem confirmação não para as outras, "Lembrar disso" no painel da cena, dupla com quem canta cada trecho, pedidos simultâneos à IA e espaço vazio. Remove o Seedance Director. Publicação condicionada à validação Windows e aos artefatos do atualizador.

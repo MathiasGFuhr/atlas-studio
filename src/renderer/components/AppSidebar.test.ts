@@ -20,7 +20,8 @@ describe('AppSidebar navigation', () => {
 
   it('mantém Projetos e Editor como entradas globais de produção e não redireciona pelo último projeto', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
-    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Atlas Preview','Live Director','Editor','Canais','Atlas Neural'])
+    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Atlas Preview','Live Director','Editor','Canais','Financeiro','Atlas Neural'])
+    expect(items.find(item=>item.label==='Financeiro')).toMatchObject({to:'/financeiro'})
     expect(items.find(item=>item.label==='Projetos')).toMatchObject({to:'/musica',end:true})
     expect(items.find(item=>item.label==='Editor')).toMatchObject({to:'/editor'})
     const sidebar=readFileSync(new URL('./AppSidebar.tsx',import.meta.url),'utf8')
