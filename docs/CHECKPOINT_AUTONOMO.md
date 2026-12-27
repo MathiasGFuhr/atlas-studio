@@ -42,3 +42,23 @@ Suíte completa após a proteção do banco: 3.758 verdes, 27 falhas (mesma quan
 - Próximo: avaliar a montagem com IA real e música real.
 - Três opções geradas e comparadas lado a lado (custo de GPU) não foram implementadas: a escolha é feita antes de gerar.
 - Sem acesso aqui: Windows, Flow, RunPod/ComfyUI, contas de IA e mídia real do usuário.
+
+
+## Rodada 2 · três takes no Live Director
+
+Corrigido:
+- Regerar uma cena criava `N 1.mp4`, mas a montagem usava o `N.mp4` antigo e o take novo se empilhava na timeline.
+- Downloads simultâneos da mesma cena podiam gravar no mesmo arquivo.
+
+Feito: painel “Takes por cena” (etapa Vídeos e LipSync) com comparação lado a lado, “Gerar 3 takes” (3 gerações, com confirmação), escolha salva no plano e aplicada na timeline.
+
+**Takes realmente gerados por modelo: nenhum.** Vistos lado a lado: três vídeos sintéticos, no painel renderizado isolado, fora do app.
+
+Caso de teste pendente (Windows + RunPod, estação autorizada):
+1. Abra um show com uma cena cantada de 20 a 25 s e imagem aprovada. Prepare a Camada A e gere só o lote normal.
+2. Em “Takes por cena”, clique “Gerar 3 takes” nessa cena. Esperado: 3 jobs; arquivos `lipsync/N 1.mp4`, `N 2.mp4`, `N 3.mp4`; `N.mp4` intacto.
+3. “Assistir juntos”. Confira mesma imagem inicial, boca visível e três movimentos diferentes.
+4. Clique “Usar este” no 2º take, abra o Editor: o clipe da cena usa esse arquivo, no mesmo instante, sem segundo clipe empilhado.
+5. Monte a timeline de novo e reabra o app: a escolha permanece. Exporte e confira o lip sync do trecho.
+
+Risco conhecido, não alterado: ao preparar outra fila, o lote normal reaproveita `N.mp4` existente pelo número, mesmo com prompt ou imagem novos (evita pagar duas vezes, mas pode trazer vídeo antigo).

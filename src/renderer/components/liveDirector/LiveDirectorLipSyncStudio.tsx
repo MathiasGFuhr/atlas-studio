@@ -22,6 +22,7 @@ import type {
   LiveDirectorWorkspaceSnapshot,
 } from '@shared/liveDirector/contracts'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
+import { LiveDirectorTakesPanel } from './LiveDirectorTakesPanel'
 import { ComfyRunpodBar } from '../lipsync/ComfyRunpodBar'
 import { AttentionLine } from '../aiStudio/studio/studioScoreParts'
 import { getAtlasApi } from '../../lib/api'
@@ -684,6 +685,12 @@ export function LiveDirectorLipSyncStudio({
           )}
         </section>
       </div>
+
+      <LiveDirectorTakesPanel
+        projectId={projectId}
+        generating={projectLocked}
+        refreshKey={`${projectBatch?.batch.id ?? ''}:${projectBatch?.counts.done ?? 0}`}
+      />
 
       {/* Montagem automática em 4 faixas dedicadas no Editor (B-Roll > Plateia > Banda > LipSync Cantor + Música Master) */}
       <section className="min-w-0 rounded-2xl bg-card p-5 shadow-card space-y-4">

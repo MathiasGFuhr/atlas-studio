@@ -6289,7 +6289,7 @@ async function assembleLiveDirectorEditorTimelineImpl(
   let missingLayerBCount = 0
 
   // Outros takes da mesma cena saem de cena antes de o escolhido entrar (mesmo lugar, mesmos cortes).
-  const useTake = (assetId: string, takes: ReadonlyArray<{ path: string }>) => {
+  const placeTake = (assetId: string, takes: ReadonlyArray<{ path: string }>) => {
     if (takes.length < 2) return
     const files = new Set(takes.map((take) => path.resolve(take.path).toLowerCase()))
     const takeAssetIds = editorRepository
@@ -6318,7 +6318,7 @@ async function assembleLiveDirectorEditorTimelineImpl(
       continue
     }
     const slot = classifyLiveDirectorLayerATrack(cut)
-    useTake(asset.id, takes)
+    placeTake(asset.id, takes)
     const alreadyOnTimeline = timeline.clips.some((c) => c.assetId === asset.id)
     const placed = upsertLiveDirectorEditorClip(timeline, {
       asset,
@@ -6364,7 +6364,7 @@ async function assembleLiveDirectorEditorTimelineImpl(
       continue
     }
     const slot = classifyLiveDirectorLayerBTrack(scene.kind)
-    useTake(asset.id, bTakes)
+    placeTake(asset.id, bTakes)
     const placed = upsertLiveDirectorEditorClip(timeline, {
       asset,
       trackId: trackIds[slot],
