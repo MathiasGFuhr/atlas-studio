@@ -256,8 +256,9 @@ function visualFilter(
   // `enable=between(t,start,end)` do overlay), evitando flash preto de 1 frame por EOF precoce em cortes
   // com duração não múltipla exata do frame rate (ex.: 6,76 s a 24 fps = 162,24 frames).
   const resume = skipped > 0 ? `,setpts=PTS-STARTPTS+${t(skipped)}/TB` : ''
+  // `settb=AVTB`: na base de 1 quadro do `fps`, um início quebrado era truncado e a imagem adiantava.
   const place = skipped > 0 ? `setpts=PTS+${t(clip.start)}/TB` : `setpts=PTS-STARTPTS+${t(clip.start)}/TB`
-  return `[${inputIndex}:v]fps=${fps}${resume},${fit}${effects},${transform},tpad=stop_mode=clone:stop_duration=0.12${anim}${transFade}${clipFades},${place}[${label}]`
+  return `[${inputIndex}:v]fps=${fps},settb=AVTB${resume},${fit}${effects},${transform},tpad=stop_mode=clone:stop_duration=0.12${anim}${transFade}${clipFades},${place}[${label}]`
 }
 
 /**
@@ -411,7 +412,7 @@ export function buildEditorExportPlan(input: {
         if (raw !== `${mixId}${side}`) filters.push(`[${raw}]tpad=start_mode=clone:start_duration=${t(held)}[${mixId}${side}]`)
       }
       filters.push(...transitionMixFilters({ id: clip.transitionOut!.id, a: `${mixId}a`, b: `${mixId}b`, out: `${mixId}m`, duration: pair.duration, fps, width, height }))
-      filters.push(`[${mixId}m]setpts=PTS-STARTPTS+${t(pair.start)}/TB[${mixId}s]`)
+      filters.push(`[${mixId}m]settb=AVTB,setpts=PTS-STARTPTS+${t(pair.start)}/TB[${mixId}s]`)
       filters.push(`[${base}][${mixId}s]overlay=format=auto:eof_action=pass:enable='between(t,${t(pair.start)},${t(pair.end)})'[${mixId}o]`)
       base = `${mixId}o`
     }
