@@ -1,5 +1,6 @@
 import type { FinanceLedgerState } from '../shared/finance/ledger'
 import type { DirectShortsResult } from '../shared/editor/shortDirection'
+import type { MusicInboxSnapshot } from '../shared/musicInbox'
 import type { NeuralProductionProject, NeuralProductionProjectQuery, NeuralProductionWorkspace, NeuralProductionStatusLine, NeuralProductionProposeInput, NeuralProductionConfirmInput, NeuralProductionReconcileInput, NeuralProductionPlanView } from '../shared/neural/productionActions'
 import type { NeuralCheckAllResult, NeuralMissionEndInput, NeuralMissionStartInput, NeuralMissionView, NeuralUnresolvedList } from '../shared/neural/missions'
 import type { NeuralCapabilityCatalog } from '../shared/neural/capabilityCatalog'
@@ -412,6 +413,19 @@ const api = {
       ipcRenderer.on(IPC.claude.authStateChanged, listener)
       return () => {
         ipcRenderer.removeListener(IPC.claude.authStateChanged, listener)
+      }
+    },
+  },
+  musicInbox: {
+    snapshot: () => ipcRenderer.invoke(IPC.musicInbox.snapshot) as Promise<MusicInboxSnapshot>,
+    markDone: (id: string) => ipcRenderer.invoke(IPC.musicInbox.markDone, id) as Promise<MusicInboxSnapshot>,
+    dismiss: (id: string) => ipcRenderer.invoke(IPC.musicInbox.dismiss, id) as Promise<MusicInboxSnapshot>,
+    openFolder: (channelId: string) => ipcRenderer.invoke(IPC.musicInbox.openFolder, channelId) as Promise<boolean>,
+    onChanged: (listener: () => void) => {
+      const handler = () => listener()
+      ipcRenderer.on(IPC.musicInbox.changed, handler)
+      return () => {
+        ipcRenderer.removeListener(IPC.musicInbox.changed, handler)
       }
     },
   },

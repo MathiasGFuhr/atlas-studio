@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -25,6 +25,9 @@ import { matchesCatalogSearch } from '../../lib/projectCatalogGroups'
 import type { PreviewCatalogArtistGroup } from '../../lib/atlasPreviewCatalogGroups'
 import { formatRelativeDate } from '../../lib/utils'
 import '../../styles/projectCatalog.css'
+import type { MusicInboxItem } from '@shared/musicInbox'
+import { useSongPlayer } from '../../hooks/useSongPlayer'
+import { SongPreview } from '../musicInbox/SongPreview'
 
 const MODES = [
   ['manual', 'Manual'],
@@ -191,6 +194,8 @@ export interface AtlasPreviewCreatorProps {
   importLive: boolean
   /** Usar uma música que já está em um projeto. */
   existing: boolean
+  /** Músicas esperando clipe, para escolher sem procurar o arquivo. */
+  inbox: MusicInboxItem[]
   busy: boolean
   onClose: () => void
   onChangeSinger: (id: string) => void
@@ -218,6 +223,7 @@ function PreviewCreatorPanel({
   mode,
   importLive,
   existing,
+  inbox,
   busy,
   onClose,
   onChangeSinger,
@@ -241,6 +247,7 @@ function PreviewCreatorPanel({
 
   if (!open) return null
 
+  const waiting = inbox.filter((item) => item.status === 'todo' && (!singerId || item.channelId === singerId))
   const currentSource = sources.find((s) => s.id === sourceId)
   const imported = !existing && Boolean(currentSource)
   const canSubmit = Boolean(currentSource?.tracks.some((t) => t.id === trackId)) && secondId !== ''
@@ -343,6 +350,10 @@ function PreviewCreatorPanel({
         )}
       </div>
 
+      {!existing && waiting.length > 0 && (
+        <InboxPicker items={waiting} selectedId={sourceId} busy={busy} onPick={onChangeSource} />
+      )}
+
       {existing ? (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
           {currentSource && (
@@ -393,6 +404,27 @@ function PreviewCreatorPanel({
         </Button>
       </div>
     </Card>
+  )
+}
+
+function InboxPicker({ items, selectedId, busy, onPick }: { items: MusicInboxItem[]; selectedId: string; busy: boolean; onPick: (projectId: string) => void }) {
+  const [failed, setFailed] = useState(false)
+  const player = useSongPlayer(useCallback(() => setFailed(true), []))
+  return (
+    <section className="space-y-2">
+      <h3 className="text-xs font-medium text-muted">Projetos a fazer</h3>
+      {failed && <p role="alert" className="text-xs text-danger">Não foi possível tocar a música.</p>}
+      <ul className="max-h-72 divide-y divide-border-soft overflow-y-auto rounded-lg border border-border-soft px-3">
+        {items.map((item) => (
+          <li key={item.id} className="flex items-center gap-3 py-2">
+            <SongPreview player={player} trackId={item.trackId} name={`${item.name} · ${item.channelName}`} duration={item.duration} />
+            <Button type="button" variant={selectedId === item.projectId ? 'primary' : 'secondary'} disabled={busy} aria-pressed={selectedId === item.projectId} onClick={() => onPick(item.projectId)}>
+              {selectedId === item.projectId ? 'Escolhida' : 'Usar'}
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 

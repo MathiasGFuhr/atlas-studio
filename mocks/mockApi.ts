@@ -1105,6 +1105,13 @@ export const mockApi = {
     setIntegrationMode: async (_mode: string) => mockApi.claude.status(),
     onAuthStateChanged: () => () => undefined,
   },
+  musicInbox: {
+    snapshot: async () => ({ items: [], folders: [], errors: [] }),
+    markDone: async () => ({ items: [], folders: [], errors: [] }),
+    dismiss: async () => ({ items: [], folders: [], errors: [] }),
+    openFolder: async () => false,
+    onChanged: () => () => undefined,
+  },
   music: {
     list: async (filters?: { projectId?: string; channelId?: string }) =>
       musicTracks.filter(

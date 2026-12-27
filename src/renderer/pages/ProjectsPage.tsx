@@ -15,6 +15,9 @@ import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
 import { onVideosChanged } from '../lib/videoEvents'
 import { useToast } from '../components/Toast'
 import { projectPath } from '../lib/environments'
+import { pendingInboxProjectIds } from '@shared/musicInbox'
+import { useMusicInbox } from '../hooks/useMusicInbox'
+import { CatalogViewSwitch } from '../components/musicInbox/CatalogViewSwitch'
 import { groupProjectCatalog, matchesCatalogSearch, projectCatalogPath } from '../lib/projectCatalogGroups'
 
 /** The catalogue opens as an artist gallery, never as a mixed list of projects. */
@@ -71,7 +74,10 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
     }
   }, [load])
 
-  const groups = useMemo(() => groupProjectCatalog(projects, channels), [projects, channels])
+  // Projeto a fazer só sobe para cá depois de pronto.
+  const { snapshot: inbox, loading: inboxLoading } = useMusicInbox()
+  const pendingIds = useMemo(() => pendingInboxProjectIds(inbox.items), [inbox.items])
+  const groups = useMemo(() => groupProjectCatalog(projects.filter(project => !pendingIds.has(project.id)), channels), [projects, channels, pendingIds])
   const selected = selectedKey !== null ? groups.find(group => group.key === selectedKey) : undefined
   const selectedProjects = selected?.projects
   const visibleArtists = useMemo(() => groups.filter(group => matchesCatalogSearch(query, group.name)), [groups, query])
@@ -220,7 +226,9 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
           </Link>
         )}
 
-        {loading ? (
+        {selectedKey === null && <CatalogViewSwitch pending={inbox.items.filter(item => item.status === 'todo').length} />}
+
+        {loading || inboxLoading ? (
           <p role="status" className="py-10 text-sm text-muted">Carregando cantores...</p>
         ) : loadFailed && !groups.length ? (
           <Card className="space-y-3 text-sm">

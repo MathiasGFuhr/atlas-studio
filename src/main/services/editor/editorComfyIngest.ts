@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { musicInboxRepository } from '../../repositories/musicInboxRepository'
 import { applyAlignedVideoToTimeline, cutForScene, cutStartForScene, musicAssetMatchesTrack, sceneNumberFromAsset } from '../../../shared/editor/syncToMusic'
 import {
   clipEnd,
@@ -64,6 +65,10 @@ export function pickMusicTrackForProject(
     .list()
     .filter((track) => !track.projectId && track.name.trim().toLowerCase() === projectName.toLowerCase())
   return byName.length === 1 ? byName[0] : null
+}
+
+function isPendingInboxProject(musicProjectId: string): boolean {
+  return musicInboxRepository.list().some((r) => r.projectId === musicProjectId && r.status === 'todo')
 }
 
 /** Cria/atualiza o projeto do Editor ligado ao projeto de música e ao cantor. */
@@ -186,6 +191,8 @@ export async function syncEditorProjectWithMusicProject(
   if (!id) return null
   const musicProject = projectRepository.get(id)
   if (!musicProject || musicProject.workspace === 'flow') return null
+  // Projeto a fazer só entra no Editor quando houver vídeo sendo criado, não por editar o cadastro.
+  if (!editorRepository.findByMusicProjectId(id) && isPendingInboxProject(id)) return null
   if (musicProject.channelId) {
     return seedEditorForMusicProject(id)
   }

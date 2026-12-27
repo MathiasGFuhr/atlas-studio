@@ -65,6 +65,7 @@ const pageLoaders = {
   home: () => import('./pages/HomePage'),
   login: () => import('./pages/LoginPage'),
   projects: () => import('./pages/ProjectsPage'),
+  musicInbox: () => import('./pages/MusicInboxPage'),
   projectDetail: () => import('./pages/ProjectDetailPage'),
   channels: () => import('./pages/ChannelsPage'),
   neural: () => import('./pages/AtlasNeuralPage'),
@@ -141,6 +142,7 @@ const CinematicFirstExperience = lazy(() =>
   shellLoaders.firstExperience().then((m) => ({ default: m.CinematicFirstExperience })),
 )
 
+const MusicInboxPage = lazy(() => pageLoaders.musicInbox().then((m) => ({ default: m.MusicInboxPage })))
 const ProjectsPage = lazy(() => pageLoaders.projects().then((m) => ({ default: m.ProjectsPage })))
 const ProjectDetailPage = lazy(() =>
   pageLoaders.projectDetail().then((m) => ({ default: m.ProjectDetailPage })),
@@ -440,6 +442,7 @@ export default function App() {
                 <Route path="/" element={<HomePage />} />
 
                 <Route path="/musica" element={<ProjectsPage projectType="music" />} />
+                <Route path="/musica/a-fazer" element={<MusicInboxPage />} />
                 <Route path="/musica/projetos/:id" element={<ProjectDetailPage projectType="music" />} />
                 <Route path="/musica/faixas" element={<MusicPage />} />
                 <Route path="/musica/faixas/:id" element={<MusicEditorPage />} />

@@ -978,6 +978,13 @@ export const IPC = {
     setIntegrationMode: 'claude:setIntegrationMode',
     authStateChanged: 'claude:authStateChanged',
   },
+  musicInbox: {
+    snapshot: 'musicInbox:snapshot',
+    markDone: 'musicInbox:markDone',
+    dismiss: 'musicInbox:dismiss',
+    openFolder: 'musicInbox:openFolder',
+    changed: 'musicInbox:changed',
+  },
   music: {
     list: 'music:list',
     get: 'music:get',

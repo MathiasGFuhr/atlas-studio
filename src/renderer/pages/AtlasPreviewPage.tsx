@@ -6,6 +6,7 @@ import { useComfyQueue } from '../hooks/useComfyQueue'
 import { useConfirm } from '../hooks/useConfirm'
 import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
 import { importPreviewSourceTrack,importSongAsSource, upsertPreviewSource } from '../lib/atlasPreviewSources'
+import { useMusicInbox } from '../hooks/useMusicInbox'
 import { groupPreviewCatalog, previewCatalogGroupKey } from '../lib/atlasPreviewCatalogGroups'
 import type { Channel } from '../../shared/types'
 import { voiceLabel } from '../../shared/atlasPreview/voices'
@@ -373,6 +374,7 @@ export function AtlasPreviewPage(){
   const [singer,setSinger]=useState(''),[second,setSecond]=useState<string|null>(null),[existing,setExisting]=useState(false)
   const active=useRef(false)
   const loadSeq=useRef(0)
+  const {snapshot:inbox}=useMusicInbox()
 
   const groups=useMemo(()=>groupPreviewCatalog(catalog,channels),[catalog,channels])
   const selectedGroup=useMemo(
@@ -438,6 +440,18 @@ export function AtlasPreviewPage(){
     })
     return()=>{current=false}
   },[previewId,setSearchParams])
+  // "Criar clipe" em Projetos a fazer chega aqui com a música já escolhida.
+  const requestedSong=searchParams.get('musica')
+  useEffect(()=>{
+    if(!requestedSong||!catalog)return
+    const chosen=catalog.sources.find(s=>s.id===requestedSong)
+    if(chosen){
+      setExisting(false);setImportLive(false);setMode('automatic');setSecond(null)
+      setSource(chosen.id);setTrack(chosen.tracks[0]?.id??'');setSinger(chosen.channelId??'')
+      setCreatorOpen(true)
+    }
+    setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('musica');return next},{replace:true})
+  },[requestedSong,catalog,setSearchParams])
   function resetCreatorState(){
     setCreatorOpen(false);setSource('');setTrack('');setImportLive(false);setMode('automatic');setSinger('');setSecond(null);setExisting(false)
   }
@@ -465,6 +479,8 @@ export function AtlasPreviewPage(){
   }
   function chooseSource(id:string){
     const chosen=availableSources.find(s=>s.id===id)??catalog?.sources.find(s=>s.id===id)
+    // Música escolhida em Projetos a fazer já diz quem canta.
+    if(!existing&&chosen?.channelId)setSinger(chosen.channelId)
     setSource(id)
     setTrack(chosen?.tracks[0]?.id??'')
     setImportLive(false)
@@ -520,6 +536,7 @@ export function AtlasPreviewPage(){
         mode,
         importLive,
         existing,
+        inbox:inbox.items,
         busy,
         onClose:()=>setCreatorOpen(false),
         onChangeSinger:chooseSinger,
