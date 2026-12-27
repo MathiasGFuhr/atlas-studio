@@ -81,3 +81,16 @@ Direção e ritmo: cada preset usou grade e transições próprias. Os cortes de
 ## Falhas da suíte: base x HEAD
 
 Base f570ff3 e HEAD, mesma máquina, mesmas dependências, `--maxWorkers=2`, comparação por arquivo, nome e primeira linha do erro: as mesmas 27 nos dois, nenhuma nova e nenhuma a menos. Só duas mensagens diferem, pelo caminho da pasta.
+
+## Rodada 2 · varredura de perda de dados e exportação
+
+- Corrigido: a ação de chat “apagar arquivos do projeto” apagava a pasta inteira de forma irreversível, mesmo sendo Downloads/Documentos ou compartilhada. Agora vai para a Lixeira e recusa esses casos.
+- Conferido sem falha: FFmpeg encerrado ao fechar o app; exportação grava em arquivo parcial; limite de tempo de no mínimo 15 min; banco e planos do Preview/Live Director gravados por troca atômica; backup automático compactado e verificado.
+- Importação no app: vídeo vazio, vídeo cortado sem índice e texto renomeado como .mp3 são recusados com mensagem; nome com emoji e apóstrofo importa e exporta.
+- **Pendente:** vídeo fragmentado truncado é aceito com a duração do cabeçalho e o trecho que falta sai preto, sem aviso. Reproduzir: `ffmpeg -f lavfi -i testsrc2=s=640x360:d=3 -pix_fmt yuv420p -movflags frag_keyframe+empty_moov inteiro.mp4`, corte o arquivo pela metade, importe, coloque na timeline e exporte. Falta: medir a duração real dos pacotes na importação e avisar (sem recusar).
+
+## Validações que este ambiente não permite
+
+- **Windows:** abrir o show em pasta com acento e espaço, exportar, fechar no meio da exportação e conferir que não sobra `ffmpeg.exe` nem MP4 incompleto. Apagar arquivos de um projeto pelo chat e conferir a Lixeira.
+- **Flow:** em uma montagem do Preview, gerar imagens das cenas e rodar “Procurar repetidas” e “Revisar rosto e pose com IA”; conferir se os apontamentos batem com as imagens.
+- **IA conectada:** no mesmo projeto, rodar “Editar com IA” com Claude ou Codex nos presets cinematográfico e dinâmico; conferir cortes por frase, canto sem dissolve longo e desvio de boca no MP4.
