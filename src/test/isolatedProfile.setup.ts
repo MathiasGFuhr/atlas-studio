@@ -16,4 +16,6 @@ fs.mkdirSync(workspaceDir, { recursive: true })
 
 process.env.ATLAS_USER_DATA_DIR = userDataDir
 process.env.ATLAS_WORKSPACE_ROOT = workspaceDir
+// Pasta vazia: com o Demucs instalado no computador, os testes separavam áudio de verdade e estouravam o tempo.
+process.env.ATLAS_AUDIO_RUNTIME_HOME = path.join(isolatedRoot, 'audio-runtime')
 process.env.ATLAS_TEST_ISOLATED_PROFILE = '1'
