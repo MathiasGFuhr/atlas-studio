@@ -17,6 +17,13 @@ const ledgerSchema = z.object({
     investmentId: z.string().nullable().default(null),
     investmentName: z.string().nullable().default(null),
   })),
+  goal: z.object({
+    kind: z.enum(['accumulate', 'monthly']),
+    mode: z.enum(['estimate_time', 'estimate_investment']),
+    amount: z.number().finite().nonnegative(),
+    months: z.string(),
+    returnPerReal: z.string(),
+  }).optional(),
 })
 
 export const financeRepository = {

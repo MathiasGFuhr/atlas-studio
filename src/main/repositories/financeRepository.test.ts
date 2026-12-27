@@ -28,6 +28,14 @@ describe('lançamentos do Financeiro no banco', () => {
     expect(financeRepository.get()).toEqual({ investments: [], revenues: [revenue], expenses: [{ ...expense, investmentId: null, investmentName: null }] })
   })
 
+  it('guarda a meta junto e aceita registros de antes dela', () => {
+    const goal = { kind: 'monthly' as const, mode: 'estimate_investment' as const, amount: 20_000, months: '', returnPerReal: '1,' }
+    financeRepository.save({ investments: [], revenues: [revenue], expenses: [] })
+    expect(financeRepository.get()?.goal).toBeUndefined()
+    financeRepository.save({ investments: [], revenues: [revenue], expenses: [], goal })
+    expect(financeRepository.get()).toMatchObject({ revenues: [revenue], goal })
+  })
+
   it('recusa valor inválido sem mexer no que já estava salvo', () => {
     financeRepository.save({ investments: [], revenues: [revenue], expenses: [] })
     expect(() => financeRepository.save({ investments: [], revenues: [{ ...revenue, amount: Number.NaN }], expenses: [] })).toThrow()

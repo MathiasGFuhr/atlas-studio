@@ -13,6 +13,7 @@ import {
   sumInvestments,
   sumMonthlyExpenses,
   sumMonthlyRevenues,
+  DEFAULT_FINANCE_GOAL,
   type FinanceLedgerState,
 } from '@shared/finance/ledger'
 import { formatBrl } from '@shared/finance/revenueGoal'
@@ -57,7 +58,8 @@ const TONE_ICON: Record<(typeof PLANNED_AREAS)[number]['tone'], string> = {
 export function FinanceiroPage() {
   const api = getAtlasApi()
   const { pushError } = useToast()
-  const [{ investments, revenues, expenses }, setLedger] = useState<FinanceLedgerState>(EMPTY_LEDGER)
+  const [ledger, setLedger] = useState<FinanceLedgerState>(EMPTY_LEDGER)
+  const { investments, revenues, expenses } = ledger
   // Só libera cadastro depois de ler o banco: salvar antes apagaria o que já existe.
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [snapshot, setSnapshot] = useState<RevenueGoalSnapshot | null>(null)
@@ -89,10 +91,10 @@ export function FinanceiroPage() {
   }, [reload])
 
   function change(patch: Partial<FinanceLedgerState>) {
-    const next = { investments, revenues, expenses, ...patch }
+    const next = { ...ledger, ...patch }
     setLedger(next)
     void api.finance.save(next).catch((error) => {
-      pushError(error, 'O lançamento não foi salvo.')
+      pushError(error, 'A alteração não foi salva.')
       void reload()
     })
   }
@@ -187,6 +189,8 @@ export function FinanceiroPage() {
 
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,0.9fr)]">
           <RevenueGoalPlanner
+            settings={ledger.goal ?? DEFAULT_FINANCE_GOAL}
+            onSettingsChange={(goal) => change({ goal })}
             investedTotal={investedTotal}
             monthlyRevenueTotal={monthlyRevenue}
             monthlyProfitTotal={profit}
