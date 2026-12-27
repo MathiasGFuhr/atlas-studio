@@ -1982,7 +1982,10 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.comfy.list, () => listComfyViews())
   ipcMain.handle(IPC.comfy.latest, () => latestComfyView())
   ipcMain.handle(IPC.comfy.pause, (_e, batchId: string) => comfyQueueService.pause(batchId))
-  ipcMain.handle(IPC.comfy.resume, (_e, batchId: string) => comfyQueueService.resume(batchId))
+  ipcMain.handle(IPC.comfy.resume, async (_e, batchId: string) => {
+    await comfyQueueService.useCurrentServer(batchId, { onlyIfGone: true })
+    return comfyQueueService.resume(batchId)
+  })
   ipcMain.handle(IPC.comfy.cancel, (_e, batchId: string) => comfyQueueService.cancel(batchId))
   ipcMain.handle(IPC.comfy.retryFailed, (_e, batchId: string) => comfyQueueService.retryFailed(batchId))
 

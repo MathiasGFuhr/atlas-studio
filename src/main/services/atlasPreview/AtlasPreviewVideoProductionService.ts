@@ -221,6 +221,7 @@ async function refresh(state:PreviewVideoProduction){
 }
 async function startComfy(p:PreviewProject,state:PreviewVideoProduction,targets:PreviewVideoScene[]){
   const dir=path.join(root(p.id),'revision-'+state.revision,'comfy-'+randomUUID(),'lipsync')
+  await comfyQueueService.refreshServer()
   const cfg=sqliteComfyStore.getConfig(),plans=[]
   if(!sqliteComfyStore.getWorkflow()||!cfg.workflowMapping)throw new Error('Selecione e configure o workflow do ComfyUI antes de gerar.')
   if(cfg.lipsyncRunpodAutomatic){
@@ -229,7 +230,6 @@ async function startComfy(p:PreviewProject,state:PreviewVideoProduction,targets:
   }else if(!cfg.baseUrl){
     throw new Error('Configure a URL do ComfyUI ou a GPU automática RunPod.')
   }
-  if(comfyQueueService.listViews().some(v=>v.batch.projectId===null&&['running','paused'].includes(v.batch.status)))throw new Error('Outro lote isolado do ComfyUI está ativo. Termine-o antes de iniciar este Preview.')
   fs.mkdirSync(dir,{recursive:true})
   for(const s of targets){
     const audio=path.join(dir,`audio-${s.number}.wav`)
@@ -503,7 +503,11 @@ export async function controlPreviewVideos(id:string,revision:number,action:Prev
     alignEngines(p,state)
     validatePlan(p,state)
     if(state.batch?.id){
-      if(state.batch.engine==='comfy')comfyQueueService.resume(state.batch.id)
+      if(state.batch.engine==='comfy'){
+        // A placa mostrada na confirmação é a que gera, mesmo que o lote tenha começado em outra.
+        await comfyQueueService.useCurrentServer(state.batch.id)
+        comfyQueueService.resume(state.batch.id)
+      }
       else{
         const flow=flowVideoRepository.getBatch(state.batch.id)
         if(!flow||Object.keys(state.batch.flowSceneIds??{}).length!==state.batch.sceneIds.length)throw new Error('Lote Flow incompleto; encerre o lote antes de gerar novamente.')

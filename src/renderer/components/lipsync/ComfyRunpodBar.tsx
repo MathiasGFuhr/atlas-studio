@@ -19,8 +19,10 @@ interface ComfyRunpodBarProps {
   isGenerating?: boolean
   /** Embutido dentro de outro painel (ex.: Produção de vídeos do Atlas Preview): sem borda de card aninhado. */
   embedded?: boolean
-  /** Bloqueia troca de modelo, modo de GPU e URL enquanto um lote ComfyUI deste painel está ativo. */
+  /** Bloqueia a troca de modelo enquanto um lote ComfyUI deste painel está ativo. */
   locked?: boolean
+  /** Bloqueia modo de GPU e URL; com o lote pausado, a placa pode mudar mesmo com o modelo travado. */
+  gpuLocked?: boolean
   /** Notifica o painel pai quando a configuração ComfyUI é salva. */
   onConfigChange?: (next: ComfyConfig) => void
   /** Ação opcional no lado direito quando `onGenerate` não é usado. */
@@ -34,6 +36,7 @@ export function ComfyRunpodBar({
   isGenerating = false,
   embedded = false,
   locked = false,
+  gpuLocked = locked,
   onConfigChange,
   trailingAction,
 }: ComfyRunpodBarProps) {
@@ -97,12 +100,12 @@ export function ComfyRunpodBar({
   }
 
   useEffect(() => {
-    if (locked || autoTried.current || dirty || queue.config?.lipsyncRunpodAutomatic || !queue.config?.hasRunpodApiKey) return
+    if (gpuLocked || autoTried.current || dirty || queue.config?.lipsyncRunpodAutomatic || !queue.config?.hasRunpodApiKey) return
     autoTried.current = true
     void discoverUrl(true)
     // Só na primeira carga da aba, quando a chave já está salva.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locked, queue.config?.hasRunpodApiKey, queue.config?.lipsyncRunpodAutomatic, dirty])
+  }, [gpuLocked, queue.config?.hasRunpodApiKey, queue.config?.lipsyncRunpodAutomatic, dirty])
 
   async function testConnection() {
     setBusy(true)
@@ -311,10 +314,10 @@ export function ComfyRunpodBar({
           <div className="min-w-0">
             <p className="mb-1.5 text-xs font-medium text-muted">Execução</p>
             <div role="group" aria-label="Modo de GPU" className="inline-flex min-h-9 flex-wrap items-center gap-0.5 rounded-lg border border-border-soft bg-topbar p-1">
-              <button type="button" aria-pressed={automatic} disabled={busy || locked} title={locked ? 'Encerre o lote ComfyUI atual para trocar o modo de GPU.' : undefined} onClick={() => void selectRunpodMode(true)} className={cn('flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold disabled:opacity-50', automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>
+              <button type="button" aria-pressed={automatic} disabled={busy || gpuLocked} title={gpuLocked ? 'Pause a geração para trocar de GPU.' : undefined} onClick={() => void selectRunpodMode(true)} className={cn('flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold disabled:opacity-50', automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>
                 <Zap className="h-3.5 w-3.5" /> GPU automática
               </button>
-              <button type="button" aria-pressed={!automatic} disabled={busy || locked} title={locked ? 'Encerre o lote ComfyUI atual para trocar o modo de GPU.' : undefined} onClick={() => void selectRunpodMode(false)} className={cn('h-7 rounded-md px-2.5 text-xs font-semibold disabled:opacity-50', !automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>URL manual</button>
+              <button type="button" aria-pressed={!automatic} disabled={busy || gpuLocked} title={gpuLocked ? 'Pause a geração para trocar de GPU.' : undefined} onClick={() => void selectRunpodMode(false)} className={cn('h-7 rounded-md px-2.5 text-xs font-semibold disabled:opacity-50', !automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>URL manual</button>
             </div>
           </div>
           {!config.workflowMapping ? (
@@ -352,7 +355,8 @@ export function ComfyRunpodBar({
             <span className="shrink-0 text-xs font-medium text-muted">RunPod</span>
             <input
               value={baseUrl}
-              disabled={busy || locked}
+              disabled={busy || gpuLocked}
+              title={gpuLocked ? 'Pause a geração para trocar de GPU.' : undefined}
               onChange={(event) => {
                 setBaseUrl(event.target.value)
                 setConnection(null)
@@ -376,7 +380,7 @@ export function ComfyRunpodBar({
               variant="secondary"
               className="h-9 px-3 py-0 text-xs"
               icon={<RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} />}
-              disabled={busy || locked}
+              disabled={busy || gpuLocked}
               onClick={() => void discoverUrl()}
             >
               Atualizar

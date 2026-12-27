@@ -9,14 +9,14 @@ import { createEmptyTimeline, normalizeTimeline } from '../../../shared/editor/t
 const mock=vi.hoisted(()=>({
   root:'',p:null as unknown as PreviewProject,
   comfyConfig:{workflowPreset:'ltx-2.3-hq-a',durationPadding:1,queueSize:7,workflowMapping:{},baseUrl:'http://comfy',lipsyncRunpodAutomatic:false,hasRunpodApiKey:false} as Record<string,unknown>,
-  comfyStart:vi.fn(),comfyView:vi.fn(),comfyPause:vi.fn(),comfyResume:vi.fn(),comfyCancel:vi.fn(),comfyList:vi.fn(),
+  comfyStart:vi.fn(),comfyView:vi.fn(),comfyPause:vi.fn(),comfyResume:vi.fn(),comfySwitch:vi.fn(),comfyRefresh:vi.fn(),comfyCancel:vi.fn(),comfyList:vi.fn(),
   flowCreate:vi.fn(),flowAdd:vi.fn(),flowStart:vi.fn(),flowPause:vi.fn(),flowResume:vi.fn(),flowCancel:vi.fn(),flowGet:vi.fn(),flowAck:vi.fn(),register:vi.fn(),
   checkOwner:vi.fn(),ffmpeg:vi.fn(),probe:vi.fn(),importMedia:vi.fn(),editorCreate:vi.fn(),editorGet:vi.fn(),editorList:vi.fn(),editorUpdate:vi.fn(),editorRecord:vi.fn(),editorOriginal:vi.fn(),
   capabilities:vi.fn(),ensureFlow:vi.fn(),
 }))
 vi.mock('./AtlasPreviewService',()=>({getPreviewProjectDir:()=>mock.root,readPreviewPlan:()=>structuredClone(mock.p),ensurePreviewVideoFlow:mock.ensureFlow}))
 vi.mock('../security/ownerStationGate',()=>({ownerStationGate:{assertAllowed:mock.checkOwner}}))
-vi.mock('../comfy',()=>({comfyQueueService:{startBatch:mock.comfyStart,view:mock.comfyView,pause:mock.comfyPause,resume:mock.comfyResume,cancel:mock.comfyCancel,listViews:mock.comfyList}}))
+vi.mock('../comfy',()=>({comfyQueueService:{startBatch:mock.comfyStart,view:mock.comfyView,pause:mock.comfyPause,resume:mock.comfyResume,useCurrentServer:mock.comfySwitch,refreshServer:mock.comfyRefresh,cancel:mock.comfyCancel,listViews:mock.comfyList}}))
 vi.mock('../comfy/comfyStore',()=>({sqliteComfyStore:{getConfig:()=>({...mock.comfyConfig}),getWorkflow:()=>({})}}))
 vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{
   getActiveProviderId:()=> 'flowpilot',getActiveProvider:()=>({isMock:false,capabilitiesForDispatch:mock.capabilities}),
@@ -179,6 +179,25 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     await tick()
     const done=await getPreviewVideos('preview')
     expect(done).toMatchObject({status:'complete',delivered:true});expect(done?.editorError).toBeUndefined()
+  })
+  it('outro clipe pausado no ComfyUI não impede este de gerar',async()=>{
+    mock.comfyList.mockReturnValue([{batch:{id:'outro',projectId:null,status:'paused',outputDir:'/outro'},jobs:[]}])
+    await preparePreviewVideos('preview',1);await controlPreviewVideos('preview',1,'start',true);await tick()
+    expect(mock.comfyRefresh).toHaveBeenCalled()
+    expect(mock.comfyStart).toHaveBeenCalledTimes(1)
+    await controlPreviewVideos('preview',1,'pause',false);await tick()
+  })
+  it('Continuar usa a placa escolhida agora; se a troca for recusada, segue pausado',async()=>{
+    await preparePreviewVideos('preview',1);await controlPreviewVideos('preview',1,'start',true);await tick()
+    await controlPreviewVideos('preview',1,'pause',false)
+    mock.comfySwitch.mockRejectedValueOnce(new Error('A placa antiga ainda está gerando'))
+    await expect(controlPreviewVideos('preview',1,'start',true)).rejects.toThrow('A placa antiga ainda está gerando')
+    expect(mock.comfyResume).not.toHaveBeenCalled()
+    expect((await getPreviewVideos('preview'))?.status).toBe('paused')
+    await controlPreviewVideos('preview',1,'start',true)
+    expect(mock.comfySwitch).toHaveBeenLastCalledWith('comfy-batch')
+    expect(mock.comfyResume).toHaveBeenCalledWith('comfy-batch')
+    await controlPreviewVideos('preview',1,'pause',false);await tick()
   })
   it('routes legacy band scenes only through ComfyUI, including cuts longer than the Flow limit',async()=>{
     mock.p.scenes=[{...mock.p.scenes[1],track:'band',title:'Baterista',start:0,end:10}]
