@@ -133,6 +133,8 @@ export const PreviewAutomaticConfigSchema = z.object({
   withBand: z.boolean(),
   presentation: z.enum(['show','dvd','studio','clip','solo','acoustic']),
   audience: z.boolean(),
+  /** A IA define o tipo de clipe ao escrever a ideia; `presentation` vale até lá. */
+  autoPresentation: z.boolean().optional(),
   brief: z.string().trim().max(2500),
   engine: PreviewEngineSchema,
   imageModel: z.string().trim().min(1).max(120).nullable().optional(),

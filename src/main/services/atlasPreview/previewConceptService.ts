@@ -98,7 +98,9 @@ export function buildPreviewConceptPrompt(params: {
   return [
     `Você é o diretor criativo do Atlas Studio. Antes de gerar qualquer imagem, você apresenta ao usuário a ideia do clipe desta música, em português do Brasil, para ele aprovar ou mudar. Você só escreve a ideia: não gera nada e não usa ferramentas.`,
     `MÚSICA: "${project.name}"${context.sourceProjectName ? ` (projeto "${context.sourceProjectName}")` : ''}, ${project.duration.toFixed(1)} segundos${context.flowMusicPlan?.bpm ? `, ${Math.round(context.flowMusicPlan.bpm)} BPM` : ''}.`,
-    `ESCOLHAS DO USUÁRIO: ${PRESENTATIONS[config.presentation].direction}; ${config.formation === 'duo' ? 'dupla' : 'cantor solo'}; ${config.withBand ? 'com banda' : 'sem banda'}; ${config.audience ? 'com plateia' : 'sem plateia'}.`,
+    config.autoPresentation
+      ? `TIPO DE CLIPE: o usuário pediu que VOCÊ escolha o que mais combina com esta música, a letra e o que ele tem em mente. Formação: ${config.formation === 'duo' ? 'dupla' : 'cantor solo'}. Opções:\n${PRESENTATION_IDS.filter((id) => id !== 'solo' || config.formation !== 'duo').map((id) => `${id} (${PRESENTATIONS[id].label}; banda: ${PRESENTATIONS[id].withBand ? 'sim' : 'não'}; plateia: ${PRESENTATIONS[id].audience ? 'sim' : 'não'}): ${PRESENTATIONS[id].direction}`).join('\n')}\nEscreva a ideia inteira para o tipo escolhido; onde as regras abaixo falam de palco, banda ou plateia, vale o que esse tipo tem. Se escolher clip, é um clipe com história: o cantor é o personagem principal, vive a letra em três a cinco lugares reais, sem palco nem microfone.`
+      : `ESCOLHAS DO USUÁRIO: ${PRESENTATIONS[config.presentation].direction}; ${config.formation === 'duo' ? 'dupla' : 'cantor solo'}; ${config.withBand ? 'com banda' : 'sem banda'}; ${config.audience ? 'com plateia' : 'sem plateia'}.`,
     config.brief ? `O QUE O USUÁRIO JÁ TEM EM MENTE (prevalece sobre o seu gosto):\n${config.brief}` : '',
     [
       `CANTOR: ${cast?.stageName ?? project.channelName ?? 'artista do canal'}`,
@@ -116,7 +118,7 @@ export function buildPreviewConceptPrompt(params: {
     text && messages.length ? `CONVERSA ATÉ AQUI:\n${messages.slice(-12).map((m) => `${m.role === 'user' ? 'Usuário' : 'Você'}: ${m.text.slice(0, 1200)}`).join('\n')}` : '',
     text
       ? `NOVA MENSAGEM DO USUÁRIO:\n${text}\n\nResponda à mensagem em "reply" (curto, falado, sem listas nem markdown) e devolva em "idea" a ideia completa. Mude só o que a mensagem pede e o que depende disso; copie o resto igual. Se for apenas uma pergunta, responda e devolva a ideia sem mudanças. Mude "settings" somente se o usuário pedir outro tipo de clipe, tirar ou incluir banda ou plateia. Tipos: ${PRESENTATION_IDS.map((id) => `${id} = ${PRESENTATIONS[id].label}`).join('; ')}. Se ele pedir para gerar ou aprovar, diga que a geração começa no botão "Aprovar ideia e gerar prévia".`
-      : `Apresente ${idea ? 'uma ideia claramente DIFERENTE da atual' : 'a sua ideia'}. Em "reply", conte em duas ou três frases o que a música transmite e por que a ideia combina com ela. Em "settings", repita as escolhas do usuário.`,
+      : `Apresente ${idea ? 'uma ideia claramente DIFERENTE da atual' : 'a sua ideia'}. Em "reply", conte em duas ou três frases o que a música transmite e por que a ideia combina com ela. ${config.autoPresentation ? 'Em "settings", devolva o tipo que você escolheu, com a banda e a plateia dele, e diga em "reply" qual foi e por quê.' : 'Em "settings", repita as escolhas do usuário.'}`,
     params.otherIdeas?.length ? `IDEIAS DOS OUTROS CLIPES DO USUÁRIO. Cada vídeo é único: não repita a história, o tipo de lugar, a luz nem a paleta, a não ser que o usuário peça:\n${params.otherIdeas.join('\n')}` : '',
     openingRule(params.openings ?? []),
     `COMO ESCREVER A IDEIA:
@@ -161,10 +163,15 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     })
     const idea = normalizeConceptIdea(data.idea, project.duration, input.text ? input.idea : null)
     const settings = (data.settings ?? {}) as Partial<Pick<PreviewAutomaticConfig, 'presentation' | 'withBand' | 'audience'>>
-    // Só a conversa muda as escolhas da tela, e a banda precisa existir no cadastro.
-    const nextConfig = input.text
-      ? fitPresentation(PreviewAutomaticConfigSchema.parse({ ...config, presentation: settings.presentation ?? config.presentation, audience: settings.audience ?? config.audience, withBand: (settings.withBand ?? config.withBand) && (config.withBand || Boolean(cast?.bandMembers.length)) }))
+    // Só a conversa e o "IA escolhe" mudam as escolhas da tela, e a banda precisa existir no cadastro.
+    const { autoPresentation, ...chosen } = config
+    // Na dupla, Solo tiraria o segundo cantor que a pessoa escolheu.
+    const picked = autoPresentation && config.formation === 'duo' && settings.presentation === 'solo' ? 'show' : settings.presentation
+    const requested = input.text || autoPresentation
+      ? fitPresentation(PreviewAutomaticConfigSchema.parse({ ...chosen, presentation: picked ?? config.presentation, audience: settings.audience ?? config.audience, withBand: autoPresentation ? PRESENTATIONS[picked ?? config.presentation].withBand : (settings.withBand ?? config.withBand) && (config.withBand || Boolean(cast?.bandMembers.length)) }))
       : config
+    // Sem banda cadastrada não há o que gerar: a tela já mostra o clipe sem ela.
+    const nextConfig = cast?.bandMembers.length ? requested : { ...requested, withBand: false }
     const createdAt = new Date().toISOString()
     const reply = (typeof data.reply === 'string' && data.reply.trim() ? data.reply.trim() : 'Ideia atualizada.').slice(0, 4000)
     const messages: PreviewConceptMessage[] = [

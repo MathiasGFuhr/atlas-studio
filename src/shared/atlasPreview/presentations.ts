@@ -62,8 +62,9 @@ export function fitPresentation<T extends PreviewAutomaticConfig>(config: T): T 
   return config.presentation === 'solo' ? { ...config, formation: 'solo', secondaryChannelId: null, withBand: false, audience: false } : config
 }
 
-/** O que muda quando a pessoa escolhe outro tipo. Sem banda cadastrada, ela não é ligada. */
-export function choosePresentation(config: PreviewAutomaticConfig, presentation: PreviewPresentation, hasBand: boolean): PreviewAutomaticConfig {
+/** O que muda quando a pessoa escolhe outro tipo. Quem tem banda vem sempre com ela. */
+export function choosePresentation(config: PreviewAutomaticConfig, presentation: PreviewPresentation): PreviewAutomaticConfig {
   const { withBand, audience } = PRESENTATIONS[presentation]
-  return fitPresentation({ ...config, presentation, withBand: withBand && hasBand, audience })
+  const { autoPresentation: _auto, ...rest } = config
+  return fitPresentation({ ...rest, presentation, withBand, audience })
 }

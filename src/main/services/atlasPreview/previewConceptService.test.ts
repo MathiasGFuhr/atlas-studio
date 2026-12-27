@@ -109,3 +109,25 @@ describe('ideia do clipe', () => {
     expect(jobs(config).stage).not.toMatch(/APPROVED|undefined/)
   })
 })
+
+describe('IA escolhe o tipo de clipe', () => {
+  const auto: PreviewAutomaticConfig = { ...config, autoPresentation: true }
+  it('pede a escolha e guarda o tipo que a IA devolveu', async () => {
+    m.ai.mockResolvedValue(answer({}, { presentation: 'studio', withBand: false, audience: false }))
+    const snap = await askPreviewConcept({ previewId: 'p', config: auto, idea: null })
+    expect(m.ai.mock.calls[0][1].prompt).toContain('pediu que VOCÊ escolha')
+    expect(snap.config).toMatchObject({ presentation: 'studio', audience: false })
+    expect(snap.config?.autoPresentation).toBeUndefined()
+  })
+  it('com banda cadastrada o tipo escolhido vem com ela; sem cadastro, não', async () => {
+    m.ai.mockResolvedValue(answer({}, { presentation: 'show', withBand: false, audience: true }))
+    expect((await askPreviewConcept({ previewId: 'p', config: auto, idea: null })).config?.withBand).toBe(false)
+    m.band = [{ name: 'Ana', instrument: 'violino' }]
+    expect((await askPreviewConcept({ previewId: 'p', config: auto, idea: null })).config?.withBand).toBe(true)
+  })
+  it('na dupla não aceita Solo', async () => {
+    m.ai.mockResolvedValue(answer({}, { presentation: 'solo', withBand: false, audience: false }))
+    const snap = await askPreviewConcept({ previewId: 'p', config: { ...auto, formation: 'duo', secondaryChannelId: 'c2' }, idea: null })
+    expect(snap.config).toMatchObject({ presentation: 'show', formation: 'duo', secondaryChannelId: 'c2' })
+  })
+})

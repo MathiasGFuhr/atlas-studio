@@ -138,7 +138,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   const [slot,setSlot]=useState<HTMLElement|null>(null)
   const [timelineOpen,setTimelineOpen]=useSessionState(stored+'timelineShown',true)
   const [listOpen,setListOpen]=useState(false),[stageOpen,setStageOpen]=useState(false)
-  const [initialConfig]=useState<PreviewAutomaticConfig>(()=>{const entities=initial.layouts.find(l=>l.id===initial.layoutId)!.entities;return initial.automation?.config??{formation:entities.filter(e=>e.kind==='singer').length>1?'duo':'solo',secondaryChannelId:initial.secondaryChannelId??null,withBand:entities.some(e=>e.kind==='musician'),presentation:'show',audience:true,brief:'',engine:'flow'}})
+  const [initialConfig]=useState<PreviewAutomaticConfig>(()=>{const entities=initial.layouts.find(l=>l.id===initial.layoutId)!.entities;return initial.automation?.config??{formation:entities.filter(e=>e.kind==='singer').length>1?'duo':'solo',secondaryChannelId:initial.secondaryChannelId??null,withBand:true,presentation:'show',audience:true,brief:'',engine:'flow'}})
   const concept=usePreviewConcept(p.id,!p.automation,initialConfig)
   // Rascunhos por cena: trocar de cena, de painel ou de aba não descarta o que foi digitado.
   const [edits,setEdits]=useSessionState<SceneEdits>(stored+'edits',{}),[newDraft,setNewDraft]=useSessionState<SceneDraft|null>(stored+'new',null)

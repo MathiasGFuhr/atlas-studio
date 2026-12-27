@@ -12,12 +12,12 @@ describe('tipos de clipe', () => {
     expect([...PRESENTATION_IDS].sort()).toEqual([...PREVIEW_CONCEPT_AI_SCHEMA.properties.settings.properties.presentation.enum].sort())
   })
   it('cada escolha já liga o que combina com ela', () => {
-    const pick = (id: PreviewAutomaticConfig['presentation'], band = true) => { const c = choosePresentation(config, id, band); return [c.formation, c.withBand, c.audience] }
+    const pick = (id: PreviewAutomaticConfig['presentation']) => { const c = choosePresentation({ ...config, withBand: false }, id); return [c.formation, c.withBand, c.audience] }
     expect(pick('dvd')).toEqual(['duo', true, true])
     expect(pick('studio')).toEqual(['duo', true, false])
     expect(pick('clip')).toEqual(['duo', false, false])
     expect(pick('solo')).toEqual(['solo', false, false])
-    expect(pick('show', false)).toEqual(['duo', false, true])
+    expect(pick('acoustic')).toEqual(['duo', true, false])
   })
   it('Solo nunca leva banda, plateia ou segundo cantor', () => {
     expect(fitPresentation({ ...config, presentation: 'solo' })).toMatchObject({ formation: 'solo', secondaryChannelId: null, withBand: false, audience: false })
@@ -27,5 +27,11 @@ describe('tipos de clipe', () => {
     expect(locationPrompt('singer', false, false, false)).toContain('one and only location')
     expect(locationPrompt('singer', false, false, false, true)).toContain('STORY LOCATION')
     expect(locationPrompt('band', false, false, false, true)).toContain('one and only location')
+  })
+})
+
+describe('IA escolhe o tipo', () => {
+  it('escolher um tipo à mão desliga a escolha da IA', () => {
+    expect(choosePresentation({ ...config, autoPresentation: true }, 'dvd').autoPresentation).toBeUndefined()
   })
 })

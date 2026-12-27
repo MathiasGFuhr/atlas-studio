@@ -85,8 +85,9 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
   const duoMissing = config.formation === 'duo' && !config.secondaryChannelId
   const waiting = duoMissing ? null : voicesBlock(config, voices.voices)
   const cannotGenerate = locked || manual || duoMissing || stageDirty || waiting !== null || voices.busy
-  const alone = config.presentation === 'solo'
-  const picker = <PresentationPicker value={config.presentation} disabled={locked} soloBlocked={stageDirty && singersOnStage > 1} onPick={(presentation: PreviewPresentation) => change(choosePresentation(config, presentation, stageEntities.some((e) => e.kind === 'musician')))} />
+  const auto = !!config.autoPresentation
+  const alone = !auto && config.presentation === 'solo'
+  const picker = <PresentationPicker value={config.presentation} auto={auto} onAuto={() => change({ autoPresentation: true })} disabled={locked} soloBlocked={stageDirty && singersOnStage > 1} onPick={(presentation: PreviewPresentation) => change(choosePresentation(config, presentation))} />
   const createIdea = () => void concept.ask().catch((e) => concept.setError(conceptErrorText(e)))
 
   return <>
@@ -126,8 +127,10 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
         <Field label="Quem canta"><select value={config.formation} disabled={locked || stageDirty} onChange={(e) => { const formation = e.target.value as PreviewAutomaticConfig['formation']; change({ formation, secondaryChannelId: null }); if (formation === 'solo') onSecondSinger(null) }}><option value="solo">Cantor solo</option><option value="duo">Dupla ou participação</option></select></Field>
         {config.formation === 'duo' && <Field label="Segundo cantor"><select value={config.secondaryChannelId ?? ''} disabled={locked || stageDirty} onChange={(e) => change({ secondaryChannelId: e.target.value || null })}><option value="">Selecione o cantor</option>{channels.filter((c) => c.id !== p.sourceChannelId && c.name !== p.channelName).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>{channelsError && <small>{channelsError}</small>}</Field>}
         {stageDirty && <p className="ap-hint">Salve as mudanças do palco para poder trocar quem canta.</p>}
+        {auto ? <p className="ap-hint">A IA também decide se há banda e plateia. O que ela escolher aparece aqui e você pode mudar.</p> : <>
         <label className="ap-check"><input type="checkbox" checked={config.withBand} disabled={locked} onChange={(e) => change({ withBand: e.target.checked })} /> Com banda</label>
         <label className="ap-check"><input type="checkbox" checked={config.audience} disabled={locked} onChange={(e) => change({ audience: e.target.checked })} /> Com plateia</label>
+        </>}
         </>}
         {idea && <Field label="O que você já tinha em mente (opcional)"><textarea rows={3} maxLength={2500} disabled={locked} value={config.brief} onChange={(e) => change({ brief: e.target.value })} /></Field>}
       </div>
@@ -136,13 +139,14 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
       <div className="ap-shell ap-dialog-form">
         {modelField}
         <p className="ap-hint">Serão criados: cada cantor{config.withBand ? ', banda' : ''}{tellsStory(config.presentation) ? ', cenário principal da história' : ', microfone, cenário vazio, palco em vários ângulos'}{config.audience ? ', plateia' : ''} e uma imagem por cena. Nos vídeos, quem canta, a banda e o palco de longe saem no ComfyUI; o resto, no Flow.</p>
-        {!idea && !manual && <div className="ap-dialog-row"><p>{waiting ?? 'Pular a leitura da ideia e criar as imagens direto da música.'}</p><Button secondary disabled={cannotGenerate} onClick={() => { setDialog(null); onStart(config) }}>Criar sem ver a ideia</Button></div>}
+        {!idea && !manual && <div className="ap-dialog-row"><p>{auto ? 'Para a IA escolher o tipo de clipe, crie a ideia primeiro.' : waiting ?? 'Pular a leitura da ideia e criar as imagens direto da música.'}</p><Button secondary disabled={cannotGenerate || auto} onClick={() => { setDialog(null); onStart(config) }}>Criar sem ver a ideia</Button></div>}
       </div>
     </Modal>
   </>
 }
 
 function choicesText(c: PreviewAutomaticConfig): string {
+  if (c.autoPresentation) return ['Tipo escolhido pela IA', c.formation === 'duo' ? 'Dupla' : 'Um cantor'].join(' · ')
   if (c.presentation === 'solo') return 'Solo · só o cantor'
   return [PRESENTATIONS[c.presentation].label, c.formation === 'duo' ? 'Dupla' : 'Um cantor', c.withBand ? 'Com banda' : 'Sem banda', c.audience ? 'Com plateia' : 'Sem plateia'].join(' · ')
 }
