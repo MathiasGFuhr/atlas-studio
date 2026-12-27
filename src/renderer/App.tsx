@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { ProductionNavigation } from './components/production/ProductionNavigation'
 import { HashRouter, Navigate, Route, Routes, useParams, useSearchParams } from 'react-router-dom'
 import type { AtlasSession } from '@shared/account'
 import type { AppSettings } from '@shared/types'
@@ -65,7 +66,6 @@ const pageLoaders = {
   home: () => import('./pages/HomePage'),
   login: () => import('./pages/LoginPage'),
   projects: () => import('./pages/ProjectsPage'),
-  musicInbox: () => import('./pages/MusicInboxPage'),
   projectDetail: () => import('./pages/ProjectDetailPage'),
   channels: () => import('./pages/ChannelsPage'),
   neural: () => import('./pages/AtlasNeuralPage'),
@@ -142,7 +142,6 @@ const CinematicFirstExperience = lazy(() =>
   shellLoaders.firstExperience().then((m) => ({ default: m.CinematicFirstExperience })),
 )
 
-const MusicInboxPage = lazy(() => pageLoaders.musicInbox().then((m) => ({ default: m.MusicInboxPage })))
 const ProjectsPage = lazy(() => pageLoaders.projects().then((m) => ({ default: m.ProjectsPage })))
 const ProjectDetailPage = lazy(() =>
   pageLoaders.projectDetail().then((m) => ({ default: m.ProjectDetailPage })),
@@ -435,6 +434,7 @@ export default function App() {
           <div className="flex min-w-0 flex-1 flex-col bg-transparent">
             <TopBar settings={settings} />
             <ActiveProjectsBar />
+            <ProductionNavigation />
             <main className="min-h-0 flex-1 overflow-hidden bg-transparent">
               <RouteTransition>
               <Suspense fallback={<RouteFallback />}>
@@ -442,7 +442,7 @@ export default function App() {
                 <Route path="/" element={<HomePage />} />
 
                 <Route path="/musica" element={<ProjectsPage projectType="music" />} />
-                <Route path="/musica/a-fazer" element={<MusicInboxPage />} />
+                <Route path="/musica/a-fazer" element={<Navigate to="/musica" replace />} />
                 <Route path="/musica/projetos/:id" element={<ProjectDetailPage projectType="music" />} />
                 <Route path="/musica/faixas" element={<MusicPage />} />
                 <Route path="/musica/faixas/:id" element={<MusicEditorPage />} />

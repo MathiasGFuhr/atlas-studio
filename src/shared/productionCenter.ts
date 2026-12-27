@@ -18,8 +18,13 @@ export function productionOrigin(path: string, id: string): string {
 export function productionFlowPath(musicId: string, flowId: string, tab: 'images' | 'videos' | 'references' = 'images'): string {
   return productionOrigin('/musica/flow/estudio?projeto=' + encodeURIComponent(flowId) + '&aba=' + tab, musicId)
 }
+/** Calendário do cantor do projeto, mantendo as abas dele à vista. `null` quando falta escolher o cantor. */
+export function projectCalendarPath(project: { id: string; channelId?: string | null; scheduledVideoChannelId?: string | null }): string | null {
+  const channelId = project.scheduledVideoChannelId || project.channelId
+  return channelId ? productionOrigin('/canais/' + channelId, project.id) : null
+}
 /** Explicit route context, or the selected LipSync tab on that screen only. Global entries stay independent. */
-export type ProductionNavigationTab = ProductionTab | 'prompts' | 'shorts'
+export type ProductionNavigationTab = ProductionTab | 'prompts' | 'shorts' | 'calendar' | 'clip'
 export function productionNavigationContext(pathname: string, search: string, activeLipsyncProjectId = ''): { projectId: string; tab: ProductionNavigationTab } | null {
   const params = new URLSearchParams(search)
   const hub = /^\/musica\/projetos\/([^/]+)$/.exec(pathname)
@@ -35,8 +40,10 @@ export function productionNavigationContext(pathname: string, search: string, ac
   else if (pathname === '/musica/capas') tab = 'materials'
   else if (pathname === '/musica/prompts') tab = 'prompts'
   else if (pathname === '/shorts' || pathname.startsWith('/shorts/')) tab = 'shorts'
-  else if (pathname.startsWith('/canais/')) tab = 'publication'
-  const projectId = (params.get('producao') || (tab === 'shorts' ? params.get('projectId') : '') || (tab === 'lipsync' ? activeLipsyncProjectId : '') || '').trim()
+  else if (pathname.startsWith('/canais/')) tab = 'calendar'
+  else if (pathname === '/atlas-preview') tab = 'clip'
+  else if (pathname === '/live-director') tab = 'clip'
+  const projectId = (params.get('producao') || (tab === 'shorts' ? params.get('projectId') : '') || (pathname === '/live-director' ? params.get('show') : '') || (tab === 'lipsync' ? activeLipsyncProjectId : '') || '').trim()
   return tab && projectId ? { projectId, tab } : null
 }
 

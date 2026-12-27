@@ -261,6 +261,7 @@ const api = {
     }) => ipcRenderer.invoke(IPC.projects.list, filters) as Promise<Project[]>,
     catalogCovers: (ids: string[]) => ipcRenderer.invoke(IPC.projects.catalogCovers, ids) as Promise<import('../shared/projectCatalogCover').ProjectCatalogCovers>,
     catalogActivity: () => ipcRenderer.invoke(IPC.projects.catalogActivity) as Promise<import('../shared/projectCatalogActivity').ProjectCatalogActivities>,
+    clipStates: () => ipcRenderer.invoke(IPC.projects.clipStates) as Promise<import('../shared/projectClipState').ClipStates>,
     get: (id: string) => ipcRenderer.invoke(IPC.projects.get, id) as Promise<Project | null>,
     create: (input: {
       name: string

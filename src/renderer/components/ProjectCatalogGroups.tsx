@@ -31,11 +31,12 @@ export function CatalogArtistPortrait({
 }
 
 /** The gallery contains artists only. Projects are rendered exclusively in the selected artist's view. */
-export function ProjectCatalogGroups({ groups }: { groups: ProjectCatalogGroup[] }) {
+export function ProjectCatalogGroups({ groups, newSongs }: { groups: ProjectCatalogGroup[]; newSongs?: Map<string, number> }) {
   return (
     <div className="catalog-artist-grid" aria-label="Cantores">
       {groups.map(group => {
         const count = group.projects.length
+        const fresh = newSongs?.get(group.key) ?? 0
         return (
           <Link
             key={group.key}
@@ -48,7 +49,7 @@ export function ProjectCatalogGroups({ groups }: { groups: ProjectCatalogGroup[]
             <div className="catalog-artist-info">
               <div className="catalog-artist-text">
                 <h2 title={group.name}>{group.name}</h2>
-                <p>{count} {count === 1 ? 'projeto' : 'projetos'}</p>
+                <p>{count} {count === 1 ? 'projeto' : 'projetos'}{fresh > 0 && <span className="text-accent"> · {fresh} {fresh === 1 ? 'música nova' : 'músicas novas'}</span>}</p>
               </div>
               <ArrowRight className="catalog-artist-arrow" aria-hidden="true" />
             </div>

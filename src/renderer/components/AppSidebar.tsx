@@ -4,9 +4,6 @@ import {
   BrainCircuit,
   ChevronLeft,
   ChevronRight,
-  Clapperboard,
-  MonitorPlay,
-  Film,
   Home,
   FolderKanban,
   KeyRound,
@@ -35,8 +32,6 @@ import { useOptionalAiClipAccess } from '../hooks/useAiClipAccess'
 import { useOptionalOwnerStationAccess } from '../hooks/useOwnerStationAccess'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useMusicCaptionGeneration } from '../hooks/useMusicCaptionGeneration'
-import { ProductionNavigation } from './production/ProductionNavigation'
-import { useOptionalEditorExport } from '../hooks/useEditorExport'
 import { PRODUCT_TOUR_ACTIVE_EVENT } from '../lib/productTourEvents'
 
 type NavItem = {
@@ -71,9 +66,6 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
     label: 'Estúdio',
     items: [
       { to: '/musica', label: 'Projetos', icon: FolderKanban, end: true },
-      { to: '/atlas-preview', label: 'Atlas Preview', icon: MonitorPlay, end: true, ownerOnly: true },
-      { to: '/live-director', label: 'Live Director', icon: Clapperboard, end: true, ownerOnly: true },
-      { to: '/editor', label: 'Editor', icon: Film },
     ],
   },
   {
@@ -132,7 +124,6 @@ export function AppSidebar({
   const { allowed: ownerStationAllowed } = useOptionalOwnerStationAccess()
   const aiStatus = deriveAtlasAiStatus(codexStatus, antigravityStatus)
   const musicCaptionGeneration = useMusicCaptionGeneration()
-  const editorExport = useOptionalEditorExport()
   const [buildInfo, setBuildInfo] = useState<AtlasRuntimeBuildInfo | null>(null)
   const shortViewport = useMediaQuery('(max-height: 840px)')
   const collapsedRef = useRef(false)
@@ -307,9 +298,7 @@ export function AppSidebar({
                 {collapsed && item.badge ? (
                   <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-caution" />
                 ) : null}
-                {collapsed &&
-                ((item.to === MUSIC_TRACKS_PATH && musicCaptionGeneration.hasActiveGeneration) ||
-                  (item.to === '/editor' && editorExport?.hasActiveExport)) ? (
+                {collapsed && item.to === MUSIC_TRACKS_PATH && musicCaptionGeneration.hasActiveGeneration ? (
                   <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-accent" />
                 ) : null}
               </span>
@@ -331,8 +320,7 @@ export function AppSidebar({
                       {item.badge}
                     </span>
                   ) : null}
-                  {(item.to === MUSIC_TRACKS_PATH && musicCaptionGeneration.hasActiveGeneration) ||
-                  (item.to === '/editor' && editorExport?.hasActiveExport) ? (
+                  {item.to === MUSIC_TRACKS_PATH && musicCaptionGeneration.hasActiveGeneration ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
                   ) : null}
                 </>
@@ -396,7 +384,6 @@ export function AppSidebar({
           return (
             <div key={section.id} className="flex flex-col gap-0.5">
               {visibleItems.map((item) => renderNavLink(item))}
-              {section.id === 'estudio' ? <ProductionNavigation collapsed={collapsed} compact={shortViewport} /> : null}
             </div>
           )
         })}

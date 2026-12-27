@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { namedProjectArtworkKind, emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, productionFlowPath, productionPath, productionTab, productionNavigationContext, type ProductionArtwork } from './productionCenter'
+import { namedProjectArtworkKind, emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, productionFlowPath, productionPath, productionTab, productionNavigationContext, projectCalendarPath, type ProductionArtwork } from './productionCenter'
 const art = (id:string,kind:ProductionArtwork['kind']):ProductionArtwork=>({id,kind,name:id,filePath:id,width:100,height:100,bytes:100,sha256:id,previewPath:id,createdAt:''})
 describe('Central de produção — contratos',()=>{
   it('reconhece somente os nomes de publicação exatos e extensões aceitas',()=>{
@@ -30,6 +30,12 @@ describe('Central de produção — contratos',()=>{
     expect(productionNavigationContext('/musica/lipsync','?producao=p3')).toEqual({projectId:'p3',tab:'lipsync'})
     expect(productionNavigationContext('/shorts/job','?projectId=p4')).toEqual({projectId:'p4',tab:'shorts'})
   })
+  it('leva do projeto ao calendário do cantor e marca a aba Calendário',()=>{
+    expect(projectCalendarPath({id:'p1',channelId:'c1'})).toBe('/canais/c1?producao=p1')
+    expect(projectCalendarPath({id:'p1',channelId:'c1',scheduledVideoChannelId:'c2'})).toBe('/canais/c2?producao=p1')
+    expect(projectCalendarPath({id:'p1',channelId:null})).toBeNull()
+    expect(productionNavigationContext('/canais/c1','?producao=p1')).toEqual({projectId:'p1',tab:'calendar'})
+  })
   it('acompanha o projeto ativo apenas no LipSync sem origem de produção',()=>{
     expect(productionNavigationContext('/musica/lipsync','','p1')).toEqual({projectId:'p1',tab:'lipsync'})
     expect(productionNavigationContext('/musica/lipsync','','p2')).toEqual({projectId:'p2',tab:'lipsync'})
@@ -54,5 +60,13 @@ describe('Central de produção — contratos',()=>{
     expect(d.primaryThumbnailId).toBe('a')
     expect(d.primaryCoverId).toBe('c')
     expect(()=>nextArtworkSelection(d,'other')).toThrow()
+  })
+})
+
+describe('aba Clipe', () => {
+  it('mantém o projeto ao abrir o Atlas Preview ou o Live Director', () => {
+    expect(productionNavigationContext('/atlas-preview', '?preview=p1&producao=a')).toEqual({ projectId: 'a', tab: 'clip' })
+    expect(productionNavigationContext('/live-director', '?cantor=channel%3Ac&show=a')).toEqual({ projectId: 'a', tab: 'clip' })
+    expect(productionNavigationContext('/atlas-preview', '?cantor=channel%3Ac')).toBeNull()
   })
 })

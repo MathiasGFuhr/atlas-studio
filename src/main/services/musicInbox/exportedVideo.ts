@@ -15,19 +15,25 @@ function readJson(file: string): Record<string, unknown> | null {
 }
 
 /**
- * O projeto tem vídeo final exportado em disco? Vale a edição ligada ao projeto e a edição
+ * Projetos com vídeo final exportado em disco: vale a edição ligada ao projeto e a edição
  * que o Atlas Preview cria à parte para as montagens feitas a partir dele.
  */
-export function hasFinalExport(projectId: string, deps: ExportedVideoDeps): boolean {
+export function exportedProjectIds(deps: ExportedVideoDeps): Set<string> {
   const exported = deps.listEditorProjects().filter((e) => e.lastExportPath && fs.existsSync(e.lastExportPath))
-  if (exported.some((e) => e.musicProjectId === projectId)) return true
-  if (!exported.length || !fs.existsSync(deps.previewRoot)) return false
+  const ids = new Set(exported.flatMap((e) => (e.musicProjectId ? [e.musicProjectId] : [])))
+  if (!exported.length || !fs.existsSync(deps.previewRoot)) return ids
   const exportedIds = new Set(exported.map((e) => e.id))
-  return fs.readdirSync(deps.previewRoot, { withFileTypes: true }).some((entry) => {
-    if (!entry.isDirectory()) return false
+  for (const entry of fs.readdirSync(deps.previewRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
     const dir = path.join(deps.previewRoot, entry.name)
     const editorProjectId = readJson(path.join(dir, 'video-production', 'state.json'))?.editorProjectId
-    if (typeof editorProjectId !== 'string' || !exportedIds.has(editorProjectId)) return false
-    return readJson(path.join(dir, 'plan.json'))?.sourceProjectId === projectId
-  })
+    if (typeof editorProjectId !== 'string' || !exportedIds.has(editorProjectId)) continue
+    const source = readJson(path.join(dir, 'plan.json'))?.sourceProjectId
+    if (typeof source === 'string') ids.add(source)
+  }
+  return ids
+}
+
+export function hasFinalExport(projectId: string, deps: ExportedVideoDeps): boolean {
+  return exportedProjectIds(deps).has(projectId)
 }

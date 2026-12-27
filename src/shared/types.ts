@@ -824,6 +824,7 @@ export const IPC = {
     list: 'projects:list',
     catalogCovers: 'projects:catalogCovers',
     catalogActivity: 'projects:catalogActivity',
+    clipStates: 'projects:clipStates',
     get: 'projects:get',
     create: 'projects:create',
     update: 'projects:update',

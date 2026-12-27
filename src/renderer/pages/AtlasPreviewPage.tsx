@@ -505,13 +505,14 @@ export function AtlasPreviewPage(){
       const targetKey=previewCatalogGroupKey(created.sourceChannelId??currentSource.channelId??null)
       resetCreatorState()
       setP(created)
-      setSearchParams({cantor:targetKey,preview:created.id})
+      const producao=searchParams.get('producao')
+      setSearchParams({cantor:targetKey,preview:created.id,...(producao?{producao}:{})})
     })
   }
 
   if(p){
     return <PageShell className="ap-shell">
-      <Workspace key={p.id} initial={p} onBack={()=>{setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
+      <Workspace key={p.id} initial={p} onBack={()=>{const producao=searchParams.get('producao');if(producao){navigate('/musica/projetos/'+encodeURIComponent(producao));return}setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
     </PageShell>
   }
 

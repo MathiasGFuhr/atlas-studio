@@ -73,7 +73,15 @@ window.atlas = {
       return project
     }
   },
-  channels: { list: async () => channels }
+  channels: { list: async () => channels },
+  // Novo projeto de música é só escolher o arquivo: o nome dele vira o do projeto.
+  music: {
+    import: async (_projectId, channelId) => {
+      window.testCreated.push({ channelId })
+      projects.push({ id:'new-project', name:'Primeira música', description:'', projectType:'music', songLyrics:'', channelId, channelName:channels.find(c=>c.id===channelId)?.name, projectFolderPath:null, trackCount:1, createdAt:now, updatedAt:now })
+      return { id:'new-track', projectId:'new-project', name:'Primeira música', duration:200 }
+    }
+  }
 }
 function Detail() { const navigate=useNavigate();return <><main data-testid="detail">{useParams().id}</main><button data-testid="detail-back" onClick={()=>navigate(-1)}>Voltar</button></> }
 createRoot(document.getElementById('root')).render(<MemoryRouter initialEntries={['/musica']}><ToastProvider><Routes>

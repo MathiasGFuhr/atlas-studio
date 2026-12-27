@@ -355,6 +355,7 @@ export const mockApi = {
     voicesTogether: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
   },
   projects: {
+    clipStates:async()=>({}),
     productionGet:async(id:string,_syncNamedArtworks=false)=>mockProductionSnapshot(id),
     productionMutate:async(id:string,action:ProductionCenterAction)=>mockProductionMutate(id,action),
     productionImportArt:async(_id:string,_kind:ProductionArtworkKind,_paths:string[]):Promise<ProductionCenterSnapshot>=>{throw new Error('Importação de arquivos disponível no aplicativo desktop.')},

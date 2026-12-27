@@ -20,10 +20,12 @@ interface ProjectCatalogCardProps {
   showChannel?: boolean
   cover?: ProjectCatalogCover | null
   activity?: ProjectCatalogActivity
+  /** Vídeo pronto: exportado, publicado ou marcado como pronto. */
+  done?: boolean
 }
 
 /** A compact catalogue entry; the complete publication remains in the project detail. */
-export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true, cover, activity }: ProjectCatalogCardProps) {
+export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true, cover, activity, done = false }: ProjectCatalogCardProps) {
   const linked = Boolean(project.scheduledVideoId)
   // Publication images remain visible during the asynchronous initial lookup.
   const thumbnail = cover === undefined && linked ? project.scheduledVideoThumbnailDataUrl : cover?.url
@@ -121,6 +123,8 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
         <div className="project-catalog-meta text-xs text-muted">
           {linked && project.scheduledVideoStatus ? (
             <StatusBadge status={project.scheduledVideoStatus} />
+          ) : done ? (
+            <StatusBadge status="publicado" label="Pronto" />
           ) : (
             <StatusBadge status="rascunho" label="Em produção" />
           )}

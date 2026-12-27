@@ -333,6 +333,14 @@ export function registerIpcHandlers(deps: {
     const { getProjectCatalogActivity } = await import('../services/production/projectCatalogActivity')
     return getProjectCatalogActivity()
   })
+  ipcMain.handle(IPC.projects.clipStates, async () => {
+    const [{ projectClipStates }, { editorRepository }, { getUserDataPath }] = await Promise.all([
+      import('../services/production/projectClipStates'),
+      import('../repositories/editorRepository'),
+      import('../paths'),
+    ])
+    return projectClipStates({ userData: getUserDataPath(), listEditorProjects: () => editorRepository.listProjects() })
+  })
   ipcMain.handle(IPC.projects.get, (_e, id: string) => projectRepository.get(id))
   ipcMain.handle(IPC.projects.productionGet, (_e, id: string, syncNamedArtworks?: boolean) => syncNamedArtworks === true ? productionCenterRepository.syncNamedArtworks(id) : productionCenterRepository.snapshot(id))
   ipcMain.handle(IPC.projects.productionMutate, (_e, id: string, action: ProductionCenterAction) => productionCenterRepository.mutate(id, action))

@@ -1,0 +1,49 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import type { ClipStates } from '../../../shared/projectClipState'
+import { exportedProjectIds, type ExportedVideoDeps } from '../musicInbox/exportedVideo'
+
+function readJson(file: string): Record<string, any> | null {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, any>
+  } catch {
+    return null
+  }
+}
+
+function entries(dir: string): fs.Dirent[] {
+  return fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : []
+}
+
+/** Leitura única das montagens, shows e exportações; só lê arquivos, sem tocar em nada. */
+export function projectClipStates(deps: {
+  userData: string
+  listEditorProjects: ExportedVideoDeps['listEditorProjects']
+}): ClipStates {
+  const states: ClipStates = {}
+  const state = (id: string) => (states[id] ??= { previewId: null, liveShow: false, exported: false })
+
+  const previewRoot = path.join(deps.userData, 'atlas-preview')
+  const newest = new Map<string, string>()
+  for (const entry of entries(previewRoot)) {
+    if (!entry.isDirectory()) continue
+    const plan = readJson(path.join(previewRoot, entry.name, 'plan.json'))
+    if (typeof plan?.sourceProjectId !== 'string') continue
+    const updatedAt = String(plan.updatedAt ?? '')
+    if (updatedAt < (newest.get(plan.sourceProjectId) ?? '')) continue
+    newest.set(plan.sourceProjectId, updatedAt)
+    state(plan.sourceProjectId).previewId = entry.name
+  }
+
+  const liveRoot = path.join(deps.userData, 'live-director')
+  for (const entry of entries(liveRoot)) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+    const plan = readJson(path.join(liveRoot, entry.name))
+    // Só abrir o Live Director não conta: precisa ter conceito, direção, referência ou lote.
+    const started = plan && (plan.concept || plan.direction || plan.references?.length || Object.values(plan.flowLinks ?? {}).some((v) => typeof v === 'string' && v))
+    if (started && typeof plan.projectId === 'string') state(plan.projectId).liveShow = true
+  }
+
+  for (const id of exportedProjectIds({ previewRoot, listEditorProjects: deps.listEditorProjects })) state(id).exported = true
+  return states
+}
