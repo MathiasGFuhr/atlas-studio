@@ -23,6 +23,7 @@ import {
   resolveLiveDirectorComfyIngestTarget,
   upsertLiveDirectorEditorClip,
 } from '../liveDirector/liveDirectorEditorTracks'
+import { listSceneTakeFiles, placeNewSceneTake } from '../liveDirector/liveDirectorTakes'
 
 export type ComfyEditorIngestResult = {
   project: EditorProject
@@ -312,6 +313,23 @@ async function runIngestComfyVideoToEditor(input: {
       errors: imported.errors,
     })
     return null
+  }
+
+  // Cena do Live Director que já tem clipe: o take novo troca o material no lugar, sem empilhar.
+  if (ldTarget) {
+    project = editorRepository.getProject(project.id) ?? project
+    const replaced = placeNewSceneTake(project.timeline, {
+      assets: editorRepository.listAssets(project.id),
+      takes: listSceneTakeFiles(path.dirname(videoPath), sceneNumber),
+      newAssetId: asset.id,
+      newPath: videoPath,
+      chosenPath: ldTarget.chosenTakePath,
+    })
+    if (replaced) {
+      const updated = editorRepository.updateProject(project.id, { timeline: replaced.timeline })
+      if (!updated) return null
+      return { project: updated, asset: presentEditorAsset(asset), clipId: replaced.clipId, sceneNumber, start: replaced.start }
+    }
   }
 
   // Live Director Camada B (lipsync-broll / Áudio 2 sem vocal): posiciona diretamente na faixa

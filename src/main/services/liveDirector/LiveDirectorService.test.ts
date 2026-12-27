@@ -29,6 +29,8 @@ import { createNeuralMemory, reviewNeuralMemory } from '../neural/NeuralMemoryLi
 import {
   applyLiveDirectorContinuityLock,
   assembleLiveDirectorEditorTimeline,
+  listLiveDirectorSceneTakes,
+  selectLiveDirectorSceneTake,
   classifyLiveDirectorCrowdGeometry,
   deleteLiveDirectorShow,
   exportLiveDirectorDualAudios,
@@ -2809,6 +2811,31 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     const after2 = editorRepository.getProject(res.editorProjectId)!
     expect(after2.timeline.clips).toHaveLength(5)
     expect(after2.timeline.clips.find((c) => c.id === singerClip.id)?.start).toBe(6.12)
+
+    // Regerar a cena cria `2 1.mp4`: a montagem passa a usá-lo no mesmo lugar, sem empilhar.
+    const secondTake = path.join(lipsyncDir, '2 1.mp4')
+    fs.writeFileSync(secondTake, Buffer.from('mp4-take-2'))
+    fs.utimesSync(secondTake, Date.now() / 1000 + 60, Date.now() / 1000 + 60)
+    const singerSource = () => {
+      const current = editorRepository.getProject(res.editorProjectId)!
+      expect(current.timeline.clips).toHaveLength(5)
+      const clip = current.timeline.clips.find((c) => c.id === singerClip.id)!
+      expect(clip.start).toBe(6.12)
+      return editorRepository.listAssets(current.id).find((asset) => asset.id === clip.assetId)!.sourcePath
+    }
+    await assembleLiveDirectorEditorTimeline(project.id, deps)
+    expect(singerSource()).toBe(secondTake)
+
+    const listed = await listLiveDirectorSceneTakes(project.id, deps)
+    const scene = listed.find((item) => item.sceneId === 'layerA-2')!
+    expect(scene.takes.map((take) => [path.basename(take.path), take.inUse])).toEqual([['2.mp4', false], ['2 1.mp4', true]])
+
+    // Escolher o primeiro take troca o clipe na hora e a montagem seguinte respeita a escolha.
+    await selectLiveDirectorSceneTake(project.id, 'layerA-2', clipA2Vocal, deps)
+    expect(singerSource()).toBe(clipA2Vocal)
+    await assembleLiveDirectorEditorTimeline(project.id, deps)
+    expect(singerSource()).toBe(clipA2Vocal)
+    await expect(selectLiveDirectorSceneTake(project.id, 'layerA-2', clipA1Inst, deps)).rejects.toThrow('não pertence')
   })
 
   it('integração ponta a ponta: ideias extraídas de fotos no Atlas Neural chegam ao prompt de direção do Live Director junto das regras de plateia, baterista, guitarrista e show de luzes', async () => {
