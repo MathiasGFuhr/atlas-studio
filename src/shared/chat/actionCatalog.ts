@@ -80,7 +80,7 @@ export const ATLAS_ACTION_CATALOG: ChatActionDefinition[] = [
   {
     name: 'delete_project_files',
     description:
-      'Apaga a pasta física do projeto no disco. NUNCA use no lugar de delete_project. Exige confirmação explícita.',
+      'Move a pasta física do projeto para a Lixeira. NUNCA use no lugar de delete_project. Exige confirmação explícita.',
     category: 'projects',
     confirmationRequired: true,
     inputSchema: { id: 'string?', name: 'string?' },
