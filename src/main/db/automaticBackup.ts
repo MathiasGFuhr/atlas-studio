@@ -15,7 +15,7 @@ const FILE_PATTERN = /^Atlas-backup-.*\.zip$/
 
 const README = `BACKUP DO ATLAS STUDIO
 
-O que tem aqui: atlas-studio.db, o banco com projetos, textos, cenas, agenda, artistas e configurações.
+O que tem aqui: atlas-studio.db, o banco com projetos, textos, cenas, agenda, artistas, financeiro e configurações.
 O que não tem: vídeos, imagens e músicas (continuam nas pastas do computador) e as chaves de acesso, por segurança.
 
 Como voltar para este backup:

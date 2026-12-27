@@ -1036,6 +1036,10 @@ export const IPC = {
     setProfilePhoto: 'settings:setProfilePhoto',
     clearProfilePhoto: 'settings:clearProfilePhoto',
   },
+  finance: {
+    get: 'finance:get',
+    save: 'finance:save',
+  },
   workspace: {
     capabilities: 'workspace:capabilities',
     getAiClipAccess: 'workspace:getAiClipAccess',

@@ -322,7 +322,7 @@ jobs:
               if (!$draft.isDraft -or $draft.tagName -ne $tag) { throw 'Release não é um rascunho esperado; não modificar.' }
               break
             }
-            gh api --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "name=Atlas Studio 2.0.138" -F draft=true -F prerelease=false -f 'body=Atlas Studio 2.0.138 sobre a base oficial 2.0.137: o Financeiro voltou ao menu lateral, com receitas, gastos, investimentos e meta. Os lançamentos ficam salvos neste computador e ainda não entram no backup automático.' --jq '.id'
+            gh api --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "name=Atlas Studio 2.0.138" -F draft=true -F prerelease=false -f 'body=Atlas Studio 2.0.138 sobre a base oficial 2.0.137: o Financeiro voltou ao menu lateral, com receitas, gastos, investimentos e meta. Os lançamentos agora ficam no banco do Atlas e entram no backup automático; o que já estava cadastrado é levado para lá na primeira abertura da tela.' --jq '.id'
             if ($LASTEXITCODE -ne 0) { Start-Sleep -Seconds (5 * ($i + 1)); continue }
             $existing = gh release view $tag --repo $repo --json isDraft,tagName,targetCommitish
             if ($LASTEXITCODE -eq 0) { $draft = $existing | ConvertFrom-Json; break }

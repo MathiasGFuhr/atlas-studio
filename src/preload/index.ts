@@ -1,3 +1,4 @@
+import type { FinanceLedgerState } from '../shared/finance/ledger'
 import type { DirectShortsResult } from '../shared/editor/shortDirection'
 import type { NeuralProductionProject, NeuralProductionProjectQuery, NeuralProductionWorkspace, NeuralProductionStatusLine, NeuralProductionProposeInput, NeuralProductionConfirmInput, NeuralProductionReconcileInput, NeuralProductionPlanView } from '../shared/neural/productionActions'
 import type { NeuralCheckAllResult, NeuralMissionEndInput, NeuralMissionStartInput, NeuralMissionView, NeuralUnresolvedList } from '../shared/neural/missions'
@@ -600,6 +601,10 @@ const api = {
         ipcRenderer.removeListener(IPC.shorts.progress, listener)
       }
     },
+  },
+  finance: {
+    get: () => ipcRenderer.invoke(IPC.finance.get) as Promise<FinanceLedgerState | null>,
+    save: (ledger: FinanceLedgerState) => ipcRenderer.invoke(IPC.finance.save, ledger) as Promise<FinanceLedgerState>,
   },
   settings: {
     get: () => ipcRenderer.invoke(IPC.settings.get) as Promise<AppSettings>,

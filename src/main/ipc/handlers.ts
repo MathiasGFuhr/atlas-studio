@@ -83,6 +83,7 @@ import {
   resolveEnvironmentRoot,
   resolveFolderDialogStart,
 } from '../services/storage/projectFolders'
+import { financeRepository } from '../repositories/financeRepository'
 import { settingsRepository } from '../repositories/settingsRepository'
 import type { CodexService } from '../services/codex/CodexService'
 import type { CodexRuntimeManager } from '../services/codex/CodexRuntimeManager'
@@ -1594,6 +1595,8 @@ export function registerIpcHandlers(deps: {
     emitAiClipAccess()
     return state
   })
+  ipcMain.handle(IPC.finance.get, () => financeRepository.get())
+  ipcMain.handle(IPC.finance.save, (_e, ledger: unknown) => financeRepository.save(ledger))
   ipcMain.handle(IPC.settings.get, () => settingsRepository.get())
   ipcMain.handle(IPC.settings.update, (_e, patch: Partial<AppSettings>) => {
     const next = settingsRepository.update(patch)

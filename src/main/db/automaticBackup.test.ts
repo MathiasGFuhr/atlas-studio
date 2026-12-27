@@ -19,6 +19,7 @@ describe('backup automático do banco', () => {
     const db = new DatabaseSync(source)
     db.exec(`CREATE TABLE projects(id TEXT, name TEXT); INSERT INTO projects VALUES('1','Meu clipe');
       CREATE TABLE settings(key TEXT, value TEXT); INSERT INTO settings VALUES('comfyRunpodApiKeyEnc','segredo-abc'),('comfyBatchAuth:1','segredo-abc'),('comfyConfig','{}');
+      CREATE TABLE app_settings(key TEXT, value TEXT); INSERT INTO app_settings VALUES('finance.ledger','{"revenues":[1500]}');
       CREATE TABLE flow_commands(id TEXT, payload_json TEXT)`)
     db.prepare('INSERT INTO flow_commands VALUES(?,?)').run('c', JSON.stringify({ prompt: 'palco', list: [{ previewDataUrl: `data:image/png;base64,${'A'.repeat(900_000)}` }] }))
     db.close()
@@ -46,6 +47,7 @@ describe('backup automático do banco', () => {
     const db = new DatabaseSync(file, { readOnly: true })
     expect(db.prepare('SELECT name FROM projects').get()).toMatchObject({ name: 'Meu clipe' })
     expect(db.prepare('SELECT key FROM settings').all()).toHaveLength(1)
+    expect(db.prepare("SELECT value FROM app_settings WHERE key = 'finance.ledger'").get()).toMatchObject({ value: '{"revenues":[1500]}' })
     expect(JSON.parse((db.prepare('SELECT payload_json AS p FROM flow_commands').get() as { p: string }).p)).toEqual({ prompt: 'palco', list: [{ previewDataUrl: '' }] })
     db.close()
   }, 30_000)

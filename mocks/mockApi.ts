@@ -1370,6 +1370,10 @@ export const mockApi = {
     }),
     export: async () => null,
   },
+  finance: {
+    get: async () => null,
+    save: async <T,>(ledger: T) => ledger,
+  },
   settings: {
     get: async () => settings,
     update: async (patch: Partial<AppSettings>) => Object.assign(settings, patch),

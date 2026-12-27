@@ -79,7 +79,8 @@ describe('database — gravação assíncrona em breve (group commit)', () => {
     expect(getDatabasePersistMetrics().writeToDiskCount).toBe(0)
 
     await waitFor(() => fileHasMarker('marker-soon-001'))
-    expect(getDatabasePersistMetrics().writeToDiskCount).toBeGreaterThanOrEqual(1)
+    // O arquivo troca de nome um instante antes de a gravação ser contada.
+    await waitFor(() => getDatabasePersistMetrics().writeToDiskCount >= 1)
   })
 
   it("'immediate' com falha no disco: a gravação é refeita sozinha, sem depender de outra escrita", async () => {

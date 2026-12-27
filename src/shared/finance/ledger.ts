@@ -59,6 +59,12 @@ export type FinanceExpense = {
   updatedAt: string
 }
 
+export type FinanceLedgerState = {
+  investments: FinanceInvestment[]
+  revenues: FinanceRevenue[]
+  expenses: FinanceExpense[]
+}
+
 export type FinanceInvestmentInput = {
   name: string
   kind: FinanceInvestmentKind
