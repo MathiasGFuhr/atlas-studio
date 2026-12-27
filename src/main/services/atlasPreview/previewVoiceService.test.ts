@@ -63,6 +63,19 @@ describe('escuta de quem canta', () => {
     for (const part of ['Daniel de Jesus', 'Livia Serafim', 'musica.mp3', 'Na estrada']) expect(prompt).toContain(part)
     expect(proxies()).toEqual([])
   })
+  it('no solo, ouve onde só a plateia canta, sem conferir pela altura da voz', async () => {
+    m.listen.mockResolvedValue(JSON.stringify({ ouviu_audio: true, trechos: [{ start: 0, end: 20, quem: 'Daniel', confianca: 0.95 }, { start: 20, end: 26, quem: 'Plateia', confianca: 0.95 }] }))
+    listenPreviewVoices('p', null, deps)
+    const v = await settled('review')
+    expect(v).toMatchObject({ secondaryChannelId: null, turns: [{ voice: 'primary' }, { voice: 'crowd' }] })
+    expect(m.stem).not.toHaveBeenCalled()
+    const { prompt } = m.listen.mock.calls[0][0]
+    expect(prompt).toContain('Quem canta é Daniel de Jesus')
+    expect(prompt).toContain('SÓ o público canta')
+    expect(prompt).not.toContain('dueto')
+    expect(savePreviewVoices({ previewId: 'p', turns: v.turns, confirmed: true }).status).toBe('confirmed')
+    expect((await startManualVoices('p', null)).turns).toMatchObject([{ voice: 'primary' }])
+  })
   it('prepara os versos com tempos antes de ouvir uma música nova', async () => {
     m.snapshot.mockReturnValue({ plan: null, running: false }); m.analyze.mockResolvedValue({})
     listenPreviewVoices('p', 'c2', deps)

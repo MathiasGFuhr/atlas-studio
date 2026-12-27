@@ -15,14 +15,18 @@ import type { EditorWaveform } from '../../../shared/editor/types'
 import { probeAudioDuration } from '../audio/audioProbe'
 import type { LiveDirectorProjectPlan } from '../../../shared/liveDirector/contracts'
 import { getFlowMusicSnapshot,analyzeFlowMusic } from '../flow/FlowMusicPlanService'
-import { previewName, StageLayoutSchema,automationBlocksAiEdits,automaticFrameQueue, automationRunning,dependentReferenceJobs,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,type PreviewAutomaticConfig,type PreviewAutomation,type PreviewCaption,type PreviewReferenceJob,type PreviewReferenceRegenerateInput,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
+import { previewName, StageLayoutSchema,automationBlocksAiEdits,automaticFrameQueue, automationRunning,dependentReferenceJobs,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,beatStage,type PreviewAutomaticConfig,type PreviewAutomation,type PreviewCaption,type PreviewReferenceJob,type PreviewReferenceRegenerateInput,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt,cameraFacesHouse,bandPrompt, spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { ensureSceneTiming,inspectPreviewMontage,planGapClose,planHiddenTrims,planShortGapRepairs,previewMontageGaps,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
+import { BROLL_PROMPT,REALISM_PROMPT,stageFarPrompt,brollMayShowPerformance } from '../../../shared/atlasPreview/sceneRealism'
+import { fitPresentation,tellsStory } from '../../../shared/atlasPreview/presentations'
+import { isOpeningScene } from './previewOpening'
 import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
 import { readPreviewVoices } from './previewVoiceStore'
+import { usableVoiceTurns } from '../../../shared/atlasPreview/voices'
 import { ownerStationGate } from '../security/ownerStationGate'
 
 const root=()=>path.join(getUserDataPath(),'atlas-preview')
@@ -61,14 +65,30 @@ function read(id:string):PreviewProject {
 }
 export const readPreviewPlan=(id:string)=>read(id)
 /** Ideias já usadas nos outros clipes, dos mais recentes para os mais antigos: a IA não pode repeti-las. */
-export function shotsFromOtherPreviews(id:string,limit=90):{track:PreviewScene['track'];title:string;shot:string}[]{
-  const root=path.dirname(projectDir(id))
-  const plans=(fs.existsSync(root)?fs.readdirSync(root):[]).filter(v=>v!==id).flatMap(v=>{try{return [read(v)]}catch{return []}})
+export function shotsFromOtherPreviews(id:string,limit=90,tracks:readonly PreviewScene['track'][]=['broll','audience']):{track:PreviewScene['track'];title:string;shot:string}[]{
   const seen=new Set<string>()
-  return plans.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).flatMap(p=>p.scenes).filter(s=>s.track==='broll'||s.track==='audience').flatMap(s=>{
+  return otherPreviews(id).flatMap(p=>p.scenes).filter(s=>tracks.includes(s.track)).flatMap(s=>{
     const key=s.track+s.title.toLowerCase()
     if(seen.has(key))return []
     seen.add(key);return [{track:s.track,title:s.title,shot:s.motion[0]?.action||s.imagePrompt.slice(0,300)}]
+  }).slice(0,limit)
+}
+function otherPreviews(id:string):PreviewProject[]{
+  const root=path.dirname(projectDir(id))
+  return (fs.existsSync(root)?fs.readdirSync(root):[]).filter(v=>v!==id).flatMap(v=>{try{return [read(v)]}catch{return []}}).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))
+}
+/** A primeira cena de cada outro clipe, de qualquer faixa: nenhuma abertura se repete. */
+export function openingsFromOtherPreviews(id:string,limit=40):{track:PreviewScene['track'];title:string;shot:string}[]{
+  return otherPreviews(id).flatMap(p=>{
+    const s=p.scenes.find(isOpeningScene),shot=s&&(s.motion[0]?.action||s.imagePrompt.slice(0,300))
+    return s&&shot?[{track:s.track,title:s.title,shot}]:[]
+  }).slice(0,limit)
+}
+/** Lugar, luz e história já usados nos outros clipes, para a próxima ideia ser outra. */
+export function ideasFromOtherPreviews(id:string,limit=12):string[]{
+  return otherPreviews(id).flatMap(p=>{
+    const c=p.automation?.config.concept
+    return c?[[c.title,c.story.slice(0,160),c.scenery.slice(0,160),c.lighting.slice(0,100),c.palette.slice(0,80)].filter(Boolean).join(' | ')]:[]
   }).slice(0,limit)
 }
 /** Mudar a montagem invalida a aprovação e abandonaria um lote já pago no meio do caminho. */
@@ -345,6 +365,11 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     }
     return save(p,false)
   }
+  if(op.kind==='aiCameras'){
+    if((p.aiCameras??false)===op.allowed)return p
+    p.aiCameras=op.allowed
+    return save(p,false)
+  }
   if(p.automation&&p.automation.status!=='review')throw new Error('Conclua ou encerre a produção automática para editar a montagem.')
   if(op.kind==='mode'){if(p.mode===op.mode)return p;p.mode=op.mode;return save(p)}
   assertVideosIdle(id)
@@ -364,6 +389,18 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     next.id=randomUUID();StageLayoutSchema.parse(next);validateLayout(p,next)
     p.layouts.push(next);p.layoutId=next.id
     for(const s of p.scenes)if(!s.locked&&!s.images.length&&!s.generation)s.layoutId=next.id
+    return save(p,true)
+  }
+  if(op.kind==='restoreStage'){
+    // Desfaz o que a IA mudou no palco: cenas que acompanharam o mapa novo voltam para o anterior.
+    const now=stage(p,p.layoutId),before=stage(p,op.layoutId)
+    if(now.id===before.id)return p
+    for(const e of [...now.entities,...now.cameras].filter(e=>e.locked)){
+      const old=[...before.entities,...before.cameras].find(x=>x.id===e.id)
+      if(!old||!same({...old,locked:true},e))throw new Error('Destrave o item antes de desfazer a mudança.')
+    }
+    p.layoutId=before.id
+    for(const s of p.scenes)if(!s.locked&&s.layoutId===now.id&&before.cameras.some(c=>c.id===s.cameraId))s.layoutId=before.id
     return save(p,true)
   }
   if(op.kind==='layout'){
@@ -389,7 +426,7 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     const next={...op.scene,engine:resolvePreviewVideoEngine(op.scene)}
     if(s.locked&&!same({...draft,locked:false},next))throw new Error('Destrave a cena antes de editar.')
     validateScene(p,next,s.id)
-    const visual=(d:SceneDraft)=>({track:d.track,imagePrompt:d.imagePrompt,layoutId:d.layoutId,cameraId:d.cameraId,referenceIds:d.referenceIds})
+    const visual=(d:SceneDraft)=>({track:d.track,stageLights:beatStage(d),imagePrompt:d.imagePrompt,layoutId:d.layoutId,cameraId:d.cameraId,referenceIds:d.referenceIds})
     const changed=!same(visual(draft),visual(next))
     Object.assign(s,next);if(changed)s.inputRevision++
   }else if(op.kind==='deleteScene'){
@@ -572,16 +609,21 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
     for(const s of targets as PreviewScene[]){
       const layout=stage(p,s.layoutId),camera=layout.cameras.find(c=>c.id===s.cameraId)
       if(!camera)throw new Error('Câmera não encontrada.')
-      const broll=s.track==='broll'
+      const broll=s.track==='broll',far=beatStage(s)
+      // No clipe com história, cantor e B-roll saem do palco: sem banda ao fundo, sem guia do mapa e sem lugar único.
+      const story=tellsStory(p.automation?.config.presentation)&&(broll||s.track==='singer')
       // B-roll nunca puxa sozinho o cantor, a banda ou a foto da câmera (que mostra os dois): só o que foi escolhido, ou o cenário.
       const explicitRefs=new Set(s.exactReferences||broll&&s.referenceIds.length?s.referenceIds:broll?[...(layout.backdropRefId?[layout.backdropRefId]:[])]:[...s.referenceIds,...(camera.photoRefId?[camera.photoRefId]:[]),...(layout.backdropRefId?[layout.backdropRefId]:[]),...projectEntities(layout,camera).flatMap(e=>e.entity.referenceIds)])
       // A foto do palco vazio só mostra um lado do lugar; na banda vista por trás, a vista da plateia mostra o outro. Com a câmera virada para o palco, ela punha o público atrás dos músicos.
       const jobRef=(key:string)=>p.automation?.references.find(r=>r.key===key)?.referenceId
+      // De longe, a foto do palco completo diz quem está em cima dele.
+      const fullStage=jobRef('front')
+      if(far&&fullStage)explicitRefs.add(fullStage)
       const setRef=jobRef('stage'),houseRef=jobRef('audience')
       if(s.track==='band'&&cameraFacesHouse(camera)&&setRef&&houseRef&&explicitRefs.has(setRef)&&explicitRefs.size<3)explicitRefs.add(houseRef)
       // A banda aparece atrás do cantor: sem a prancha e a foto do palco completo, o gerador inventa outros músicos.
       const bandRef=p.automation?.config.withBand===false?undefined:jobRef('band')??p.references.find(r=>r.role==='band')?.id
-      const withBand=!!bandRef&&(s.track==='singer'||s.track==='band')&&layout.entities.some(e=>e.kind==='musician')
+      const withBand=!!bandRef&&!story&&(s.track==='singer'||s.track==='band')&&layout.entities.some(e=>e.kind==='musician')
       if(withBand){
         explicitRefs.add(bandRef)
         const cast=jobRef(cameraFacesHouse(camera)?'rear':'front')
@@ -590,10 +632,13 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       // A foto do palco vazio e o guia (câmera em cima do palco) punham o fã, gigante, no vão entre o palco e a grade.
       if(s.track==='audience'&&setRef&&houseRef&&explicitRefs.has(houseRef))explicitRefs.delete(setRef)
       const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
-      const place=hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience'),cameraFacesHouse(camera)):''
+      const hasCrowd=p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience')
+      const place=far?stageFarPrompt(hasCrowd):hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),hasCrowd,cameraFacesHouse(camera),story):''
+      // Vale também para B-roll do Chat ou escrito à mão; só cede quando alguém anexou a foto do cantor ou da banda.
+      const brollLock=broll&&!far&&!brollMayShowPerformance(p.automation?.config.presentation)&&!p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='singer'||r.role==='band'))
       const shown=stageForScene(layout,s,p.references.filter(r=>explicitRefs.has(r.id)))
       // B-roll automático mostra o lugar, não o palco marcado: a foto do cenário basta, e o guia puxaria de volta o plano aberto.
-      const useGuide=!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)
+      const useGuide=!(far&&explicitRefs.size)&&!(story&&explicitRefs.size)&&!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)
       const registeredGuide=useGuide?flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:guideFile(p,shown.layout,camera),name:'Guia espacial · '+camera.name,type:'cenario',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true}):null
       const ids:string[]=registeredGuide?[registeredGuide.id]:[]
       for(const rid of explicitRefs){
@@ -602,7 +647,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):''),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+REALISM_PROMPT+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):''),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}
@@ -617,6 +662,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
 /** Prepare one independent visual continuity package. Only untouched musical cuts can be replaced. */
 export async function startAutomaticPreview(id:string,expected:number,config:PreviewAutomaticConfig,confirmedPaidRun:boolean,uploadConsent:boolean):Promise<PreviewProject>{
   if(!confirmedPaidRun||!uploadConsent)throw new Error('Confirme a geração de imagens e o direito de uso das referências.')
+  config=fitPresentation(config)
   if(active.has(id)||automaticWorkers.has(id))throw new Error('Já existe uma produção automática em andamento.')
   const p=syncPreview(id);checkRevision(p,expected)
   if(p.automation)throw new Error('Este Preview já tem uma produção automática. Retome-a ou crie outro Preview.')
@@ -645,7 +691,7 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   const primary=layout.entities.find(e=>e.kind==='singer')
   if(!primary)throw new Error('Adicione o cantor ao StageSheet antes de gerar.')
   if(layout.entities.filter(e=>e.kind==='singer').length>2)throw new Error('O modo automático aceita um ou dois cantores no StageSheet.')
-  if(!layout.entities.some(e=>e.kind==='prop'&&/microfone/i.test(e.name)))layout.entities.push({id:randomUUID(),name:'Microfone',kind:'prop',position:{x:primary.position.x,y:clampCoord(primary.position.y-.4,-100,100),z:0},height:1.45,rotation:0,locked:false,referenceIds:[]})
+  if(!tellsStory(config.presentation)&&!layout.entities.some(e=>e.kind==='prop'&&/microfone/i.test(e.name)))layout.entities.push({id:randomUUID(),name:'Microfone',kind:'prop',position:{x:primary.position.x,y:clampCoord(primary.position.y-.4,-100,100),z:0},height:1.45,rotation:0,locked:false,referenceIds:[]})
   const primaryId=getSource('singer',main?.characterSheetPath??main?.primaryPhotoPath,'Identidade · '+primary.name,primary.referenceIds)
   if(!primaryId)throw new Error('Importe o CharacterSheet ou foto oficial do cantor em Cenário e câmeras.')
   let secondaryId:string|undefined
@@ -679,6 +725,7 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   if(layout.cameras.length<4){
     for(const camera of defaultStage(randomUUID,[],[]).cameras.slice(layout.cameras.length))layout.cameras.push(camera)
   }
+  if(tellsStory(config.presentation))layout.entities=layout.entities.filter(e=>!(e.kind==='prop'&&/microfone/i.test(e.name)))
   addDetailCameras(layout,config.audience)
   const validatedLayout=StageLayoutSchema.parse(normalizeStageLayout(layout))
   validateLayout(p,validatedLayout)
@@ -688,7 +735,7 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
     microphone:validatedLayout.entities.filter(e=>e.kind==='prop'&&/microfone/i.test(e.name)).flatMap(e=>e.referenceIds).find(r=>p.references.some(x=>x.id===r&&x.role==='object'))
   })
   const stageJob=references.find(r=>r.key==='stage')!
-  stageJob.prompt+=' Fixed equipment positions, in meters relative to the stage center: '+validatedLayout.entities.filter(e=>e.kind!=='audience').map(e=>e.name+': X='+e.position.x+', Y='+e.position.y).join('; ')+'. For the empty set render equipment only, no performers.'
+  if(!tellsStory(config.presentation))stageJob.prompt+=' Fixed equipment positions, in meters relative to the stage center: '+validatedLayout.entities.filter(e=>e.kind!=='audience').map(e=>e.name+': X='+e.position.x+', Y='+e.position.y).join('; ')+'. For the empty set render equipment only, no performers.'
   p.automation={config,status:'analyzing',phase:'analyzing',references,sceneReferences:{}}
   save(p,true);launchAutomatic(id);return p
 }
@@ -831,7 +878,7 @@ async function advanceAutomatic(id:string){
       p=read(id);a=p.automation!
       const captions=resolvePreviewCaptions(p.sourceProjectId,p.trackId,p.duration,plan)
       if(captions.length)p.captions=captions
-      let drafts=automaticScenes(p,plan,a.config,stage(p,p.layoutId),captions,readPreviewVoices(projectDir(id),id).turns)
+      let drafts=automaticScenes(p,plan,a.config,stage(p,p.layoutId),captions,usableVoiceTurns(readPreviewVoices(projectDir(id),id)))
       if(sceneWriter){
         a.direction={total:drafts.length,written:0,writing:true};save(p)
         const progress=(written:number)=>{const live=read(id);if(live.automation?.direction){live.automation.direction.written=written;save(live)}}

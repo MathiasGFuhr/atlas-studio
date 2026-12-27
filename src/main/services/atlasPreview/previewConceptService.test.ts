@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PreviewAutomaticConfig, PreviewConceptIdea, StageLayout } from '../../../shared/atlasPreview/contracts'
 
 const m = vi.hoisted(() => ({ dir: '', project: {} as Record<string, unknown>, ai: vi.fn(), analyze: vi.fn(), plan: null as unknown, band: [] as unknown[] }))
-vi.mock('./AtlasPreviewService', () => ({ getPreviewProjectDir: () => m.dir, readPreviewPlan: () => m.project, syncPreview: () => m.project }))
+vi.mock('./AtlasPreviewService', () => ({ getPreviewProjectDir: () => m.dir, readPreviewPlan: () => m.project, syncPreview: () => m.project, ideasFromOtherPreviews: () => ['Porteira | fazenda ao entardecer'], openingsFromOtherPreviews: () => [{ track: 'band', title: 'Corda estoura', shot: 'A guitar string snaps' }] }))
 vi.mock('./previewChatContext', () => ({
   collectFullPreviewSystemContext: async () => ({
     songLyrics: 'Na estrada de terra eu voltei', artistCast: { stageName: 'Marcos', bandMembers: m.band }, audioIntelligence: null, audioCachePath: '', flowMusicPlan: { bpm: 92 }, sourceProjectName: 'Volta',
@@ -36,6 +36,14 @@ beforeEach(() => {
 })
 
 describe('ideia do clipe', () => {
+  it('pede uma abertura própria e mostra as que já foram usadas', async () => {
+    m.ai.mockResolvedValue(answer())
+    await askPreviewConcept({ previewId: 'p', config, idea: null })
+    expect(m.ai.mock.calls[0][1].prompt).toContain('ABERTURA DO VÍDEO')
+    expect(m.ai.mock.calls[0][1].prompt).toContain('Corda estoura')
+    expect(m.ai.mock.calls[0][1].prompt).toContain('Porteira | fazenda ao entardecer')
+    expect(m.ai.mock.calls[0][1].prompt).toContain('Super-realista')
+  })
   it('na dupla, a IA recebe quem canta cada trecho', async () => {
     m.ai.mockResolvedValue(answer())
     const duo: PreviewAutomaticConfig = { ...config, formation: 'duo', secondaryChannelId: 'c2' }

@@ -23,7 +23,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { applyPreviewBatchMutation, waitForPreviewIdle, shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview,seedMusicCuts, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { applyPreviewBatchMutation, waitForPreviewIdle, openingsFromOtherPreviews,shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview,seedMusicCuts, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
 import { writePreviewVoices } from './previewVoiceStore'
 
 let remoteScenes:any[]
@@ -476,6 +476,19 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    await expect(patchPreview(p.id,p.revision,{kind:'secondSinger',channelId:null})).rejects.toThrow()
    p=pauseAutomaticPreview(p.id,p.revision)
  })
+ it('clipe musical sai sem microfone no mapa e Solo descarta banda, plateia e dupla',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,withBand:false,presentation:'clip',audience:false},true,true)
+   expect(p.layouts.at(-1)!.entities.some(e=>/microfone/i.test(e.name))).toBe(false)
+   expect(p.automation!.references.map(r=>r.key)).toEqual(['singer','stage'])
+   await vi.advanceTimersByTimeAsync(1)
+   expect(syncPreview(p.id).scenes.length).toBeGreaterThan(0)
+   let s=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   s=await startAutomaticPreview(s.id,s.revision,{...config,presentation:'solo'},true,true)
+   expect(s.automation!.config).toMatchObject({formation:'solo',withBand:false,audience:false})
+   expect(s.automation!.references.some(r=>['band','audience','singer2'].includes(r.key))).toBe(false)
+ })
  it('generates a solo studio preview without crowd or band references or scenes',async()=>{
    vi.useFakeTimers();castFixture()
    let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
@@ -556,7 +569,8 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      const refKeys=p.automation!.sceneReferences[nonVocal.id]??[]
      expect(refKeys).not.toContain('singer')
      expect(refKeys).not.toContain('duo')
-     expect(refKeys).not.toContain('front')
+     // A exceção é o palco visto de longe, onde o elenco é minúsculo.
+     if(!nonVocal.stageLights)expect(refKeys).not.toContain('front')
      expect(refKeys).not.toContain('microphone')
    }
    // Na abertura instrumental (< 31.46s), nenhuma cena de plateia pede pessoas cantando
@@ -829,7 +843,12 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    const other=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
    expect(shotsFromOtherPreviews(other.id).map(s=>s.title)).toContain(p.scenes.find(s=>s.track==='audience')!.title)
    expect(shotsFromOtherPreviews(p.id)).toEqual([])
-   for(const o of sent('broll'))expect(o.imagePrompt).not.toContain('stand ON the stage floor')
+   expect(openingsFromOtherPreviews(other.id).map(s=>s.title)).toEqual([p.scenes.find(s=>s.start<.05)!.title])
+   expect(openingsFromOtherPreviews(p.id)).toEqual([])
+   expect(sent('broll').length).toBeGreaterThan(0)
+   for(const o of sent('broll')){expect(o.imagePrompt).not.toContain('stand ON the stage floor');expect(o.imagePrompt).toContain('B-ROLL LOCK')}
+   for(const track of ['band','singer','audience','broll'])for(const o of sent(track))expect(o.imagePrompt).toContain('REALISM: this is a real photograph')
+   for(const track of ['band','singer','audience'])for(const o of sent(track))expect(o.imagePrompt).not.toContain('B-ROLL LOCK')
    expect(p.automation!.references.find(r=>r.key==='band')!.prompt).toContain('Remove any place shown in the attached sheet')
  })
  it('cena do cantor que perdeu fotos na conversa ainda leva a banda e o palco',async()=>{

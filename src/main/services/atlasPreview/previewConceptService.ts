@@ -10,16 +10,18 @@ import {
   type PreviewConceptSnapshot,
 } from '../../../shared/atlasPreview/concept'
 import { PreviewAutomaticConfigSchema, type PreviewAutomaticConfig, type PreviewConceptIdea, type PreviewProject } from '../../../shared/atlasPreview/contracts'
+import { fitPresentation, PRESENTATION_IDS, PRESENTATIONS, tellsStory } from '../../../shared/atlasPreview/presentations'
 import { sanitizeVoiceAudioMeta } from '../../../shared/voice/voiceInput'
 import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 import { readArtistCastForChannel } from '../liveDirector/LiveDirectorService'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
 import { runReleaseAi } from '../production/releaseAi'
-import { describeVoices } from '../../../shared/atlasPreview/voices'
+import { describeVoices, usableVoiceTurns } from '../../../shared/atlasPreview/voices'
 import { ensurePreviewMusicPlan } from './previewMusicPlan'
 import { readPreviewVoices } from './previewVoiceStore'
 import { previewNeuralMemories } from './previewNeuralMemories'
-import { getPreviewProjectDir, readPreviewPlan, syncPreview } from './AtlasPreviewService'
+import { getPreviewProjectDir, readPreviewPlan, syncPreview, ideasFromOtherPreviews, openingsFromOtherPreviews } from './AtlasPreviewService'
+import { openingRule, type OpeningShot } from './previewOpening'
 import { formatAudioIntelligenceForPrompt } from './previewAudioIntelligence'
 import { collectFullPreviewSystemContext, type FullPreviewSystemContext } from './previewChatContext'
 
@@ -73,8 +75,6 @@ export function savePreviewConcept(input: PreviewConceptSaveInput): void {
   write(input.previewId, { ...read(input.previewId), config: withoutConcept(input.config), idea: input.idea })
 }
 
-const presentations = { show: 'show ao vivo', studio: 'sessão de estúdio', acoustic: 'acústico intimista', clip: 'videoclipe' }
-
 export function buildPreviewConceptPrompt(params: {
   project: PreviewProject
   context: Pick<FullPreviewSystemContext, 'songLyrics' | 'artistCast' | 'audioIntelligence' | 'audioCachePath' | 'flowMusicPlan' | 'sourceProjectName'>
@@ -83,8 +83,12 @@ export function buildPreviewConceptPrompt(params: {
   idea: PreviewConceptIdea | null
   messages: PreviewConceptMessage[]
   memories: string
-  /** Quem canta cada trecho, em dupla. */
+  /** Quem canta cada trecho: a dupla e a plateia. */
   voices?: string
+  /** Aberturas dos outros clipes, que não devem voltar. */
+  openings?: readonly OpeningShot[]
+  /** Ideias dos outros clipes: a nova precisa ser outra. */
+  otherIdeas?: readonly string[]
   text?: string
 }): string {
   const { project, context, second, config, idea, messages, memories, text } = params
@@ -94,7 +98,7 @@ export function buildPreviewConceptPrompt(params: {
   return [
     `Você é o diretor criativo do Atlas Studio. Antes de gerar qualquer imagem, você apresenta ao usuário a ideia do clipe desta música, em português do Brasil, para ele aprovar ou mudar. Você só escreve a ideia: não gera nada e não usa ferramentas.`,
     `MÚSICA: "${project.name}"${context.sourceProjectName ? ` (projeto "${context.sourceProjectName}")` : ''}, ${project.duration.toFixed(1)} segundos${context.flowMusicPlan?.bpm ? `, ${Math.round(context.flowMusicPlan.bpm)} BPM` : ''}.`,
-    `ESCOLHAS DO USUÁRIO: ${presentations[config.presentation]}; ${config.formation === 'duo' ? 'dupla' : 'cantor solo'}; ${config.withBand ? 'com banda' : 'sem banda'}; ${config.audience ? 'com plateia' : 'sem plateia'}.`,
+    `ESCOLHAS DO USUÁRIO: ${PRESENTATIONS[config.presentation].direction}; ${config.formation === 'duo' ? 'dupla' : 'cantor solo'}; ${config.withBand ? 'com banda' : 'sem banda'}; ${config.audience ? 'com plateia' : 'sem plateia'}.`,
     config.brief ? `O QUE O USUÁRIO JÁ TEM EM MENTE (prevalece sobre o seu gosto):\n${config.brief}` : '',
     [
       `CANTOR: ${cast?.stageName ?? project.channelName ?? 'artista do canal'}`,
@@ -111,14 +115,18 @@ export function buildPreviewConceptPrompt(params: {
     idea ? `IDEIA ATUAL (inclui edições feitas à mão pelo usuário):\n${JSON.stringify(idea)}` : '',
     text && messages.length ? `CONVERSA ATÉ AQUI:\n${messages.slice(-12).map((m) => `${m.role === 'user' ? 'Usuário' : 'Você'}: ${m.text.slice(0, 1200)}`).join('\n')}` : '',
     text
-      ? `NOVA MENSAGEM DO USUÁRIO:\n${text}\n\nResponda à mensagem em "reply" (curto, falado, sem listas nem markdown) e devolva em "idea" a ideia completa. Mude só o que a mensagem pede e o que depende disso; copie o resto igual. Se for apenas uma pergunta, responda e devolva a ideia sem mudanças. Mude "settings" somente se o usuário pedir outro tipo de apresentação, tirar ou incluir banda ou plateia. Se ele pedir para gerar ou aprovar, diga que a geração começa no botão "Aprovar ideia e gerar prévia".`
+      ? `NOVA MENSAGEM DO USUÁRIO:\n${text}\n\nResponda à mensagem em "reply" (curto, falado, sem listas nem markdown) e devolva em "idea" a ideia completa. Mude só o que a mensagem pede e o que depende disso; copie o resto igual. Se for apenas uma pergunta, responda e devolva a ideia sem mudanças. Mude "settings" somente se o usuário pedir outro tipo de clipe, tirar ou incluir banda ou plateia. Tipos: ${PRESENTATION_IDS.map((id) => `${id} = ${PRESENTATIONS[id].label}`).join('; ')}. Se ele pedir para gerar ou aprovar, diga que a geração começa no botão "Aprovar ideia e gerar prévia".`
       : `Apresente ${idea ? 'uma ideia claramente DIFERENTE da atual' : 'a sua ideia'}. Em "reply", conte em duas ou três frases o que a música transmite e por que a ideia combina com ela. Em "settings", repita as escolhas do usuário.`,
+    params.otherIdeas?.length ? `IDEIAS DOS OUTROS CLIPES DO USUÁRIO. Cada vídeo é único: não repita a história, o tipo de lugar, a luz nem a paleta, a não ser que o usuário peça:\n${params.otherIdeas.join('\n')}` : '',
+    openingRule(params.openings ?? []),
     `COMO ESCREVER A IDEIA:
 - Nasce desta letra e deste áudio, com detalhes concretos que uma câmera consegue mostrar. Nada de clichê que serviria a qualquer música.
+- Super-realista: lugares, luzes, roupas e objetos que existem e que uma equipe conseguiria filmar hoje. Nada de fantasia, cenário impossível, efeito mágico ou metáfora que não dá para fotografar.
+- As imagens fora da apresentação (B-roll) mostram o mundo da letra: lugares, objetos e natureza.${tellsStory(config.presentation) ? '' : ' Nunca banda, cantor, instrumentos, microfone ou palco vazio.'}
 - title: nome curto da ideia. story: o que acontece do começo ao fim. mood: sentimento e energia.
 - wardrobeSinger: roupa completa do cantor (peças, tecido, cor, calçado, acessórios), um único figurino do começo ao fim. wardrobeSecond: do segundo cantor, vazio se for solo. wardrobeBand: da banda, vazio se não houver.
-- scenery: lugar, hora do dia, arquitetura, materiais, um único cenário. props: microfone e objetos de cena. lighting, palette e camera: luz, cores e linguagem de câmera. audience: quem é e como reage, vazio se não houver plateia. O público canta junto só em um ou outro refrão; no resto, escuta e reage.
-- moments: de 5 a 12 trechos em ordem, com start e end em segundos dentro da duração, seguindo as partes reais da música. Cada um diz o que se vê ali. Nos trechos cantados o cantor aparece de perto; nos instrumentais, sem canto.
+- scenery: lugar, hora do dia, arquitetura, materiais, ${tellsStory(config.presentation) ? 'de três a cinco lugares reais da história, na mesma região, com o principal primeiro' : 'um único cenário'}. props: ${tellsStory(config.presentation) ? 'objetos da história, sem microfone nem equipamento de show' : 'microfone e objetos de cena'}. lighting, palette e camera: luz, cores e linguagem de câmera. audience: quem é e como reage, vazio se não houver plateia. Onde a lista diz "Só a plateia", o cantor fica calado e o momento é do público cantando, de perto. Fora disso, o público canta junto em um ou outro refrão; no resto, escuta e reage.
+${tellsStory(config.presentation) ? '- Isto é um clipe com história: story tem começo, virada e fim, e o cantor é o personagem principal. Nos trechos cantados ele canta dentro da história; nos outros, ele vive a cena sem cantar. Nunca palco nem apresentação.\n' : ''}- moments: de 5 a 12 trechos em ordem, com start e end em segundos dentro da duração, seguindo as partes reais da música. Cada um diz o que se vê ali; o primeiro começa em 0 e é a abertura do vídeo, com a imagem única que prende o espectador. Nos trechos cantados pelo cantor ele aparece de perto; nos instrumentais, sem canto.
 - Não mude rosto, idade nem corpo dos artistas. Não coloque textos, letreiros ou logotipos.`,
   ].filter(Boolean).join('\n\n')
 }
@@ -142,19 +150,20 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     const stored = read(id)
     const cast = context.artistCast
     const heard = readPreviewVoices(getPreviewProjectDir(id), id)
-    const voices = config.formation === 'duo' && heard.status !== 'listening' && heard.secondaryChannelId === config.secondaryChannelId
-      ? describeVoices(heard.turns, { primary: cast?.stageName ?? project.channelName ?? 'Cantor 1', secondary: second?.stageName ?? 'Segundo cantor' }) : ''
+    const listed = heard.status !== 'listening' && heard.secondaryChannelId === (config.formation === 'duo' ? config.secondaryChannelId : null) ? usableVoiceTurns(heard) : []
+    const voices = config.formation === 'duo' || config.audience && listed.some((t) => t.voice === 'crowd')
+      ? describeVoices(listed, { primary: cast?.stageName ?? project.channelName ?? 'Cantor 1', secondary: second?.stageName ?? 'Segundo cantor' }) : ''
     const images = [cast?.characterSheetPath ?? cast?.primaryPhotoPath, second?.characterSheetPath ?? second?.primaryPhotoPath, config.withBand ? cast?.bandSheetPath : null]
       .filter((file): file is string => Boolean(file && fs.existsSync(file)))
     const { data, provider } = await runReleaseAi(deps, {
       name: 'preview-concept', schema: PREVIEW_CONCEPT_AI_SCHEMA, images,
-      prompt: buildPreviewConceptPrompt({ project, context, second, config, idea: input.idea, messages: stored.messages, memories: memories.block, voices, text: input.text }),
+      prompt: buildPreviewConceptPrompt({ project, context, second, config, idea: input.idea, messages: stored.messages, memories: memories.block, voices, openings: openingsFromOtherPreviews(id), otherIdeas: ideasFromOtherPreviews(id), text: input.text }),
     })
     const idea = normalizeConceptIdea(data.idea, project.duration, input.text ? input.idea : null)
     const settings = (data.settings ?? {}) as Partial<Pick<PreviewAutomaticConfig, 'presentation' | 'withBand' | 'audience'>>
     // Só a conversa muda as escolhas da tela, e a banda precisa existir no cadastro.
     const nextConfig = input.text
-      ? PreviewAutomaticConfigSchema.parse({ ...config, presentation: settings.presentation ?? config.presentation, audience: settings.audience ?? config.audience, withBand: (settings.withBand ?? config.withBand) && (config.withBand || Boolean(cast?.bandMembers.length)) })
+      ? fitPresentation(PreviewAutomaticConfigSchema.parse({ ...config, presentation: settings.presentation ?? config.presentation, audience: settings.audience ?? config.audience, withBand: (settings.withBand ?? config.withBand) && (config.withBand || Boolean(cast?.bandMembers.length)) }))
       : config
     const createdAt = new Date().toISOString()
     const reply = (typeof data.reply === 'string' && data.reply.trim() ? data.reply.trim() : 'Ideia atualizada.').slice(0, 4000)

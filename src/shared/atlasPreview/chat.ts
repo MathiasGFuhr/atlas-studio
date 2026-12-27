@@ -43,6 +43,8 @@ export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
     imagePrompt: z.string().max(8000),
     videoPrompt: z.string().max(8000).optional(),
     singing: z.boolean().optional(),
+    /** Só no B-roll: palco inteiro de longe, com as luzes na batida. */
+    stageLights: z.boolean().optional(),
     /** Dupla: quem canta na cena do cantor. */
     voice: PreviewVoiceSchema.optional(),
     cameraId: z.string().trim().min(1).max(128).optional(),
@@ -63,6 +65,8 @@ export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
     imagePrompt: z.string().max(8000).optional(),
     videoPrompt: z.string().max(8000).optional(),
     singing: z.boolean().optional(),
+    /** Só no B-roll: palco inteiro de longe, com as luzes na batida. */
+    stageLights: z.boolean().optional(),
     /** Dupla: quem canta na cena do cantor. */
     voice: PreviewVoiceSchema.optional(),
     cameraId: z.string().trim().min(1).max(128).optional(),
@@ -82,6 +86,8 @@ export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
     toSec: z.number().finite().positive().optional(),
     track: PreviewTrackSchema.optional(),
     singing: z.boolean().optional(),
+    /** Só no B-roll: palco inteiro de longe, com as luzes na batida. */
+    stageLights: z.boolean().optional(),
     /** Dupla: quem canta na cena do cantor. */
     voice: PreviewVoiceSchema.optional(),
     titlePrefix: z.string().max(80).optional(),
@@ -250,7 +256,7 @@ export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('update_automation_config'),
     brief: z.string().trim().max(2500).optional(),
-    presentation: z.enum(['show', 'studio', 'acoustic', 'clip']).optional(),
+    presentation: z.enum(['show', 'dvd', 'studio', 'clip', 'solo', 'acoustic']).optional(),
     formation: z.enum(['solo', 'duo']).optional(),
     withBand: z.boolean().optional(),
     audience: z.boolean().optional(),

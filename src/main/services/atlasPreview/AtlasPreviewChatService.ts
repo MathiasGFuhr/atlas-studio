@@ -12,11 +12,13 @@ import type {
   PreviewAiSendResult,
 } from '../../../shared/atlasPreview/chat'
 import { PreviewAiActionSchema } from '../../../shared/atlasPreview/chat'
-import { voiceFromText, type PreviewVoice } from '../../../shared/atlasPreview/voices'
+import { usableVoiceTurns, voiceFromText, voiceTakes, type PreviewVoice } from '../../../shared/atlasPreview/voices'
+import { readPreviewVoices } from './previewVoiceStore'
 import {
   StageLayoutSchema,
   normalizeStageLayout,
   normalizeStageName,
+  beatStage,
   crowdSinging,
   resolvePreviewVideoEngine,
   stageDetailCameraName,
@@ -32,6 +34,7 @@ import {
   type StageEntity,
   type StageLayout,
 } from '../../../shared/atlasPreview/contracts'
+import { fitPresentation, PRESENTATIONS } from '../../../shared/atlasPreview/presentations'
 import { retimeMotion, splitMotion } from '../../../shared/atlasPreview/timeline'
 import { captionsInRange, filterHallucinatedPreviewCaptions } from '../../../shared/atlasPreview/captions'
 import { projectRepository } from '../../repositories/projectRepository'
@@ -44,6 +47,7 @@ import { analyzeFlowMusic } from '../flow/FlowMusicPlanService'
 import {
   applyPreviewBatchMutation,
   waitForPreviewIdle,
+  openingsFromOtherPreviews,
   shotsFromOtherPreviews,
   getPreviewProjectDir,
   patchPreview,
@@ -614,9 +618,8 @@ function allowedCoverTracks(project: PreviewProject, tracks: readonly PreviewTra
   return allowed.length ? allowed : ['broll']
 }
 
-const COVER_SETTING = { show: 'live concert', studio: 'studio session', acoustic: 'intimate acoustic session', clip: 'music video set' } as const
-const coverSetting = (project: PreviewProject) => COVER_SETTING[project.automation?.config.presentation ?? 'show']
-const EMPTY_COVER = 'Photorealistic atmospheric detail of the light beams, haze and set architecture of this same location, matching its light and materials. No people, no silhouettes.'
+const coverSetting = (project: PreviewProject) => PRESENTATIONS[project.automation?.config.presentation ?? 'show'].cover
+const EMPTY_COVER = 'Real photographic cutaway of the surroundings of this same location, at the same time of day and in the same natural light: architecture, vegetation, street or sky, whichever truly belongs there, with gentle natural movement. No people, no silhouettes, no musical instruments, no microphones, no stage equipment.'
 
 const sameDraft = (a: SceneDraft, b: SceneDraft) => JSON.stringify(a) === JSON.stringify(b)
 
@@ -751,6 +754,10 @@ export function executePreviewAiActions(params: {
   for (const action of actions) {
     const layout = helpers.stage(project.layoutId)
     try {
+      if (!project.aiCameras && (action.kind === 'add_camera' || action.kind === 'update_camera' || action.kind === 'delete_camera')) {
+        applied.push({ kind: action.kind, status: 'skipped', summary: 'As câmeras não mudaram: ligue "A IA pode mexer nas câmeras" em Palco e câmeras.', error: 'Sem permissão para mexer nas câmeras.' })
+        continue
+      }
       if (action.kind === 'add_scene') {
         const fitted = fitNonOverlappingInterval(
           project.scenes,
@@ -788,8 +795,9 @@ export function executePreviewAiActions(params: {
           end: fitted.end,
           imagePrompt,
           videoPrompt: videoPrompt.slice(0, 8000),
-          engine: resolvePreviewVideoEngine({ track: action.track, singing }),
+          engine: resolvePreviewVideoEngine({ track: action.track, singing, stageLights: action.stageLights }),
           ...(action.track === 'audience' ? { singing } : {}),
+          ...(action.track === 'broll' && action.stageLights ? { stageLights: true } : {}),
           voice: nextSceneVoice(layout, action.track, action.voice, undefined, null),
           layoutId: layout.id,
           cameraId,
@@ -876,7 +884,8 @@ export function executePreviewAiActions(params: {
           end: fitted.end,
           imagePrompt: nextImagePrompt,
           videoPrompt: (action.videoPrompt ?? target.videoPrompt).slice(0, 8000),
-          engine: resolvePreviewVideoEngine({ track: nextTrack, singing }),
+          engine: resolvePreviewVideoEngine({ track: nextTrack, singing, stageLights: action.stageLights ?? target.stageLights }),
+          stageLights: nextTrack === 'broll' ? action.stageLights ?? target.stageLights : undefined,
           singing: nextTrack === 'audience' ? singing : undefined,
           voice,
           cameraId: nextCameraId,
@@ -902,6 +911,7 @@ export function executePreviewAiActions(params: {
         const visualChanged =
           nextDraft.track !== target.track ||
           nextDraft.imagePrompt !== target.imagePrompt ||
+          Boolean(nextDraft.stageLights) !== beatStage(target) ||
           nextDraft.cameraId !== target.cameraId ||
           JSON.stringify(nextDraft.referenceIds) !== JSON.stringify(target.referenceIds)
         Object.assign(target, nextDraft)
@@ -990,7 +1000,8 @@ export function executePreviewAiActions(params: {
             end: fitted.end,
             imagePrompt: nextImagePrompt,
             videoPrompt: nextVideoPrompt,
-            engine: resolvePreviewVideoEngine({ track: nextTrack, singing }),
+            engine: resolvePreviewVideoEngine({ track: nextTrack, singing, stageLights: action.stageLights ?? target.stageLights }),
+            stageLights: nextTrack === 'broll' ? action.stageLights ?? target.stageLights : undefined,
             singing: nextTrack === 'audience' ? singing : undefined,
             voice,
             cameraId: nextCameraId,
@@ -1009,6 +1020,7 @@ export function executePreviewAiActions(params: {
           const visualChanged =
             nextDraft.track !== target.track ||
             nextDraft.imagePrompt !== target.imagePrompt ||
+            Boolean(nextDraft.stageLights) !== beatStage(target) ||
             nextDraft.cameraId !== target.cameraId ||
             JSON.stringify(nextDraft.referenceIds) !== JSON.stringify(target.referenceIds)
           Object.assign(target, nextDraft)
@@ -1072,7 +1084,7 @@ export function executePreviewAiActions(params: {
         const nextDraft: SceneDraft = {
           ...toSceneDraft(target),
           track: nextTrack,
-          engine: resolvePreviewVideoEngine({ track: nextTrack, singing: crowdSinging(target) }),
+          engine: resolvePreviewVideoEngine({ track: nextTrack, singing: crowdSinging(target), stageLights: target.stageLights }),
           singing: nextTrack === 'audience' ? crowdSinging(target) : undefined,
           start: fitted.start,
           end: fitted.end,
@@ -1238,7 +1250,7 @@ export function executePreviewAiActions(params: {
           if (!fitted) continue
           const cameraId = resolveCameraId(layout, track)
           const referenceIds = resolveReferenceIds(project, track)
-          const title = track === 'audience' ? 'Plateia · transição' : track === 'band' ? 'Banda · transição' : 'Detalhe de palco · transição'
+          const title = track === 'audience' ? 'Plateia · transição' : track === 'band' ? 'Banda · transição' : 'Arredores · transição'
           const imagePrompt = enforceVocalPromptSafety(
             track,
             track === 'audience'
@@ -1381,7 +1393,7 @@ export function executePreviewAiActions(params: {
               referenceIds: [...new Set(refIds)],
             }
             draft.entities.push(entity)
-            if (action.createDetailCamera && draft.cameras.length < 32) {
+            if (action.createDetailCamera && project.aiCameras && draft.cameras.length < 32) {
               const camName = normalizeStageName(
                 action.detailCameraName ?? stageDetailCameraName(entityName),
                 'Close',
@@ -1520,8 +1532,9 @@ export function executePreviewAiActions(params: {
           applied.push({ kind: action.kind, status: 'skipped', summary: `Câmera "${action.cameraName ?? action.cameraId ?? '?'}" não encontrada.`, error: 'Câmera inexistente.' })
           continue
         }
-        if (existing.locked && action.locked !== false) {
-          applied.push({ kind: action.kind, status: 'skipped', summary: `Câmera "${existing.name}" está travada.`, error: 'Câmera travada.' })
+        // O cadeado é a garantia do usuário: só ele destrava.
+        if (existing.locked) {
+          applied.push({ kind: action.kind, status: 'skipped', summary: `Câmera "${existing.name}" está travada. Destrave em Palco e câmeras.`, error: 'Câmera travada.' })
           continue
         }
         let nextName = existing.name
@@ -1669,6 +1682,7 @@ export function executePreviewAiActions(params: {
         if (action.formation !== undefined) project.automation.config.formation = action.formation
         if (action.withBand !== undefined) project.automation.config.withBand = action.withBand
         if (action.audience !== undefined) project.automation.config.audience = action.audience
+        project.automation.config = fitPresentation(project.automation.config)
         detailsChanged = true
         applied.push({
           kind: action.kind,
@@ -1808,6 +1822,8 @@ export async function sendPreviewChat(
     context,
     memories: memories.block,
     usedElsewhere: shotsFromOtherPreviews(input.previewId, 50),
+    openings: openingsFromOtherPreviews(input.previewId),
+    crowdTakes: currentProject.automation?.config.audience === false ? [] : voiceTakes(usableVoiceTurns(readPreviewVoices(getPreviewProjectDir(input.previewId), input.previewId))).filter((t) => t.voice === 'crowd'),
     history,
     userText: userMessage.text,
     playheadSec: input.playheadSec ?? null,

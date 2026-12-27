@@ -88,7 +88,7 @@ export function SceneInspector({ project, draft, scene, busy, generateBusy, chat
           {gap.possible && <Button secondary disabled={busy} onClick={gap.onClose}>Remover espaço vazio</Button>}
         </div>}
         {text}
-        <Field label="Faixa"><select value={sceneLane(draft).id} disabled={busy} onChange={(e) => { const lane = PREVIEW_LANES.find((l) => l.id === e.target.value); if (lane) update({ track: lane.track, singing: lane.singing }) }}>{PREVIEW_LANES.map((l) => <option key={l.id} value={l.id}>{l.track === 'audience' ? `${l.name} (${l.hint})` : l.name}</option>)}</select></Field>
+        <Field label="Faixa"><select value={sceneLane(draft).id} disabled={busy} onChange={(e) => { const lane = PREVIEW_LANES.find((l) => l.id === e.target.value); if (lane) update({ track: lane.track, singing: lane.singing, stageLights: lane.stageLights || undefined }) }}>{PREVIEW_LANES.map((l) => <option key={l.id} value={l.id}>{l.track === 'audience' ? `${l.name} (${l.hint})` : l.name}</option>)}</select></Field>
         <Button secondary disabled={busy} onClick={onSave}>Adicionar cena</Button>
       </> : <>
         {locked

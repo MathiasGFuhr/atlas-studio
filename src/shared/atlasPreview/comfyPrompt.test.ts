@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest'
+import { addDetailCameras, automaticScenes, directAutomaticScene, type AutomaticScene } from '../../main/services/atlasPreview/automaticDirection'
+import type { FlowMusicPlan } from '../flowMusic'
+import type { PreviewAutomaticConfig, PreviewProject, PreviewScene } from './contracts'
+import { hasPortuguese } from './promptLanguage'
+import { defaultStage } from './stageGeometry'
+import { buildPreviewVideoPrompt } from './videoProduction'
+
+const BAND = [['Bia', 'Bateria'], ['Rui', 'Contrabaixo'], ['Ana', 'Sanfona'], ['Leo', 'Guitarra'], ['Zé', 'Violão'], ['Gil', 'Teclado'], ['Iva', 'Violino'], ['Nil', 'Trompete'], ['Edu', 'Viola caipira']].map(([name, instrument]) => ({ name, instrument }))
+let n = 0
+const layout = defaultStage(() => `c${++n}`, ['Marcos'], BAND)
+addDetailCameras(layout, true)
+const config: PreviewAutomaticConfig = { formation: 'solo', secondaryChannelId: null, withBand: true, presentation: 'show', audience: true, brief: '', engine: 'flow' }
+const parts = ['Intro', 'Intro', 'Verso', 'Verso', 'Refrão', 'Refrão', 'Verso', 'Verso', 'Refrão', 'Refrão', 'Solo']
+const sung = (s: string) => s === 'Verso' || s === 'Refrão'
+const captions = parts.flatMap((s, i) => (sung(s) ? [{ start: i * 7 + 0.3, end: i * 7 + 6.7, text: 'Na estrada de terra' }] : []))
+const project = { id: 'pv', duration: parts.length * 7, captions, layouts: [layout], layoutId: layout.id } as unknown as PreviewProject
+const plan = {
+  durationSec: project.duration, bpm: 100, captions,
+  cuts: parts.map((s, i) => ({ sceneNumber: i + 1, editStartSec: i * 7, editEndSec: i * 7 + 7, intervalClass: sung(s) ? 'lead_vocal' : 'instrumental', requiresLipSync: sung(s), section: s, label: s, editorialLyricExcerpt: '' })),
+} as unknown as FlowMusicPlan
+const all = automaticScenes(project, plan, config, layout)
+const prompt = (scene: AutomaticScene, shot: string, motion: string, musician = '') =>
+  buildPreviewVideoPrompt(project, { ...directAutomaticScene(scene, { track: scene.draft.track, title: 'Cena', shot, motion, musician }, config, layout).draft, id: 's' } as unknown as PreviewScene, 'ltx-2.3-hq-a')
+const count = (text: string, part: string) => text.split(part).length - 1
+const of = (test: (s: AutomaticScene) => boolean) => all.find(test)!
+
+describe('texto que vai para o ComfyUI', () => {
+  it('palco + luzes: a batida vem primeiro e nada manda manter a luz', () => {
+    const text = prompt(of((s) => !!s.draft.stageLights), 'Extreme wide shot from the back of the crowd, tiny glowing stage', 'Camera locked on a tripod')
+    expect(text).toMatch(/^The stage lights play in time with the music/)
+    expect(text).toContain('about 100 pulses per minute')
+    expect(count(text, 'The stage lights play in time')).toBe(1)
+    expect(text).not.toMatch(/(same|preserve)[^.]*\b(light|lighting)\b/i)
+    expect(text).toContain('Only the brightness and sweep of the stage lights change')
+  })
+  it('cantor: câmera e ação uma vez só, sem pedir distância fixa', () => {
+    const text = prompt(of((s) => s.draft.track === 'singer'), 'Tight 85mm portrait, eyes closed on the high note', 'Slow dolly-in')
+    expect(text).toMatch(/^VOCAL PERFORMANCE PRIORITY/)
+    expect(count(text, 'Slow dolly-in')).toBe(1)
+    expect(count(text, 'eyes closed on the high note')).toBe(1)
+    expect(text).not.toMatch(/exact shot scale|camera distance|LTX-2\.3/)
+    expect(text).toContain('Prioritize audible voice in')
+    expect(text.length).toBeLessThan(2200)
+  })
+  it('o instrumento é o do músico no palco, mesmo com palavras de outro na cena', () => {
+    const band = of((s) => s.draft.track === 'band')
+    const by = (name: string) => prompt(band, 'Three-quarter 65mm shot, hands strumming the guitar hard under warm light', 'Slow push-in', name)
+    for (const [name, start] of [['Bia', 'DRUMS'], ['Rui', 'BASS'], ['Leo', 'ELECTRIC GUITAR'], ['Zé', 'ACOUSTIC GUITAR'], ['Iva', 'VIOLIN']]) expect(by(name).startsWith(start)).toBe(true)
+    expect(by('Ana')).toMatch(/\(accordion\)[\s\S]*bellows open and close/)
+    expect(by('Gil')).toMatch(/\(stage keyboard\)[\s\S]*on the keys/)
+    expect(by('Edu')).toContain('ten-string acoustic guitar')
+    expect(by('Nil')).toMatch(/\(trumpet\)[\s\S]*sealed on the mouthpiece/)
+    expect(by('Nil')).not.toContain('mouth closed')
+  })
+  it('plateia: o canto vem primeiro e não sobra ordem de cena sem canto', () => {
+    const text = prompt(of((s) => !!s.draft.singing), 'Medium-close shot inside the crowd, four friends arm in arm', 'Gentle handheld sway')
+    expect(text).toMatch(/^The audience members already in the frame sing along/)
+    expect(text).not.toMatch(/non-vocal|Starting camera/i)
+  })
+})
+
+describe('sempre em inglês no ComfyUI', () => {
+  const PT = /[ãõçáéíóúâêô]|\b(câmera|cantor|violão|bateria|sanfona|devagar|rosto|refrão|cena|olhos|palco)\b/i
+  const base = (over: Partial<PreviewScene>) => ({ ...of((s) => s.draft.track === 'singer').draft, id: 's', ...over }) as unknown as PreviewScene
+  const text = (over: Partial<PreviewScene>) => buildPreviewVideoPrompt(project, base(over), 'ltx-2.3-hq-a')
+  it('texto, movimento e título em português não chegam ao LipSync', () => {
+    const out = text({ title: 'Cena do refrão', videoPrompt: 'Câmera se aproxima devagar do rosto. Slow dolly-in on the face.', imagePrompt: 'Cantor de olhos fechados no palco', motion: [{ start: 0, end: 2, camera: 'Zoom lento', action: 'O cantor abre os braços' }] })
+    expect(out).toContain('Slow dolly-in on the face.')
+    expect(out).not.toMatch(PT)
+    expect(out).not.toContain('Zoom lento')
+  })
+  it('cena só com descrição em português recebe um movimento seguro em inglês', () => {
+    const out = text({ title: 'Cena do refrão', videoPrompt: '', imagePrompt: 'Cantor de olhos fechados no palco', motion: [] })
+    expect(out).toContain('Camera: very slow, steady push-in.')
+    expect(out).not.toMatch(PT)
+  })
+  it('nome com acento não derruba a frase inglesa, e o instrumento sai em inglês', () => {
+    const out = prompt(of((s) => s.draft.track === 'band'), 'Tight 85mm shot of the hands under warm light', 'Slow push-in', 'Zé')
+    expect(out).toContain('Focused strictly on Zé (acoustic guitar)')
+    expect(out).not.toMatch(/Violão/)
+  })
+  it('reconhece português e deixa inglês em paz', () => {
+    for (const pt of ['Câmera parada', 'Zoom lento no rosto', 'luz quente', 'Baterista de lado', 'O cantor sorri']) expect(hasPortuguese(pt)).toBe(true)
+    for (const en of ['Slow dolly-in', 'Camera locked on a tripod', 'Rack focus', 'Zé smiles at the crowd; a door opens', 'No camera move, as a leaf falls']) expect(hasPortuguese(en, ['Zé · Violão'])).toBe(false)
+  })
+})

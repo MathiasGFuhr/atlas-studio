@@ -206,6 +206,25 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     const seen=(await getPreviewVideos('preview'))!
     expect(seen.scenes.map(s=>[s.engine,s.status])).toEqual([['comfy','waiting'],['flow','waiting'],['comfy','ready']])
   })
+  it('texto reescrito pelo Atlas não refaz vídeo pronto; cena mudada pelo usuário e cena ainda não enviada usam o novo',async()=>{
+    const file=path.join(mock.root,'video-production','state.json')
+    const former='VOCAL PERFORMANCE PRIORITY: x.\nSlow dolly\nAnimate the exact approved first frame. Preserve every visible identity, wardrobe.'
+    const saved=async(patch:object)=>{
+      const state=(await preparePreviewVideos('preview',1))!
+      Object.assign(state.scenes.find(s=>s.sceneId==='cantor')!,{prompt:former,fingerprint:'antigo',...patch})
+      fs.writeFileSync(file,JSON.stringify(state))
+    }
+    const singer=async(revision:number)=>(await preparePreviewVideos('preview',revision)).scenes.find(s=>s.sceneId==='cantor')!
+    await saved({})
+    expect((await singer(1)).prompt).not.toContain('Preserve every visible identity')
+    await saved({status:'ready',video:{path:sourceVideo,url:'u',duration:8,width:1600,height:896,fps:30}})
+    mock.p.revision=mock.p.approvedRevision=2
+    expect(await singer(2)).toMatchObject({status:'ready',prompt:former})
+    mock.p.revision=mock.p.approvedRevision=3
+    expect(await singer(3)).toMatchObject({status:'ready',prompt:former})
+    mock.p.revision=mock.p.approvedRevision=4;mock.p.scenes[0].videoPrompt='Fast orbit'
+    expect((await singer(4)).status).toBe('waiting')
+  })
   it('does not initiate a second engine when the approved revision changes during production',async()=>{
     await preparePreviewVideos('preview',1)
     await controlPreviewVideos('preview',1,'start',true);await tick()
