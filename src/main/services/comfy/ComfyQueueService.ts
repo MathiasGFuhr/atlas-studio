@@ -112,6 +112,7 @@ export class ComfyQueueService {
   private readonly verifiedLtx25Pods = new Set<string>()
   private readonly clientId = randomUUID()
   private readonly downloads = new Map<string, Promise<void>>()
+  private readonly pendingDownloadPaths = new Set<string>()
   private readonly downloadingProjects = new Map<string, string | null>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private ticking: Promise<void> | null = null
@@ -792,7 +793,10 @@ export class ComfyQueueService {
     if (path.resolve(outputDir) !== path.resolve(batch.outputDir)) {
       this.store.updateBatch(batch.id, { outputDir })
     }
-    const dest = uniqueLipsyncVideoPath(outputDir, job.sceneNumber, ext)
+    // Downloads simultâneos da mesma cena (takes) ainda não criaram o arquivo: o nome fica reservado.
+    const dest = uniqueLipsyncVideoPath(outputDir, job.sceneNumber, ext, [...this.pendingDownloadPaths]
+      .filter((file) => path.dirname(file) === path.resolve(outputDir)).map((file) => path.basename(file)))
+    this.pendingDownloadPaths.add(path.resolve(dest))
     const task = client
       .download(output, dest)
       .then(async (saved) => {
@@ -852,6 +856,7 @@ export class ComfyQueueService {
       .finally(() => {
         this.downloads.delete(job.id)
         this.downloadingProjects.delete(job.id)
+        this.pendingDownloadPaths.delete(path.resolve(dest))
       })
     this.downloads.set(job.id, task)
     this.downloadingProjects.set(job.id, batch.projectId)

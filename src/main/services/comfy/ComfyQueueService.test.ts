@@ -332,6 +332,30 @@ describe('ComfyQueueService', () => {
     )
   })
 
+  it('três takes da mesma cena que baixam juntos viram três arquivos, sem sobrescrever', async () => {
+    fs.writeFileSync(path.join(outputDir, '4.mp4'), 'primeiro take')
+    comfy.download = async (file, destPath) => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      fs.writeFileSync(destPath, file.subfolder + file.filename)
+      return destPath
+    }
+    const take = scenes(1)[0]!
+    const { batch } = service.startBatch({
+      projectId: 'p1', outputDir, reuseExistingOutputs: false,
+      scenes: ['a', 'b', 'c'].map((prompt) => ({ ...take, sceneNumber: 4, prompt })),
+    })
+    await cycle()
+    comfy.finishRunning()
+    comfy.finishRunning()
+    comfy.finishRunning()
+    await cycle()
+    await cycle()
+    expect(statuses(batch.id)).toEqual(['done', 'done', 'done'])
+    expect(new Set(store.listJobs(batch.id).map((job) => job.outputPath)).size).toBe(3)
+    expect(fs.readFileSync(path.join(outputDir, '4.mp4'), 'utf8')).toBe('primeiro take')
+    expect(fs.readdirSync(outputDir)).toHaveLength(4)
+  })
+
   it('cena com erro libera a vaga e pode ser reenviada', async () => {
     const { batch } = service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(6) })
     await cycle()

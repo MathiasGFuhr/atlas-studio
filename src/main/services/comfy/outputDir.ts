@@ -98,9 +98,9 @@ function namesInFolder(dir: string): string[] {
 }
 
 /** Destino livre na pasta lipsync. Se `1.mp4` já existe, grava `1 1.mp4`, `1 2.mp4`… */
-export function uniqueLipsyncVideoPath(dir: string, sceneNumber: number, ext = '.mp4'): string {
+export function uniqueLipsyncVideoPath(dir: string, sceneNumber: number, ext = '.mp4', downloading: Iterable<string> = []): string {
   fs.mkdirSync(dir, { recursive: true })
-  return path.join(dir, uniqueSceneOutputFileName(sceneNumber, ext, reservedOutputFileNames(namesInFolder(dir))))
+  return path.join(dir, uniqueSceneOutputFileName(sceneNumber, ext, [...reservedOutputFileNames(namesInFolder(dir)), ...downloading]))
 }
 
 /** Inventário dos arquivos finalizados na pasta LipSync do próprio projeto.
