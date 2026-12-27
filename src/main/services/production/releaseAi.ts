@@ -32,12 +32,18 @@ export function parseReleaseJson(raw: string | Record<string, unknown>): Record<
   throw new Error('A IA respondeu fora do formato esperado. Tente novamente.')
 }
 
+const NO_AI = 'Conecte uma IA (Codex, Claude ou Antigravity) em Configurações.'
+/** Para antes de gastar qualquer coisa quando não há IA para responder. */
+export function assertReleaseAiReady(deps: NeuralChatRuntimeDeps): void {
+  if (!listNeuralChatProviders(deps).some(p => p.ready)) throw new Error(NO_AI)
+}
+
 /** Mesmos provedores conectados do Chat Neural, somente leitura e sem ferramentas do Atlas. */
 export async function runReleaseAi(deps: NeuralChatRuntimeDeps, request: { name: string; schema: object; prompt: string; images?: string[]; webSearch?: boolean }): Promise<{ data: Record<string, unknown>; provider: string }> {
   const ready = listNeuralChatProviders(deps).filter(p => p.ready)
   // A pesquisa só existe no Codex e no Claude pelo CLI.
   const provider = request.webSearch ? ready.find(p => p.id === 'codex' || (p.id === 'claude' && deps.claudeService?.getStatus().activeModality === 'claude_cli')) : ready[0]
-  if (!provider) throw new Error(request.webSearch ? 'Conecte o Codex ou o Claude (CLI) em Configurações para pesquisar títulos no YouTube.' : 'Conecte uma IA (Codex, Claude ou Antigravity) em Configurações.')
+  if (!provider) throw new Error(request.webSearch ? 'Conecte o Codex ou o Claude (CLI) em Configurações para pesquisar títulos no YouTube.' : NO_AI)
   const images = request.images?.length
     ? (await prepareVisionImageBatch(request.images, { cacheDir: path.join(getUserDataPath(), 'release-packages', 'vision-cache'), maxLongEdgePx: 960, qscale: 4 })).map(i => i.visionPath)
     : []

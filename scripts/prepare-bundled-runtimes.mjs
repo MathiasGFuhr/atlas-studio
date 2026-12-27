@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isStagedAiModelsValid, prepareAiModels } from './prepare-ai-models.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const REPO_ROOT = path.resolve(__dirname, '..')
@@ -294,12 +295,14 @@ async function main() {
   if (checkOnly) {
     const fpOk = isStagedFlowPilotValid()
     const uvOk = process.platform !== 'win32' || isStagedUvValid()
-    console.log(JSON.stringify({ flowpilot: fpOk, uv: uvOk }))
-    process.exit(fpOk && uvOk ? 0 : 1)
+    const aiModelsOk = isStagedAiModelsValid()
+    console.log(JSON.stringify({ flowpilot: fpOk, uv: uvOk, aiModels: aiModelsOk }))
+    process.exit(fpOk && uvOk && aiModelsOk ? 0 : 1)
   }
 
   await prepareFlowPilot(force)
   await prepareUv(force)
+  await prepareAiModels({ force })
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

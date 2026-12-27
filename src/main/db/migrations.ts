@@ -398,6 +398,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyChannelLanguage,
   },
+  {
+    version: 79,
+    name: 'ai-model-usage',
+    backup: true,
+    up: applyAiModelUsage,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -1763,6 +1769,30 @@ function applyChannelLanguage(database: AppDatabase): SchemaStepResult {
   if (database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'channels'").get()) {
     ensureColumn(database, 'channels', 'language', "TEXT NOT NULL DEFAULT ''")
   }
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/** Registro dos modelos gratuitos: quem respondeu e quanto usou, sem o pedido nem a resposta. */
+function applyAiModelUsage(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_model_usage (
+      id TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      requested_model TEXT NOT NULL,
+      served_by TEXT,
+      data_class TEXT NOT NULL,
+      outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'failed', 'blocked', 'diverted')),
+      reason_code TEXT,
+      input_tokens INTEGER,
+      output_tokens INTEGER,
+      duration_ms INTEGER,
+      cost_class TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_model_usage_provider_created
+      ON ai_model_usage(provider, created_at);
+  `)
   return { historyCreated: 0, musicCreated: 0 }
 }
 

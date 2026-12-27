@@ -84,6 +84,17 @@ describe('Pacote de lançamento', () => {
     await expect(generateReleaseArt('m', consent, deps)).rejects.toThrow(/ainda em geração/)
     await expect(generateReleaseArt('m', { ...consent, retryId: view.art[0]!.id }, deps)).rejects.toThrow(/ainda pode estar/)
   })
+  it('segura antes do Flow só a thumb que repete o título da tela e envia quando o usuário confirma', async () => {
+    m.ai.mockResolvedValue({ provider: 'Codex', data: { thumbnails: [{ ...dir, lettering: 'PORTA ABERTA' }, dir, dir], covers: [dir, dir] } })
+    const view = await generateReleaseArt('m', { ...consent, title: 'A Porta Que Você Deixou' }, deps)
+    expect(m.ai.mock.calls[0]![1].prompt).toContain('TÍTULO DO VÍDEO: A Porta Que Você Deixou')
+    expect(m.add).toHaveBeenCalledTimes(4)
+    expect(view.art.map(a => a.status)).toEqual(['held', 'queued', 'queued', 'queued', 'queued'])
+    for (const s of m.scenes) { s.status = 'failed' }
+    const next = await generateReleaseArt('m', { ...consent, retryId: view.art[0]!.id }, deps)
+    expect(m.add).toHaveBeenCalledTimes(5)
+    expect(next.art[0]!.status).toBe('queued')
+  })
   it('mostra a imagem pronta, mantém a original ao gerar outra e avisa as próximas músicas do que já foi usado', async () => {
     const { art } = await generateReleaseArt('m', consent, deps), file = path.join(m.root, 'out.png')
     fs.writeFileSync(file, 'img')

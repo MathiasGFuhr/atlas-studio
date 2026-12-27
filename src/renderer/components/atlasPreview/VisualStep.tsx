@@ -8,7 +8,7 @@ import { StepAction } from './StepHeader'
 
 const statuses={waiting:'Aguardando a vez',queued:'Na fila',running:'Criando…',ready:'Pronta',failed:'Falhou',uncertain:'Conferir no Flow'}
 function directionText(d:NonNullable<NonNullable<PreviewProject['automation']>['direction']>):string{
-  if(d.writing)return `${d.written} de ${d.total} cenas escritas. Pode levar alguns minutos; as imagens só começam depois.`
+  if(d.writing)return `${d.written} de ${d.total} cenas escritas`
   const rest=d.total-d.written,rules=d.memories?` com ${d.memories} ${d.memories===1?'regra':'regras'} do Atlas Neural`:''
   return `${d.provider??'A IA'} escreveu ${d.written} de ${d.total} cenas${rules}.${rest?` ${rest===1?'1 cena ficou':rest+' cenas ficaram'} com o texto de proteção do Atlas.`:''}`
 }
@@ -29,7 +29,7 @@ export function visualTitle(p:PreviewProject):string{
   if(!a)return 'O visual aparece aqui'
   if(a.interrupted||a.status==='failed')return 'A criação das imagens parou'
   if(a.status==='paused')return 'Criação pausada'
-  if(a.status==='analyzing')return a.direction?.writing?'A IA está escrevendo cada cena':'Analisando a música'
+  if(a.status==='analyzing')return a.direction?.writing?'Criando o visual e escrevendo as cenas':'Analisando a música'
   if(a.status==='references')return 'Criando o visual do clipe'
   return 'Este é o visual do clipe'
 }
@@ -37,7 +37,7 @@ function visualText(p:PreviewProject):string{
   const a=p.automation!
   if(a.interrupted||a.status==='failed')return 'O que ficou pronto está guardado. Continue quando quiser.'
   if(a.status==='paused')return a.references.every(r=>r.status==='ready')?'Confira as imagens. Quando estiver do seu gosto, continue para criar as cenas.':'Nenhum pedido novo é enviado enquanto estiver pausado. O que já foi enviado pode terminar.'
-  if(a.status==='analyzing')return 'As imagens começam depois disso. Pode sair desta tela.'
+  if(a.status==='analyzing')return a.direction?.writing?'As imagens são criadas enquanto a IA escreve cada cena. Pode sair desta tela.':'As imagens começam logo depois disso. Pode sair desta tela.'
   if(a.status==='references')return 'As cenas começam sozinhas quando estas imagens ficarem prontas. Pode sair desta tela.'
   if(a.status==='frames')return 'As cenas já estão sendo criadas a partir dele. Clique numa imagem para ver grande, trocar ou pedir outra.'
   return 'Clique numa imagem para ver grande, trocar ou pedir outra.'

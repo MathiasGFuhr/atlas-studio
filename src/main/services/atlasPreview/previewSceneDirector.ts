@@ -8,7 +8,7 @@ import { directAutomaticScene, findMusician } from './automaticDirection'
 import { getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
 import { readArtistCastForChannel } from '../liveDirector/LiveDirectorService'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
-import { runReleaseAi } from '../production/releaseAi'
+import { assertReleaseAiReady, runReleaseAi } from '../production/releaseAi'
 import { getPreviewProjectDir, openingsFromOtherPreviews, shotsFromOtherPreviews } from './AtlasPreviewService'
 import { formatAudioIntelligenceForPrompt } from './previewAudioIntelligence'
 import { collectFullPreviewSystemContext } from './previewChatContext'
@@ -96,10 +96,12 @@ function parse(raw: unknown): Map<number, WrittenScene> {
 
 /**
  * A IA escreve cada cena. Tempos, canto, referências e câmera do mapa continuam do Atlas, e o texto só entra
- * depois de passar pelas proteções. Falha da IA interrompe antes de qualquer envio ao Flow.
+ * depois de passar pelas proteções. Sem IA conectada, para antes de liberar o envio das imagens do visual.
  */
 export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralChatRuntimeDeps = {}): Promise<SceneWriterResult> {
   const { project, scenes, config, layout } = input
+  assertReleaseAiReady(deps)
+  input.onStart?.()
   const context = await collectFullPreviewSystemContext({ project, previewDir: getPreviewProjectDir(project.id), selectedSceneId: null })
   const secondId = config.formation === 'duo' ? config.secondaryChannelId : null
   const second = secondId ? readArtistCastForChannel(secondId) : null
@@ -192,9 +194,9 @@ ${story ? '- Os lugares são os da história, na mesma região: o principal é o
     for (const [i, reason] of again) refused.set(i, reason)
     if (!done.size) break
   }
-  if (!done.size) throw new Error('A IA não conseguiu escrever as cenas. Nada foi enviado ao Flow. Tente retomar a produção.')
-  // A abertura nunca usa o texto fixo, que seria igual em todo vídeo: insiste e, sem uma própria, para antes de gastar.
+  if (!done.size) throw new Error('A IA não conseguiu escrever as cenas. As imagens já criadas estão guardadas. Tente retomar a produção.')
+  // A abertura nunca usa o texto fixo, que seria igual em todo vídeo: insiste e, sem uma própria, para antes de criar as cenas.
   if (opening >= 0 && !done.has(opening)) await ask([opening], refused)
-  if (opening >= 0 && !done.has(opening)) throw new Error('A IA não conseguiu criar uma abertura única para este vídeo. Nada foi enviado ao Flow. Tente retomar a produção.')
+  if (opening >= 0 && !done.has(opening)) throw new Error('A IA não conseguiu criar uma abertura única para este vídeo. As imagens já criadas estão guardadas. Tente retomar a produção.')
   return { scenes: result, provider, written: done.size, memories: memories.count }
 }

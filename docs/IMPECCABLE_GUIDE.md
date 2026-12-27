@@ -64,7 +64,7 @@ O Codex descobre automaticamente `.agents/skills/impeccable/SKILL.md`. Invoque c
    ```
 
 ### 2. Antigravity, Claude Code e Outros Agentes Compatíveis com `.agents/skills/`
-Agentes que leem `.agents/skills/` consomem exatamente a mesma cópia canônica (`.agents/skills/impeccable/SKILL.md`):
+Agentes que leem `.agents/skills/` consomem exatamente a mesma cópia canônica (`.agents/skills/impeccable/SKILL.md`). No Claude Code, `/impeccable` passa pelo atalho `.claude/skills/impeccable/SKILL.md`, que só aponta para ela:
 - Referencie a skill diretamente ou peça `/impeccable <comando> <alvo>` (ex.: `audit`, `critique`, `polish`, `typeset`, `harden`, `layout`).
 - Antes de editar UI, o agente deve carregar `impeccable context` (ou ler `PRODUCT.md` + `DESIGN.md`) e respeitar `reference/craft-floor.md`.
 

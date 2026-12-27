@@ -29,7 +29,8 @@ export type ReleaseTexts = { titles: ReleaseTitle[]; description: string; tags: 
 export type ReleaseResearchExample = { title: string; channel: string; url: string; why: string }
 export type ReleaseResearch = { examples: ReleaseResearchExample[]; patterns: string[]; avoid: string[]; provider: string; checkedAt: string }
 export type ReleaseDirection = { concept: string; lettering: string; typography: string; palette: string; prompt: string }
-export type ReleaseArtStatus = 'queued' | 'running' | 'ready' | 'failed' | 'cancelled' | 'uncertain'
+/** `held`: a conferência do par achou problema e nada foi enviado ao Flow. */
+export type ReleaseArtStatus = 'held' | 'queued' | 'running' | 'ready' | 'failed' | 'cancelled' | 'uncertain'
 export type ReleaseArt = ReleaseDirection & {
   id: string; kind: ProductionArtworkKind
   flowSceneId: string | null; status: ReleaseArtStatus; error?: string; filePath?: string; createdAt: string
@@ -46,10 +47,43 @@ export type ReleaseView = {
   references: ReleaseReference[]
   art: Array<Omit<ReleaseArt, 'filePath' | 'prompt'> & { previewUrl: string | null }>
 }
-export type ReleaseArtRequest = { retryId?: string; confirmedPaidRun: boolean; uploadConsent: boolean }
+/** `title`: título que está na tela, mesmo ainda não salvo. */
+export type ReleaseArtRequest = { retryId?: string; title?: string; confirmedPaidRun: boolean; uploadConsent: boolean }
 export const RELEASE_THUMBS = 3
 export const RELEASE_COVERS = 2
 export const isReleaseArtActive = (status: ReleaseArtStatus) => status === 'queued' || status === 'running'
+
+export const MAX_THUMB_WORDS = 4
+/** Corte aproximado do título na lista do YouTube no celular. */
+export const MOBILE_TITLE_CHARS = 40
+/** Palavras de ligação nos idiomas dos canais: repetir "do" ou "the" não é repetir a ideia. */
+const LINKING_WORDS = new Set((
+  'a o e as os um uma de do da dos das em no na nos nas por pra para com que se me te eu tu ele ela voce meu minha teu tua seu sua mais mas nao ja foi ser sou esta isso ainda quando onde como sem ate so ' +
+  'the an of to in on at and or is are am be it i you he she we my your me with for not this that so but still when where how without ' +
+  'el la los las un una y en con por mi mis tu tus su lo al del es no si yo aun todavia cuando donde sin ' +
+  'der die das den dem ein eine einen und ist bin bist du ich er sie wir mein meine dein deine mit fur von zu im am auf nicht es noch wenn wo wie ohne ' +
+  'le les des et est je il elle mon ma mes ton ta tes dans pour avec ne pas ce il gli di che non per sono mio mia tuo'
+).split(' '))
+const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/ß/g, 'ss')
+const wordsOf = (value: string) => value.normalize('NFC').match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? []
+
+/** Até onde o título aparece no celular, ou null quando cabe inteiro. */
+export function mobileTitleCut(title: string): string | null {
+  const chars = [...title.trim()]
+  if (chars.length <= MOBILE_TITLE_CHARS) return null
+  const head = chars.slice(0, MOBILE_TITLE_CHARS).join('')
+  if (/\s/.test(chars[MOBILE_TITLE_CHARS]!)) return head.trimEnd()
+  return head.replace(/\s+\S*$/, '')
+}
+/** Título e letreiro são lidos juntos: o letreiro precisa somar, não repetir. */
+export function checkReleasePair(title: string, lettering: string): { repeated: string[]; warnings: string[] } {
+  const inTitle = new Set(wordsOf(title).map(fold)), words = wordsOf(lettering), repeated = new Map<string, string>()
+  for (const word of words) { const key = fold(word); if (inTitle.has(key) && !LINKING_WORDS.has(key) && !repeated.has(key)) repeated.set(key, word) }
+  const list = [...repeated.values()], warnings: string[] = []
+  if (list.length) warnings.push(`O letreiro repete ${list.map(w => `“${w}”`).join(', ')} do título.`)
+  if (words.length > MAX_THUMB_WORDS) warnings.push(`O letreiro tem ${words.length} palavras. Acima de ${MAX_THUMB_WORDS}, fica difícil de ler no celular.`)
+  return { repeated: list, warnings }
+}
 
 const strings = (description: string) => ({ type: 'array', items: { type: 'string' }, description })
 /** Schemas estritos: o Codex exige additionalProperties false e todos os campos em required. */

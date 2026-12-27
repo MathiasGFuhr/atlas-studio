@@ -39,10 +39,14 @@ module.exports = async function afterPackBundledRuntimes(context) {
     }
   }
 
+  const { stageAiModels } = await import('./prepare-ai-models.mjs')
+  stageAiModels(path.join(buildRuntimeDir, 'ai-models'), resourcesDir)
+
   const required = [
     path.join(resourcesDir, 'flowpilot', 'dist', 'server', 'main.js'),
     path.join(resourcesDir, 'flowpilot', 'dist', 'cli', 'index.js'),
     path.join(resourcesDir, 'flowpilot', 'node_modules', 'playwright-core', 'package.json'),
+    path.join(resourcesDir, 'ai-models', 'service.mjs'),
     ...(context.electronPlatformName === 'win32'
       ? [
           path.join(resourcesDir, 'ffmpeg.exe'),
@@ -58,7 +62,7 @@ module.exports = async function afterPackBundledRuntimes(context) {
   }
 
   console.log(
-    `[afterPack] Runtimes embutidos verificados em ${resourcesDir} (FFmpeg + FlowPilot v0.1.5 + playwright-core + uv.exe).`,
+    `[afterPack] Runtimes embutidos verificados em ${resourcesDir} (FFmpeg + FlowPilot v0.1.5 + playwright-core + uv.exe + modelos gratuitos).`,
   )
 
   // Compilado aqui para medir o aplicativo já montado e existir antes do NSIS (build/installer.nsh o embute).
