@@ -111,7 +111,7 @@ import {
 } from './liveDirectorEditorTracks'
 import { activeSceneTake, listSceneTakeFiles } from './liveDirectorTakes'
 import { swapSceneTake } from '../../../shared/editor/swapSceneTake'
-import { liveTakeOptionId, offersLiveTakeOptions } from '../../../shared/liveDirector/takeOptions'
+import { LIVE_TAKE_OPTIONS, applyLiveTakeOption, liveTakeOptionId, offersLiveTakeOptions } from '../../../shared/liveDirector/takeOptions'
 import { listComfyOutputs } from '../comfy/comfyStore'
 import {
   listLiveDirectorActiveTasks,
@@ -150,6 +150,8 @@ export interface LiveDirectorRuntimeDeps extends NeuralChatRuntimeDeps {
     filePath: string
     origin: 'file' | 'lipsync'
   }) => Promise<EditorAsset | null>
+  /** Envia os takes à fila do ComfyUI (substituído nos testes). */
+  startSceneTakes?: (projectId: string, refId: string, prompts: string[]) => void | Promise<void>
 }
 
 const VALID_ROLES = new Set<LiveDirectorReferenceRole>([
@@ -6127,6 +6129,32 @@ export async function listLiveDirectorSceneTakes(
       }),
     }
   })
+}
+
+/** Três takes da mesma cena: mesma imagem e mesmo áudio, uma direção de câmera para cada. São 3 gerações na GPU. */
+export async function generateLiveDirectorSceneTakes(
+  projectId: string,
+  sceneId: string,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<void> {
+  const { plan } = await getLiveDirectorWorkspace(projectId, deps)
+  const cut = plan.direction?.layerA.find((scene) => scene.id === sceneId)
+  if (!cut) throw new Error('Cena não encontrada neste show.')
+  if (!offersLiveTakeOptions(cut)) throw new Error('Três takes valem para cenas cantadas a partir de 15 segundos.')
+  const ref = cut.runpodSceneNumber
+    ? lipSyncRefRepository.list({ projectId, status: 'active' })[cut.runpodSceneNumber - 1]
+    : undefined
+  if (!ref || !ref.label.startsWith(`A${String(cut.cutNumber).padStart(2, '0')} ·`)) {
+    throw new Error('A fila ativa não contém esta cena. Prepare a Camada A antes de gerar os takes.')
+  }
+  const prompts = LIVE_TAKE_OPTIONS.map((option) => applyLiveTakeOption(ref.prompt, option.id))
+  const start =
+    deps.startSceneTakes ??
+    (async (project: string, refId: string, list: string[]) => {
+      const { startComfySceneTakes } = await import('../comfy')
+      startComfySceneTakes(project, refId, list)
+    })
+  await start(projectId, ref.id, prompts)
 }
 
 /** Guarda o take escolhido e já o coloca na timeline do Editor, quando ela existe. */

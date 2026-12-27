@@ -10,6 +10,9 @@ import {
 import {
   analyzeLiveDirectorMusic,
   assembleLiveDirectorEditorTimeline,
+  generateLiveDirectorSceneTakes,
+  listLiveDirectorSceneTakes,
+  selectLiveDirectorSceneTake,
   deleteLiveDirectorShow,
   exportLiveDirectorDualAudios,
   generateLiveDirectorDirection,
@@ -249,6 +252,23 @@ export function registerLiveDirectorHandlers(deps?: LiveDirectorRuntimeDeps): vo
     await ownerStationGate.assertAllowed()
     const cleanId = ProjectIdSchema.parse(projectId)
     return assembleLiveDirectorEditorTimeline(cleanId, runtimeDeps)
+  })
+
+  ipcMain.handle(IPC.liveDirector.listSceneTakes, async (_e, projectId: unknown) => {
+    await ownerStationGate.assertAllowed()
+    return listLiveDirectorSceneTakes(ProjectIdSchema.parse(projectId), runtimeDeps)
+  })
+
+  ipcMain.handle(IPC.liveDirector.selectSceneTake, async (_e, projectId: unknown, sceneId: unknown, takePath: unknown) => {
+    await ownerStationGate.assertAllowed()
+    if (typeof sceneId !== 'string' || typeof takePath !== 'string') throw new Error('Take inválido.')
+    return selectLiveDirectorSceneTake(ProjectIdSchema.parse(projectId), sceneId, takePath, runtimeDeps)
+  })
+
+  ipcMain.handle(IPC.liveDirector.generateSceneTakes, async (_e, projectId: unknown, sceneId: unknown) => {
+    await ownerStationGate.assertAllowed()
+    if (typeof sceneId !== 'string') throw new Error('Cena inválida.')
+    return generateLiveDirectorSceneTakes(ProjectIdSchema.parse(projectId), sceneId, runtimeDeps)
   })
 
   ipcMain.handle(IPC.liveDirector.listTasks, async (_e, projectId?: unknown) => {
