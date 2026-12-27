@@ -402,13 +402,13 @@ const CURATED_TEXT_MOTION_IDS = [
 
 export function detectMotionGenreFromContext(corpus: string): AtlasMotionGenre {
   const text = corpus.toLowerCase()
-  if (/gospel|worship|louvor|crist[aã]|igreja|deus|jesus|aleluia|f[eé]|salmo|hino|adorac/.test(text)) {
+  if (/(?<![a-zà-ú])(?:gospel|worship|louvor|crist[aã]|igreja|deus(?![a-zà-ú])|jesus|aleluia|f[eé](?![a-zà-ú])|salmo|hino(?![a-zà-ú])|adora[cç])/.test(text)) {
     return 'Gospel'
   }
-  if (/country|sertanej|folk|americana|rodeo|viol[aã]o|estrada|cowboy|nashville/.test(text)) {
+  if (/(?<![a-zà-ú])(?:country|sertanej|folk|americana|rodeo|viol[aã]o|estrada|cowboy|nashville)/.test(text)) {
     return 'Country'
   }
-  if (/rock|metal|punk|grunge|guitar|riff|banda|heavy|indie rock|alt rock|hardcore/.test(text)) {
+  if (/(?<![a-zà-ú])(?:rock|metal|punk|grunge|guitar|riff|banda(?![a-zà-ú])|heavy|indie rock|alt rock|hardcore)/.test(text)) {
     return 'Rock'
   }
   return 'Geral'
@@ -1103,7 +1103,8 @@ export function buildLocalDeterministicAiPlan(input: {
   ].join(' ')
   const curatedMotion = pickCuratedAtlasMotionIds(genreCorpus)
   const songTitle = input.musicContext?.musicName?.trim() || input.projectName
-  const artistName = input.musicContext?.artistName?.trim() || 'Atlas Studio'
+  // Sem artista conhecido o vídeo sai sem a linha do artista, nunca com um nome inventado.
+  const artistName = input.musicContext?.artistName?.trim() || undefined
 
   const hasEffectGlobal = (id: string) =>
     input.timeline.clips.some((c) => isEffectClip(c) && c.effectId === id)
@@ -1355,7 +1356,7 @@ export function buildLocalDeterministicAiPlan(input: {
         duration: Math.min(4.5, totalDur * 0.3),
         reason: `Abertura cinematográfica AtlasMotion (${curatedMotion.genre}) apresentando a música.`,
       })
-      if (totalDur >= 18) {
+      if (artistName && totalDur >= 18) {
         const firstVocalStart = vocalClips[0]?.start ?? 7.5
         operations.push({
           type: 'add_text_overlay',

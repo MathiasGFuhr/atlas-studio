@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildLocalDeterministicAiPlan, buildEditorAiDirectorPrompt, type EditorAiDirectorOperation } from './aiDirector'
+import { buildLocalDeterministicAiPlan, detectMotionGenreFromContext, buildEditorAiDirectorPrompt, type EditorAiDirectorOperation } from './aiDirector'
 import type { EditorClip, EditorTimeline } from './types'
 
 const clip = (id: string, trackId: string, start: number, length: number): EditorClip =>
@@ -47,5 +47,22 @@ describe('roteiro para a IA conectada', () => {
     expect(prompt).toContain('CRITÉRIO EDITORIAL')
     expect(prompt).toContain('frase musical')
     expect(prompt).toContain('NÃO há piso, teto')
+  })
+})
+
+describe('montagem local: não inventa gênero nem artista', () => {
+  it.each(['Noite de festa', 'Abandono', 'Café com leite', 'Ferrovia'])('"%s" não vira gospel nem rock', (text) => {
+    expect(detectMotionGenreFromContext(text)).toBe('Geral')
+  })
+
+  it.each([['Minha fé', 'Gospel'], ['Louvor e adoração', 'Gospel'], ['Banda de rock', 'Rock'], ['Sertanejo na estrada', 'Country']])('"%s" continua %s', (text, genre) => {
+    expect(detectMotionGenreFromContext(text)).toBe(genre)
+  })
+
+  it('sem artista conhecido, não escreve "Atlas Studio" no vídeo', () => {
+    const ops = plan([clip('a', 'v', 0, 12), clip('b', 'v', 12, 12)])
+    const titles = ops.filter((op) => 'title' in op || 'subtitle' in op)
+    expect(titles.length).toBeGreaterThan(0)
+    expect(JSON.stringify(titles)).not.toContain('Atlas Studio')
   })
 })

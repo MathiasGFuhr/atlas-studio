@@ -62,3 +62,22 @@ Caso de teste pendente (Windows + RunPod, estação autorizada):
 5. Monte a timeline de novo e reabra o app: a escolha permanece. Exporte e confira o lip sync do trecho.
 
 Risco conhecido, não alterado: ao preparar outra fila, o lote normal reaproveita `N.mp4` existente pelo número, mesmo com prompt ou imagem novos (evita pagar duas vezes, mas pode trazer vídeo antigo).
+
+## Rodada 2 · dois clipes até o MP4 (dados sintéticos)
+
+Balada (preset cinematográfico) e festa (preset dinâmico), 24 s cada, canto e instrumental alternados, montagem local (sem IA conectada), exportados a 720p pelo app. “Boca” = clarão no instante de cada bipe do áudio mestre.
+
+Achados e correções:
+- Todo trecho que começava entre dois quadros (ex.: após um corte de aproximação) saía 33 ms adiantado. Corrigido: desvio 0 ms nos 15 bipes (antes, 5 estavam em -33 ms).
+- “festa” recebia vinhetas de culto (o padrão de “fé” casava com qualquer “fe”). Corrigido.
+- O diretor nunca recebia o nome do cantor do canal e escrevia “Atlas Studio” no vídeo. Corrigido.
+
+Não corrigido:
+- A vinheta de encerramento traz o texto fixo “GRATIDÃO” nos dois clipes.
+- No lower third, nome do artista e título da música quase se tocam.
+
+Direção e ritmo: cada preset usou grade e transições próprias. Os cortes de aproximação caíram em pontos diferentes. Julgamento artístico com imagem e música reais não foi feito.
+
+## Falhas da suíte: base x HEAD
+
+Base f570ff3 e HEAD, mesma máquina, mesmas dependências, `--maxWorkers=2`, comparação por arquivo, nome e primeira linha do erro: as mesmas 27 nos dois, nenhuma nova e nenhuma a menos. Só duas mensagens diferem, pelo caminho da pasta.
