@@ -29,6 +29,13 @@ function setup(overrides: Partial<ConstructorParameters<typeof ManualPodCleanup>
 }
 
 describe('ManualPodCleanup', () => {
+  it('agenda o encerramento para 1 minuto depois do fim do lote', () => {
+    const t = setup(); t.schedule()
+    expect(t.entries()[0].dueAt - t.entries()[0].createdAt).toBe(60_000)
+    expect(t.messages.at(-1)).toBe('GPU: clipe concluído. O Pod será desligado e apagado em 1 minuto.')
+    t.service.stop()
+  })
+
   it('espera a folga e depois apaga o Pod com confirmação', async () => {
     const t = setup(); t.schedule()
     await t.service.sweep()

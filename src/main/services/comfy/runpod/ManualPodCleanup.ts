@@ -31,8 +31,9 @@ export type ManualPodCleanupDeps = {
 }
 
 /** Folga para o próximo lote do mesmo clipe (ex.: cenas extras) reaproveitar a GPU. */
-export const MANUAL_POD_GRACE_MS = 2 * 60_000
-const SWEEP_MS = 30_000
+export const MANUAL_POD_GRACE_MS = 60_000
+// Curto para o desligamento acontecer perto do prazo; só roda enquanto há Pod pendente.
+const SWEEP_MS = 10_000
 const MAX_BACKOFF_MS = 10 * 60_000
 
 export class ManualPodCleanup {
@@ -48,7 +49,7 @@ export class ManualPodCleanup {
     const now = this.now()
     const entry: ManualPodCleanupEntry = { ...input, createdAt: now, dueAt: now + MANUAL_POD_GRACE_MS, attempts: 0 }
     this.deps.write([...this.deps.read().filter((row) => row.podId !== input.podId), entry])
-    this.deps.notify(entry, 'GPU: clipe concluído. O Pod será desligado e apagado em 2 minutos.')
+    this.deps.notify(entry, 'GPU: clipe concluído. O Pod será desligado e apagado em 1 minuto.')
     this.deps.log('comfy.manual_pod.delete_scheduled', { podId: input.podId, batchId: input.batchId })
     this.start()
   }
