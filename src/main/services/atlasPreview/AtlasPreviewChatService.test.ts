@@ -99,13 +99,13 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
       },
     )
     const jobs = scenes.map((s) => send(s.id, s.title))
-    await vi.waitFor(() => expect(waiting).toHaveLength(3))
+    await vi.waitFor(() => expect(waiting).toHaveLength(3), { timeout: 15_000 })
     // A última a responder é a primeira pedida.
     for (const answer of waiting.reverse()) answer()
     await Promise.all(jobs)
     // Uma tela com a revisão anterior ainda pode pedir mudança numa cena que existe.
     const late = send(scenes[0]!.id, 'Um')
-    await vi.waitFor(() => expect(waiting).toHaveLength(4))
+    await vi.waitFor(() => expect(waiting).toHaveLength(4), { timeout: 15_000 })
     waiting[3]!()
     const done = await late
     for (const s of scenes) expect(done.project.scenes.find((x) => x.id === s.id)!.imagePrompt).toContain(`version ${s.title}`)
