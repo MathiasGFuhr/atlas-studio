@@ -250,6 +250,9 @@ function PreviewCreatorPanel({
   const waiting = inbox.filter((item) => item.status === 'todo' && (!singerId || item.channelId === singerId))
   const currentSource = sources.find((s) => s.id === sourceId)
   const imported = !existing && Boolean(currentSource)
+  const chosenSong = waiting.find((item) => item.projectId === sourceId)
+  // Com a música escolhida, as outras saem da tela; "Trocar" traz a lista de volta.
+  const songs = chosenSong ? [chosenSong] : imported ? [] : waiting
   const canSubmit = Boolean(currentSource?.tracks.some((t) => t.id === trackId)) && secondId !== ''
 
   return (
@@ -350,8 +353,8 @@ function PreviewCreatorPanel({
         )}
       </div>
 
-      {!existing && waiting.length > 0 && (
-        <InboxPicker items={waiting} selectedId={sourceId} busy={busy} onPick={onChangeSource} />
+      {!existing && songs.length > 0 && (
+        <InboxPicker items={songs} selectedId={sourceId} busy={busy} onPick={onChangeSource} />
       )}
 
       {existing ? (
@@ -372,10 +375,15 @@ function PreviewCreatorPanel({
             <span>Copiar direção e frames salvos do Live Director</span>
           </label>
         </div>
-      ) : imported ? (
-        <p role="status" className="text-sm text-text">
-          Projeto: <strong className="font-semibold">{currentSource?.name}</strong>
-        </p>
+      ) : chosenSong ? null : imported ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p role="status" className="text-sm text-text">
+            Projeto: <strong className="font-semibold">{currentSource?.name}</strong>
+          </p>
+          <Button type="button" variant="secondary" disabled={busy} onClick={() => onChangeSource('')}>
+            Trocar
+          </Button>
+        </div>
       ) : (
         <div className="flex flex-wrap items-center gap-3">
           <Button type="button" disabled={busy || !singerId} icon={<Upload className="h-4 w-4" />} onClick={onImportMusic}>
@@ -410,16 +418,22 @@ function PreviewCreatorPanel({
 function InboxPicker({ items, selectedId, busy, onPick }: { items: MusicInboxItem[]; selectedId: string; busy: boolean; onPick: (projectId: string) => void }) {
   const [failed, setFailed] = useState(false)
   const player = useSongPlayer(useCallback(() => setFailed(true), []))
+  const chosen = items.some((item) => item.projectId === selectedId)
+  function pick(item: MusicInboxItem) {
+    // A música que tocava sai da tela junto com a lista: não pode continuar sem botão de pausa.
+    if (player.trackId !== item.trackId) player.stop()
+    onPick(item.projectId === selectedId ? '' : item.projectId)
+  }
   return (
     <section className="space-y-2">
-      <h3 className="text-xs font-medium text-muted">Projetos a fazer</h3>
+      <h3 className="text-xs font-medium text-muted">{chosen ? 'Música' : 'Projetos a fazer'}</h3>
       {failed && <p role="alert" className="text-xs text-danger">Não foi possível tocar a música.</p>}
       <ul className="max-h-72 divide-y divide-border-soft overflow-y-auto rounded-lg border border-border-soft px-3">
         {items.map((item) => (
           <li key={item.id} className="flex items-center gap-3 py-2">
             <SongPreview player={player} trackId={item.trackId} name={`${item.name} · ${item.channelName}`} duration={item.duration} />
-            <Button type="button" variant={selectedId === item.projectId ? 'primary' : 'secondary'} disabled={busy} aria-pressed={selectedId === item.projectId} onClick={() => onPick(item.projectId)}>
-              {selectedId === item.projectId ? 'Escolhida' : 'Usar'}
+            <Button type="button" variant="secondary" disabled={busy} aria-label={`${chosen ? 'Trocar' : 'Usar'} ${item.name}`} onClick={() => pick(item)}>
+              {chosen ? 'Trocar' : 'Usar'}
             </Button>
           </li>
         ))}
