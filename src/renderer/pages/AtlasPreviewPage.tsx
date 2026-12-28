@@ -477,7 +477,7 @@ export function AtlasPreviewPage(){
     })})
   }
   function askDeleteShow(view:PreviewShowView){
-    ask({title:'Excluir o show?',message:`"${view.show.name}" sai do Atlas Preview com as cenas, imagens, vídeos e conversas das ${view.songs.length} músicas. Os arquivos vão para a Lixeira do Windows. As músicas continuam nos projetos, e o que já está no Editor não muda.`,confirmLabel:'Excluir show',tone:'danger',onConfirm:()=>void run(async()=>{
+    ask({title:'Excluir o show?',message:`"${view.show.name}" sai do Atlas Preview com as cenas, imagens, vídeos e conversas das ${view.songs.length} músicas. Os arquivos vão para a Lixeira do Windows. As músicas continuam nos projetos.${view.show.editorProjectId?' Como o show já foi montado, exclua antes o projeto dele no Editor, que usa estes vídeos.':''}`,confirmLabel:'Excluir show',tone:'danger',onConfirm:()=>void run(async()=>{
       await getAtlasApi().atlasPreviewShows.remove(view.show.id)
       await load()
       setNotice('Show excluído. As músicas continuam nos projetos.')
