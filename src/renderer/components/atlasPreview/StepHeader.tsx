@@ -10,16 +10,17 @@ interface StepHeaderProps {
   done: ReadonlySet<PreviewStep>
   backDisabled: boolean
   onBack: () => void
+  backLabel?: string
   onStep: (step: PreviewStep) => void
   /** Onde a etapa aberta coloca o botão principal (`StepAction`). */
   actionRef: (node: HTMLElement | null) => void
 }
 
-export function StepHeader({ title, subtitle, step, done, backDisabled, onBack, onStep, actionRef }: StepHeaderProps) {
+export function StepHeader({ title, subtitle, step, done, backDisabled, backLabel = 'Voltar às montagens', onBack, onStep, actionRef }: StepHeaderProps) {
   return (
     <header className="ap-top">
       <div className="ap-top-title">
-        <button type="button" className="ap-icon-button" aria-label="Voltar às montagens" title="Voltar às montagens" disabled={backDisabled} onClick={onBack}><ArrowLeft size={18} /></button>
+        <button type="button" className="ap-icon-button" aria-label={backLabel} title={backLabel} disabled={backDisabled} onClick={onBack}><ArrowLeft size={18} /></button>
         <div><h1 title={title}>{title}</h1><p>{subtitle}</p></div>
       </div>
       <nav aria-label="Etapas do Atlas Preview">

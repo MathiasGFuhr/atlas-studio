@@ -8,7 +8,7 @@ describe('Central de produção — contratos',()=>{
     for (const name of ['thumbnail.png','thumb-2.jpg','somvibe (1).png','other.png','thumb.gif','somvibe.mp4','sub/thumb.png','thumb.jpg.exe']) expect(namedProjectArtworkKind(name)).toBeNull()
   })
   it('mantém rotas inequívocas por projeto',()=>{
-    expect(productionPath('x/y','materials')).toBe('/musica/projetos/x%2Fy?aba=materials')
+    expect(productionPath('x/y','publication')).toBe('/musica/projetos/x%2Fy?aba=publication')
     expect(productionFlowPath('music','flow','references')).toBe('/musica/flow/estudio?projeto=flow&aba=references&producao=music')
     expect(productionPath('p1','files')).toBe('/musica/projetos/p1?aba=files')
     expect(productionNavigationContext('/musica/projetos/p1','?aba=files')).toEqual({projectId:'p1',tab:'files'})
@@ -22,7 +22,8 @@ describe('Central de produção — contratos',()=>{
     expect(productionNavigationContext('/musica/faixas/t1','')).toBeNull()
   })
   it('mostra as ferramentas apenas no contexto explícito e identifica a etapa correta',()=>{
-    expect(productionNavigationContext('/musica/projetos/p1','?aba=materials')).toEqual({projectId:'p1',tab:'materials'})
+    // Endereços antigos das artes caem na Publicação, onde elas ficam.
+    expect(productionNavigationContext('/musica/projetos/p1','?aba=materials')).toEqual({projectId:'p1',tab:'publication'})
     expect(productionNavigationContext('/musica/projetos/p%2F2','')).toEqual({projectId:'p/2',tab:'overview'})
     expect(productionNavigationContext('/editor/edit1','?producao=p2')).toEqual({projectId:'p2',tab:'editor'})
     expect(productionNavigationContext('/musica/faixas/track1','?producao=p2')).toEqual({projectId:'p2',tab:'cuts'})

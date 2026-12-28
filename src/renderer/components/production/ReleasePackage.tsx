@@ -7,6 +7,7 @@ import { Card } from '../Card'
 import { ConfirmDialog } from '../Modal'
 import { useToast } from '../Toast'
 import { getAtlasApi } from '../../lib/api'
+import { onProjectsChanged } from '../../lib/projectEvents'
 import { cn } from '../../lib/utils'
 
 export type ReleaseFill = { title: string; description: string; tags: string }
@@ -38,6 +39,8 @@ function useRelease(projectId: string) {
     } catch { if (alive.current && run === seq.current) setFailed(true) }
   }, [api, projectId])
   useEffect(() => { alive.current = true; void load(); return () => { alive.current = false } }, [load])
+  // A letra é salva em Editar projeto; o aviso de falta dela precisa acompanhar.
+  useEffect(() => onProjectsChanged(() => void load()), [load])
   const active = running || Boolean(view?.stage) || Boolean(view?.art.some(a => isReleaseArtActive(a.status)))
   useEffect(() => {
     if (!active) return

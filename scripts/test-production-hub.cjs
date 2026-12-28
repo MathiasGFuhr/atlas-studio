@@ -25,32 +25,40 @@ async function main() {
     }
     const click=selector=>evaluate(`document.querySelector(${JSON.stringify(selector)}).click(); true`)
     const clickText=text=>evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(text)}).click(); true`)
-    const overview=()=>waitFor('document.querySelectorAll(".production-stage").length===6')
     const route=target=>waitFor(`document.querySelector("[data-route]")?.dataset.route===${JSON.stringify(target)}`)
-    const returnToOverview=async()=>{await clickText('Voltar ao teste');await overview()}
-    const breadcrumb=async()=>{await clickText('Visão geral');await overview()}
-    await overview()
+    const openTab=tab=>evaluate(`window.testGo('/musica/projetos/music-1?aba=${tab}');true`)
+    // Sem aba, o projeto abre direto no clipe: a Visão geral não existe mais.
+    await route('/atlas-preview?cantor=channel%3Adaniel&preview=preview-1&producao=music-1')
+    await openTab('cuts')
+    await waitFor('document.body.textContent.includes("Faixas do projeto")')
     assert.equal(await evaluate('document.querySelector("h1").textContent'),'O Céu Não Atrasou')
-    assert.equal(await evaluate('document.querySelector(".production-continue-button").textContent.trim()'),'Continuar edição')
-    assert.equal(await evaluate('document.querySelectorAll(".production-overview img").length'),0)
-    assert.equal(await evaluate(`document.querySelector(${JSON.stringify('[aria-label="Atlas Flow — Concluído"]')})!==null`),true)
-    assert.equal(await evaluate('document.querySelectorAll(".production-resource").length'),2)
+    assert.equal(await evaluate('document.body.textContent.includes("Visão geral")'),false)
+    await openTab('lipsync')
+    await waitFor('document.body.textContent.includes("LipSync de O Céu Não Atrasou")')
+    await clickText('Abrir LipSync')
+    await route('/musica/lipsync?producao=music-1')
+    await openTab('flow')
+    await waitFor('document.body.textContent.includes("Imagens · 20")')
+    await clickText('Imagens · 20')
+    await route('/musica/flow/estudio?projeto=flow-1&aba=images&producao=music-1')
+    await openTab('editor')
+    await waitFor('document.body.textContent.includes("Montagens do projeto")')
+    await clickText('Abrir editor')
+    await route('/editor/editor-1?producao=music-1')
+    await evaluate("window.testNamedArtworks.push({id:'auto-thumb',kind:'thumbnail',name:'thumb.png',width:1280,height:720,filePath:'D:/thumb.png',exists:true,previewUrl:null})")
+    // Endereço antigo das artes: elas ficam na Publicação.
+    await openTab('materials')
+    await waitFor('document.body.textContent.includes("Dados da publicação")&&document.body.textContent.includes("Copiar prompt thumb")&&document.body.textContent.includes("Thumbnails YouTube")&&document.body.textContent.includes("Capa SomVibe")&&!!document.querySelector("input[type=date]")')
     const widths=[]
     win.webContents.debugger.attach('1.3')
-    for(const [width,columns] of [[1500,4],[1150,4],[850,2],[640,2],[320,1]]) {
+    for(const width of [1500,1150,850,640,320]) {
       await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
       await sleep(100)
       const result=await evaluate(`(()=>{
-        const grid=document.querySelector('.production-stage-grid');
-        const workspace=document.querySelector('.production-workspace');
-        const cards=Array.from(grid.children);
-        const height=Math.max(...cards.map(c=>c.getBoundingClientRect().height));
-        const bounds=workspace.getBoundingClientRect();
-        return {columns:getComputedStyle(grid).gridTemplateColumns.split(' ').length, height, overflow:workspace.scrollWidth>workspace.clientWidth+1||Array.from(document.querySelectorAll('.production-stage,.production-resource,.production-header button,.production-continue-button')).some(c=>c.getBoundingClientRect().right>bounds.right+1||c.getBoundingClientRect().left<bounds.left-1)}
+        const workspace=document.querySelector('.production-workspace'),bounds=workspace.getBoundingClientRect();
+        return {overflow:workspace.scrollWidth>workspace.clientWidth+1||Array.from(document.querySelectorAll('.production-header button')).some(b=>b.getBoundingClientRect().right>bounds.right+1||b.getBoundingClientRect().left<bounds.left-1)}
       })()`)
-      assert.equal(result.columns,columns,JSON.stringify({width,...result}))
       assert.equal(result.overflow,false,JSON.stringify({width,...result}))
-      assert.ok(result.height<210,JSON.stringify({width,...result}))
       widths.push({width,...result})
       if(process.env.ATLAS_HUB_SCREENSHOTS){
         const shot=await win.webContents.capturePage()
@@ -58,24 +66,6 @@ async function main() {
       }
     }
     await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false})
-    await click('.production-continue-button')
-    await route('/editor/editor-1?producao=music-1')
-    await returnToOverview()
-    await click('[aria-label="Atlas Flow — Concluído"]')
-    await route('/musica/flow/estudio?projeto=flow-1&aba=images&producao=music-1')
-    await returnToOverview()
-    await click('[aria-label^="LipSync —"]')
-    await route('/musica/lipsync?producao=music-1')
-    await returnToOverview()
-    await click('[aria-label^="Cortes da música —"]')
-    await waitFor('document.body.textContent.includes("Faixas do projeto")')
-    await breadcrumb()
-    await click('[aria-label^="Artes e capas —"]')
-    await waitFor('document.body.textContent.includes("Thumbnails YouTube")')
-    await breadcrumb()
-    await evaluate("window.testNamedArtworks.push({id:'auto-thumb',kind:'thumbnail',name:'thumb.png',width:1280,height:720,filePath:'D:/thumb.png',exists:true,previewUrl:null})")
-    await click('[aria-label^="Publicação e Shorts —"]')
-    await waitFor('document.body.textContent.includes("Dados da publicação")&&document.body.textContent.includes("Abrir Shorts Studio")&&document.body.textContent.includes("Copiar prompt thumb")&&document.body.textContent.includes("Thumbnails YouTube")&&document.body.textContent.includes("Capa SomVibe")&&!!document.querySelector("input[type=date]")')
     await waitFor('window.publicationSnapshot.data.primaryThumbnailId==="auto-thumb"&&document.body.textContent.includes("thumb.png")')
     await clickText('Copiar prompt thumb')
     await waitFor('window.testCopied.some(t=>t.includes("VERSÃO 4.0"))')
@@ -117,8 +107,7 @@ async function main() {
     await waitFor('document.body.textContent.includes("Selecionar pasta existente")')
     await evaluate(`window.testSetFolder(${JSON.stringify(folder)},true)`)
     await waitFor('document.body.textContent.includes("Alterar pasta")')
-    await breadcrumb()
-    await click('[aria-label^="Publicação e Shorts —"]')
+    await openTab('publication')
     await waitFor(`document.querySelector(${JSON.stringify(folderLink)})?.textContent.trim()===${JSON.stringify(folder)}`)
     // O teste do atalho de Arquivos mais abaixo deve observar uma nova chamada.
     await evaluate('window.testOpens.length=0')
@@ -184,26 +173,44 @@ async function main() {
       const shot=await win.webContents.capturePage()
       fs.writeFileSync(path.join(process.env.ATLAS_HUB_SCREENSHOTS,'publication-thumb-prompt.png'),shot.toPNG())
     }
-    await breadcrumb()
-    await click('.production-resource:first-child')
-    await waitFor('document.body.textContent.includes("Gemini")')
-    await clickText('Gemini')
-    await waitFor('window.testOpens.includes("https://gemini.google.com/app/mock")')
-    await breadcrumb()
-    await click('.production-resource:last-child')
+    await openTab('files')
     await waitFor('document.body.textContent.includes("Pasta do projeto")')
     await clickText('Abrir pasta')
     await waitFor('window.testOpens.includes("music-1")')
     await clickText('Remover projeto')
     await waitFor('document.querySelector("[role=dialog]")?.textContent.includes("Os arquivos físicos não serão apagados")')
     await click('[role=dialog] button[aria-label=Fechar]')
-    await breadcrumb()
+    // A letra é cadastrada em Editar projeto e o aviso da Publicação some na hora.
+    await openTab('publication')
+    const noLyrics='document.body.textContent.includes("Esta música está sem letra")'
+    await waitFor(noLyrics)
     await clickText('Editar projeto')
-    await waitFor('document.querySelector("[role=dialog] input")?.value==="O Céu Não Atrasou"')
-    await click('[role=dialog] button[aria-label=Fechar]')
+    await waitFor('Array.from(document.querySelectorAll("[role=dialog] input")).some(i=>i.value==="O Céu Não Atrasou")')
+    const lyrics='Primeira linha\nSegunda linha'
+    await evaluate(`(()=>{
+      const area=Array.from(document.querySelectorAll('[role=dialog] label')).find(l=>l.textContent.includes('Letra da música')).querySelector('textarea');
+      area.scrollIntoView({block:'center'});
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(area,${JSON.stringify(lyrics)});
+      area.dispatchEvent(new Event('input',{bubbles:true}));
+      return true;
+    })()`)
+    if(process.env.ATLAS_HUB_SCREENSHOTS){
+      await sleep(250)
+      const shot=await win.webContents.capturePage()
+      fs.writeFileSync(path.join(process.env.ATLAS_HUB_SCREENSHOTS,'edit-lyrics.png'),shot.toPNG())
+    }
+    await clickText('Salvar alterações')
+    await waitFor('!document.querySelector("[role=dialog]")&&!('+noLyrics+')')
+    assert.equal(await evaluate('window.testUpdates.at(-1).songLyrics'),lyrics)
+    // Sem mexer na letra, ela não vai no salvamento.
+    await clickText('Editar projeto')
+    await waitFor('Array.from(document.querySelectorAll("[role=dialog] textarea")).some(t=>t.value.startsWith("Primeira linha"))')
+    await clickText('Salvar alterações')
+    await waitFor('!document.querySelector("[role=dialog]")')
+    assert.equal(await evaluate('"songLyrics" in window.testUpdates.at(-1)'),false)
     await clickText('Projetos')
     await route('/musica?cantor=channel%3Adaniel')
-    const report={ok:true,widths,actions:['editor','flow','lipsync','cuts','artwork','publication and shorts','conversation','folder','delete confirmation','edit','catalog']}
+    const report={ok:true,widths,actions:['project opens clip','editor','flow','lipsync','cuts','artwork','publication','folder','delete confirmation','edit lyrics','catalog']}
     console.log('[production-hub-report]',JSON.stringify(report))
     if(process.env.ATLAS_PRODUCTION_HUB_REPORT)fs.writeFileSync(process.env.ATLAS_PRODUCTION_HUB_REPORT,JSON.stringify(report))
   } catch(error) {

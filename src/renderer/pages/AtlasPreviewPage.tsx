@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { projectCatalogPath } from '../lib/projectCatalogGroups'
 import { Check, Clapperboard, Loader2, Map as MapIcon, Maximize2, Minus, Pause, Play, Plus, RefreshCw, Rows3 } from 'lucide-react'
 import { getAtlasApi } from '../lib/api'
 import { useComfyQueue } from '../hooks/useComfyQueue'
@@ -129,7 +130,7 @@ function sceneSinger(p:PreviewProject,draft:SceneDraft):string|undefined{
   const [first,second]=(p.layouts.find(l=>l.id===draft.layoutId)??p.layouts[0]).entities.filter(e=>e.kind==='singer').map(e=>e.name)
   return voiceLabel(draft.voice,{primary:first??'Cantor',secondary:second??'Segundo cantor'})
 }
-function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
+function Workspace({initial,onBack,backLabel}:{initial:PreviewProject;onBack:()=>void;backLabel?:string}){
   const comfyQueue=useComfyQueue()
   const {ask,dialog}=useConfirm()
   const [p,setP]=useState(initial)
@@ -323,7 +324,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   const openChat=()=>setSideMode('chat')
   const openStage=()=>setStageOpen(true)
   return <div className="ap-workspace">{dialog}
-    <StepHeader title={shortName(p.name)} subtitle={`${p.scenes.length?`${p.scenes.length} ${p.scenes.length===1?'cena':'cenas'} · `:''}${minutes(p.duration)}`} step={step} done={finishedSteps(p,videoProduction)} backDisabled={busy} onBack={onBack} onStep={setStep} actionRef={setSlot}/>
+    <StepHeader backLabel={backLabel} title={shortName(p.name)} subtitle={`${p.scenes.length?`${p.scenes.length} ${p.scenes.length===1?'cena':'cenas'} · `:''}${minutes(p.duration)}`} step={step} done={finishedSteps(p,videoProduction)} backDisabled={busy} onBack={onBack} onStep={setStep} actionRef={setSlot}/>
     {error&&<div role="alert" className="ap-error ap-error-sticky">{error} <button type="button" onClick={()=>setError('')}>Fechar</button></div>}
     {step==='idea'&&<IdeaStep p={p} busy={busy} concept={concept} slot={slot} modelField={modelField} stageDirty={stageDirty} onOpenStage={openStage} onSecondSinger={setSecondSinger} onStart={startAuto} onStep={setStep}/>}
     {step==='visual'&&<VisualStep p={p} busy={busy} slot={slot} modelField={modelField} onOpenStage={openStage} onPause={pauseAuto} onResume={resumeAuto} onFinish={askFinish} onReconcile={release=>release?askRelease():void reconcileFlow(false)} onRegenerateReference={input=>run(()=>api().regenerateReference(p.id,p.revision,input))} onSelectReferenceVersion={(key,refId)=>run(()=>api().selectReferenceVersion(p.id,p.revision,key,refId))} onImportReference={key=>run(()=>api().importAutomaticReference(p.id,p.revision,key))} onStep={setStep}/>}
@@ -514,7 +515,7 @@ export function AtlasPreviewPage(){
 
   if(p){
     return <PageShell className="ap-shell">
-      <Workspace key={p.id} initial={p} onBack={()=>{const producao=searchParams.get('producao');if(producao){navigate('/musica/projetos/'+encodeURIComponent(producao));return}setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
+      <Workspace key={p.id} initial={p} backLabel={searchParams.get('producao')?'Voltar aos projetos':undefined} onBack={()=>{if(searchParams.get('producao')){navigate(projectCatalogPath(searchParams.get('cantor')??undefined));return}setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
     </PageShell>
   }
 
