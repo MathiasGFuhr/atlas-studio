@@ -229,6 +229,10 @@ export interface PreviewProject {
   automation?: PreviewAutomation; sourceChannelId?: string|null;
   /** Segundo cantor escolhido ao criar a montagem. */
   secondaryChannelId?: string|null;
+  /** Música de um show: divide o visual com as outras e é montada junto com elas. */
+  showId?: string;
+  /** Duração da música sem o respiro do show, que `duration` inclui. */
+  songDuration?: number;
   approvedRevision: number|null; flowProjectId: string|null; flowBatchId: string|null; createdAt: string; updatedAt: string
 }
 /** Projeto criado pela música tem o nome dela: não repete. */
@@ -246,7 +250,7 @@ export interface PreviewCatalogSource {
 }
 export interface PreviewCatalogItem
   extends Pick<PreviewProject, 'id' | 'name' | 'channelName' | 'duration' | 'updatedAt' | 'approvedRevision'> {
-  sourceProjectId?: string; sourceChannelId?: string | null; mode?: PreviewProject['mode'];
+  sourceProjectId?: string; sourceChannelId?: string | null; mode?: PreviewProject['mode']; showId?: string
   sceneCount?: number; readySceneCount?: number; coverUrl?: string | null; automationRunning?: boolean
   /** Presente só enquanto há vídeos desta montagem sendo gerados. */
   videoRun?: { ready: number; total: number }
