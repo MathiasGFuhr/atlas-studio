@@ -954,6 +954,20 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    expect(p.automation!.references.find(r=>r.key==='band')!.referenceId).toBe(v1BandId)
    expect(mocks.startBatch.mock.calls.length).toBe(callsBeforeRollback)
  })
+ it('o carro da história ganha imagem própria e só as cenas em que ele aparece a recebem',async()=>{
+   vi.useFakeTimers();castFixture()
+   const concept={title:'t',story:'s',mood:'',wardrobeSinger:'w',wardrobeSecond:'',wardrobeBand:'',scenery:'trapiche',props:'',lighting:'',palette:'',camera:'',audience:'',moments:[{start:0,end:4,title:'Garagem',idea:'ele liga o carro'}],objects:[{name:'Carro antigo',english:'vintage car',look:'sedã bege fosco'}]}
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,withBand:false,presentation:'clip',audience:false,concept},true,true)
+   for(let i=0;i<60&&p.automation?.status!=='review';i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);p=syncPreview(p.id)}
+   expect(p.automation!.status).toBe('review')
+   const job=p.automation!.references.find(r=>r.key==='object-1')!,file=p.references.find(r=>r.id===job.referenceId)!.path
+   const sent=(s:(typeof p.scenes)[number])=>mocks.addScene.mock.calls.map(c=>c[1]).find(o=>o.imagePrompt.startsWith(s.imagePrompt))!
+   const early=p.scenes.filter(s=>(s.start+s.end)/2<4),late=p.scenes.filter(s=>(s.start+s.end)/2>=4)
+   expect(early.length).toBeGreaterThan(0);expect(late.length).toBeGreaterThan(0)
+   for(const s of early){expect(sent(s).refOverrides.includeIds).toContain(file);expect(sent(s).imagePrompt).toContain('OBJECT LOCK: the attached object reference sheet shows "Carro antigo"')}
+   for(const s of late){expect(sent(s).refOverrides.includeIds).not.toContain(file);expect(sent(s).imagePrompt).not.toContain('OBJECT LOCK')}
+ })
  it('cenas da banda e do cantor ficam no lugar da foto de cenário e em cima do palco',async()=>{
    vi.useFakeTimers();castFixture()
    let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})

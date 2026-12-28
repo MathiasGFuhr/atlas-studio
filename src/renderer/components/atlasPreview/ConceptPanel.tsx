@@ -12,7 +12,7 @@ import { VoiceConversationButton, VoiceConversationPanel } from '../voice/VoiceC
 import { Button } from './controls'
 import { conceptErrorText, type PreviewConceptState } from './usePreviewConcept'
 
-type TextKey = Exclude<keyof PreviewConceptIdea, 'moments'>
+type TextKey = Exclude<keyof PreviewConceptIdea, 'moments' | 'objects'>
 const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`
 
 export const conceptStageText = { music: 'Ouvindo e analisando a música…', idea: 'Escrevendo a ideia do clipe…' }
@@ -86,6 +86,25 @@ function IdeaMoments({ concept, idea, locked }: { concept: PreviewConceptState; 
   )
 }
 
+function IdeaObjects({ concept, idea, locked }: { concept: PreviewConceptState; idea: PreviewConceptIdea; locked: boolean }) {
+  const objects = idea.objects ?? []
+  if (!objects.length) return null
+  return (
+    <section className="ap-idea-moments" aria-label="Objetos que se repetem">
+      <h3>Objetos que aparecem em mais de uma cena</h3>
+      <div className="ap-idea-facts">
+        {objects.map((o, i) => (
+          <div key={o.name}>
+            <EditableText short={false} label={o.name} value={o.look} max={400} locked={locked} onChange={(look) => concept.changeIdea({ objects: objects.map((old, n) => (n === i ? { ...old, look } : old)) })} />
+            <button type="button" className="ap-link" disabled={locked} aria-label={`Remover objeto: ${o.name}`} onClick={() => concept.changeIdea({ objects: objects.filter((_, n) => n !== i) })}><Trash2 size={13} /> Remover</button>
+          </div>
+        ))}
+      </div>
+      <p className="ap-hint">Cada um ganha uma imagem no Visual, para sair igual em todas as cenas. Para incluir outro, peça na conversa.</p>
+    </section>
+  )
+}
+
 const MAIN_TEXTS: readonly TextKey[] = ['wardrobeSinger', 'scenery', 'lighting', 'camera']
 
 export function ConceptPanel({ concept, singer, disabled }: { concept: PreviewConceptState; singer: string; disabled: boolean }) {
@@ -121,6 +140,7 @@ export function ConceptPanel({ concept, singer, disabled }: { concept: PreviewCo
         <button type="button" className="ap-link" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
           {showAll ? 'Mostrar só o resumo' : `Ler tudo, com ${others.filter((f) => !MAIN_TEXTS.includes(f.key)).map((f) => f.label.replace(/^Roupa · /, 'roupa da ').replace('roupa da segundo', 'roupa do segundo').toLowerCase()).join(', ')}`}
         </button>
+        <IdeaObjects concept={concept} idea={idea} locked={locked} />
         <IdeaMoments concept={concept} idea={idea} locked={locked} />
         {concept.basis.length > 0 && <p className="ap-hint">Base da ideia: {concept.basis.join(', ')}{concept.provider ? ` · ${concept.provider}` : ''}</p>}
       </div>
@@ -240,6 +260,7 @@ export function ApprovedConcept({ idea, singer, config }: { idea: PreviewConcept
       <p className="ap-hint">Esta ideia já virou imagens e fica aqui para consulta. Para mudar algo, troque uma imagem no Visual ou peça na conversa das Cenas.</p>
       <dl>
         {ideaFields({ config }, singer).filter((f) => idea[f.key]).map((f) => <div key={f.key} className={f.key === 'story' ? 'ap-idea-wide' : undefined}><dt>{f.label}</dt><dd>{idea[f.key]}</dd></div>)}
+        {idea.objects?.map((o) => <div key={o.name}><dt>Objeto · {o.name}</dt><dd>{o.look}</dd></div>)}
         {idea.moments.map((m, i) => <div key={i}><dt>{clock(m.start)} a {clock(m.end)}{m.title ? ` · ${m.title}` : ''}</dt><dd>{m.idea}</dd></div>)}
       </dl>
     </section>

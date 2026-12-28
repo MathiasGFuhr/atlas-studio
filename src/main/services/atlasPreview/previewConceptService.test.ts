@@ -30,7 +30,9 @@ const idea: PreviewConceptIdea = {
 const answer = (over: object = {}, settings: object = { presentation: 'show', withBand: false, audience: true }) => ({ data: { reply: 'Ouvi saudade.', idea: { ...idea, ...over }, settings }, provider: 'Codex' })
 
 beforeEach(() => {
-  m.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-concept-'))
+  // Pasta própria acima: os outros clipes são as pastas vizinhas.
+  m.dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-concept-')), 'p')
+  fs.mkdirSync(m.dir)
   m.project = { id: 'p', name: 'Volta', sourceProjectId: 's', trackId: 't', duration: 60, captions: [{ start: 5, end: 9, text: 'Na estrada' }] }
   m.ai.mockReset(); m.analyze.mockReset().mockResolvedValue(undefined); m.plan = null; m.band = []
 })
@@ -107,6 +109,108 @@ describe('ideia do clipe', () => {
     expect(withIdea.stage).not.toContain('camisa de linho')
     expect(withIdea.audience).toContain('vizinhos sentados')
     expect(jobs(config).stage).not.toMatch(/APPROVED|undefined/)
+  })
+
+  it('a ideia lista os objetos que se repetem, e a conversa mantém a lista que a IA não devolveu', async () => {
+    const car = { name: 'Carro antigo', english: 'vintage car', look: 'sedã bege fosco' }
+    m.ai.mockResolvedValue(answer({ objects: [car, { name: ' ', look: 'x' }, { ...car, look: 'repetido' }] }))
+    const snap = await askPreviewConcept({ previewId: 'p', config, idea: null })
+    expect(snap.idea?.objects).toEqual([car])
+    expect(m.ai.mock.calls[0][1].prompt).toContain('objects: todo objeto')
+    m.ai.mockResolvedValue(answer())
+    expect((await askPreviewConcept({ previewId: 'p', config, idea: snap.idea, text: 'muda a luz' })).idea?.objects).toEqual([car])
+  })
+
+  describe('figurino único em cada clipe', () => {
+    const suede = 'Jaqueta de camurça vinho envelhecida, camiseta preta de algodão, jeans reto grafite e botas marrons de couro'
+    const wool = 'Casaco de lã azul-marinho, camisa cinza-claro de algodão, calça de sarja bege e sapatos pretos de couro'
+    const fresh = 'Camisa de veludo verde-oliva, calça de linho branca e chapéu de feltro caramelo'
+    const clip = (id: string, plan: object, concept?: object) => {
+      const dir = path.join(path.dirname(m.dir), id)
+      fs.mkdirSync(dir)
+      fs.writeFileSync(path.join(dir, 'plan.json'), JSON.stringify({ id, name: id, channelName: 'Marcos', sourceChannelId: 'c1', updatedAt: '2026-12-28', references: [], ...plan }))
+      if (concept) fs.writeFileSync(path.join(dir, 'concept.json'), JSON.stringify(concept))
+    }
+    const prompt = (call: number) => m.ai.mock.calls[call][1].prompt as string
+    beforeEach(() => { m.project.sourceChannelId = 'c1' })
+
+    it('a IA recebe os looks dos outros clipes, inclusive ideias ainda não aprovadas, e não copia a foto oficial', async () => {
+      clip('Aprovado', { automation: { config: { concept: { ...idea, wardrobeSinger: suede } }, references: [] } })
+      clip('Rascunho', {}, { idea: { ...idea, wardrobeSinger: wool } })
+      m.ai.mockResolvedValue(answer({ wardrobeSinger: fresh }))
+      const snap = await askPreviewConcept({ previewId: 'p', config, idea: null })
+      expect(prompt(0)).toContain(suede)
+      expect(prompt(0)).toContain(wool)
+      expect(prompt(0)).toContain('não copie a roupa das fotos oficiais')
+      expect(m.ai).toHaveBeenCalledOnce()
+      expect(snap.idea?.wardrobeSinger).toBe(fresh)
+    })
+
+    it('look repetido de outro clipe ou da foto oficial volta para a IA refazer', async () => {
+      clip('Aprovado', { automation: { config: { concept: { ...idea, wardrobeSinger: suede } }, references: [] } })
+      m.ai.mockResolvedValueOnce(answer({ wardrobeSinger: 'Jaqueta vinho de camurça fosca, camiseta preta, jeans carvão e botas de couro marrom-escuro' }))
+      const official = answer({ wardrobeSinger: wool })
+      m.ai.mockResolvedValueOnce({ ...official, data: { ...official.data, official: { singer: 'casaco azul de lã, camisa cinza', second: '', band: '' } } })
+      m.ai.mockResolvedValueOnce(answer({ wardrobeSinger: fresh }))
+      const snap = await askPreviewConcept({ previewId: 'p', config, idea: null })
+      expect(m.ai).toHaveBeenCalledTimes(3)
+      expect(prompt(1)).toContain('"Aprovado"')
+      expect(prompt(2)).toContain('foto oficial')
+      expect(snap.idea?.wardrobeSinger).toBe(fresh)
+      expect(snap.messages).toHaveLength(1)
+    })
+
+    it('a banda também não repete, e se a IA insistir a pessoa é avisada', async () => {
+      const band = 'Guitarrista de jaqueta jeans grafite, baterista de camisa preta de sarja, botas marrons'
+      clip('Aprovado', { automation: { config: { concept: { ...idea, wardrobeSinger: wool, wardrobeBand: band } }, references: [] } })
+      m.ai.mockResolvedValue(answer({ wardrobeSinger: fresh, wardrobeBand: band }))
+      const snap = await askPreviewConcept({ previewId: 'p', config: { ...config, withBand: true }, idea: null })
+      expect(m.ai).toHaveBeenCalledTimes(3)
+      expect(snap.messages[0].text).toMatch(/roupa da banda ainda ficou parecida com a do clipe "Aprovado"/)
+    })
+
+    it('se a IA cair ao refazer a roupa, a ideia pronta fica, com o aviso', async () => {
+      clip('Aprovado', { automation: { config: { concept: { ...idea, wardrobeSinger: suede } }, references: [] } })
+      m.ai.mockResolvedValueOnce(answer({ wardrobeSinger: suede })).mockRejectedValueOnce(new Error('sem conexão'))
+      const snap = await askPreviewConcept({ previewId: 'p', config, idea: null })
+      expect(snap).toMatchObject({ idea: { title: 'Volta' }, error: null })
+      expect(snap.messages[0].text).toContain('a roupa do cantor ainda ficou parecida')
+    })
+
+    it('duas ideias criadas ao mesmo tempo não saem com o mesmo look', async () => {
+      m.ai.mockImplementationOnce(async () => {
+        clip('Paralelo', {}, { idea: { ...idea, wardrobeSinger: suede } })
+        return answer({ wardrobeSinger: suede })
+      })
+      m.ai.mockResolvedValueOnce(answer({ wardrobeSinger: fresh }))
+      expect((await askPreviewConcept({ previewId: 'p', config, idea: null })).idea?.wardrobeSinger).toBe(fresh)
+    })
+
+    it('a roupa que a pessoa pediu prevalece, na conversa e no que ela já tem em mente', async () => {
+      clip('Aprovado', { automation: { config: { concept: { ...idea, wardrobeSinger: suede } }, references: [] } })
+      m.ai.mockResolvedValue(answer({ wardrobeSinger: suede }))
+      await askPreviewConcept({ previewId: 'p', config, idea, text: 'quero a jaqueta vinho' })
+      await askPreviewConcept({ previewId: 'p', config: { ...config, brief: 'cantor de jaqueta vinho' }, idea: null })
+      expect(m.ai).toHaveBeenCalledTimes(2)
+    })
+
+    it('clipe sem figurino escrito mostra a foto do look à IA', async () => {
+      const file = path.join(path.dirname(m.dir), 'look.png')
+      fs.writeFileSync(file, 'x')
+      clip('Antigo', { references: [{ id: 'r', path: file }], automation: { config: {}, references: [{ key: 'singer', referenceId: 'r' }] } })
+      m.ai.mockResolvedValue(answer({ wardrobeSinger: fresh }))
+      await askPreviewConcept({ previewId: 'p', config, idea: null })
+      expect(m.ai.mock.calls[0][1].images).toEqual([file])
+      expect(prompt(0)).toContain('1 última imagem')
+    })
+
+    it('na imagem do look, a foto oficial vale para a pessoa e não para a roupa', () => {
+      const layout = { entities: [{ kind: 'singer', name: 'Marcos' }], cameras: [{ id: 'c' }] } as unknown as StageLayout
+      const jobs = referencePlan({ ...config, withBand: true, concept: idea }, layout, { bandMembers: [], wardrobeNotes: 'sempre de couro' } as never, null, { main: 'r', band: 'b' })
+      for (const key of ['singer', 'band']) expect(jobs.find((j) => j.key === key)!.prompt).toContain('Do NOT copy the clothing')
+      // O figurino aprovado não concorre com o gosto do cadastro.
+      expect(jobs[0].prompt).not.toContain('sempre de couro')
+    })
   })
 })
 

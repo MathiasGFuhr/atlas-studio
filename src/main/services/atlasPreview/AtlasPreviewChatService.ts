@@ -11,6 +11,7 @@ import type {
   PreviewAiSendInput,
   PreviewAiSendResult,
 } from '../../../shared/atlasPreview/chat'
+import { isObjectReferenceKey, MAX_SCENE_OBJECTS } from '../../../shared/atlasPreview/storyObjects'
 import { PreviewAiActionSchema } from '../../../shared/atlasPreview/chat'
 import { usableVoiceTurns, voiceFromText, voiceTakes, type PreviewVoice } from '../../../shared/atlasPreview/voices'
 import { readPreviewVoices } from './previewVoiceStore'
@@ -444,6 +445,11 @@ function findReferences(
   return present([findReferenceByRoleOrName(project, want)])
 }
 
+/** Imagens (de qualquer versão) dos objetos que voltam no clipe: valem em toda faixa, ao contrário do microfone. */
+function storyObjectIds(project: PreviewProject): Set<string> {
+  return new Set((project.automation?.references ?? []).filter((j) => isObjectReferenceKey(j.key)).flatMap((j) => [j.referenceId, ...(j.historyReferenceIds ?? [])]).filter((id): id is string => Boolean(id)))
+}
+
 function findReferenceByRoleOrName(
   project: PreviewProject,
   want: 'singer' | 'band' | 'stage' | 'object' | 'camera' | 'audience',
@@ -463,7 +469,8 @@ function findReferenceByRoleOrName(
   }
   const byAuto = project.automation?.references.find((r) => r.key === want)?.referenceId
   if (byAuto) return project.references.find((r) => r.id === byAuto)
-  return project.references.find((r) => r.role === want)
+  const story = storyObjectIds(project)
+  return project.references.find((r) => r.role === want && !story.has(r.id))
 }
 
 function resolveReferenceIds(
@@ -475,8 +482,9 @@ function resolveReferenceIds(
   cameraId?: string,
 ): string[] {
   const validSet = new Set(project.references.map((r) => r.id))
+  const story = storyObjectIds(project)
   const isForbiddenForNonVocal = (refId: string) => {
-    if (track === 'singer') return false
+    if (track === 'singer' || story.has(refId)) return false
     const ref = project.references.find((r) => r.id === refId)
     if (!ref) return true
     if (ref.role === 'singer' || ref.role === 'object' || ref.role === 'camera') return true
@@ -508,7 +516,8 @@ function resolveReferenceIds(
       .filter((id) => !isForbiddenForNonVocal(id))
   }
 
-  return [...new Set(picked)].slice(0, 3)
+  const all = [...new Set(picked)]
+  return [...all.filter((id) => !story.has(id)).slice(0, 3), ...all.filter((id) => story.has(id)).slice(0, MAX_SCENE_OBJECTS)]
 }
 
 const CROWD_SINGING_RULE = 'AUDIENCE SINGING SHOT: the crowd sings along with open mouths; DO NOT depict the lead singer at a vocal microphone and no oversized floating props.'

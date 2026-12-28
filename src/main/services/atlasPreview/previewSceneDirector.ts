@@ -1,5 +1,6 @@
 import type { PreviewCaption } from '../../../shared/atlasPreview/contracts'
 import { brollMayShowPerformance, mentionsPerformance } from '../../../shared/atlasPreview/sceneRealism'
+import { storyObjects } from '../../../shared/atlasPreview/storyObjects'
 import { PRESENTATIONS, tellsStory } from '../../../shared/atlasPreview/presentations'
 import { hasPortuguese } from '../../../shared/atlasPreview/promptLanguage'
 import { mentionsSinger } from '../../../shared/atlasPreview/voices'
@@ -24,8 +25,8 @@ const SCHEMA = {
     scenes: {
       type: 'array',
       items: {
-        type: 'object', additionalProperties: false, required: ['n', 'track', 'title', 'shot', 'motion', 'musician'],
-        properties: { n: { type: 'integer' }, track: { type: 'string', enum: ['singer', 'band', 'audience', 'broll'] }, title: text, shot: text, motion: text, musician: text },
+        type: 'object', additionalProperties: false, required: ['n', 'track', 'title', 'shot', 'motion', 'musician', 'objects'],
+        properties: { n: { type: 'integer' }, track: { type: 'string', enum: ['singer', 'band', 'audience', 'broll'] }, title: text, shot: text, motion: text, musician: text, objects: { type: 'array', items: text } },
       },
     },
   },
@@ -89,7 +90,7 @@ function parse(raw: unknown): Map<number, WrittenScene> {
   for (const item of Array.isArray(raw) ? raw : []) {
     const v = (item ?? {}) as Record<string, unknown>
     const str = (key: string, max: number) => (typeof v[key] === 'string' ? (v[key] as string).replace(/\s+/g, ' ').trim().slice(0, max).replace(/[.\s]+$/, '') : '')
-    if (typeof v.n === 'number' && !out.has(v.n)) out.set(v.n, { track: str('track', 20) as WrittenScene['track'], title: str('title', 90), shot: str('shot', 900), motion: str('motion', 300), musician: str('musician', 120) })
+    if (typeof v.n === 'number' && !out.has(v.n)) out.set(v.n, { track: str('track', 20) as WrittenScene['track'], title: str('title', 90), shot: str('shot', 900), motion: str('motion', 300), musician: str('musician', 120), objects: Array.isArray(v.objects) ? v.objects.filter((o): o is string => typeof o === 'string') : [] })
   }
   return out
 }
@@ -119,6 +120,7 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
   const captions = project.captions ?? []
   const performanceInBroll = brollMayShowPerformance(config.presentation)
   const story = tellsStory(config.presentation)
+  const objects = storyObjects(config)
   const opening = scenes.findIndex((s) => isOpeningScene(s.spec))
   const usedTitles = new Set(elsewhere.map((s) => s.title.trim().toLowerCase()))
 
@@ -130,6 +132,8 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
     config.brief ? `PEDIDO DO USUÁRIO (prevalece sobre o seu gosto):\n${config.brief}` : '',
     config.concept ? `IDEIA APROVADA (siga fielmente):\n${JSON.stringify(idea)}` : '',
     moments.length ? `MOMENTOS APROVADOS:\n${moments.map((m) => `${m.start}-${m.end}s ${m.title}: ${m.idea}`).join('\n')}` : '',
+    objects.length ? `OBJETOS COM IMAGEM DE REFERÊNCIA (os mesmos do começo ao fim):\n${objects.map((o) => `${o.key}: ${o.name}${o.english ? ` (${o.english})` : ''}. ${o.look}`).join('\n')}\nEm "objects", liste as chaves dos que aparecem na cena, mesmo que só uma parte (painel, volante ou porta contam como o carro); lista vazia se nenhum aparece. No shot, chame o objeto pelo nome em inglês e não mude cor, modelo nem estado.` : '',
+    `OBJETOS QUE VOLTAM: ${objects.length ? 'só os da lista acima podem' : 'nenhum objeto marcante pode'} aparecer em mais de uma cena. Qualquer outro aparece uma única vez, porque sem imagem de referência sairia diferente.${objects.length ? '' : ' Deixe "objects" vazio.'}`,
     memories.block ? `REGRAS QUE O USUÁRIO JÁ CONFIRMOU NO ATLAS NEURAL (respeite em todas as cenas; ideias de outra locação servem só de inspiração):\n${memories.block}` : '',
     elsewhere.length ? `JÁ USADO NOS OUTROS CLIPES DO USUÁRIO. Ele não quer o mesmo padrão em todo vídeo: não repita estas ideias, nem com outras palavras:\n${elsewhere.map((s) => `[${s.track}] ${s.title}: ${s.shot.slice(0, 110)}`).join('\n')}` : '',
     performances.length ? `COMO CANTOR E BANDA FORAM FILMADOS NOS OUTROS CLIPES. Aqui filme de outro jeito (ângulo, gesto, luz, primeiro plano):\n${performances.map((s) => `[${s.track}] ${s.shot.slice(0, 90)}`).join('\n')}` : '',

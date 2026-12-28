@@ -59,6 +59,19 @@ describe('a IA escreve cada cena', () => {
     expect(prompt).toContain('canta: "linha cantada número 1')
   })
 
+  it('cada cena leva a imagem dos objetos que aparecem nela, mesmo quando a IA esquece de marcar', async () => {
+    const story: PreviewAutomaticConfig = { ...config, presentation: 'clip', withBand: false, audience: false, concept: { title: 't', story: 's', mood: '', wardrobeSinger: 'w', wardrobeSecond: '', wardrobeBand: '', scenery: 'garagem', props: '', lighting: '', palette: '', camera: '', audience: '', moments: [], objects: [{ name: 'Carro antigo', english: 'vintage car', look: 'bege fosco' }, { name: 'Celular', english: 'phone', look: 'preto' }] } }
+    const scenes = automaticScenes(project, plan, story, layout)
+    answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => {
+      const s = good(scenes[i], i)
+      return i === 1 ? { ...s, objects: ['object-1', 'object-9'] } : i === 2 ? { ...s, shot: `${s.shot} beside the parked car`, objects: [] } : { ...s, objects: [] }
+    }) } }))
+    const out = await writePreviewScenes({ project, scenes, config: story, layout })
+    expect(m.ai.mock.calls[0][1].prompt).toContain('object-1: Carro antigo (vintage car). bege fosco')
+    for (const i of [1, 2]) expect(out.scenes[i].keys).toEqual([...scenes[i].keys.filter((k) => !k.startsWith('object')), 'object-1'])
+    expect(out.scenes[3].keys.some((k) => k.startsWith('object'))).toBe(false)
+  })
+
   it('só libera as imagens quando há IA conectada, antes de começar a escrever', async () => {
     const scenes = skeleton(), onStart = vi.fn()
     m.ready.mockImplementationOnce(() => { throw new Error('Conecte uma IA') })

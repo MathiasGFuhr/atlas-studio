@@ -319,6 +319,29 @@ describe('tipos de clipe na direção automática', () => {
     expect(keys('clip')).toEqual(['singer', 'stage'])
     expect(keys('dvd')).toEqual(['singer', 'microphone', 'stage', 'front', 'rear', 'left', 'right'])
   })
+  describe('objetos que se repetem', () => {
+    const concept = { title: 't', story: 's', mood: '', wardrobeSinger: 'w', wardrobeSecond: '', wardrobeBand: '', scenery: 'trapiche', props: 'carro bege e cadeira', lighting: '', palette: '', camera: '', audience: '', moments: [] }
+    const objects = [{ name: 'Carro antigo', english: 'vintage car', look: 'sedã bege fosco' }, { name: 'Cadeira dobrável', english: 'folding chair', look: 'lona crua' }]
+    const plan = (patch: Partial<PreviewAutomaticConfig>) => {
+      let n = 0
+      return referencePlan({ ...config, withBand: false, audience: false, ...patch }, defaultStage(() => `r${++n}`, ['Marcos'], []), null, null, { main: 'ref' })
+    }
+    it('cada um ganha imagem própria e sai da foto do cenário da história', () => {
+      const jobs = plan({ presentation: 'clip', concept: { ...concept, objects } })
+      expect(jobs.map((j) => [j.key, j.title])).toEqual([['singer', 'Look · Marcos'], ['object-1', 'Carro antigo'], ['object-2', 'Cadeira dobrável'], ['stage', 'Cenário principal da história']])
+      expect(jobs[1]).toMatchObject({ role: 'object', dependencies: [] })
+      expect(jobs[1]!.prompt).toContain('sedã bege fosco')
+      expect(jobs[3]!.prompt).toContain('Leave these story objects out')
+      expect(jobs[3]!.prompt).not.toContain('carro bege')
+    })
+    it('no show, a foto do palco parte das imagens dos objetos', () => {
+      expect(plan({ presentation: 'show', concept: { ...concept, objects } }).find((j) => j.key === 'stage')!.dependencies).toEqual(['microphone', 'object-1', 'object-2'])
+    })
+    it('ideia escrita antes da lista usa os objetos de cena numa prancha só', () => {
+      expect(plan({ presentation: 'clip', concept }).map((j) => [j.key, j.title])).toContainEqual(['object-1', 'Objetos da história'])
+      expect(plan({ presentation: 'clip', concept: { ...concept, props: '' } }).map((j) => j.key)).toEqual(['singer', 'stage'])
+    })
+  })
 })
 
 describe('palco de longe com as luzes na batida', () => {

@@ -24,6 +24,7 @@ import { renderStageGuide } from './stageGuide'
 import { BROLL_PROMPT,REALISM_PROMPT,stageFarPrompt,brollMayShowPerformance } from '../../../shared/atlasPreview/sceneRealism'
 import { fitPresentation,tellsStory } from '../../../shared/atlasPreview/presentations'
 import { isOpeningScene } from './previewOpening'
+import { isObjectReferenceKey,MAX_SCENE_OBJECTS,objectPrompt } from '../../../shared/atlasPreview/storyObjects'
 import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
 import { readPreviewVoices } from './previewVoiceStore'
 import { usableVoiceTurns } from '../../../shared/atlasPreview/voices'
@@ -639,6 +640,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       const place=far?stageFarPrompt(hasCrowd):hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),hasCrowd,cameraFacesHouse(camera),story):''
       // Vale também para B-roll do Chat ou escrito à mão; só cede quando alguém anexou a foto do cantor ou da banda.
       const brollLock=broll&&!far&&!brollMayShowPerformance(p.automation?.config.presentation)&&!p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='singer'||r.role==='band'))
+      const objectNames=(p.automation?.references??[]).filter(j=>isObjectReferenceKey(j.key)&&j.referenceId&&explicitRefs.has(j.referenceId)).map(j=>j.title)
       const shown=stageForScene(layout,s,p.references.filter(r=>explicitRefs.has(r.id)))
       // B-roll automático mostra o lugar, não o palco marcado: a foto do cenário basta, e o guia puxaria de volta o plano aberto.
       const useGuide=!(far&&explicitRefs.size)&&!(story&&explicitRefs.size)&&!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)
@@ -650,7 +652,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+REALISM_PROMPT+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):''),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):''),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}
@@ -1064,7 +1066,7 @@ export function finishAutomaticPreview(id:string,expected:number):PreviewProject
     for(const s of p.scenes){
       const keys=a.sceneReferences[s.id]
       if(s.locked||!keys)continue
-      s.referenceIds=s.referenceIds.length?currentReferenceVersions(a,s.referenceIds):[...new Set(keys.flatMap(k=>{const j=a.references.find(r=>r.key===k);return j?.referenceId?[j.referenceId]:j?.sourceIds.filter(known)??[]}))].slice(0,3)
+      s.referenceIds=s.referenceIds.length?currentReferenceVersions(a,s.referenceIds):[...new Set(keys.flatMap(k=>{const j=a.references.find(r=>r.key===k);return j?.referenceId?[j.referenceId]:j?.sourceIds.filter(known)??[]}))].slice(0,3+MAX_SCENE_OBJECTS)
       if(!s.referenceIds.length)s.exactReferences=false
     }
   }
