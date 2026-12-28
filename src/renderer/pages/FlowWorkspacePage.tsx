@@ -72,6 +72,7 @@ function readInitialRailTab(searchParams: URLSearchParams): FlowEditorRailTab {
 
 /**
  * Atlas Flow: estúdio de geração de imagens, vídeos e configuração de conexão local.
+ * Oculto desde 28/12/2026: nenhuma rota monta esta tela. O serviço segue ativo para o resto do Atlas.
  */
 export function FlowWorkspacePage() {
   const api = getAtlasApi()
@@ -320,7 +321,7 @@ export function FlowWorkspacePage() {
 
   function backToProjectsHome() {
     const origin=searchParams.get('producao')
-    if(origin){navigate(productionPath(origin,'flow'));return}
+    if(origin){navigate(productionPath(origin));return}
     setSearchParams({})
     void loadProjectsHome({ silent: summaries.length > 0 })
   }

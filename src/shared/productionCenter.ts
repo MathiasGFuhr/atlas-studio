@@ -1,9 +1,9 @@
 /** Navigation and portable, local metadata for a music project. Never a parallel generation queue. */
 /** `overview` é o endereço do projeto sem aba: não tem tela e redireciona para o clipe. */
-export type ProductionTab = 'overview' | 'cuts' | 'lipsync' | 'flow' | 'editor' | 'publication' | 'files'
+export type ProductionTab = 'overview' | 'cuts' | 'lipsync' | 'editor' | 'publication' | 'files'
 export const PRODUCTION_TABS: readonly { id: ProductionTab; label: string }[] = [
   { id: 'cuts', label: 'Cortes' },
-  { id: 'lipsync', label: 'LipSync' }, { id: 'flow', label: 'Atlas Flow' },
+  { id: 'lipsync', label: 'LipSync' },
   { id: 'editor', label: 'Editor' },
   { id: 'publication', label: 'Publicação' }, { id: 'files', label: 'Arquivos' },
 ]
@@ -17,9 +17,6 @@ export function productionPath(id: string, tab: ProductionTab = 'overview'): str
 }
 export function productionOrigin(path: string, id: string): string {
   return path + (path.includes('?') ? '&' : '?') + 'producao=' + encodeURIComponent(id)
-}
-export function productionFlowPath(musicId: string, flowId: string, tab: 'images' | 'videos' | 'references' = 'images'): string {
-  return productionOrigin('/musica/flow/estudio?projeto=' + encodeURIComponent(flowId) + '&aba=' + tab, musicId)
 }
 /** Calendário do cantor do projeto, mantendo as abas dele à vista. `null` quando falta escolher o cantor. */
 export function projectCalendarPath(project: { id: string; channelId?: string | null; scheduledVideoChannelId?: string | null }): string | null {
@@ -38,7 +35,6 @@ export function productionNavigationContext(pathname: string, search: string, ac
   let tab: ProductionNavigationTab | undefined
   if (/^\/musica\/faixas\/[^/]+$/.test(pathname)) tab = 'cuts'
   else if (pathname === '/musica/lipsync') tab = 'lipsync'
-  else if (pathname === '/musica/flow/estudio' && params.get('projeto')) tab = 'flow'
   else if (pathname === '/editor' || /^\/editor\/[^/]+$/.test(pathname)) tab = 'editor'
   else if (pathname === '/musica/capas') tab = 'publication'
   else if (pathname === '/musica/prompts') tab = 'prompts'

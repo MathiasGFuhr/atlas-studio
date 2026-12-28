@@ -21,7 +21,7 @@ export const DEFAULT_FIX: Record<FrameProblem, string> = {
   position: 'Place every person exactly where the spatial layout indicates.',
   script: 'Show exactly the action and subject described above.',
   pose: 'Natural relaxed body language, candid and never posed.',
-  mouth: 'The singer faces the camera with the whole mouth visible and unobstructed.',
+  mouth: 'Keep the camera angle, with the whole singing mouth visible and unobstructed.',
   anatomy: 'Anatomically correct hands, fingers and limbs, with an intact instrument.',
   framing: 'Use a clearly different shot size, camera angle and body pose from the other scenes.',
 }

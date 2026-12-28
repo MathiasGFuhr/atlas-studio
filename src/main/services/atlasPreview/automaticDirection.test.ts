@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { defaultStage, spatialPrompt, stageForScene } from '../../../shared/atlasPreview/stageGeometry'
 import type { PreviewAutomaticConfig, PreviewProject } from '../../../shared/atlasPreview/contracts'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
+import { SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { voiceTakes, type PreviewVoice, type PreviewVoiceTurn } from '../../../shared/atlasPreview/voices'
 import { addDetailCameras, automaticScenes, directAutomaticScene, referencePlan, splitCutsByVoice } from './automaticDirection'
 
@@ -21,6 +22,23 @@ function scenes(sections: string[], patch: Partial<PreviewAutomaticConfig> = {})
   addDetailCameras(layout, true)
   return automaticScenes({ id: 'preview', duration, captions } as unknown as PreviewProject, plan, { ...config, ...patch }, layout).map((s) => s.draft)
 }
+
+describe('ângulos de câmera da montagem', () => {
+  const song = ['Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão']
+  it('cantor e banda mudam de ângulo a cada cena, e plateia e B-roll não têm ângulo', () => {
+    const all = scenes(song, { audience: false }).sort((a, b) => a.start - b.start)
+    for (const track of ['singer', 'band'] as const) {
+      const list = all.filter((s) => s.track === track).map((s) => s.angle)
+      expect(list.length).toBeGreaterThan(2)
+      expect(list.every(Boolean)).toBe(true)
+      list.slice(1).forEach((a, i) => expect(a).not.toBe(list[i]))
+    }
+    expect(all.filter((s) => s.track !== 'singer' && s.track !== 'band').every((s) => s.angle === undefined)).toBe(true)
+  })
+  it('o texto da cena começa pela câmera do ângulo dela', () => {
+    for (const s of scenes(song).filter((x) => x.track === 'singer' || x.track === 'band')) expect(s.imagePrompt).toContain(SHOT_ANGLES[s.angle!].shot)
+  })
+})
 
 describe('LipSync só onde o cantor aparece', () => {
   const song = ['Verso', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão']

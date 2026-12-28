@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
-import type { PreviewScene } from '../../../shared/atlasPreview/contracts'
+import { describe, expect, it, vi } from 'vitest'
+import type { PreviewProject, PreviewScene } from '../../../shared/atlasPreview/contracts'
 import type { PreviewAiChatMessage } from '../../../shared/atlasPreview/chat'
-import { lastSceneAsk, lastSceneReply, sceneRequestPhase } from './sceneRequest'
+import { lastSceneAsk, lastSceneReply, revisionWhenSceneFree, sceneRequestPhase } from './sceneRequest'
 
 const scene = (over: Partial<PreviewScene> = {}): PreviewScene =>
   ({ id: 's', inputRevision: 1, chosenImageId: 'i', images: [{ id: 'i', inputRevision: 1, createdAt: '2026-12-25T10:00:00Z' }], ...over }) as unknown as PreviewScene
@@ -40,6 +40,18 @@ describe('pedido de mudança da cena', () => {
     const chat = [message('user', '2026-12-25T11:00:00Z', 's'), message('assistant', '2026-12-25T11:01:00Z'), message('user', '2026-12-25T11:02:00Z', 'outra'), message('assistant', '2026-12-25T11:03:00Z')]
     expect(lastSceneReply(chat, scene())?.createdAt).toBe('2026-12-25T11:01:00Z')
     expect(lastSceneReply(chat, scene({ id: 'x' }))).toBeNull()
+  })
+
+  it('novo pedido na mesma cena espera a imagem em criação e usa a revisão de depois', async () => {
+    const project = (revision: number, status?: string) =>
+      ({ revision, scenes: [scene(status ? { generation: { status } as PreviewScene['generation'] } : {})] }) as unknown as PreviewProject
+    const load = vi.fn().mockResolvedValueOnce(project(3, 'queued')).mockResolvedValueOnce(project(3, 'running')).mockResolvedValue(project(4, 'ready'))
+    expect(await revisionWhenSceneFree(load, 's', 1)).toBe(4)
+    expect(load).toHaveBeenCalledTimes(3)
+    // Pedido do clipe inteiro, imagem sem confirmação e Flow parado não seguram a fila.
+    expect(await revisionWhenSceneFree(async () => project(5, 'running'), null, 1)).toBe(5)
+    expect(await revisionWhenSceneFree(async () => project(6, 'uncertain'), 's', 1)).toBe(6)
+    expect(await revisionWhenSceneFree(async () => project(7, 'queued'), 's', 1, 5)).toBe(7)
   })
 
   it('oferece lembrar o último pedido desta cena, mesmo antes da resposta', () => {

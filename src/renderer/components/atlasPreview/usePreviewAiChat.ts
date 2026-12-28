@@ -5,6 +5,7 @@ import type { PreviewAiChatMessage, PreviewAiProvider, PreviewAiProviderStatus }
 import { formatPreviewError, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import type { VoiceAudioMeta } from '../../../shared/voice/voiceInput'
 import { PreviewChatQueue, type PreviewChatJob } from './previewChatQueue'
+import { revisionWhenSceneFree } from './sceneRequest'
 import { useSessionState } from './useSessionState'
 
 export interface PreviewAiChatOptions {
@@ -23,7 +24,7 @@ function queueFor(previewId: string): PreviewChatQueue {
     queue = new PreviewChatQueue(async (job) => {
       const api = getAtlasApi().atlasPreview
       // Um pedido da fila sai depois que outros já mudaram a montagem: vale a revisão de agora.
-      const { revision } = await api.get(previewId)
+      const revision = await revisionWhenSceneFree(() => api.get(previewId), job.sceneId)
       return api.chatSend({
         previewId, revision, text: job.text, provider: job.provider, playheadSec: job.playheadSec, selectedSceneId: job.sceneId,
         ...(job.voiceAudio ? { voiceAudio: job.voiceAudio } : {}),

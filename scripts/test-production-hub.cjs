@@ -37,10 +37,6 @@ async function main() {
     await waitFor('document.body.textContent.includes("LipSync de O Céu Não Atrasou")')
     await clickText('Abrir LipSync')
     await route('/musica/lipsync?producao=music-1')
-    await openTab('flow')
-    await waitFor('document.body.textContent.includes("Imagens · 20")')
-    await clickText('Imagens · 20')
-    await route('/musica/flow/estudio?projeto=flow-1&aba=images&producao=music-1')
     await openTab('editor')
     await waitFor('document.body.textContent.includes("Montagens do projeto")')
     assert.equal(await evaluate('document.body.textContent.includes("Clipe de O Céu Não Atrasou")'),true)
@@ -198,6 +194,32 @@ async function main() {
       const shot=await win.webContents.capturePage()
       fs.writeFileSync(path.join(process.env.ATLAS_HUB_SCREENSHOTS,'publication-thumb-prompt.png'),shot.toPNG())
     }
+    // Thumbs e capas têm botões próprios: as capas em geração não travam as thumbs, nem o contrário.
+    const setArt=kind=>evaluate(`(()=>{
+      const art=n=>({id:'art-'+n,kind:${JSON.stringify(kind)},model:${JSON.stringify(kind)}==='cover'?['portrait','scene','symbol'][n]:undefined,group:'g',concept:'Conceito '+n,lettering:'FICA AQUI',typography:'t',palette:'p',flowSceneId:'s'+n,status:'running',createdAt:'2026-12-28T10:00:00.000Z',previewUrl:null})
+      window.testRelease={projectId:'music-1',songName:'O Céu Não Atrasou',artistName:'Daniel de Jesus',hasLyrics:true,stage:null,stageKind:null,research:null,texts:null,links:[],references:[{path:'D:/a.png',name:'Foto oficial',url:null,source:'artist'}],art:[0,1,2].map(art)};
+      window.testArtRequests=[];return true
+    })()`)
+    const button=text=>`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(text)})`
+    for(const [running,blocked,free,scope] of [['cover','Gerar outras 3 capas','Gerar 3 thumbs','thumbnail'],['thumbnail','Gerar outras 3 thumbs','Gerar 3 capas','cover']]){
+      await openTab('files')
+      await waitFor('document.body.textContent.includes("Pasta do projeto")')
+      await setArt(running)
+      await openTab('publication')
+      await waitFor(`${button(blocked)}?.disabled===true&&${button(free)}?.disabled===false`)
+      if(process.env.ATLAS_HUB_SCREENSHOTS){
+        await evaluate(`${button(free)}.scrollIntoView({block:'center'});true`)
+        await sleep(250)
+        fs.writeFileSync(path.join(process.env.ATLAS_HUB_SCREENSHOTS,`publication-gerar-${scope}.png`),(await win.webContents.capturePage()).toPNG())
+      }
+      await clickText(free)
+      await waitFor(`document.querySelector('[role=dialog]')?.textContent.includes(${JSON.stringify(scope==='cover'?'Gerar 3 capas no Google Flow?':'Gerar 3 thumbs no Google Flow?')})`)
+      await clickText('Confirmar e gerar')
+      await waitFor('window.testArtRequests.length===1')
+      assert.equal(await evaluate('window.testArtRequests[0].scope'),scope)
+      await waitFor('!document.querySelector("[role=dialog]")')
+    }
+    await evaluate('delete window.testRelease;true')
     await openTab('files')
     await waitFor('document.body.textContent.includes("Pasta do projeto")')
     await clickText('Abrir pasta')
@@ -236,7 +258,7 @@ async function main() {
     assert.equal(await evaluate('"songLyrics" in window.testUpdates.at(-1)'),false)
     await clickText('Projetos')
     await route('/musica?cantor=channel%3Adaniel')
-    const report={ok:true,widths,actions:['project opens clip','editor','flow','lipsync','cuts','artwork','publication','folder','delete confirmation','edit lyrics','catalog']}
+    const report={ok:true,widths,actions:['project opens clip','editor','lipsync','cuts','artwork','publication','folder','delete confirmation','edit lyrics','catalog']}
     console.log('[production-hub-report]',JSON.stringify(report))
     if(process.env.ATLAS_PRODUCTION_HUB_REPORT)fs.writeFileSync(process.env.ATLAS_PRODUCTION_HUB_REPORT,JSON.stringify(report))
   } catch(error) {

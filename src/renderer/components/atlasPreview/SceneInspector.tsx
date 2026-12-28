@@ -4,7 +4,7 @@ import { PREVIEW_LANES, resolvePreviewVideoEngine, sceneLabel, sceneLane, toScen
 import { Button, Field, thumbUrl } from './controls'
 import { ChatRequestStatus } from './ChatRequests'
 import { RememberRule } from './RememberRule'
-import { lastSceneAsk, lastSceneReply, sceneRequestPhase } from './sceneRequest'
+import { lastSceneAsk, lastSceneReply, sceneCreating, sceneRequestPhase } from './sceneRequest'
 import type { PreviewAiChatSession } from './usePreviewAiChat'
 
 const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`
@@ -69,6 +69,7 @@ export function SceneInspector({ project, draft, scene, busy, generateBusy, chat
   const working = ['queued', 'running', 'uncertain'].includes(scene?.generation?.status ?? '')
   const uncertain = scene?.generation?.status === 'uncertain'
   const reply = scene ? lastSceneReply(chat.messages, scene) : null
+  const notSent = scene && reply?.actions?.find((a) => a.kind === 'mark_regenerate' && a.sceneId === scene.id && a.error)?.error
   const jobs = scene ? chat.jobs.filter((j) => j.sceneId === scene.id) : []
   const ask = scene ? lastSceneAsk(chat.messages, chat.jobs, scene.id) : null
   const phase = scene ? sceneRequestPhase(scene, { writing: jobs.some((j) => j.status !== 'failed'), typed: dirty, replied: !!reply }) : 'first'
@@ -94,13 +95,14 @@ export function SceneInspector({ project, draft, scene, busy, generateBusy, chat
         {locked
           ? <div className="ap-notice-line"><p><strong>Cena travada.</strong> Destrave para mudar.</p><Button secondary disabled={busy} onClick={onUnlock}>Destravar</Button></div>
           : <SceneRequest chat={chat} disabled={chatDisabled} label="O que mudar nesta cena?" stay onOpenChat={onOpenChat} />}
-        {jobs.map((job) => <div key={job.id} className="ap-request-state"><p className="ap-request-reply">{job.text}</p><ChatRequestStatus job={job} chat={chat} /></div>)}
+        {jobs.map((job) => <div key={job.id} className="ap-request-state"><p className="ap-request-reply">{job.text}</p><ChatRequestStatus job={job} chat={chat} creating={sceneCreating(scene)} /></div>)}
         {!locked && !working && <div className={'ap-request-state ap-request-' + phase} role="status">
-          {phase === 'writing' ? <p>Pode pedir mudanças em outras cenas enquanto espera.</p>
+          {phase === 'writing' ? <p>A imagem nova começa sozinha em seguida. Pode pedir mudanças em outras cenas enquanto espera.</p>
             : phase === 'ready' ? <p><Check size={14} /> <strong>Texto novo pronto.</strong> Gere a cena quando quiser.</p>
               : phase === 'unchanged' ? <p><strong>A IA não mudou o texto desta cena.</strong> Diga de outro jeito o que você quer ver.</p>
-                : phase === 'ask' ? <p>Não gostou? Peça a mudança. O botão é liberado quando a IA terminar o novo texto.</p>
+                : phase === 'ask' ? <p>Não gostou? Peça a mudança e a imagem nova é criada sozinha.</p>
                   : null}
+          {(phase === 'ready' || phase === 'first') && notSent && !scene.generation?.error && <p className="ap-error">{notSent}</p>}
           {reply && (phase === 'ready' || phase === 'unchanged') && <p className="ap-request-reply">{reply.text}</p>}
         </div>}
         {ask && <RememberRule key={ask} text={ask} project={project} />}

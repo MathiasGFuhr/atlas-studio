@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type JSX } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { AudioLines, CalendarDays, CalendarRange, ChevronDown, Clapperboard, FolderOpen, Images, Library, MonitorPlay, Scissors } from 'lucide-react'
-import { PRODUCTION_TABS, productionPath, productionOrigin, productionFlowPath, productionNavigationContext, projectCalendarPath, type ProductionNavigationTab } from '@shared/productionCenter'
+import { AudioLines, CalendarDays, CalendarRange, ChevronDown, Clapperboard, FolderOpen, Library, MonitorPlay, Scissors } from 'lucide-react'
+import { PRODUCTION_TABS, productionPath, productionOrigin, productionNavigationContext, projectCalendarPath, type ProductionNavigationTab } from '@shared/productionCenter'
 import { MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
 import { useOptionalActiveProject } from '../../hooks/useActiveProject'
 import { getAtlasApi } from '../../lib/api'
@@ -12,11 +12,11 @@ import type { Channel } from '@shared/types'
 import { useOptionalOwnerStationAccess } from '../../hooks/useOwnerStationAccess'
 import { projectHomePath } from '../../lib/clipPaths'
 
-const icons = { cuts:Scissors, lipsync:AudioLines, flow:Images, editor:Clapperboard, publication:CalendarDays, files:FolderOpen, prompts:Library, calendar:CalendarRange, clip:MonitorPlay }
+const icons = { cuts:Scissors, lipsync:AudioLines, editor:Clapperboard, publication:CalendarDays, files:FolderOpen, prompts:Library, calendar:CalendarRange, clip:MonitorPlay }
 // 'shorts' continua como contexto de rota, mas não é mais uma aba do projeto.
 type ToolTab = Exclude<ProductionNavigationTab,'overview'|'calendar'|'clip'|'shorts'>
 const items: {id:ToolTab;label:string}[] = [
-  ...(PRODUCTION_TABS.slice(0,4) as {id:ToolTab;label:string}[]),
+  ...(PRODUCTION_TABS.slice(0,3) as {id:ToolTab;label:string}[]),
   {id:'publication',label:'Publicação'},
 ]
 // Calendário fica fora de `items`: sem cantor ele pergunta qual é, em vez de sumir.
@@ -61,14 +61,13 @@ export function ProductionNavigation() {
     const go=(target:string)=>{if(same()){activate?.(id,{syncRoute:false});navigate(target)}}
     if(tab==='prompts'){go(productionOrigin(MUSIC_PROMPTS_PATH,id));return}
     if(tab==='lipsync'){go(productionOrigin(MUSIC_LIPSYNC_PATH,id));return}
-    if(tab==='flow'||tab==='editor'||tab==='cuts'){
+    if(tab==='editor'||tab==='cuts'){
       try {
         if(tab==='cuts'){
           const tracks=await api.music.list({projectId:id})
           go(tracks.length===1?productionOrigin('/musica/faixas/'+encodeURIComponent(tracks[0]!.id),id):productionPath(id,'cuts'));return
         }
         const snapshot=await api.projects.productionGet(id)
-        if(tab==='flow'&&snapshot.flow){go(productionFlowPath(id,snapshot.flow.id));return}
         if(tab==='editor'){
           const eid=snapshot.data.editorProjectId??(snapshot.editors.length===1?snapshot.editors[0]!.id:null)
           if(eid){go(productionOrigin('/editor/'+encodeURIComponent(eid),id));return}

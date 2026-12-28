@@ -362,7 +362,7 @@ export const mockApi = {
     productionImportArt:async(_id:string,_kind:ProductionArtworkKind,_paths:string[]):Promise<ProductionCenterSnapshot>=>{throw new Error('Importação de arquivos disponível no aplicativo desktop.')},
     releaseGet:async(id:string):Promise<ReleaseView>=>{
       const project=projects.find(p=>p.id===id)
-      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),stage:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
+      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
     },
     releaseTexts:async(_id:string):Promise<ReleaseView>=>{throw new Error('Geração de textos disponível no aplicativo desktop.')},
     releaseReferences:async(_id:string,_paths:string[]):Promise<ReleaseView>=>{throw new Error('Referências disponíveis no aplicativo desktop.')},

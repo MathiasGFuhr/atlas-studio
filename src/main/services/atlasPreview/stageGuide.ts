@@ -33,6 +33,9 @@ export function renderStageGuide(layout:StageLayout,camera:StageCamera,width=768
     const x=p.base.x*width, y=p.base.y*height, top=p.top.y*height, h=Math.min(height*2,Math.max(3,p.size*height))
     if(p.entity.kind==='singer'||p.entity.kind==='musician'||p.entity.kind==='audience'){
       circle(x,top+h*.12,h*.12,c);rect(x-h*.16,top+h*.25,h*.32,h*.46,c);rect(x-h*.14,top+h*.71,h*.1,h*.29,c);rect(x+h*.04,top+h*.71,h*.1,h*.29,c)
+    }else if(/microfone/i.test(p.entity.name)){
+      // Pedestal fino: um bloco inteiro cobria a boca do cantor no guia.
+      rect(x-h*.012,y-h,h*.024,h,c);circle(x,y-h,h*.03,c)
     }else{rect(x-h*.13,y-h,h*.26,h,c)}
   }
   const raw=Buffer.alloc((width*3+1)*height)

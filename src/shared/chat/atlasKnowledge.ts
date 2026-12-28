@@ -1,4 +1,4 @@
-import { MUSIC_FLOW_PATH, MUSIC_FLOW_STUDIO_PATH, MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '../workspaceCapabilities'
+import { MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '../workspaceCapabilities'
 import { foldPersonName } from './teamMessageTarget'
 
 export type AtlasScreen = {
@@ -14,8 +14,6 @@ export const ATLAS_SCREENS: AtlasScreen[] = [
   { id: 'faixas', label: 'Faixas', path: '/musica/faixas', aliases: ['cortes', 'audio', 'áudio', 'editor'] },
   { id: 'prompts', label: 'Biblioteca de Prompts', path: MUSIC_PROMPTS_PATH, aliases: ['prompts', 'meus prompts'] },
   { id: 'lipsync', label: 'Lipsync', path: MUSIC_LIPSYNC_PATH, aliases: ['referencias', 'referências'] },
-  { id: 'flow', label: 'Atlas Flow', path: MUSIC_FLOW_STUDIO_PATH, aliases: ['flow', 'google flow', 'flow mcp', 'atlas flow mcp'] },
-  { id: 'flow-prompts', label: 'Preparar cenas (Atlas Flow)', path: MUSIC_FLOW_PATH, aliases: ['prompts flow', 'prompt flow', 'preparar cenas', 'importar roteiro'] },
   { id: 'canais', label: 'Canais', path: '/canais', aliases: ['channels'] },
   { id: 'agenda', label: 'Agenda', path: '/canais/agenda', aliases: ['calendario', 'calendário'] },
   { id: 'publicados', label: 'Publicados', path: '/canais/publicados', aliases: ['publicados'] },
@@ -103,6 +101,6 @@ export const ATLAS_SYSTEM_GUIDE = [
   'Apagar (delete_*) pede confirmação. Não diga que já apagou antes da confirmação.',
   'Importar áudio ou vídeo sem caminho abre o seletor de arquivo do Windows.',
   'Análise automática e exportação de Shorts rodam na tela do Shorts. Abra o projeto com open_short em vez de fingir que a análise terminou.',
-  'Telas: Início, Projetos, Faixas, Prompts, Lipsync, Flow, Editor, Ideias, Canais, Agenda, Publicados, Shorts, Tarefas, Equipe, Configurações.',
+  'Telas: Início, Projetos, Faixas, Prompts, Lipsync, Editor, Ideias, Canais, Agenda, Publicados, Shorts, Tarefas, Equipe, Configurações.',
   'Status de vídeo na agenda: colocando, editando, agendando, publicado.',
 ].join(' ')

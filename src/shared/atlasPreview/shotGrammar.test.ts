@@ -7,10 +7,10 @@ const direct = (seed: string, extra: Partial<Parameters<typeof singerShots>[1]> 
   singerShots(song, { seed, bpm: 96, withBand: true, lightFromIdea: false, ...extra })
 
 describe('planos do cantor nascem da música', () => {
-  it('toda cena tem função e mantém rosto e boca de perto', () => {
+  it('toda cena tem função e vai da cintura para cima, para o LipSync ler a boca', () => {
     for (const shot of direct('projeto-a')) {
       expect(shot.purpose).toBeTruthy()
-      expect(shot.framing).toMatch(/close|chest-up/i)
+      expect(shot.framing).toMatch(/chest-up|waist-up/i)
       expect(shot.framing).not.toMatch(/wide|full[- ]body|silhouette/i)
     }
   })
@@ -20,6 +20,12 @@ describe('planos do cantor nascem da música', () => {
       const shots = direct(seed)
       shots.slice(1).forEach((shot, i) => expect(shot.framing).not.toBe(shots[i]!.framing))
     }
+  })
+
+  it('a música inteira usa vários ângulos, e com os dois cantores nunca o perfil', () => {
+    for (const seed of ['projeto-a', 'projeto-b', 'c']) expect(new Set(direct(seed).map((shot) => shot.angle)).size).toBeGreaterThanOrEqual(4)
+    const together = singerShots(song.map((beat) => ({ ...beat, together: true })), { seed: 'projeto-a', bpm: 96, withBand: true, lightFromIdea: false })
+    together.forEach((shot, i) => { expect(shot.angle).not.toBe('profile'); if (i) expect(shot.angle).not.toBe(together[i - 1]!.angle) })
   })
 
   it('refrão abre para a banda e mexe mais a câmera que o verso', () => {

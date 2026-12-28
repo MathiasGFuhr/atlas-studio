@@ -110,7 +110,6 @@ const SCENES = [
   { name: '40-musica-faixas-cortes', hash: '#/musica/faixas', steps: [{ wait: 2000 }] },
   { name: '40-musica-capas', hash: '#/musica/capas', steps: [{ wait: 2000 }] },
   { name: '40-musica-prompts', hash: '#/musica/prompts', steps: [{ wait: 2000 }] },
-  { name: '40-musica-flow', hash: '#/musica/flow', steps: [{ wait: 2500 }] },
   { name: '40-musica-lipsync', hash: '#/musica/lipsync', steps: [{ wait: 2000 }] },
   { name: '41-canais', hash: '#/canais', steps: [{ wait: 2000 }, { waitText: 'Daniel de Jesus' }] },
   { name: '41-canais-agenda', hash: '#/canais/agenda', steps: [{ waitText: 'Vídeos agendados' }, { wait: 800 }] },

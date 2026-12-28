@@ -235,7 +235,7 @@ async function main(){
     // Estação sem acesso ao Clipe: o passo a passo manual continua na barra.
     await win.loadFile(html,{query:{manual:'1'}})
     await wait('Boolean(document.querySelector("nav[aria-label^=Ferramentas]"))')
-    assert.deepEqual(await barLabels(),['Cortes','LipSync','Atlas Flow','Editor','Publicação','Calendário','Mais'])
+    assert.deepEqual(await barLabels(),['Cortes','LipSync','Editor','Publicação','Calendário','Mais'])
     await sidebar('Cortes')
     await route('/musica/faixas/track-a?producao=a')
     console.log('[project-sidebar-report] '+JSON.stringify({ok:true,scenarios:['remembered LipSync','top tabs','editor link','project selector','stale asynchronous navigation','clip link','global home','Atlas Neural expandido e recolhido','explicit route','close active','close last','editor preserves expanded and collapsed menu','manual choice in editor persists on exit','viewport resize keeps manual choice','tour temporarily expands and restores preference','reload preserves both saved choices','completed projects excluded from tabs and picker, direct review retained, pending restored','manual station keeps the step by step']}))

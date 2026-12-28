@@ -14,6 +14,7 @@ import { VoiceErrorNotice, VoiceRecordButton, VoiceRecordingBar } from '../voice
 import { Button } from './controls'
 import { ChatRequestStatus } from './ChatRequests'
 import { RememberRule } from './RememberRule'
+import { sceneCreating } from './sceneRequest'
 import type { PreviewAiChatSession } from './usePreviewAiChat'
 
 const clock = (t: number) =>
@@ -348,7 +349,7 @@ export function PreviewAiChatPanel({
                 </button>
               )}
               <p className="ap-chat-msg-text">{job.text}</p>
-              <ChatRequestStatus job={job} chat={chat} />
+              <ChatRequestStatus job={job} chat={chat} creating={!!target && sceneCreating(target)} />
             </div>
           )
         })}

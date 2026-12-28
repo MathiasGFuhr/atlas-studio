@@ -20,6 +20,7 @@ import {
   normalizeStageLayout,
   normalizeStageName,
   beatStage,
+  automationRunning,
   crowdSinging,
   resolvePreviewVideoEngine,
   stageDetailCameraName,
@@ -36,6 +37,7 @@ import {
   type StageLayout,
 } from '../../../shared/atlasPreview/contracts'
 import { fitPresentation, PRESENTATIONS } from '../../../shared/atlasPreview/presentations'
+import { freshAngle, sceneAngle, SHOT_ANGLES, spreadAngles, type ShotAngle } from '../../../shared/atlasPreview/shotAngles'
 import { retimeMotion, splitMotion } from '../../../shared/atlasPreview/timeline'
 import { captionsInRange, filterHallucinatedPreviewCaptions } from '../../../shared/atlasPreview/captions'
 import { projectRepository } from '../../repositories/projectRepository'
@@ -47,6 +49,8 @@ import { saveComfyConfig } from '../comfy'
 import { analyzeFlowMusic } from '../flow/FlowMusicPlanService'
 import {
   applyPreviewBatchMutation,
+  assertVideosIdle,
+  generatePreviewImages,
   waitForPreviewIdle,
   openingsFromOtherPreviews,
   shotsFromOtherPreviews,
@@ -408,6 +412,14 @@ function resolveCameraId(
     }
   }
   return layout.cameras[0]!.id
+}
+
+/** Ângulo depois da ação. Câmera do mapa escolhida pelo nome manda, a não ser que a ação também traga um ângulo. */
+function nextSceneAngle(track: PreviewTrack, action: { angle?: ShotAngle; cameraId?: string; cameraName?: string }, current: ShotAngle | undefined): ShotAngle | undefined {
+  if (track !== 'singer' && track !== 'band') return undefined
+  const usable = (angle: ShotAngle | undefined) => (track === 'singer' && angle === 'detail' ? undefined : angle)
+  if (usable(action.angle)) return action.angle
+  return action.cameraId || action.cameraName ? undefined : usable(current)
 }
 
 const CAMERA_REFERENCE_KEYS = ['front', 'left', 'right', 'rear'] as const
@@ -808,6 +820,7 @@ export function executePreviewAiActions(params: {
           ...(action.track === 'audience' ? { singing } : {}),
           ...(action.track === 'broll' && action.stageLights ? { stageLights: true } : {}),
           voice: nextSceneVoice(layout, action.track, action.voice, undefined, null),
+          angle: nextSceneAngle(action.track, action, action.track === 'singer' || action.track === 'band' ? freshAngle(project.scenes, action.track, fitted.start) : undefined),
           layoutId: layout.id,
           cameraId,
           referenceIds,
@@ -897,6 +910,7 @@ export function executePreviewAiActions(params: {
           stageLights: nextTrack === 'broll' ? action.stageLights ?? target.stageLights : undefined,
           singing: nextTrack === 'audience' ? singing : undefined,
           voice,
+          angle: nextSceneAngle(nextTrack, action, target.angle),
           cameraId: nextCameraId,
           referenceIds: voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds,
           motion: action.motion
@@ -913,7 +927,7 @@ export function executePreviewAiActions(params: {
             kind: action.kind,
             status: wantsImage ? 'applied' : 'skipped',
             sceneId: target.id,
-            summary: wantsImage ? `"${target.title}" pronta para gerar uma nova imagem` : `"${target.title}" já estava assim; nada mudou.`,
+            summary: wantsImage ? `"${target.title}" vai ganhar uma nova imagem` : `"${target.title}" já estava assim; nada mudou.`,
           })
           continue
         }
@@ -922,6 +936,7 @@ export function executePreviewAiActions(params: {
           nextDraft.imagePrompt !== target.imagePrompt ||
           Boolean(nextDraft.stageLights) !== beatStage(target) ||
           nextDraft.cameraId !== target.cameraId ||
+          nextDraft.angle !== target.angle ||
           JSON.stringify(nextDraft.referenceIds) !== JSON.stringify(target.referenceIds)
         Object.assign(target, nextDraft)
         if (visualChanged) {
@@ -960,6 +975,12 @@ export function executePreviewAiActions(params: {
           if (typeof action.toSec === 'number' && s.start >= action.toSec - 0.001) return false
           return true
         })
+        const varied = new Map((['singer', 'band'] as const).flatMap((track) => {
+          const list = candidates.filter((s) => (action.track ?? s.track) === track).sort((a, b) => a.start - b.start)
+          // Começa por outro ponto quando a primeira cena já usa o primeiro ângulo: pedir de novo muda todas.
+          const angles = spreadAngles(track, list.length, spreadAngles(track, 1)[0] === list[0]?.angle ? 1 : 0)
+          return list.map((s, i): [string, ShotAngle] => [s.id, angles[i]])
+        }))
         let updatedCount = 0
         for (const target of candidates) try {
           if (isSceneBusy(target)) continue
@@ -1013,6 +1034,7 @@ export function executePreviewAiActions(params: {
             stageLights: nextTrack === 'broll' ? action.stageLights ?? target.stageLights : undefined,
             singing: nextTrack === 'audience' ? singing : undefined,
             voice,
+            angle: nextSceneAngle(nextTrack, { ...action, angle: action.angle === 'vary' ? varied.get(target.id) : action.angle }, target.angle),
             cameraId: nextCameraId,
             referenceIds: voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds,
             motion: retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start),
@@ -1031,6 +1053,7 @@ export function executePreviewAiActions(params: {
             nextDraft.imagePrompt !== target.imagePrompt ||
             Boolean(nextDraft.stageLights) !== beatStage(target) ||
             nextDraft.cameraId !== target.cameraId ||
+            nextDraft.angle !== target.angle ||
             JSON.stringify(nextDraft.referenceIds) !== JSON.stringify(target.referenceIds)
           Object.assign(target, nextDraft)
           if (visualChanged) {
@@ -1278,6 +1301,7 @@ export function executePreviewAiActions(params: {
             engine: resolvePreviewVideoEngine({ track }),
             layoutId: layout.id,
             cameraId,
+            ...(track === 'band' ? { angle: freshAngle(project.scenes, track, fitted.start) } : {}),
             referenceIds,
             motion: [],
             locked: false,
@@ -1852,6 +1876,29 @@ function inApplyOrder<T>(previewId: string, apply: () => Promise<T>): Promise<T>
   return turn
 }
 
+/**
+ * Pedir a mudança numa cena já é o pedido da imagem: ela é enviada sem outro clique (imagens não têm custo).
+ * Devolve null quando não há o que enviar daqui, porque a criação automática ainda vai fazer esta cena com o texto novo.
+ */
+async function generateAskedScene(previewId: string, sceneId: string): Promise<{ project: PreviewProject; action: PreviewAiAppliedAction } | null> {
+  await waitForPreviewIdle(previewId)
+  const current = syncPreview(previewId)
+  const scene = current.scenes.find((s) => s.id === sceneId)
+  if (!scene) return null
+  if (!scene.images.length && automationRunning(current.automation) && current.automation?.sceneReferences[sceneId]) return null
+  const base = { kind: 'mark_regenerate' as const, sceneId, start: scene.start }
+  try {
+    assertVideosIdle(previewId)
+    const project = await generatePreviewImages(previewId, current.revision, [sceneId], true, true)
+    return { project, action: { ...base, status: 'applied', summary: `Criando a nova imagem de "${scene.title}"` } }
+  } catch (err) {
+    return {
+      project: syncPreview(previewId),
+      action: { ...base, status: 'skipped', summary: 'O texto novo está salvo, mas a imagem não começou.', error: err instanceof Error ? err.message : String(err) },
+    }
+  }
+}
+
 async function applyPreviewReply(
   input: PreviewAiSendInput,
   deps: PreviewChatRuntimeDeps,
@@ -2107,6 +2154,17 @@ async function applyPreviewReply(
         error: err instanceof Error ? err.message : String(err),
       })
     }
+  }
+
+  const askedSceneId = input.selectedSceneId
+  if (askedSceneId && regenSceneIds.has(askedSceneId)) {
+    const sent = await generateAskedScene(input.previewId, askedSceneId)
+    if (sent) {
+      updatedProject = sent.project
+      appliedActions.push(sent.action)
+    }
+    // Se o envio falhou, o botão de gerar continua disponível para tentar de novo.
+    if (sent?.action.status !== 'skipped') regenSceneIds.delete(askedSceneId)
   }
 
   const recommendedGenerateSceneIds = [...regenSceneIds]

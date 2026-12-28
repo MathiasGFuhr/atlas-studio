@@ -21,6 +21,7 @@ import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt,cameraFacesHouse,bandPrompt, spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { ensureSceneTiming,inspectPreviewMontage,planGapClose,planHiddenTrims,planShortGapRepairs,previewMontageGaps,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
+import { cameraPrompt,sceneAngle,sceneCamera,SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { BROLL_PROMPT,REALISM_PROMPT,stageFarPrompt,brollMayShowPerformance } from '../../../shared/atlasPreview/sceneRealism'
 import { fitPresentation,tellsStory } from '../../../shared/atlasPreview/presentations'
 import { isOpeningScene } from './previewOpening'
@@ -96,7 +97,7 @@ export function ideasFromOtherPreviews(id:string,limit=12):string[]{
   }).slice(0,limit)
 }
 /** Mudar a montagem invalida a aprovação e abandonaria um lote já pago no meio do caminho. */
-function assertVideosIdle(id:string){
+export function assertVideosIdle(id:string){
   let state:{status?:string;batch?:unknown}
   try{state=JSON.parse(fs.readFileSync(path.join(projectDir(id),'video-production','state.json'),'utf8'))}catch{return}
   if(state.status==='running'||state.batch)throw new Error('Os vídeos desta montagem estão em produção. Espere o lote terminar ou encerre-o em Produzir vídeos antes de alterar a montagem.')
@@ -449,7 +450,7 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     const next={...op.scene,engine:resolvePreviewVideoEngine(op.scene)}
     if(s.locked&&!same({...draft,locked:false},next))throw new Error('Destrave a cena antes de editar.')
     validateScene(p,next,s.id)
-    const visual=(d:SceneDraft)=>({track:d.track,stageLights:beatStage(d),imagePrompt:d.imagePrompt,layoutId:d.layoutId,cameraId:d.cameraId,referenceIds:d.referenceIds})
+    const visual=(d:SceneDraft)=>({track:d.track,stageLights:beatStage(d),imagePrompt:d.imagePrompt,layoutId:d.layoutId,cameraId:d.cameraId,angle:d.angle,referenceIds:d.referenceIds})
     const changed=!same(visual(draft),visual(next))
     Object.assign(s,next);if(changed)s.inputRevision++
   }else if(op.kind==='deleteScene'){
@@ -586,7 +587,7 @@ export async function seedMusicCuts(id:string,expected:number,analyze:boolean):P
   return save(p,true)
 }
 function guideFile(p:PreviewProject,l:StageLayout,camera:StageLayout['cameras'][number]){
-  const key=hash(JSON.stringify({version:1,l,camera})),f=path.join(projectDir(p.id),'guides',key+'.png')
+  const key=hash(JSON.stringify({version:2,l,camera})),f=path.join(projectDir(p.id),'guides',key+'.png')
   if(!fs.existsSync(f)){fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,renderStageGuide(l,camera))}
   return f
 }
@@ -630,7 +631,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
     const batch=ensureFlow(p),created:string[]=[]
     try {
     for(const s of targets as PreviewScene[]){
-      const layout=stage(p,s.layoutId),camera=layout.cameras.find(c=>c.id===s.cameraId)
+      const layout=stage(p,s.layoutId),camera=sceneCamera(layout,s),angle=sceneAngle(layout,s)
       if(!camera)throw new Error('Câmera não encontrada.')
       const broll=s.track==='broll',far=beatStage(s)
       // No clipe com história, cantor e B-roll saem do palco: sem banda ao fundo, sem guia do mapa e sem lugar único.
@@ -649,7 +650,10 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       const withBand=!!bandRef&&!story&&(s.track==='singer'||s.track==='band')&&layout.entities.some(e=>e.kind==='musician')
       if(withBand){
         explicitRefs.add(bandRef)
-        const cast=jobRef(cameraFacesHouse(camera)?'rear':'front')
+        const side=cameraFacesHouse(camera)?'rear':angle?SHOT_ANGLES[angle].photo:'front'
+        const cast=jobRef(side)??jobRef('front')
+        // A foto de outro lado do palco puxaria a cena de volta para aquele ângulo.
+        if(angle&&s.track==='singer')for(const key of ['front','left','right','rear']){const other=jobRef(key);if(other&&other!==cast)explicitRefs.delete(other)}
         if(s.track==='singer'&&cast&&!p.references.some(r=>r.role==='camera'&&explicitRefs.has(r.id)))explicitRefs.add(cast)
       }
       // A foto do palco vazio e o guia (câmera em cima do palco) punham o fã, gigante, no vão entre o palco e a grade.
@@ -671,7 +675,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):''),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand)+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):''),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}

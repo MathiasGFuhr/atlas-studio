@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, Clapperboard, Copy, ExternalLink, FolderOpen, Image, Images, Loader2, Pencil, Plus, RefreshCw, Star, Trash2, Upload } from 'lucide-react'
+import { ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, Clapperboard, Copy, ExternalLink, FolderOpen, Image, Loader2, Pencil, Plus, RefreshCw, Star, Trash2, Upload } from 'lucide-react'
 import type { Project } from '@shared/types'
 import type { MusicTrack } from '@shared/musicAnalysis'
 import { formatTimecode } from '@shared/musicAnalysis'
 import { channelCalendarPath, parseDateKey } from '@shared/channelVideos'
 import { MUSIC_COVERS_PATH, MUSIC_LIPSYNC_PATH } from '@shared/workspaceCapabilities'
-import { productionPath, productionOrigin, productionTab, productionFlowPath, PRODUCTION_TABS, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionArtworkKind, type ProductionPublicationDraft, type ProductionTab } from '@shared/productionCenter'
+import { productionPath, productionOrigin, productionTab, PRODUCTION_TABS, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionArtworkKind, type ProductionPublicationDraft, type ProductionTab } from '@shared/productionCenter'
 import { Button } from '../Button'
 import { Card } from '../Card'
 import { ProjectFolderPanel } from '../ProjectFolderPanel'
@@ -48,7 +48,6 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   const [busy,setBusy] = useState(false)
   const busyRef = useRef(false), seq = useRef(0)
   const mounted = useRef(true)
-  const [flowId,setFlowId] = useState('')
   const [fill,setFill] = useState<ReleaseFill|null>(null)
   const [draftTitle,setDraftTitle] = useState('')
   const [thumbPromptBusy,setThumbPromptBusy] = useState(false)
@@ -91,11 +90,9 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   }
   function goTo(path:string){ctx?.openLipsyncProject(project.id);navigate(productionOrigin(path,project.id))}
   function go(next:ProductionTab){navigate(productionPath(project.id,next))}
-  function goFlow(kind:'images'|'videos'|'references'='images'){if(snapshot?.flow){ctx?.openLipsyncProject(project.id);navigate(productionFlowPath(project.id,snapshot.flow.id,kind))}else go('flow')}
   const comfy=ctx?.comfyStatusFor(project.id)
   const cutCount=tracks.reduce((n,t)=>n+t.cuts.length,0)
   const data=snapshot?.data
-  const flow=snapshot?.flow
   const duration = tracks.reduce((n,t)=>n+t.duration,0)
 
   async function importArtwork(kind:ProductionArtworkKind,paths?:string[]){
@@ -215,10 +212,6 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
     tab==='lipsync' ? <Card className="space-y-5">
       <div className="flex items-start gap-3"><AudioLines className="h-7 w-7 shrink-0 text-accent"/><div><h2 className={sectionTitle}>LipSync de {project.name}</h2><p className="mt-1 text-sm text-muted">{cutCount} cortes · {snapshot.lipsyncCount} referências · {comfy?.total?comfy.done+' de '+comfy.total+' tarefas':'Nenhuma fila ativa'}</p></div></div>
       <Button onClick={()=>goTo(MUSIC_LIPSYNC_PATH)} icon={<ArrowRight className="h-4 w-4"/>}>Abrir LipSync</Button>
-    </Card> : tab==='flow' ? <Card className="space-y-5">
-      <div className="flex items-start gap-3"><Images className="h-7 w-7 shrink-0 text-accent"/><div><h2 className={sectionTitle}>Atlas Flow</h2><p className="mt-1 text-sm text-muted">{flow?flow.name:'Vincule a produção de imagens e vídeos desta música.'}</p></div></div>
-      {flow?<><div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{[['Cenas',flow.total],['Concluídas',flow.completed],['Na fila / gerando',flow.active],['Falhas',flow.failed]].map(([label,value])=><div key={label} className="rounded-xl border border-border-soft bg-bg p-4"><span className="block text-xs text-muted">{label}</span><span className="mt-1 block font-display text-2xl tabular-nums text-ivory">{value}</span></div>)}</div>{flow.paused&&<p className="text-sm text-warning">O projeto Flow está pausado.</p>}<div className="flex flex-wrap gap-2"><Button onClick={()=>goFlow('images')}>Imagens · {flow.images}</Button><Button variant="secondary" onClick={()=>goFlow('videos')}>Vídeos · {flow.videos}</Button><Button variant="secondary" onClick={()=>goFlow('references')}>Referências</Button></div></>:
-      <div className="max-w-xl space-y-3"><label className="block text-sm font-medium text-text" htmlFor="production-flow-select">Projeto existente</label><select id="production-flow-select" className={field} value={flowId} onChange={e=>setFlowId(e.target.value)}><option value="">Selecionar projeto do Atlas Flow</option>{snapshot.flowCandidates.map(f=><option key={f.id} value={f.id} disabled={!f.compatible}>{f.name}{f.channelName?' · '+f.channelName:''}{f.folder?' · '+f.folder:''}{!f.compatible?' (já vinculado / outro cantor)':''}</option>)}</select><div className="flex flex-wrap gap-2"><Button disabled={!flowId||busy} onClick={()=>void mutate({kind:'link_flow',flowProjectId:flowId},'Atlas Flow vinculado.')}>Vincular projeto</Button><Button variant="secondary" disabled={busy} onClick={()=>void run(()=>api.projects.productionCreateFlow(project.id),'Projeto Atlas Flow criado.').then(s=>{if(s&&mounted.current)setSnapshot(s)})} icon={<Plus className="h-4 w-4"/>}>Criar projeto no Flow</Button></div><p className="text-xs text-muted">O vínculo preserva as cenas, referências e a fila existentes. Nenhuma geração é iniciada aqui.</p></div>}
     </Card> : tab==='editor' ? <Card className="space-y-4">
       <div className="flex items-center justify-between gap-3"><h2 className={sectionTitle}>Montagens do projeto</h2>{!snapshot.editors.length&&<Button disabled={busy} onClick={()=>void createEditor()} icon={<Plus className="h-4 w-4"/>}>Criar montagem</Button>}</div>
       {!snapshot.editors.length?<p className="text-sm text-muted">Esta música ainda não tem montagem.{!project.channelId?' Primeiro vincule o cantor em Editar projeto.':''}</p>:snapshot.editors.map(e=><div key={e.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-border-soft bg-bg p-4"><Clapperboard className="h-5 w-5 text-accent"/><div className="min-w-0 flex-1"><p className="truncate font-semibold text-text" title={e.name}>{montageName(e.name,project.name)}</p><p className="text-xs text-muted">Revisão {e.timelineVersion} · {e.exported?'Exportado':'Em edição'} · {formatDate(e.updatedAt)}</p></div><Button variant="ghost" disabled={busy||data?.editorProjectId===e.id} onClick={()=>void mutate({kind:'choose_editor',editorProjectId:e.id},'Montagem principal selecionada.')} icon={<Star className="h-4 w-4"/>}>{data?.editorProjectId===e.id?'Principal':'Definir principal'}</Button><Button onClick={()=>goTo('/editor/'+encodeURIComponent(e.id))}>Abrir editor</Button></div>)}

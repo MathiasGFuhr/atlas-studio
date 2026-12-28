@@ -14,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   cast: vi.fn(),
   getBatch: vi.fn(),
   getScene: vi.fn(),
+  createBatch: vi.fn(),
+  addScene: vi.fn(),
+  startBatch: vi.fn(),
+  register: vi.fn(),
   saveComfy: vi.fn(),
   memories: vi.fn(),
 }))
@@ -26,13 +30,13 @@ vi.mock('../../repositories/musicRepository', () => ({
   musicRepository: { get: mocks.track, list: () => [] },
 }))
 vi.mock('../../repositories/flowImagesRegistry', () => ({
-  flowImagesRegistry: { registerImage: vi.fn() },
+  flowImagesRegistry: { registerImage: mocks.register },
 }))
 vi.mock('../../repositories/flowVideoRepository', () => ({
   flowVideoRepository: { getBatch: mocks.getBatch, getScene: mocks.getScene },
 }))
 vi.mock('../flow/video/FlowVideoQueueService', () => ({
-  flowVideoQueueService: { createBatch: vi.fn(), addScene: vi.fn(), startBatch: vi.fn(), approveSceneImage: vi.fn(), updateBatch: vi.fn() },
+  flowVideoQueueService: { createBatch: mocks.createBatch, addScene: mocks.addScene, startBatch: mocks.startBatch, approveSceneImage: vi.fn(), updateBatch: vi.fn() },
 }))
 vi.mock('../comfy', () => ({
   saveComfyConfig: mocks.saveComfy,
@@ -594,6 +598,32 @@ describe('Atlas Preview Chat IA — precisão e respostas que não mentem', () =
   }
   const scene = (id: string) => p.scenes.find((s) => s.id === id)!
 
+  it('pedir outro ângulo muda a câmera da cena, e não só o texto', async () => {
+    const extra = { track: 'singer', engine: 'comfy', imagePrompt: 'Close-up at the microphone.' }
+    const a = await add(0, 4, { ...extra, angle: 'left' }), b = await add(4, 8, extra), c = await add(8, 12, { ...extra, angle: 'long' })
+    const before = scene(b).inputRevision
+    const answer = await send([{ kind: 'update_scene', sceneId: b, angle: 'low', imagePrompt: 'Mid-phrase, chin lifted.' }])
+    expect(prompt).toContain('quem decide de onde a câmera filma é o campo "angle"')
+    expect(prompt).toContain('ângulo=left')
+    expect([answer.actions![0]!.status, scene(b).angle, scene(b).inputRevision]).toEqual(['applied', 'low', before + 1])
+    // Só o ângulo, com o mesmo texto, também é imagem nova.
+    await send([{ kind: 'update_scene', sceneId: b, angle: 'medium' }])
+    expect([scene(b).angle, scene(b).inputRevision]).toEqual(['medium', before + 2])
+    // Texto novo sem ângulo mantém o escolhido; detalhe de instrumento não serve ao cantor.
+    await send([{ kind: 'update_scene', sceneId: b, angle: 'detail', imagePrompt: 'Eyes closed on the long note.' }])
+    expect(scene(b).angle).toBe('medium')
+    await send([{ kind: 'bulk_update_scenes', filterTrack: 'singer', angle: 'vary' }])
+    const varied = [a, b, c].map((id) => scene(id).angle)
+    expect(new Set(varied).size).toBe(3)
+    expect(varied[0]).not.toBe('left')
+    // Câmera do mapa pedida pelo nome manda.
+    await send([{ kind: 'update_scene', sceneId: b, cameraName: 'CAM 02 · Esquerda' }])
+    expect(scene(b).angle).toBeUndefined()
+    await send([{ kind: 'add_scene', track: 'singer', title: 'Fim', start: 12, end: 15, imagePrompt: 'Last line.' }])
+    expect(p.scenes.at(-1)!.angle).toBeTruthy()
+    expect(p.scenes.at(-1)!.angle).not.toBe(scene(c).angle)
+  })
+
   it('mudar só o texto não mexe nos milésimos do corte nem cria falsa sobreposição', async () => {
     const a = await add(1, 4.6666)
     const b = await add(4.6666, 8.3333)
@@ -668,5 +698,113 @@ describe('Atlas Preview Chat IA — precisão e respostas que não mentem', () =
     expect(prompt).toContain('Sempre pedestal fixo')
     expect(prompt).toContain('não autorizam geração')
     expect(answer.usedMemories).toBe(1)
+  })
+})
+
+describe('Atlas Preview Chat IA — a imagem da cena pedida é criada sozinha', () => {
+  let p: Awaited<ReturnType<typeof createPreview>>
+  let remote: Array<{ id: string; status: string; jobs: unknown[]; assets: unknown[] }>
+  beforeEach(async () => {
+    vi.resetAllMocks()
+    mocks.root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-preview-chat-'))
+    mocks.audio = path.join(mocks.root, 'master.wav')
+    fs.writeFileSync(mocks.audio, 'fake-audio')
+    mocks.source.mockReturnValue({ id: 'src-1', workspace: 'music', channelId: 'ch-1', channelName: 'Daniel', name: 'Sem Palavras' })
+    mocks.track.mockReturnValue({ id: 'trk-1', projectId: 'src-1', name: 'Sem Palavras', originalPath: mocks.audio, captions: [] })
+    mocks.cast.mockReturnValue(null)
+    mocks.memories.mockResolvedValue({ block: '', count: 0 })
+    remote = []
+    const batch = () => ({ id: 'batch', projectId: 'flow-proj', scenes: remote })
+    mocks.createBatch.mockImplementation(batch)
+    mocks.getBatch.mockImplementation(batch)
+    mocks.getScene.mockImplementation((id: string) => remote.find((s) => s.id === id) ?? null)
+    mocks.register.mockImplementation(({ localPath }: { localPath: string }) => ({ id: localPath }))
+    mocks.addScene.mockImplementation(() => {
+      remote.push({ id: `flow-${remote.length}`, status: 'draft', jobs: [], assets: [] })
+      return batch()
+    })
+    mocks.startBatch.mockImplementation(async (_id: string, opts: { onlySceneIds: string[] }) => {
+      for (const s of remote) if (opts.onlySceneIds.includes(s.id)) s.status = 'queued'
+      return batch()
+    })
+    p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+    for (const start of [0, 4]) {
+      p = await patchPreview(p.id, p.revision, {
+        kind: 'addScene',
+        scene: { track: 'broll', title: `Cena ${start}`, start, end: start + 4, imagePrompt: 'Road.', videoPrompt: '', engine: 'flow', layoutId: p.layoutId, cameraId: p.layouts[0]!.cameras[0]!.id, referenceIds: [], motion: [], locked: false },
+      })
+    }
+  })
+  afterEach(() => fs.rmSync(mocks.root, { recursive: true, force: true }))
+
+  const ask = (selectedSceneId: string | null, actions: unknown[]) =>
+    sendPreviewChat({ previewId: p.id, revision: p.revision, text: 'mais escuro', provider: 'codex', selectedSceneId }, {
+      runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: '' }) as never },
+      codexService: { runChatPrompt: async () => JSON.stringify({ reply: 'Feito.', actions }) },
+    })
+  const change = (sceneId: string, extra = {}) => ({ kind: 'update_scene', sceneId, imagePrompt: 'Dark road at night.', requestGenerate: true, ...extra })
+  const status = (res: Awaited<ReturnType<typeof ask>>, id: string) => res.project.scenes.find((s) => s.id === id)!.generation?.status
+
+  it('a mudança pedida na cena já envia a imagem, sem botão', async () => {
+    const id = p.scenes[0]!.id
+    const res = await ask(id, [change(id)])
+    expect(mocks.addScene).toHaveBeenCalledTimes(1)
+    expect(mocks.addScene.mock.calls[0]![1].imagePrompt).toContain('Dark road at night.')
+    expect(mocks.startBatch).toHaveBeenCalledTimes(1)
+    expect(status(res, id)).toBe('queued')
+    const answer = res.snapshot.messages.at(-1)!
+    expect(answer.recommendedGenerateSceneIds).toBeUndefined()
+    expect(answer.actions!.at(-1)).toMatchObject({ status: 'applied', sceneId: id, summary: expect.stringContaining('Criando a nova imagem') })
+  })
+
+  it('só a cena pedida é criada; outra cena que a IA mudou junto continua no botão', async () => {
+    const [a, b] = p.scenes.map((s) => s.id) as [string, string]
+    const res = await ask(a, [change(a), change(b)])
+    expect(mocks.addScene).toHaveBeenCalledTimes(1)
+    expect(status(res, b)).toBeUndefined()
+    expect(res.snapshot.messages.at(-1)!.recommendedGenerateSceneIds).toEqual([b])
+  })
+
+  it('pergunta, pedido do clipe inteiro e mudança sem imagem não criam nada', async () => {
+    const id = p.scenes[0]!.id
+    await ask(id, [])
+    p = (await ask(id, [{ kind: 'update_scene', sceneId: id, title: 'Outro nome' }])).project
+    const whole = await ask(null, [change(id)])
+    expect(mocks.addScene).not.toHaveBeenCalled()
+    expect(whole.snapshot.messages.at(-1)!.recommendedGenerateSceneIds).toEqual([id])
+  })
+
+  it('se o envio falhar, o texto novo fica salvo, o motivo aparece e o botão volta', async () => {
+    const id = p.scenes[0]!.id
+    mocks.startBatch.mockRejectedValue(new Error('Flow desconectado'))
+    const res = await ask(id, [change(id)])
+    expect(res.project.scenes.find((s) => s.id === id)!.imagePrompt).toContain('Dark road at night.')
+    expect(status(res, id)).toBe('failed')
+    const answer = res.snapshot.messages.at(-1)!
+    expect(answer.text).toBe('Feito.')
+    expect(answer.recommendedGenerateSceneIds).toEqual([id])
+    expect(answer.actions!.at(-1)).toMatchObject({ status: 'skipped', sceneId: id, error: 'Flow desconectado' })
+  })
+
+  it('com vídeos em produção não envia imagem', async () => {
+    const id = p.scenes[0]!.id
+    const dir = path.join(mocks.root, 'atlas-preview', p.id, 'video-production')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ previewId: p.id, revision: p.revision, status: 'running', scenes: [], batch: { engine: 'comfy', token: 't', id: 'lote', sceneIds: [] } }))
+    const res = await ask(id, [{ kind: 'mark_regenerate', sceneIds: [id] }])
+    expect(mocks.addScene).not.toHaveBeenCalled()
+    expect(res.snapshot.messages.at(-1)!.actions!.at(-1)).toMatchObject({ status: 'skipped', error: expect.stringContaining('em produção') })
+  })
+
+  it('durante a criação automática, a cena que ainda não teve imagem fica com o ciclo, sem envio em dobro', async () => {
+    const id = p.scenes[0]!.id
+    const file = path.join(mocks.root, 'atlas-preview', p.id, 'plan.json')
+    const plan = JSON.parse(fs.readFileSync(file, 'utf8'))
+    plan.automation = { config: { formation: 'solo', secondaryChannelId: null, withBand: false, presentation: 'show', audience: false, brief: '', engine: 'flow' }, status: 'frames', phase: 'frames', references: [], sceneReferences: { [id]: ['stage'] } }
+    fs.writeFileSync(file, JSON.stringify(plan))
+    const res = await ask(id, [change(id)])
+    expect(res.project.scenes.find((s) => s.id === id)!.imagePrompt).toContain('Dark road at night.')
+    expect(mocks.addScene).not.toHaveBeenCalled()
+    expect(res.snapshot.messages.at(-1)!.recommendedGenerateSceneIds).toBeUndefined()
   })
 })

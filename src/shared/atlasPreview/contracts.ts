@@ -88,6 +88,8 @@ export function normalizeStageLayout(layout: StageLayout): StageLayout {
   }
 }
 
+/** De onde a câmera filma o cantor ou o músico. A posição, a altura e a lente de cada um ficam em shotAngles.ts. */
+export const ShotAngleSchema = z.enum(['long', 'left', 'right', 'profile', 'medium', 'low', 'detail'])
 export const MotionSegmentSchema = z.object({ start: z.number().finite().min(0), end: z.number().finite().positive(), camera: z.string().max(200), action: z.string().max(1000) }).strict()
 export const SceneDraftSchema = z.object({
   track: PreviewTrackSchema, title: z.string().trim().min(1).max(160),
@@ -102,6 +104,8 @@ export const SceneDraftSchema = z.object({
   stageLights: z.boolean().optional(),
   /** Só vale na faixa do cantor, em dupla: quem canta neste trecho. */
   voice: z.enum(['primary', 'secondary', 'both']).optional(),
+  /** Só vale em cantor e banda. Ausente: a câmera do mapa, como em montagens antigas. */
+  angle: ShotAngleSchema.optional(),
 }).strict()
 export type SceneDraft = z.infer<typeof SceneDraftSchema>
 export interface PreviewReference {
@@ -257,7 +261,7 @@ export const PreviewEditSchema = z.discriminatedUnion('kind', [
 ])
 export type PreviewEdit = z.infer<typeof PreviewEditSchema>
 export function toSceneDraft(scene:PreviewScene):SceneDraft {
-  return structuredClone({track:scene.track,title:scene.title,start:scene.start,end:scene.end,imagePrompt:scene.imagePrompt,videoPrompt:scene.videoPrompt,engine:resolvePreviewVideoEngine(scene),layoutId:scene.layoutId,cameraId:scene.cameraId,referenceIds:scene.referenceIds,motion:scene.motion,locked:scene.locked,...(scene.track==='audience'?{singing:crowdSinging(scene)}:{}),...(beatStage(scene)?{stageLights:true}:{}),...(scene.track==='singer'&&scene.voice?{voice:scene.voice}:{})})
+  return structuredClone({track:scene.track,title:scene.title,start:scene.start,end:scene.end,imagePrompt:scene.imagePrompt,videoPrompt:scene.videoPrompt,engine:resolvePreviewVideoEngine(scene),layoutId:scene.layoutId,cameraId:scene.cameraId,referenceIds:scene.referenceIds,motion:scene.motion,locked:scene.locked,...(scene.track==='audience'?{singing:crowdSinging(scene)}:{}),...(beatStage(scene)?{stageLights:true}:{}),...(scene.track==='singer'&&scene.voice?{voice:scene.voice}:{}),...((scene.track==='singer'||scene.track==='band')&&scene.angle?{angle:scene.angle}:{})})
 }
 export const trackLabel = (track: PreviewTrack) => PREVIEW_TRACKS.find(t => t.id === track)?.name ?? track
 export function selectedImage(scene: PreviewScene): PreviewImage | undefined {

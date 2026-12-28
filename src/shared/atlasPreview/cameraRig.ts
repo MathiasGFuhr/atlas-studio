@@ -63,6 +63,29 @@ const SHOTS = {
 const SIDES: Record<CameraSide, number> = { front: 0, left: 50, right: -50, back: 180 }
 const DODGES = [0, 15, -15, 30, -30, 45, -45, 60, -60]
 
+export interface ShotRecipe {
+  lens: number
+  /** Parte da altura da pessoa que cabe no quadro, e o ponto do corpo no centro dele. */
+  seen: number
+  aim: number
+  /** Altura da câmera, em partes da altura da pessoa. Ausente: a do ponto filmado. */
+  height?: number
+}
+/** Põe a câmera na direção pedida (radianos), desviando de quem ficaria entre ela e a pessoa. */
+export function standCamera(layout: StageLayout, camera: StageCamera, subject: Pick<StageEntity, 'position' | 'height'>, recipe: ShotRecipe, facing: number, shown: readonly string[]): StageCamera {
+  const fov = fovForLens(recipe.lens), distance = Math.max(0.8, (subject.height * recipe.seen) / (2 * Math.tan((fov * RAD) / 2)))
+  const target = place({ ...subject.position, z: subject.position.z + subject.height * recipe.aim })
+  const z = recipe.height === undefined ? target.z + 0.04 : subject.position.z + subject.height * recipe.height
+  const at = (dodge: number): Vec3 => ({ x: target.x + Math.sin(facing + dodge * RAD) * distance, y: target.y + Math.cos(facing + dodge * RAD) * distance, z })
+  const clear = (p: Vec3) => layout.entities.filter(performs).every((e) => {
+    if (shown.includes(e.id)) return true
+    const dx = p.x - target.x, dy = p.y - target.y
+    const t = clamp(((e.position.x - target.x) * dx + (e.position.y - target.y) * dy) / (dx * dx + dy * dy), 0, 1)
+    return Math.hypot(e.position.x - target.x - dx * t, e.position.y - target.y - dy * t) > 0.5
+  })
+  return { ...camera, target, fov, position: place(at(DODGES.find((d) => clear(at(d))) ?? 0)) }
+}
+
 /** Enquadra como um operador faria: lente e distância do plano, desviando de quem está na frente. Sem `side`, mantém o lado atual. */
 export function frameShot(layout: StageLayout, camera: StageCamera, subject: StageEntity | undefined, shot: CameraShot, side?: CameraSide): StageCamera {
   const people = layout.entities.filter(performs)
@@ -81,19 +104,9 @@ export function frameShot(layout: StageLayout, camera: StageCamera, subject: Sta
     while (distance < 60 && !fits(at(distance))) distance += 0.5
     return at(distance)
   }
-  const { lens, seen, aim } = SHOTS[shot]
-  const fov = fovForLens(lens), distance = Math.max(0.8, (subject.height * seen) / (2 * Math.tan((fov * RAD) / 2)))
-  const target = place({ ...subject.position, z: subject.position.z + subject.height * aim })
-  const away = { x: camera.position.x - target.x, y: camera.position.y - target.y }
+  const away = { x: camera.position.x - subject.position.x, y: camera.position.y - subject.position.y }
   const facing = side || Math.hypot(away.x, away.y) < 0.1 ? (subject.rotation + SIDES[side ?? 'front']) * RAD : Math.atan2(away.x, away.y)
-  const at = (dodge: number): Vec3 => ({ x: target.x + Math.sin(facing + dodge * RAD) * distance, y: target.y + Math.cos(facing + dodge * RAD) * distance, z: target.z + 0.04 })
-  const clear = (p: Vec3) => people.every((e) => {
-    if (e.id === subject.id) return true
-    const dx = p.x - target.x, dy = p.y - target.y
-    const t = clamp(((e.position.x - target.x) * dx + (e.position.y - target.y) * dy) / (dx * dx + dy * dy), 0, 1)
-    return Math.hypot(e.position.x - target.x - dx * t, e.position.y - target.y - dy * t) > 0.5
-  })
-  return { ...camera, target, fov, position: place(at(DODGES.find((d) => clear(at(d))) ?? 0)) }
+  return standCamera(layout, camera, subject, SHOTS[shot], facing, [subject.id])
 }
 
 export const sameFraming = (a: StageCamera, b: StageCamera) => a.fov === b.fov && (['x', 'y', 'z'] as const).every((k) => Math.abs(a.position[k] - b.position[k]) < 0.03 && Math.abs(a.target[k] - b.target[k]) < 0.03)

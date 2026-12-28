@@ -50,7 +50,7 @@ describe('a IA escreve cada cena', () => {
       expect(s.draft.imagePrompt).toContain(unique(i))
       expect(s.draft.motion.at(-1)!.end).toBeCloseTo(s.draft.end - s.draft.start, 6)
       if (s.draft.track === 'broll' && !s.draft.stageLights) expect(s.draft.imagePrompt).toContain('EMPTY FRAME: absolutely no people')
-      if (s.draft.track === 'singer') expect(s.draft.imagePrompt).toContain('Close-up LipSync framing')
+      if (s.draft.track === 'singer') expect(s.draft.imagePrompt).toContain('LipSync framing (waist-up or closer')
     })
     const prompt = m.ai.mock.calls[0][1].prompt as string
     expect(prompt).toContain('nunca usar luz verde')

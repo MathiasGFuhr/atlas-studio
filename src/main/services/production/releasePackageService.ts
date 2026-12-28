@@ -25,8 +25,9 @@ import { neuralReleaseMemories, runReleaseAi, verifyYoutubeExamples } from './re
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
 import { findThumbnailLibraryPrompt, findTitleLibraryPrompt } from '../../../shared/libraryPromptLookup'
 import { contentLanguagePromptBlock, resolveContentLanguage } from '../../../shared/shortsLanguage'
+import type { ProductionArtworkKind } from '../../../shared/productionCenter'
 import type { Project } from '../../../shared/types'
-import { RELEASE_ART_SCHEMA, RELEASE_ART_SIZE, RELEASE_COVER_SCHEMA, RELEASE_RESEARCH_SCHEMA, RELEASE_TEXTS_SCHEMA, buildReleaseArtPrompt, buildReleaseResearchPrompt, buildReleaseTextsPrompt, checkReleasePair, composeReleaseDescription, isReleaseArtActive,
+import { RELEASE_ART_SCHEMAS, RELEASE_ART_SIZE, RELEASE_RESEARCH_SCHEMA, RELEASE_TEXTS_SCHEMA, buildReleaseArtPrompt, buildReleaseResearchPrompt, buildReleaseTextsPrompt, checkReleasePair, composeReleaseDescription, isReleaseArtActive,
   normalizeReleaseArt, normalizeReleaseResearch, normalizeReleaseTexts, releaseImagePrompt,
   type ReleaseArt, type ReleaseArtRequest, type ReleaseContext, type ReleaseReference, type ReleaseResearch, type ReleaseStage, type ReleaseTexts, type ReleaseUseResult, type ReleaseView } from '../../../shared/releasePackage'
 
@@ -34,7 +35,8 @@ type State = { texts: ReleaseTexts | null; research: ReleaseResearch | null; rej
 const RESEARCH_TTL = 3 * 86_400_000
 const KEY = 'release_package:v1:'
 const IMAGE = /\.(png|jpe?g|webp)$/i
-const busy = new Map<string, ReleaseStage>()
+type Busy = { stage: ReleaseStage; kind: ProductionArtworkKind | null }
+const busy = new Map<string, Busy>()
 const dispatching = new Set<string>()
 const isFile = (file: string | null | undefined): file is string => {
   try { return Boolean(file) && fs.statSync(file!).isFile() && fs.statSync(file!).size > 0 } catch { return false }
@@ -56,9 +58,9 @@ function save(id: string, state: State): void {
 }
 /** Projeto Flow das artes de lançamento desta música, se já foi criado. */
 export const releaseFlowProjectId = (id: string): string | null => read(id).flowProjectId
-async function exclusive<T>(id: string, stage: ReleaseStage, task: () => Promise<T>): Promise<T> {
+async function exclusive<T>(id: string, now: Busy, task: () => Promise<T>): Promise<T> {
   if (busy.has(id)) throw new Error('Já existe uma geração em andamento para esta música.')
-  busy.set(id, stage)
+  busy.set(id, now)
   try { return await task() } finally { busy.delete(id) }
 }
 
@@ -137,10 +139,10 @@ function sync(id: string): State {
   return state
 }
 export const getRelease = (id: string): ReleaseView => view(id, busy.get(id) ?? null)
-function view(id: string, stage: ReleaseStage | null): ReleaseView {
+function view(id: string, now: Busy | null): ReleaseView {
   const project = requireProject(id), state = sync(id), { artistName, songName } = names(project), links = channelLinksRepository.get(project.channelId)
   return {
-    projectId: id, stage, research: state.research, songName, artistName, links, hasLyrics: Boolean(lyricsOf(project).lyrics), references: references(project, state),
+    projectId: id, stage: now?.stage ?? null, stageKind: now?.kind ?? null, research: state.research, songName, artistName, links, hasLyrics: Boolean(lyricsOf(project).lyrics), references: references(project, state),
     // A letra publicada é só a cadastrada; a transcrição automática pode ter erros.
     texts: state.texts ? { ...state.texts, description: composeReleaseDescription(state.texts, { artistName, links, lyrics: project.songLyrics?.trim() ?? '', language: state.texts.language ?? languageOf(project, recentTitlesOf(project)).contentLanguage }) } : null,
     art: state.art.map(({ filePath, prompt: _prompt, ...art }) => ({ ...art, previewUrl: isFile(filePath) ? localImageThumbUrl(filePath, 640) : null })),
@@ -159,9 +161,9 @@ async function research(id: string, input: ReleaseContext, deps: NeuralChatRunti
   return result
 }
 export function generateReleaseTexts(id: string, deps: NeuralChatRuntimeDeps): Promise<ReleaseView> {
-  return exclusive(id, 'research', async () => {
+  return exclusive(id, { stage: 'research', kind: null }, async () => {
     const master = await masterPrompt(id, 'title'), input = await context(requireProject(id)), found = await research(id, input, deps)
-    busy.set(id, 'texts')
+    busy.set(id, { stage: 'texts', kind: null })
     const before = read(id), rejectedTitles = [...new Set([...(before.texts?.titles.map(t => t.title) ?? []), ...before.rejectedTitles])].slice(0, 30)
     const { data, provider } = await runReleaseAi(deps, { name: 'release-texts', schema: RELEASE_TEXTS_SCHEMA, prompt: buildReleaseTextsPrompt(input, master, found, rejectedTitles) })
     const texts: ReleaseTexts = { ...normalizeReleaseTexts(data), language: input.language, provider, memoriesUsed: input.memoriesUsed, generatedAt: new Date().toISOString() }
@@ -237,7 +239,8 @@ function recentThumbs(project: Project): string[] {
   return rows.map(r => r.thumbnail_path).filter(isFile).slice(0, 6)
 }
 export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps: NeuralChatRuntimeDeps): Promise<ReleaseView> {
-  return exclusive(id, request?.retryId ? 'sending' : 'direction', async () => {
+  const retried = request?.retryId ? read(id).art.find(a => a.id === request.retryId) : undefined
+  return exclusive(id, { stage: request?.retryId ? 'sending' : 'direction', kind: retried?.kind ?? request?.scope ?? null }, async () => {
     if (request?.confirmedPaidRun !== true) throw new Error('Confirme a geração no Google Flow antes de continuar.')
     if (request.uploadConsent !== true) throw new Error('Confirme o direito de uso das referências do artista.')
     const project = requireProject(id), state = sync(id)
@@ -252,17 +255,18 @@ export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps:
       await dispatch(project, [target.id])
       return view(id, null)
     }
-    const scope = request.scope === 'cover' ? 'cover' as const : undefined
-    if (state.art.some(a => (!scope || a.kind === scope) && (isReleaseArtActive(a.status) || a.status === 'uncertain'))) throw new Error(`Há ${scope ? 'capas' : 'imagens deste pacote'} ainda em geração. Aguarde ou confira no Atlas Flow.`)
+    const scope = request.scope
+    if (scope !== 'thumbnail' && scope !== 'cover') throw new Error('Escolha gerar thumbs ou capas.')
+    if (state.art.some(a => a.kind === scope && (isReleaseArtActive(a.status) || a.status === 'uncertain'))) throw new Error(`Há ${scope === 'cover' ? 'capas' : 'thumbs'} ainda em geração. Aguarde ou gere de novo a que ficou sem confirmação.`)
     const master = await masterPrompt(id, 'thumb'), input = await context(project), thumbs = recentThumbs(project)
     const title = (typeof request.title === 'string' ? request.title.trim().slice(0, 250) : '') || productionCenterRepository.snapshot(id).data.publication.title || state.texts?.titles[0]?.title || ''
-    const { data } = await runReleaseAi(deps, { name: scope ? 'release-covers' : 'release-art', schema: scope ? RELEASE_COVER_SCHEMA : RELEASE_ART_SCHEMA, images: thumbs,
-      prompt: buildReleaseArtPrompt(input, master, { title, used: usedDirections(project), hasRecentThumbs: thumbs.length > 0, ...(scope ? { scope } : {}) }) })
-    busy.set(id, 'sending')
+    const { data } = await runReleaseAi(deps, { name: scope === 'cover' ? 'release-covers' : 'release-thumbs', schema: RELEASE_ART_SCHEMAS[scope], images: thumbs,
+      prompt: buildReleaseArtPrompt(input, master, { title, used: usedDirections(project), hasRecentThumbs: thumbs.length > 0, scope }) })
+    busy.set(id, { stage: 'sending', kind: scope })
     const createdAt = new Date().toISOString()
     const fresh: ReleaseArt[] = normalizeReleaseArt(data, input.songName, scope).map(a => ({ ...a, id: randomUUID(), group: createdAt, flowSceneId: null, status: a.kind === 'thumbnail' && checkReleasePair(title, a.lettering).warnings.length ? 'held' : 'failed', createdAt }))
     const latest = read(id)
-    save(id, { ...latest, art: [...fresh, ...latest.art.filter(a => a.status === 'ready' || (scope && a.kind !== scope))].slice(0, 60) })
+    save(id, { ...latest, art: [...fresh, ...latest.art.filter(a => a.status === 'ready' || a.kind !== scope)].slice(0, 60) })
     // A thumb com aviso espera a decisão do usuário antes de gastar crédito.
     await dispatch(project, fresh.filter(a => a.status !== 'held').map(a => a.id))
     return view(id, null)

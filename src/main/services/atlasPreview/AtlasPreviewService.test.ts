@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
+import { SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { STAGE_NAME_MAX_LENGTH, StageLayoutSchema, toSceneDraft, type SceneDraft } from '../../../shared/atlasPreview/contracts'
 
 const mocks=vi.hoisted(()=>({
@@ -994,6 +995,11 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    // Sem a foto da banda o gerador inventava músicos atrás do cantor.
    for(const o of sent('singer')){
      expect(o.refOverrides.includeIds).toContain(path_('band'))
+     // O guia, a foto de apoio e o texto olham do mesmo lado; antes toda cena ia com a foto frontal.
+     const scene=p.scenes.find(s=>o.imagePrompt.startsWith(s.imagePrompt))!,angle=SHOT_ANGLES[scene.angle!]
+     expect(['front','left','right','rear'].filter(k=>o.refOverrides.includeIds.includes(path_(k)))).toEqual([angle.photo])
+     expect(o.imagePrompt).toContain('CAMERA OPERATOR: '+angle.shot)
+     expect(o.imagePrompt).toContain('Camera '+angle.label)
      expect(o.imagePrompt).toContain('BAND LOCK')
      expect(o.imagePrompt).toContain('Baterista')
    }
@@ -1025,7 +1031,7 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:target.id,scene:{...toSceneDraft(target),referenceIds:[ref('singer'),ref('microphone')]}})
    mocks.addScene.mockClear()
    await generatePreviewImages(p.id,p.revision,[target.id],true,true)
-   expect(mocks.addScene.mock.calls[0][1].refOverrides.includeIds).toEqual(expect.arrayContaining([file('singer'),file('microphone'),file('band'),file('front')]))
+   expect(mocks.addScene.mock.calls[0][1].refOverrides.includeIds).toEqual(expect.arrayContaining([file('singer'),file('microphone'),file('band'),file(SHOT_ANGLES[target.angle!].photo)]))
  })
  it('sem banda na apresentação, a cena do cantor não leva músicos',async()=>{
    vi.useFakeTimers();castFixture()

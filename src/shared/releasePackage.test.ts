@@ -88,22 +88,26 @@ describe('Par título e thumb', () => {
 describe('Direções de arte', () => {
   const item = { concept: 'c', lettering: 'FICA AQUI', typography: 'carved wood', palette: 'moss and bone', prompt: 'A scene' }
   const covers = { portrait: item, scene: item, symbol: item }
-  it('exige o conjunto completo e a capa usa o nome oficial', () => {
-    const art = normalizeReleaseArt({ thumbnails: [item, item, item], covers }, 'O Céu Não Atrasou')
-    expect(art.map(a => a.lettering)).toEqual(['FICA AQUI', 'FICA AQUI', 'FICA AQUI', 'O Céu Não Atrasou', 'O Céu Não Atrasou', 'O Céu Não Atrasou'])
-    expect(releaseImagePrompt(art[3]!, 'Daniel')).toContain('"O Céu Não Atrasou" with the artist name "Daniel"')
+  const context = { songName: 'X', artistName: 'Daniel', languageBlock: '', lyrics: 'l', recentTitles: [], artistNotes: '', neuralBlock: '' }
+  it('só thumbs: exige as três, sem pedir nem exigir capas', () => {
+    const art = normalizeReleaseArt({ thumbnails: [item, item, item] }, 'O Céu Não Atrasou', 'thumbnail')
+    expect(art.map(a => [a.kind, a.lettering])).toEqual(Array(3).fill(['thumbnail', 'FICA AQUI']))
     expect(releaseImagePrompt(art[0]!, 'Daniel')).toContain('carved wood')
-    expect(() => normalizeReleaseArt({ thumbnails: [item], covers }, 'X')).toThrow()
+    expect(() => normalizeReleaseArt({ thumbnails: [item] }, 'X', 'thumbnail')).toThrow()
+    const prompt = buildReleaseArtPrompt(context, 'MASTER', { title: '', used: [], hasRecentThumbs: false, scope: 'thumbnail' })
+    expect(prompt).toContain('- thumbnails: 3')
+    for (const part of ['- covers:', 'lettering das capas', 'capa symbol', ...RELEASE_COVER_RULES]) expect(prompt).not.toContain(part)
   })
   it('só capas: três modelos diferentes, sem pedir nem exigir thumbs', () => {
     const art = normalizeReleaseArt({ covers }, 'X', 'cover')
+    // A capa usa o nome oficial, qualquer que seja a sugestão da IA.
+    expect(art.map(a => a.lettering)).toEqual(['X', 'X', 'X'])
+    expect(releaseImagePrompt(art[0]!, 'Daniel')).toContain('"X" with the artist name "Daniel"')
     expect(art.map(a => [a.kind, a.model])).toEqual([['cover', 'portrait'], ['cover', 'scene'], ['cover', 'symbol']])
     expect(() => normalizeReleaseArt({ covers: { portrait: item, scene: item } }, 'X', 'cover')).toThrow(/direções de arte/)
-    const context = { songName: 'X', artistName: 'Daniel', languageBlock: '', lyrics: 'l', recentTitles: [], artistNotes: '', neuralBlock: '' }
     const prompt = buildReleaseArtPrompt(context, 'MASTER', { title: '', used: [], hasRecentThumbs: false, scope: 'cover' })
     for (const part of ['MASTER', 'portrait', 'scene', 'symbol', ...RELEASE_COVER_RULES]) expect(prompt).toContain(part)
     expect(prompt).not.toContain('- thumbnails:')
-    expect(buildReleaseArtPrompt(context, 'MASTER', { title: '', used: [], hasRecentThumbs: false })).toContain('- thumbnails: 3')
   })
   it('a capa leva as regras das plataformas; só a de símbolo dispensa o rosto do artista', () => {
     const [portrait, , symbol] = normalizeReleaseArt({ covers }, 'X', 'cover').map(a => releaseImagePrompt(a, 'Daniel'))

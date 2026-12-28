@@ -15,6 +15,7 @@ import {
   type EditorExportJob,
 } from '@shared/editor/exportJob'
 import type { EditorAspect, EditorExportFormat, EditorExportResolution } from '@shared/editor/types'
+import { extractErrorMessage, stripTechnicalErrorWrappers } from '@shared/userFacingError'
 import { getAtlasApi } from '../lib/api'
 import { useToast } from '../components/Toast'
 
@@ -277,7 +278,14 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
 
           return outputPath
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
+          const fallback =
+            input.mode === 'clips'
+              ? 'Falha ao exportar as cenas cortadas'
+              : isRange
+                ? 'Falha ao exportar o trecho'
+                : 'Falha ao exportar o vídeo'
+          // A barra do topo e a janela de exportação mostram este texto: sem o prefixo técnico do Electron.
+          const message = stripTechnicalErrorWrappers(extractErrorMessage(error)) || fallback
           setJobs((current) => {
             const prev = current[input.projectId]
             return {
@@ -296,14 +304,7 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
               },
             }
           })
-          pushError(
-            error,
-            input.mode === 'clips'
-              ? 'Falha ao exportar as cenas cortadas'
-              : isRange
-                ? 'Falha ao exportar o trecho'
-                : 'Falha ao exportar o vídeo',
-          )
+          pushError(error, fallback)
           if (!modalOpenProjectsRef.current.has(input.projectId)) {
             scheduleAutoDismiss(input.projectId, AUTO_DISMISS_FAILED_MS)
           }

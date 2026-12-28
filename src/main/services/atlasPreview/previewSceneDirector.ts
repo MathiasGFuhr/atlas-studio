@@ -1,6 +1,7 @@
 import type { PreviewCaption } from '../../../shared/atlasPreview/contracts'
 import { brollMayShowPerformance, mentionsPerformance } from '../../../shared/atlasPreview/sceneRealism'
 import { storyObjects } from '../../../shared/atlasPreview/storyObjects'
+import { SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { PRESENTATIONS, tellsStory } from '../../../shared/atlasPreview/presentations'
 import { hasPortuguese } from '../../../shared/atlasPreview/promptLanguage'
 import { mentionsSinger } from '../../../shared/atlasPreview/voices'
@@ -60,7 +61,7 @@ export function rejectWrittenScene(scene: AutomaticScene, written: WrittenScene,
     const [mine, other] = scene.spec.voice === 'primary' ? [singers[0], singers[1]] : [singers[1], singers[0]]
     if (mentionsSinger(all, other, mine)) return `nesta cena quem aparece cantando é só ${mine}`
   }
-  if (written.track === 'singer' && FAR.test(body)) return 'cantor cantando fica de perto, com rosto e boca visíveis'
+  if (written.track === 'singer' && FAR.test(body)) return 'cantor cantando fica de perto, da cintura para cima, com a boca visível'
   if (written.track === 'audience' && !scene.spec.singing && /\b(sing|sings|singing|chant\w*)\b/i.test(body)) return 'nesta cena a plateia escuta e reage, sem cantar'
   if (used.some((shot) => similarShots(shot, written.shot))) return 'ficou quase igual a outra cena'
   return null
@@ -77,7 +78,8 @@ function describeScene(scene: AutomaticScene, n: number, singers: readonly strin
     spec.stageLights ? 'PALCO DE LONGE: o palco inteiro, com as luzes na batida' : '',
     spec.overlay ? 'entra por cima da troca entre dois cortes' : '',
     spec.role ? `função: ${spec.role}` : '',
-    spec.track === 'singer' ? `ponto de partida: ${spec.shot.split(' of ')[0]}; movimento: ${spec.motion}` : '',
+    spec.angle ? `câmera${spec.track === 'broll' || spec.track === 'audience' ? ', se virar banda' : ''}: ${SHOT_ANGLES[spec.angle].shot}` : '',
+    spec.track === 'singer' ? `movimento: ${spec.motion}` : '',
     spec.voice ? `quem canta: ${spec.voice === 'both' ? 'os dois juntos' : singers[spec.voice === 'primary' ? 0 : 1]}` : '',
     spec.lyric && spec.crowdOnly ? `o público canta: "${spec.lyric.slice(0, 260)}"` : spec.lyric ? `canta: "${spec.lyric.slice(0, 260)}"` : '',
     around ? `letra ouvida aqui e ao redor: "${around}"` : '',
@@ -145,7 +147,9 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
 - title: nome curto em português. shot: um único plano fotográfico em inglês, de 30 a 70 palavras, com enquadramento, lente, o que a pessoa ou o objeto faz, expressão, luz e um detalhe concreto. motion: em inglês, um movimento de câmera e o que se mexe, possível dentro da duração da cena.
 - Cada cena nasce do que a letra e a música fazem naquele trecho. Se a letra traz uma imagem, traduza em gesto, olhar, luz ou objeto; não ilustre ao pé da letra.
 - Pense na sequência: varie distância focal, gesto, luz, primeiro plano e movimento entre cenas vizinhas, e cresça e descanse junto com a música. Nenhuma cena pode parecer cópia de outra.
-${story ? '' : `- Cenas do cantor trazem "função" e "ponto de partida", tirados da parte da música: cumpra a função, refine o enquadramento com a letra daquele trecho e nunca abra o plano além do peito.\n`}- singer: ${!duo ? 'do peito para cima ou mais perto' : scenes.some((s) => s.spec.voice) ? 'mostra só quem a cena indica em "quem canta", do peito para cima ou mais perto, sem citar o outro; em "os dois juntos", os dois do peito para cima' : 'os dois juntos, do peito para cima'}, rosto e boca grandes e visíveis${story ? ', cantando dentro da história, no lugar onde ela acontece, sem microfone e sem palco. Varie os lugares, a ação e a luz entre as cenas cantadas' : ' no microfone, cantando'}. A câmera do mapa fica à frente, perto e na altura dos olhos. Nunca de costas, de longe, em silhueta ou com algo cobrindo a boca.
+${story ? '' : `- Cenas do cantor trazem "função", tirada da parte da música: cumpra a função com o gesto, o olhar e a luz que a letra daquele trecho pede.\n`}- CÂMERA: cenas de singer e band já vêm com "câmera" (lado, altura, lente e tamanho do plano), como numa gravação com várias câmeras. Comece o shot por ela e não a troque: nunca escreva outra lente, outro lado, "frontal" ou medidas em metros. Seu trabalho é o que acontece no quadro: gesto, respiração, olhar, peso do corpo, primeiro plano e luz.
+- Fundo sempre desfocado e mais escuro que o assunto. Quem aparece atrás é um vulto parcial, tocando, nunca em fila, nítido ou olhando para a câmera. Ninguém encara a lente parado: o cantor é pego no meio de uma palavra, com o olhar fora da lente, salvo se a letra fala direto com quem ouve.
+- singer: ${!duo ? 'da cintura para cima ou mais perto, conforme a câmera' : scenes.some((s) => s.spec.voice) ? 'mostra só quem a cena indica em "quem canta", da cintura para cima ou mais perto, sem citar o outro; em "os dois juntos", os dois no quadro' : 'os dois juntos, da cintura para cima'}, com a boca nítida e livre${story ? ', cantando dentro da história, no lugar onde ela acontece, sem microfone e sem palco. Varie os lugares, a ação e a luz entre as cenas cantadas' : ' no microfone, cantando'}. Nunca de costas, de longe, em silhueta ou com algo cobrindo a boca.
 - band: um único músico da lista, com o nome exato em "musician", tocando o próprio instrumento no lugar dele. Sem o cantor. Distribua entre todos os músicos. Nas outras faixas, "musician" fica vazio.
 - audience: plateia de frente para o palco, com uma pequena história humana concreta, vista de dentro do público: a câmera fica entre as pessoas, nunca em cima do palco, e quem está em destaque aparece cercado pelos vizinhos, no mesmo tamanho deles. Só canta quando a cena diz que canta. Em "SÓ A PLATEIA CANTA", de três a seis pessoas do público, de perto, com rostos e bocas grandes e livres, cantando a letra com emoção; o cantor não canta nem é o assunto.
 - REALISMO em todas as faixas: só escreva o que uma equipe conseguiria filmar hoje, com câmera de verdade, naquele lugar. Gente comum, gesto espontâneo, luz que vem de uma fonte do lugar, objetos usados, pequenas imperfeições, proporções reais. Diga o que se vê, com nomes concretos; nada de metáfora visual, efeito mágico, objeto flutuando, brilho sem fonte, abstração, pose, sorriso de propaganda ou imagem genérica de banco. No shot, não use palavras vazias como "epic", "ethereal", "dreamlike" ou "magical".

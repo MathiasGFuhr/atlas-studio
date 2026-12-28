@@ -1,4 +1,5 @@
 import { brollMayShowPerformance } from '../../../shared/atlasPreview/sceneRealism'
+import { sceneAngle, SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { PRESENTATIONS } from '../../../shared/atlasPreview/presentations'
 import { openingRule, type OpeningShot } from './previewOpening'
 import { voiceLabel } from '../../../shared/atlasPreview/voices'
@@ -11,6 +12,7 @@ import {
   selectedImage,
   trackLabel,
   type PreviewProject,
+  type PreviewScene,
 } from '../../../shared/atlasPreview/contracts'
 import { inspectPreviewMontage } from '../../../shared/atlasPreview/timeline'
 import { previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
@@ -301,6 +303,7 @@ export function buildFullPreviewDirectorPrompt(params: {
   const [firstSinger, secondSinger] = layout?.entities.filter((e) => e.kind === 'singer').map((e) => e.name) ?? []
   const voiceNames = { primary: firstSinger ?? 'cantor', secondary: secondSinger ?? 'segundo cantor' }
 
+  const angleOf = (s: PreviewScene) => { const own = project.layouts.find((l) => l.id === s.layoutId) ?? layout; return own ? sceneAngle(own, s) : undefined }
   const scenesSummary = sortedScenes.length
     ? sortedScenes
         .map((s, idx) => {
@@ -308,6 +311,7 @@ export function buildFullPreviewDirectorPrompt(params: {
           const approvedImg = selectedImage(s)
           const flags = [
             `motor=${s.engine}`,
+            angleOf(s) ? `ângulo=${s.angle}` : null,
             s.track === 'singer' && s.voice ? `quem canta: ${voiceLabel(s.voice, voiceNames)}` : null,
             s.locked ? 'TRAVADA' : null,
             approvedImg ? 'aprovada' : s.images.length ? `${s.images.length} img(em revisão)` : 'sem img',
@@ -445,10 +449,18 @@ export function buildFullPreviewDirectorPrompt(params: {
     ? context.songLyrics.trim().slice(0, 4000)
     : '(sem letra oficial colada no projeto musical)'
 
+  const sameTrack = selectedScene ? sortedScenes.filter((s) => s.track === selectedScene.track) : []
+  const place = sameTrack.findIndex((s) => s.id === selectedScene?.id)
+  const angleName = (s: PreviewScene) => { const angle = angleOf(s); return angle ? `"${angle}" (${SHOT_ANGLES[angle].label})` : 'câmera do mapa' }
+  const selectedAngle = selectedScene && (selectedScene.track === 'singer' || selectedScene.track === 'band')
+    ? `Ângulo de agora: ${angleName(selectedScene)}. Cena anterior da mesma faixa: ${place > 0 ? angleName(sameTrack[place - 1]) : 'nenhuma'}. Cena seguinte: ${sameTrack[place + 1] ? angleName(sameTrack[place + 1]) : 'nenhuma'}.`
+    : ''
+
   const focusBlock = selectedScene
     ? [
         '=== CENA EM FOCO (o usuário clicou nela na timeline) ===',
         `id="${selectedScene.id}" | "${selectedScene.title}" | faixa=${selectedScene.track} (${trackLabel(selectedScene.track)}) | ${formatClock(selectedScene.start)}–${formatClock(selectedScene.end)}${selectedScene.locked ? ' | TRAVADA' : ''}`,
+        ...(selectedAngle ? [selectedAngle] : []),
         `imagePrompt completo: ${selectedScene.imagePrompt || '(vazio)'}`,
         `videoPrompt completo: ${selectedScene.videoPrompt || '(vazio)'}`,
         context.imagePaths.length
@@ -456,8 +468,8 @@ export function buildFullPreviewDirectorPrompt(params: {
           : 'Esta cena ainda não tem frame.',
         'O pedido abaixo é sobre ESTA cena, mesmo que o usuário não diga qual é ("não gostei", "tira o violão", "deixa mais escuro"). Use exatamente este id nas ações, não altere outras cenas e nunca pergunte qual é a cena nem onde ela está.',
         'Só saia desta cena se o pedido citar outra cena, faixa ou trecho, ou falar da música ou da montagem inteira.',
-        'Se a correção mudar o que aparece na imagem, use `update_scene` com o `imagePrompt` completo já corrigido e `"requestGenerate": true`.',
-        'Se o usuário só disser que não gostou, escreva você um `imagePrompt` novo e completo, com enquadramento, ação ou luz claramente diferentes, mantendo identidade, figurino, cenário e as regras da faixa. Nunca devolva o mesmo `imagePrompt`: a tela só libera o botão de gerar quando o texto da cena muda.',
+        'Se a correção mudar o que aparece na imagem, use `update_scene` com o `imagePrompt` completo já corrigido e `"requestGenerate": true`. O Atlas cria a imagem nova desta cena sozinho, assim que você responder: nunca mande o usuário clicar em botão nem pergunte se pode gerar. Só use `"requestGenerate": false` se ele pedir para não gerar agora.',
+        'Se o usuário só disser que não gostou, escreva você um `imagePrompt` novo e completo, com enquadramento, ação ou luz claramente diferentes, mantendo identidade, figurino, cenário e as regras da faixa. Nunca devolva o mesmo `imagePrompt`: a imagem nova só é criada quando o texto da cena muda.',
         'Na resposta, conte em português simples, em uma ou duas frases, o que muda na imagem.',
         '',
       ]
@@ -486,7 +498,8 @@ export function buildFullPreviewDirectorPrompt(params: {
     project.aiCameras
       ? 'CÂMERAS DO PALCO: o usuário permitiu que você crie, mova e remova câmeras. Pense como diretor de fotografia: medidas em metros, frente do palco em y negativo; `fov` vertical (59=18mm, 46=24mm, 32=35mm, 23=50mm, 15.4=75mm). Close: 75mm a uns 2,5 m, alvo no rosto; médio: 50mm a uns 2,5 m; corpo inteiro: 35mm a uns 4 m; palco inteiro: 24mm. Altura normal entre 1,2 e 1,8 m. Ninguém pode ficar entre a câmera e quem ela mostra, e cada câmera deve dar um plano diferente das outras. Prefira `update_camera` a criar câmera repetida. Câmera TRAVADA só o usuário destrava, em Palco e câmeras. Mude só as câmeras que o pedido envolve.'
       : 'CÂMERAS DO PALCO: o usuário NÃO permitiu que você mexa nelas. Não use `add_camera`, `update_camera`, `delete_camera` nem `createDetailCamera`; escolha entre as câmeras que existem. Se ele pedir para mudar câmera, explique que basta ligar "A IA pode mexer nas câmeras" em Palco e câmeras.',
-    '3. Prompts (`imagePrompt`, `videoPrompt` e os textos de `motion`) sempre em INGLÊS cinematográfico fotorealista coerente com a identidade visual do projeto. Em cenas NÃO vocais (`broll`, `audience`, `band`), exceto plateia com "singing":true, inclua SEMPRE "STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone" e NUNCA anexe referências `singer`/`object` (microfone) nem `Palco completo · frontal`. Exceção: as referências de objeto da história (chaves `object-1`, `object-2`…, como um carro) vão por `referenceIds` em qualquer cena em que o objeto aparece, junto com as outras referências dela. Em cenas `singer`, use enquadramento fechado de LipSync (70mm–85mm, rosto e boca grandes e legíveis).',
+    '3. Prompts (`imagePrompt`, `videoPrompt` e os textos de `motion`) sempre em INGLÊS cinematográfico fotorealista coerente com a identidade visual do projeto. Em cenas NÃO vocais (`broll`, `audience`, `band`), exceto plateia com "singing":true, inclua SEMPRE "STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone" e NUNCA anexe referências `singer`/`object` (microfone) nem `Palco completo · frontal`. Exceção: as referências de objeto da história (chaves `object-1`, `object-2`…, como um carro) vão por `referenceIds` em qualquer cena em que o objeto aparece, junto com as outras referências dela. Em cenas `singer`, da cintura para cima ou mais perto, com a boca nítida e livre.',
+    `ÂNGULOS DE CÂMERA (cantor e banda): quem decide de onde a câmera filma é o campo "angle" da ação, não o texto. ${Object.entries(SHOT_ANGLES).map(([key, a]) => `"${key}" = ${a.label}${key === 'detail' ? ' (só banda)' : ''}, ${a.lens}mm`).join('; ')}. Quando o usuário reclamar de ângulo, câmera ou enquadramento, ou pedir algo mais realista ou profissional, troque o "angle" por um bem diferente do atual e dos vizinhos E reescreva o \`imagePrompt\` para ele: reescrever só o texto devolve a mesma imagem. Se a reclamação for do clipe inteiro, use \`bulk_update_scenes\` com "angle":"vary" em "singer" e outra em "band". O imagePrompt descreve gesto, respiração, olhar, luz e fundo desfocado; nunca posição em metros, tripé, "frontal" ou lente diferente da do ângulo. O cantor é pego no meio de uma palavra, sem encarar a lente parado; a banda atrás aparece como vulto parcial, nunca em fila, nítida ou posando. Trocar o ângulo não mexe no mapa e não precisa da permissão das câmeras. Use \`cameraName\` só se o usuário pedir uma câmera do mapa.`,
     `B-ROLL: é o mundo real da música, fora da apresentação: algo concreto que a letra daquele trecho cita (estrada, casa, janela, carta, chuva, animal, carro) ou o lugar e os arredores verdadeiros, reconhecível de imediato e com algo simples acontecendo. ${brollMayShowPerformance(project.automation?.config.presentation) ? 'Este é um clipe musical com história: o cantor pode aparecer no B-roll vivendo a letra, sem cantar e com a foto dele anexada (aí não escreva "no people"); nas cenas singer ele canta dentro da história, nos lugares dela, sem palco e sem microfone.' : 'PROIBIDO mostrar banda, cantor, músicos, instrumentos, microfone, equipamento, palco, bastidor ou luzes de show no B-roll: eles já têm faixa própria. Se o usuário quiser vê-los, use as faixas band ou singer.'} Mantenha a mesma região, hora do dia e luz do cenário e escreva "no people, no silhouettes, no musical instruments, no microphones" no imagePrompt. Nunca abstração ou textura solta.`,
     'PALCO DE LONGE COM LUZES NA BATIDA: exceção à regra do B-roll, para show ao vivo e DVD. Quando o usuário pedir o palco de longe ou luzes no ritmo da música, use a faixa broll com "stageLights":true: "extreme wide" do palco inteiro, pequeno, visto de muito longe, elenco minúsculo e sem rosto. O vídeo vai para o ComfyUI, que ouve a música. Em videoPrompt descreva só a câmera, lenta ou parada, e escreva que as luzes do palco pulsam "in time with the music". Sem estrobo. Não escreva "no people" nem "no stage" nessas cenas. Prefira entrada de refrão e trechos instrumentais, poucos por música.',
     'REALISMO em todas as faixas: escreva só o que uma equipe conseguiria filmar hoje com câmera de verdade: pele natural, mãos corretas, proporções reais, objetos usados, luz de uma fonte do lugar. Nada de CGI, efeito mágico, objeto flutuando, brilho sem fonte, pose ou imagem de banco.',
@@ -497,15 +510,15 @@ export function buildFullPreviewDirectorPrompt(params: {
     openingRule(params.openings ?? []),
     '4. Ao adicionar um novo instrumento/músico (ex.: violino/violinista, piano, saxofone), você pode: (a) adicioná-lo no StageSheet com `add_stage_entity` + `createDetailCamera: true`; (b) atualizar o prompt da referência `band` com `update_reference_prompt` (se relevante); e (c) criar ou atualizar as cenas na faixa `band` exatamente nos timestamps detectados na música!',
     '5. Nunca sobreponha duas cenas na mesma faixa (`autoFitOverlap: true` resolve encostos). Cenas travadas só mudam se você destravar explicitamente (`locked: false`).',
-    '6. Alterações no projeto (cenas, StageSheet, câmeras, legendas, letra, configurações Flow/Comfy, preparar/pausar/cancelar/enviar vídeo, aprovar montagem, corrigir lacunas) são aplicadas IMEDIATAMENTE. Operações que gastam créditos/GPU (gerar imagens no Flow ou regenerar referências) são sinalizadas com `"requestGenerate": true` / `"requestRegenerate": true` para botão de confirmação 1-clique no chat.',
+    `6. Alterações no projeto (cenas, StageSheet, câmeras, legendas, letra, configurações Flow/Comfy, preparar/pausar/cancelar/enviar vídeo, aprovar montagem, corrigir lacunas) são aplicadas IMEDIATAMENTE. Operações que gastam créditos/GPU (gerar imagens no Flow ou regenerar referências) são sinalizadas com \`"requestGenerate": true\` / \`"requestRegenerate": true\` para botão de confirmação 1-clique no chat.${selectedScene ? ' Exceção: a imagem da CENA EM FOCO é criada automaticamente, sem botão.' : ''}`,
     '7. Se o usuário só fizer uma pergunta ou diagnóstico sem pedir edição, devolva `"actions": []`.',
     '',
     ...(secondSinger ? [`DUPLA: cenas "singer" levam "voice": "primary" (${firstSinger}), "secondary" (${secondSinger}) ou "both" (os dois). Só quem canta aparece com a boca aberta. Ao trocar quem canta numa cena, envie "voice" em add_scene, update_scene ou bulk_update_scenes.`, ''] : []),
     'AÇÕES COMPLETAS DISPONÍVEIS NO ARRAY "actions" (até 80 ações por turno):',
     '— TIMELINE E CENAS —',
-    '- {"kind":"add_scene","track":"audience|band|broll|singer","title":"título PT","start":15.46,"end":18.8,"imagePrompt":"EN","videoPrompt":"EN","singing":false,"stageLights":false,"cameraName":"opcional","referenceRoles":["band","stage"],"autoFitOverlap":true,"requestGenerate":true}',
-    '- {"kind":"update_scene","sceneId":"id ou selected ou #N","title":"opc","track":"opc","start":10,"end":14,"imagePrompt":"opc","videoPrompt":"opc","singing":false,"stageLights":false,"cameraName":"opc","referenceRoles":["band","stage"],"locked":false,"autoFitOverlap":true,"requestGenerate":true}',
-    '- {"kind":"bulk_update_scenes","sceneIds":["opc"],"filterTrack":"band","fromSec":0,"toSec":120,"track":"opc","singing":false,"stageLights":false,"appendImagePrompt":"opc","imagePrompt":"opc","videoPrompt":"opc","appendVideoPrompt":"opc","cameraName":"opc","referenceRoles":["band","stage"],"locked":false,"requestGenerate":true}',
+    '- {"kind":"add_scene","track":"audience|band|broll|singer","title":"título PT","start":15.46,"end":18.8,"imagePrompt":"EN","videoPrompt":"EN","singing":false,"stageLights":false,"angle":"left","cameraName":"opcional","referenceRoles":["band","stage"],"autoFitOverlap":true,"requestGenerate":true}',
+    '- {"kind":"update_scene","sceneId":"id ou selected ou #N","title":"opc","track":"opc","start":10,"end":14,"imagePrompt":"opc","videoPrompt":"opc","singing":false,"stageLights":false,"angle":"right","cameraName":"opc","referenceRoles":["band","stage"],"locked":false,"autoFitOverlap":true,"requestGenerate":true}',
+    '- {"kind":"bulk_update_scenes","sceneIds":["opc"],"filterTrack":"band","fromSec":0,"toSec":120,"track":"opc","singing":false,"stageLights":false,"angle":"vary","appendImagePrompt":"opc","imagePrompt":"opc","videoPrompt":"opc","appendVideoPrompt":"opc","cameraName":"opc","referenceRoles":["band","stage"],"locked":false,"requestGenerate":true}',
     '- {"kind":"move_scene","sceneId":"id","start":20,"end":24,"shiftSec":2,"track":"opc","autoFitOverlap":true}',
     '- {"kind":"delete_scene","sceneId":"id"}',
     '- {"kind":"split_scene","sceneId":"id","atSec":25.0,"secondTitle":"opc","secondImagePrompt":"opc","secondVideoPrompt":"opc","requestGenerateSecond":false}',

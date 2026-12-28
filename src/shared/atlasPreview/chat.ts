@@ -3,6 +3,7 @@ import { PreviewVoiceSchema } from './voices'
 import { VoiceAudioMetaSchema, type VoiceAudioMeta } from '../voice/voiceInput'
 import {
   MotionSegmentSchema,
+  ShotAngleSchema,
   PreviewModeSchema,
   PreviewTrackSchema,
   STAGE_NAME_MAX_LENGTH,
@@ -47,6 +48,8 @@ export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
     stageLights: z.boolean().optional(),
     /** Dupla: quem canta na cena do cantor. */
     voice: PreviewVoiceSchema.optional(),
+    /** Cantor e banda: de onde a câmera filma. */
+    angle: ShotAngleSchema.optional(),
     cameraId: z.string().trim().min(1).max(128).optional(),
     cameraName: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
     referenceIds: z.array(z.string().trim().min(1).max(128)).max(12).optional(),
@@ -69,6 +72,8 @@ export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
     stageLights: z.boolean().optional(),
     /** Dupla: quem canta na cena do cantor. */
     voice: PreviewVoiceSchema.optional(),
+    /** Cantor e banda: de onde a câmera filma. */
+    angle: ShotAngleSchema.optional(),
     cameraId: z.string().trim().min(1).max(128).optional(),
     cameraName: z.string().trim().min(1).max(STAGE_NAME_MAX_LENGTH).optional(),
     referenceIds: z.array(z.string().trim().min(1).max(128)).max(12).optional(),
@@ -90,6 +95,8 @@ export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
     stageLights: z.boolean().optional(),
     /** Dupla: quem canta na cena do cantor. */
     voice: PreviewVoiceSchema.optional(),
+    /** `vary` distribui ângulos diferentes entre as cenas de cantor e banda. */
+    angle: z.union([ShotAngleSchema, z.literal('vary')]).optional(),
     titlePrefix: z.string().max(80).optional(),
     imagePrompt: z.string().max(8000).optional(),
     appendImagePrompt: z.string().max(4000).optional(),

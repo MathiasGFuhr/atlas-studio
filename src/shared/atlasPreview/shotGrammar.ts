@@ -1,11 +1,14 @@
 /**
  * Gramática dos planos cantados: a parte da música define a função da cena, e a função define
- * enquadramento, movimento e luz. A semente do projeto evita que dois clipes saiam iguais.
- * Todos os planos mantêm rosto e boca de perto, porque viram LipSync.
+ * ângulo, movimento e luz. A semente do projeto evita que dois clipes saiam iguais.
+ * Todos os planos vão da cintura para cima, com a boca legível, porque viram LipSync.
  */
+import { SHOT_ANGLES, type ShotAngle } from './shotAngles'
+
 export type ShotFunction = 'intimate' | 'turn' | 'lift' | 'peak' | 'rest'
-export interface ShotBeat { trigger?: string | null }
-export interface SingerShot { kind: ShotFunction; purpose: string; framing: string; movement: string; light: string }
+/** `together`: os dois cantores no quadro, onde o perfil esconderia um deles. */
+export interface ShotBeat { trigger?: string | null; together?: boolean }
+export interface SingerShot { kind: ShotFunction; purpose: string; angle: ShotAngle; framing: string; movement: string; light: string }
 
 const PURPOSE: Record<ShotFunction, string> = {
   intimate: 'aproximar: o verso conta a história',
@@ -20,42 +23,22 @@ const TRIGGER_FUNCTION: Record<string, ShotFunction> = {
   chorus: 'lift', climax: 'peak', outro: 'rest', pause: 'rest',
 }
 
-const FRAMINGS: Record<ShotFunction, string[]> = {
-  intimate: [
-    '85mm close-up of the face at eye level',
-    '70mm chest-up close-up, shoulders relaxed',
-    '75mm three-quarter close portrait',
-    '100mm tight close-up of eyes and mouth, microphone below the chin',
-  ],
-  turn: [
-    'near-profile 85mm close-up, mouth clearly readable against the background',
-    '75mm close-up slightly over the microphone, eyes lifting to the lens',
-    'three-quarter 65mm chest-up with strong foreground depth',
-  ],
-  lift: [
-    '50mm chest-up from slightly below, open posture',
-    '65mm medium close-up, chest-up, hands alive at the edge of frame',
-    'three-quarter 50mm chest-up with the depth of the set behind',
-  ],
-  peak: [
-    'low-angle 40mm chest-up, head lifted, full voice',
-    '85mm extreme close-up of the face at full intensity',
-    'three-quarter low 50mm chest-up leaning into the microphone',
-  ],
-  rest: [
-    '85mm still close-up, eyes softening',
-    '70mm chest-up close-up with generous air above',
-    'profile 75mm close-up held quietly',
-  ],
+/** Ângulos de cada função. A câmera, a lente e o texto de cada um ficam em shotAngles.ts. */
+const ANGLES: Record<ShotFunction, readonly ShotAngle[]> = {
+  intimate: ['left', 'long', 'profile', 'right'],
+  turn: ['profile', 'right', 'long'],
+  lift: ['medium', 'left', 'low', 'right'],
+  peak: ['low', 'medium', 'long'],
+  rest: ['long', 'profile', 'left'],
 }
 
 /** Nos momentos grandes o cantor aparece dentro da banda, não sozinho no vazio. */
 const BAND_CONTEXT = ['band soft in the background behind the shoulders', 'one musician of the band softly visible beside them', 'band and stage lights in soft bokeh behind']
 
 const CALM = ['Gentle camera hold', 'Very slow dolly-in', 'Slow lateral drift']
-const STEADY = ['Subtle lateral slide', 'Slow dolly-in', 'Soft rack focus from the microphone to the eyes']
-const DRIVEN = ['Confident push-in', 'Short arc staying in front of the face', 'Steady rise from chin level to eye level']
-const PULSING = ['Living handheld with a clear rhythmic pulse', 'Fast decisive push-in', 'Energetic arc staying in front of the face']
+const STEADY = ['Subtle lateral slide', 'Slow dolly-in', 'Soft rack focus from the foreground to the eyes']
+const DRIVEN = ['Confident push-in', 'Short arc around the performer', 'Steady rise from chin level to eye level']
+const PULSING = ['Living handheld with a clear rhythmic pulse', 'Fast decisive push-in', 'Energetic arc around the performer']
 
 const LIGHTS = [
   'warm practical backlight tracing the hair',
@@ -84,20 +67,22 @@ export function singerShots(
   options: { seed: string; bpm: number | null; withBand: boolean; lightFromIdea: boolean },
 ): SingerShot[] {
   const uses = new Map<ShotFunction, number>()
-  let previous = ''
+  let previous: ShotAngle | undefined
   return beats.map((beat) => {
     const kind = TRIGGER_FUNCTION[beat.trigger ?? ''] ?? 'intimate'
     const use = uses.get(kind) ?? 0
     uses.set(kind, use + 1)
     const pick = <T,>(pool: readonly T[], salt: string, at = use): T => pool[(hash(options.seed + salt) + at) % pool.length]!
-    const pool = FRAMINGS[kind]
-    let framing = pick(pool, kind + ':framing')
+    const pool = beat.together ? ANGLES[kind].filter((a) => a !== 'profile') : ANGLES[kind]
+    let angle = pick(pool, kind + ':framing')
+    if (angle === previous) angle = pick(pool, kind + ':framing', use + 1)
+    previous = angle
+    let framing = SHOT_ANGLES[angle].shot
     if (options.withBand && (kind === 'lift' || kind === 'peak')) framing += `, ${pick(BAND_CONTEXT, 'band')}`
-    if (framing === previous) framing = pick(pool, kind + ':framing', use + 1)
-    previous = framing
     return {
       kind,
       purpose: PURPOSE[kind],
+      angle,
       framing,
       movement: pick(movements(kind, options.bpm), kind + ':movement'),
       // Uma luz por função em cada clipe: a cena muda junto com a música, sem piscar entre planos iguais.

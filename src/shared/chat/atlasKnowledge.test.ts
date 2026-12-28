@@ -27,11 +27,8 @@ describe('resolveAtlasScreen', () => {
     expect(resolveAtlasScreen('financeiro').path).toBe('/financeiro')
   })
 
-  it('abre o flow', () => {
-    expect(resolveAtlasScreen('flow').path).toBe('/musica/flow/estudio')
-    expect(resolveAtlasScreen('Atlas Flow MCP').path).toBe('/musica/flow/estudio')
-    expect(resolveAtlasScreen('prompts flow').path).toBe('/musica/flow')
-    expect(resolveAtlasScreen('preparar cenas').path).toBe('/musica/flow')
+  it('não oferece a tela do Atlas Flow, que é interna', () => {
+    for (const name of ['flow', 'Atlas Flow MCP', 'preparar cenas']) expect(() => resolveAtlasScreen(name)).toThrow(/Não conheço a tela/)
     expect(resolveAtlasScreen('biblioteca de prompts').path).toBe('/musica/prompts')
   })
 

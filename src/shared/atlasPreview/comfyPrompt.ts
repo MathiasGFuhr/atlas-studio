@@ -102,7 +102,7 @@ export function buildPreviewComfyPrompt(p: PreviewProject, s: PreviewScene, pres
   return join(
     part?.blown ? act.replace('keeps the mouth closed and focused', 'only blows into the instrument') : act,
     part?.how ?? '', direction,
-    part ? 'The hands stay in real contact with the instrument for the whole shot.' : 'Follow only the camera move described, slowly and smoothly. The face stays large and sharp, with the mouth always unobstructed.',
+    part ? 'The hands stay in real contact with the instrument for the whole shot.' : 'Follow only the camera move described, slowly and smoothly. ' + (s.angle === 'medium' || s.angle === 'low' ? 'Keep the waist-up shot size: the face stays sharp' : 'The face stays large and sharp') + ', with the mouth always unobstructed.',
     FRAME, REALISM_MOTION,
   )
 }

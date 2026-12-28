@@ -55,6 +55,8 @@ export type ReleaseStage = 'research' | 'texts' | 'direction' | 'sending'
 export type ReleaseView = {
   projectId: string; songName: string; artistName: string; hasLyrics: boolean
   stage: ReleaseStage | null
+  /** Qual arte está sendo preparada; null nos textos ou sem nada em andamento. */
+  stageKind: ProductionArtworkKind | null
   research: ReleaseResearch | null
   /** `description` já inclui os links atuais do cantor. */
   texts: ReleaseTexts | null
@@ -62,8 +64,8 @@ export type ReleaseView = {
   references: ReleaseReference[]
   art: Array<Omit<ReleaseArt, 'filePath' | 'prompt'> & { previewUrl: string | null }>
 }
-/** `title`: título que está na tela, mesmo ainda não salvo. */
-export type ReleaseArtRequest = { retryId?: string; scope?: 'cover'; title?: string; confirmedPaidRun: boolean; uploadConsent: boolean }
+/** `scope`: thumbs ou capas, nunca as duas; dispensado com `retryId`. `title`: título que está na tela, mesmo ainda não salvo. */
+export type ReleaseArtRequest = { retryId?: string; scope?: ProductionArtworkKind; title?: string; confirmedPaidRun: boolean; uploadConsent: boolean }
 /** `sourceEdge`: menor lado da imagem recebida do Flow, antes de ajustar à medida final. */
 export type ReleaseUseResult = { snapshot: ProductionCenterSnapshot; sourceEdge: number | null }
 export const RELEASE_THUMBS = 3
@@ -152,8 +154,10 @@ const direction = object({
   prompt: { type: 'string', description: 'Prompt completo da imagem, em inglês' },
 })
 const covers = object(Object.fromEntries(RELEASE_COVER_MODELS.map(m => [m.id, direction])))
-export const RELEASE_ART_SCHEMA = object({ thumbnails: { type: 'array', items: direction }, covers })
-export const RELEASE_COVER_SCHEMA = object({ covers })
+export const RELEASE_ART_SCHEMAS: Record<ProductionArtworkKind, Record<string, unknown>> = {
+  thumbnail: object({ thumbnails: { type: 'array', items: direction } }),
+  cover: object({ covers }),
+}
 
 export type ReleaseContext = {
   songName: string; artistName: string; languageBlock: string; lyrics: string
@@ -202,8 +206,8 @@ export function buildReleaseTextsPrompt(c: ReleaseContext, master: string, resea
     '- Só afirme o que está na letra ou nos dados acima. Não invente créditos, datas, prêmios, gravação ao vivo nem fatos da vida do artista.',
   ].filter(Boolean).join('\n')
 }
-export function buildReleaseArtPrompt(c: ReleaseContext, master: string, input: { title: string; used: readonly string[]; hasRecentThumbs: boolean; scope?: 'cover' }): string {
-  const thumbs = input.scope !== 'cover'
+export function buildReleaseArtPrompt(c: ReleaseContext, master: string, input: { title: string; used: readonly string[]; hasRecentThumbs: boolean; scope: ProductionArtworkKind }): string {
+  const thumbs = input.scope === 'thumbnail'
   return [
     'Você é diretor de arte sênior de lançamentos musicais. Crie artes autorais, com acabamento de campanha profissional, que só poderiam pertencer a esta música. Siga o PROMPT MASTER abaixo, com as adaptações da ENTREGA.',
     'Responda somente com o JSON pedido.', '', '=== PROMPT MASTER DE THUMBNAILS ===', master.trim(), '=== FIM DO PROMPT MASTER ===', '',
@@ -212,17 +216,18 @@ export function buildReleaseArtPrompt(c: ReleaseContext, master: string, input: 
     input.hasRecentThumbs ? 'As imagens anexadas a esta conversa são as thumbnails recentes deste canal. Examine todas e fuja delas: outro conceito, outra composição, outra paleta e outro letreiro.' : '',
     input.used.length ? 'DIREÇÕES JÁ USADAS EM OUTRAS MÚSICAS (proibido repetir conceito, paleta ou letreiro):\n' + input.used.map(u => '- ' + u).join('\n') : '',
     'ENTREGA (estas adaptações valem sobre o prompt master):',
-    thumbs ? `- thumbnails: ${RELEASE_THUMBS} artes 16:9 independentes.` : '- Crie somente capas de álbum para lojas e plataformas de streaming. O que o prompt master diz sobre formato 16:9 e texto de thumbnail não vale aqui.',
-    `- covers: ${RELEASE_COVERS} capas 1:1 com composição quadrada própria, nunca recorte de thumbnail, uma em cada modelo:`,
-    ...RELEASE_COVER_MODELS.map(m => `  - ${m.id}: ${m.brief}`),
-    '- As plataformas recusam capas fora destas regras: ' + RELEASE_COVER_RULES.join('; ') + '.',
+    ...(thumbs ? [`- thumbnails: ${RELEASE_THUMBS} artes 16:9 independentes. Crie somente thumbnails.`] : [
+      '- Crie somente capas de álbum para lojas e plataformas de streaming. O que o prompt master diz sobre formato 16:9 e texto de thumbnail não vale aqui.',
+      `- covers: ${RELEASE_COVERS} capas 1:1 com composição quadrada própria, nunca recorte de thumbnail, uma em cada modelo:`,
+      ...RELEASE_COVER_MODELS.map(m => `  - ${m.id}: ${m.brief}`),
+      '- As plataformas recusam capas fora destas regras: ' + RELEASE_COVER_RULES.join('; ') + '.',
+    ]),
     '- Cada arte nasce de uma imagem concreta da letra: um objeto, lugar, gesto ou contradição. Rejeite o óbvio do gênero (cantor com microfone e luz ao fundo, brilho dourado, fumaça azul, pôr do sol, coração partido) se a letra não pedir exatamente isso.',
     '- Paletas próprias, com cores nomeadas e uma tensão clara entre elas. Nada de azul com laranja automático nem gradiente roxo.',
     '- O letreiro é desenhado para a música: diga forma, peso, material, textura, imperfeições e como ele ocupa a cena (atrás do artista, gravado, pintado, recortado, projetado). Nunca uma fonte de computador comum apenas pousada sobre a foto.',
     '- Todas as artes diferem entre si em conceito, enquadramento, luz, paleta e letreiro.',
-    thumbs ? '- lettering das thumbnails: 2 a 4 palavras fortes no idioma da música, legíveis em 160 px de largura e sem repetir o título do vídeo.' : '',
-    `- lettering das capas: exatamente "${c.songName}".`,
-    '- As imagens anexadas depois ao gerador são a identidade do artista (menos na capa symbol, que não recebe nenhuma). O prompt manda preservar exatamente o mesmo rosto, idade, cabelo e barba, sem descrever outra pessoa.',
+    thumbs ? '- lettering das thumbnails: 2 a 4 palavras fortes no idioma da música, legíveis em 160 px de largura e sem repetir o título do vídeo.' : `- lettering das capas: exatamente "${c.songName}".`,
+    `- As imagens anexadas depois ao gerador são a identidade do artista${thumbs ? '' : ' (menos na capa symbol, que não recebe nenhuma)'}. O prompt manda preservar exatamente o mesmo rosto, idade, cabelo e barba, sem descrever outra pessoa.`,
     '- Prompt em inglês, completo e específico (cena, lente, luz, matéria, composição, letreiro), com instruções afirmativas.',
   ].filter(Boolean).join('\n')
 }
@@ -269,7 +274,7 @@ export function normalizeReleaseTexts(raw: Record<string, unknown>): Pick<Releas
   return { titles: titles.slice(0, 3), description, about, invite, hashtags: [...hashtags.values()].slice(0, 5).join(' '), tags: tags.join(', ') }
 }
 type ReleaseArtDirection = ReleaseDirection & { kind: ProductionArtworkKind; model?: ReleaseCoverModel }
-export function normalizeReleaseArt(raw: Record<string, unknown>, songName: string, scope?: 'cover'): ReleaseArtDirection[] {
+export function normalizeReleaseArt(raw: Record<string, unknown>, songName: string, scope: ProductionArtworkKind): ReleaseArtDirection[] {
   const read = (value: unknown, kind: ProductionArtworkKind, count: number): ReleaseArtDirection[] => {
     const items = records(value).flatMap(item => {
       const prompt = text(item.prompt, 6000)
@@ -280,9 +285,9 @@ export function normalizeReleaseArt(raw: Record<string, unknown>, songName: stri
     if (items.length < count) throw new Error('A IA não devolveu todas as direções de arte. Tente novamente.')
     return items
   }
+  if (scope === 'thumbnail') return read(raw.thumbnails, 'thumbnail', RELEASE_THUMBS)
   const byModel = (raw.covers && typeof raw.covers === 'object' ? raw.covers : {}) as Record<string, unknown>
-  const covers = RELEASE_COVER_MODELS.flatMap(m => read([byModel[m.id]], 'cover', 1).map(art => ({ ...art, model: m.id })))
-  return [...(scope === 'cover' ? [] : read(raw.thumbnails, 'thumbnail', RELEASE_THUMBS)), ...covers]
+  return RELEASE_COVER_MODELS.flatMap(m => read([byModel[m.id]], 'cover', 1).map(art => ({ ...art, model: m.id })))
 }
 export function releaseImagePrompt(art: ReleaseArtDirection, artistName: string): string {
   const cover = art.kind === 'cover'
