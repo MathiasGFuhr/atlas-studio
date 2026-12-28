@@ -3,7 +3,7 @@
  * Provedores e modelos aprovados ficam neste arquivo e só mudam com revisão.
  */
 
-export const AI_PROVIDER_IDS = ['groq', 'cloudflare', 'google', 'mistral', 'openrouter'] as const
+export const AI_PROVIDER_IDS = ['groq', 'cerebras', 'google', 'sambanova', 'cloudflare', 'mistral', 'openrouter'] as const
 export type AiProviderId = (typeof AI_PROVIDER_IDS)[number]
 export type AiDataClass = 'public' | 'internal' | 'confidential'
 export type AiTaskId = 'provider.test' | 'editor.chat' | 'editor.tool_step'
@@ -11,7 +11,9 @@ export type AiTaskId = 'provider.test' | 'editor.chat' | 'editor.tool_step'
 /** Ordem padrão de rodízio automático quando um provedor gratuito atinge limite/pausa. */
 export const AI_AUTO_ROTATION_ORDER: readonly AiProviderId[] = [
   'groq',
+  'cerebras',
   'google',
+  'sambanova',
   'cloudflare',
   'mistral',
   'openrouter',
@@ -53,6 +55,8 @@ export interface AiEditorModelSpec {
 export interface AiProviderSpec {
   id: AiProviderId
   name: string
+  /** True para provedores OpenAI-compatible chamados diretamente pelo serviço local (fora do catálogo FreeLLMAPI). */
+  direct?: boolean
   models: readonly string[]
   testModel: string
   defaultEditorModel: string
@@ -84,12 +88,53 @@ export const AI_PROVIDERS: Readonly<Record<AiProviderId, AiProviderSpec>> = {
     privacyNote: 'Não treina com seus dados por padrão (retenção opcional até 30 dias para falha/abuso).',
     keyHelp: 'No console da Groq, abra API Keys e crie uma chave gratuita (começa com "gsk_").',
   },
+  cerebras: {
+    id: 'cerebras',
+    name: 'Cerebras',
+    direct: true,
+    models: ['qwen-3.8-27b', 'gpt-oss-120b'],
+    testModel: 'gpt-oss-120b',
+    defaultEditorModel: 'qwen-3.8-27b',
+    visionModels: ['qwen-3.8-27b'],
+    editorModels: [
+      { id: 'qwen-3.8-27b', label: 'Qwen 3.8 27B (Ultra-rápido · Visão + Ferramentas · Padrão)', supportsTools: true, supportsVision: true, recommended: true },
+      { id: 'gpt-oss-120b', label: 'GPT-OSS 120B (Ultra-rápido · Ferramentas)', supportsTools: true, supportsVision: false },
+    ],
+    allowedClasses: ['public', 'internal'],
+    keyUrl: 'https://cloud.cerebras.ai/',
+    privacyUrl: 'https://www.cerebras.ai/privacy-policy',
+    privacyNote: 'Zero Data Retention por padrão e não treina com seus prompts nem respostas.',
+    keyHelp: 'No painel da Cerebras Cloud (plano gratuito, sem cartão), abra API Keys e gere uma chave (começa com "csk-").',
+  },
+  sambanova: {
+    id: 'sambanova',
+    name: 'SambaNova',
+    direct: true,
+    models: ['gemma-4-31B-it', 'gpt-oss-120b', 'GLM-5.3', 'MiniMax-M3.1-Flash'],
+    testModel: 'gpt-oss-120b',
+    defaultEditorModel: 'gemma-4-31B-it',
+    visionModels: ['gemma-4-31B-it', 'GLM-5.3', 'MiniMax-M3.1-Flash'],
+    editorModels: [
+      { id: 'gemma-4-31B-it', label: 'Gemma 4 31B (Visão + Ferramentas · Padrão)', supportsTools: true, supportsVision: true, recommended: true },
+      { id: 'GLM-5.3', label: 'GLM 5.3 (1M ctx · Visão + Ferramentas)', supportsTools: true, supportsVision: true },
+      { id: 'MiniMax-M3.1-Flash', label: 'MiniMax M3.1 Flash (1M ctx · Visão + Ferramentas)', supportsTools: true, supportsVision: true },
+      { id: 'gpt-oss-120b', label: 'GPT-OSS 120B (Ferramentas)', supportsTools: true, supportsVision: false },
+    ],
+    allowedClasses: ['public', 'internal'],
+    keyUrl: 'https://cloud.sambanova.ai/apis',
+    privacyUrl: 'https://sambanova.ai/privacy-policy',
+    privacyNote: 'Zero Data Retention para inferência e não usa seus prompts ou respostas para treinamento.',
+    keyHelp: 'No portal SambaNova Cloud (plano gratuito, sem cartão), abra APIs e crie uma API key.',
+  },
   cloudflare: {
     id: 'cloudflare',
     name: 'Cloudflare',
     models: [
       '@cf/qwen/qwen3.8-27b',
       '@cf/openai/gpt-oss-120b',
+      '@cf/meta/llama-4-scout-17b-16e-instruct',
+      '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      '@cf/qwen/qwen2.5-coder-32b-instruct',
       '@cf/mistralai/mistral-small-3.1-24b-instruct',
       '@cf/openai/gpt-oss-20b',
     ],
@@ -99,6 +144,9 @@ export const AI_PROVIDERS: Readonly<Record<AiProviderId, AiProviderSpec>> = {
     editorModels: [
       { id: '@cf/qwen/qwen3.8-27b', label: 'Qwen 3.8 27B (Visão + Ferramentas · Padrão)', supportsTools: true, supportsVision: true, recommended: true },
       { id: '@cf/openai/gpt-oss-120b', label: 'GPT-OSS 120B (Ferramentas)', supportsTools: true, supportsVision: false },
+      { id: '@cf/meta/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout 17B (128K ctx · Ferramentas)', supportsTools: true, supportsVision: false },
+      { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', label: 'Llama 3.3 70B Fast (Ferramentas)', supportsTools: true, supportsVision: false },
+      { id: '@cf/qwen/qwen2.5-coder-32b-instruct', label: 'Qwen 2.5 Coder 32B (Código · Ferramentas)', supportsTools: true, supportsVision: false },
       { id: '@cf/mistralai/mistral-small-3.1-24b-instruct', label: 'Mistral Small 3.1 24B (Visão + Ferramentas)', supportsTools: true, supportsVision: true },
       { id: '@cf/openai/gpt-oss-20b', label: 'GPT-OSS 20B (Rápido)', supportsTools: true, supportsVision: false },
     ],
@@ -145,6 +193,7 @@ export const AI_PROVIDERS: Readonly<Record<AiProviderId, AiProviderSpec>> = {
     name: 'Mistral',
     models: [
       'mistral-large-4',
+      'codestral-latest',
       'mistral-code-latest',
       'ministral-14b-2512',
       'ministral-8b-latest',
@@ -154,6 +203,7 @@ export const AI_PROVIDERS: Readonly<Record<AiProviderId, AiProviderSpec>> = {
     visionModels: ['mistral-large-4', 'ministral-14b-2512'],
     editorModels: [
       { id: 'mistral-large-4', label: 'Mistral Large 4 (1M ctx · Visão + Ferramentas · Padrão)', supportsTools: true, supportsVision: true, recommended: true },
+      { id: 'codestral-latest', label: 'Codestral (256K ctx · Código + Ferramentas)', supportsTools: true, supportsVision: false },
       { id: 'mistral-code-latest', label: 'Mistral Code (Ótimo para Code Lab)', supportsTools: true, supportsVision: false },
       { id: 'ministral-14b-2512', label: 'Ministral 14B (Visão + Ferramentas)', supportsTools: true, supportsVision: true },
       { id: 'ministral-8b-latest', label: 'Ministral 8B (Rápido)', supportsTools: true, supportsVision: false },
@@ -214,6 +264,8 @@ export interface AiUsageEntry {
 
 export type SaveKeyInput =
   | { provider: 'groq'; apiKey: string; noBillingConfirmed: boolean }
+  | { provider: 'cerebras'; apiKey: string; noBillingConfirmed: boolean }
+  | { provider: 'sambanova'; apiKey: string; noBillingConfirmed: boolean }
   | { provider: 'cloudflare'; accountId: string; apiKey: string; noBillingConfirmed: boolean }
   | { provider: 'google'; apiKey: string; noBillingConfirmed: boolean }
   | { provider: 'mistral'; apiKey: string; noBillingConfirmed: boolean }

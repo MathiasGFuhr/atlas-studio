@@ -49,9 +49,10 @@ export function admitLocal(facts: LocalFacts): AiBlockCode | null {
 
 /** Bloqueios que dependem do catálogo, do custo e da pausa. */
 export function admitCatalog(facts: CatalogFacts): AiBlockCode | null {
-  if (!AI_PROVIDERS[facts.provider].models.includes(facts.model)) return 'model_not_approved'
+  const spec = AI_PROVIDERS[facts.provider]
+  if (!spec.models.includes(facts.model)) return 'model_not_approved'
   if (facts.hasAttachments && !modelSupportsVision(facts.provider, facts.model)) return 'attachments_not_allowed'
-  if (!facts.catalogVersion) return 'catalog_missing'
+  if (!spec.direct && !facts.catalogVersion) return 'catalog_missing'
   if (!facts.activeModels.includes(facts.model)) return 'model_unavailable'
   const cost = checkCost(facts)
   if (cost) return cost

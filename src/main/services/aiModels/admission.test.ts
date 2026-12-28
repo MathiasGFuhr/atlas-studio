@@ -27,6 +27,8 @@ describe('bloqueios dos modelos gratuitos', () => {
     [{ model: 'openai/gpt-oss-20b', hasAttachments: true }, 'attachments_not_allowed'],
     [{ model: 'qwen/qwen3.8-27b', activeModels: ['qwen/qwen3.8-27b'], hasAttachments: true }, null],
     [{ catalogVersion: null }, 'catalog_missing'],
+    [{ provider: 'cerebras', model: 'qwen-3.8-27b', activeModels: ['qwen-3.8-27b'], catalogVersion: null, hasAttachments: true }, null],
+    [{ provider: 'sambanova', model: 'gemma-4-31B-it', activeModels: ['gemma-4-31B-it'], catalogVersion: null, hasAttachments: true }, null],
     [{ activeModels: [] }, 'model_unavailable'],
     [{ noBillingConfirmed: false }, 'cost_not_free'],
     [{ usedToday: 50 }, 'daily_limit'],
@@ -39,9 +41,18 @@ describe('bloqueios dos modelos gratuitos', () => {
   })
 
   it('só aprova provedores oficiais gratuitos, sem conteúdo sigiloso', () => {
-    expect(Object.keys(AI_PROVIDERS)).toEqual(['groq', 'cloudflare', 'google', 'mistral', 'openrouter'])
+    expect(Object.keys(AI_PROVIDERS)).toEqual(['groq', 'cerebras', 'sambanova', 'cloudflare', 'google', 'mistral', 'openrouter'])
     expect(Object.values(AI_PROVIDERS).flatMap((provider) => provider.allowedClasses)).not.toContain('confidential')
-    expect([isAiProviderId('groq'), isAiProviderId('google'), isAiProviderId('mistral'), isAiProviderId('openrouter'), isAiProviderId('gemini'), isAiProviderId(null)]).toEqual([true, true, true, true, false, false])
+    expect([
+      isAiProviderId('groq'),
+      isAiProviderId('cerebras'),
+      isAiProviderId('sambanova'),
+      isAiProviderId('google'),
+      isAiProviderId('mistral'),
+      isAiProviderId('openrouter'),
+      isAiProviderId('gemini'),
+      isAiProviderId(null),
+    ]).toEqual([true, true, true, true, true, true, false, false])
     expect(describeAiReason('disabled')).toBe('desligado')
   })
 })

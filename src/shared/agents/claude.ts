@@ -246,13 +246,23 @@ export type EditingDirectorProvider =
   | 'antigravity'
   | 'free_auto'
   | 'groq'
+  | 'cerebras'
+  | 'sambanova'
   | 'cloudflare'
   | 'google'
   | 'mistral'
   | 'openrouter'
   | 'manual'
 
-export type FreeEditingDirectorProvider = 'free_auto' | 'groq' | 'cloudflare' | 'google' | 'mistral' | 'openrouter'
+export type FreeEditingDirectorProvider =
+  | 'free_auto'
+  | 'groq'
+  | 'cerebras'
+  | 'sambanova'
+  | 'cloudflare'
+  | 'google'
+  | 'mistral'
+  | 'openrouter'
 
 export function isFreeAutoEditingDirectorProvider(value: unknown): value is 'free_auto' {
   return value === 'free_auto'
@@ -264,6 +274,8 @@ export function isFreeEditingDirectorProvider(
   return (
     value === 'free_auto' ||
     value === 'groq' ||
+    value === 'cerebras' ||
+    value === 'sambanova' ||
     value === 'cloudflare' ||
     value === 'google' ||
     value === 'mistral' ||
@@ -277,6 +289,8 @@ export const EDITING_DIRECTOR_PROVIDER_LABELS: Record<EditingDirectorProvider, s
   antigravity: 'Antigravity (Google)',
   free_auto: 'Grátis (Automático)',
   groq: 'Groq (Grátis)',
+  cerebras: 'Cerebras (Grátis)',
+  sambanova: 'SambaNova (Grátis)',
   cloudflare: 'Cloudflare (Grátis)',
   google: 'Google Gemini (Grátis)',
   mistral: 'Mistral (Grátis)',
@@ -304,6 +318,8 @@ export interface EditingDirectorReadinessMap {
   antigravity: { ready: boolean; detail: string }
   free_auto?: { ready: boolean; detail: string }
   groq?: { ready: boolean; detail: string }
+  cerebras?: { ready: boolean; detail: string }
+  sambanova?: { ready: boolean; detail: string }
   cloudflare?: { ready: boolean; detail: string }
   google?: { ready: boolean; detail: string }
   mistral?: { ready: boolean; detail: string }
@@ -332,6 +348,8 @@ export function normalizeEditingDirectorProvider(
     value === 'antigravity' ||
     value === 'free_auto' ||
     value === 'groq' ||
+    value === 'cerebras' ||
+    value === 'sambanova' ||
     value === 'cloudflare' ||
     value === 'google' ||
     value === 'mistral' ||

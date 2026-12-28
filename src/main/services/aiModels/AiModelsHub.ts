@@ -85,6 +85,7 @@ const FAILOVER_ELIGIBLE_REASONS: ReadonlySet<AiReasonCode> = new Set<AiReasonCod
   'daily_limit',
   'paused',
   'rate_limited',
+  'catalog_missing',
   'model_unavailable',
   'provider_error',
   'timeout',
