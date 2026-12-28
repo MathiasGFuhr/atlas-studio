@@ -1,0 +1,249 @@
+import type { ComfyBuiltInPreset } from '../../../shared/comfyWorkflows'
+import { automationRunning } from '../../../shared/atlasPreview/contracts'
+import { nextImageSong, SHOW_COMMON_PRESET, type PreviewShow, type PreviewShowView } from '../../../shared/atlasPreview/show'
+import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import { pauseAutomaticPreview, readPreviewPlan, resumeAutomaticPreview } from './AtlasPreviewService'
+import { adoptShowPreset, controlPreviewVideos, getPreviewVideos, onShowVideosSettled, preparePreviewVideos } from './AtlasPreviewVideoProductionService'
+import { showView } from './PreviewShowService'
+import { listShows, readShow, showOfPreview, writeShow } from './PreviewShowStore'
+import { proofScenes, readComparison, songRefrain, startComparison } from './showProof'
+import { showVisualReady, startShowSong } from './showVisual'
+
+const STEP_MS = 2000
+const PAY = 'Autorize custos de GPU/Flow e envio das referências antes de iniciar.'
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+let deps: NeuralChatRuntimeDeps = {}
+const active = new Set<string>()
+const busy = new Set<string>()
+let timer: ReturnType<typeof setInterval> | undefined
+
+/** Lê, muda e grava sem espera no meio: uma resposta demorada nunca grava por cima do que a pessoa mudou. */
+function update(id: string, change: (show: PreviewShow) => void): PreviewShow {
+  const show = readShow(id)
+  change(show)
+  return writeShow(show)
+}
+
+const working = (show: PreviewShow) => show.images === 'running' || show.videos.status === 'running' || show.proof?.status === 'running'
+
+function schedule(id: string): void {
+  active.add(id)
+  if (timer) return
+  timer = setInterval(() => {
+    for (const show of active) void advanceShow(show).then(() => { if (!working(readShow(show))) active.delete(show) }).catch(() => active.delete(show))
+    if (!active.size && timer) { clearInterval(timer); timer = undefined }
+  }, STEP_MS)
+  timer.unref?.()
+}
+
+export function setShowRunnerDeps(next: NeuralChatRuntimeDeps): void {
+  deps = next
+  onShowVideosSettled((previewId) => { const show = showOfPreview(previewId); if (show) schedule(show.id) })
+}
+
+async function stepImages(id: string): Promise<void> {
+  const show = readShow(id)
+  if (show.images !== 'running') return
+  const { songs } = showView(show)
+  const next = nextImageSong(showVisualReady(readPreviewPlan(show.leadId)), songs, show.leadId)
+  if (!next) {
+    if (songs.every((s) => !['waiting', 'needs-voices', 'creating'].includes(s.state))) update(id, (s) => { s.images = 'idle' })
+    return
+  }
+  // A IA escreve a ideia por alguns minutos; uma música com problema não segura as outras.
+  try { await startShowSong(id, next, deps) } catch (error) { update(id, (s) => { s.notes[next] = message(error) }) }
+}
+
+export function pauseShowImages(id: string): PreviewShowView {
+  const show = update(id, (s) => { s.images = 'paused' })
+  for (const song of show.songs) {
+    const p = readPreviewPlan(song)
+    if (automationRunning(p.automation)) pauseAutomaticPreview(song, p.revision)
+  }
+  return showView(show)
+}
+
+export function resumeShowImages(id: string, paid: boolean, consent: boolean): PreviewShowView {
+  if (!paid || !consent) throw new Error('Confirme a retomada da geração e uso das referências.')
+  const before = readShow(id)
+  if (!before.directedOrder) throw new Error('Aprove primeiro a ideia do show.')
+  const { songs } = showView(before)
+  update(id, (s) => {
+    s.images = 'running'
+    // Quem já tinha começado continua de onde parou; quem falhou antes disso volta para a fila.
+    for (const song of s.songs) if (!readPreviewPlan(song).automation) delete s.notes[song]
+  })
+  const stopped = songs.some((s) => s.state === 'creating') ? undefined : songs.find((s) => ['paused', 'problem'].includes(s.state) && !['review', undefined].includes(readPreviewPlan(s.previewId).automation?.status))
+  if (stopped) {
+    try {
+      resumeAutomaticPreview(stopped.previewId, readPreviewPlan(stopped.previewId).revision, paid, consent)
+      update(id, (s) => { delete s.notes[stopped.previewId] })
+    } catch (error) { update(id, (s) => { s.notes[stopped.previewId] = message(error) }) }
+  }
+  schedule(id)
+  return showView(readShow(id))
+}
+
+/** Volta a música em andamento para o começo da fila: é ela que continua primeiro. */
+function requeueCurrent(show: PreviewShow): void {
+  const { current } = show.videos
+  if (current) show.videos.queue.unshift({ previewId: current, revision: readPreviewPlan(current).revision })
+  delete show.videos.current
+}
+
+export async function startShowVideos(id: string, confirmed: boolean): Promise<PreviewShowView> {
+  if (!confirmed) throw new Error(PAY)
+  const show = readShow(id)
+  if (show.proof?.status !== 'approved') throw new Error('Veja a prova antes de gerar o show.')
+  if (show.videos.status === 'running') return showView(show)
+  const queue: PreviewShow['videos']['queue'] = []
+  for (const song of show.songs) {
+    const p = readPreviewPlan(song)
+    if (p.approvedRevision !== p.revision || automationRunning(p.automation)) continue
+    const video = await getPreviewVideos(song)
+    if (video?.revision !== p.revision || video.status !== 'complete') queue.push({ previewId: song, revision: p.revision })
+  }
+  if (!queue.length) throw new Error('Nenhuma música aprovada para gerar.')
+  const next = update(id, (s) => {
+    s.videos = { status: 'running', queue }
+    for (const { previewId } of queue) delete s.notes[previewId]
+  })
+  schedule(id)
+  return showView(next)
+}
+
+export async function pauseShowVideos(id: string): Promise<PreviewShowView> {
+  const { current } = readShow(id).videos
+  update(id, (s) => { requeueCurrent(s); s.videos.status = 'paused' })
+  if (current) await controlPreviewVideos(current, readPreviewPlan(current).revision, 'pause', false)
+  return showView(readShow(id))
+}
+
+async function stepVideos(id: string): Promise<void> {
+  const { videos } = readShow(id)
+  if (videos.status !== 'running') return
+  if (videos.current) {
+    const song = videos.current, state = await getPreviewVideos(song)
+    if (state?.status === 'running') return
+    update(id, (s) => {
+      if (s.videos.current !== song) return
+      // Parou sem erro: foi a pessoa, e o pedido vale para o show inteiro.
+      if (state?.status === 'paused' && !state.error) { requeueCurrent(s); s.videos.status = 'paused'; return }
+      if (state?.status !== 'complete') {
+        const failed = state?.scenes.filter((x) => x.status === 'failed').length ?? 0
+        s.notes[song] = state?.error ?? (failed ? `${failed} ${failed === 1 ? 'vídeo falhou' : 'vídeos falharam'}. Abra a música para tentar de novo.` : 'Os vídeos desta música não terminaram.')
+      }
+      delete s.videos.current
+    })
+    return
+  }
+  const next = videos.queue[0]
+  if (!next) { update(id, (s) => { s.videos = { status: 'idle', queue: [] } }); return }
+  const p = readPreviewPlan(next.previewId)
+  const changed = p.revision !== next.revision || p.approvedRevision !== next.revision
+  update(id, (s) => {
+    s.videos.queue.shift()
+    if (changed) s.notes[next.previewId] = 'Mudou depois da confirmação. Aprove e gere de novo.'
+    // Gravado antes do envio: se o Atlas fechar agora, a música é lembrada.
+    else s.videos.current = next.previewId
+  })
+  if (changed) return
+  try {
+    const plan = await preparePreviewVideos(next.previewId, next.revision)
+    if (plan.status === 'complete') return
+    // Pausa pedida enquanto o plano era preparado.
+    if (readShow(id).videos.current !== next.previewId) return
+    await controlPreviewVideos(next.previewId, next.revision, !plan.batch && plan.scenes.some((s) => s.status === 'failed') ? 'retry' : 'start', true)
+  } catch (error) {
+    update(id, (s) => { s.notes[next.previewId] = message(error); if (s.videos.current === next.previewId) delete s.videos.current })
+  }
+}
+
+export async function startShowProof(id: string, confirmed: boolean, preset?: ComfyBuiltInPreset): Promise<PreviewShowView> {
+  if (!confirmed) throw new Error(PAY)
+  const show = readShow(id)
+  if (show.proof?.status === 'running') return showView(show)
+  if (show.proof?.status === 'approved') throw new Error('A prova já foi aprovada.')
+  const song = [show.leadId, ...show.songs].map(readPreviewPlan).find((p) => p.approvedRevision === p.revision && !automationRunning(p.automation))
+  if (!song) throw new Error('Aprove as cenas de uma música para gerar a prova.')
+  if (preset && preset !== show.preset) update(id, (s) => { s.preset = preset })
+  const plan = await preparePreviewVideos(song.id, song.revision), old = show.proof
+  const same = old?.previewId === song.id && old.revision === song.revision
+  const sceneIds = same ? old.sceneIds : proofScenes(plan.scenes, songRefrain(song))
+  const singer = plan.scenes.find((s) => sceneIds.includes(s.sceneId) && s.track === 'singer')?.sceneId
+  update(id, (s) => {
+    s.proof = {
+      previewId: song.id, revision: song.revision, sceneIds, status: 'running', ...(singer ? { compareSceneId: singer } : {}),
+      ...(same && old.compareVideo ? { compareVideo: old.compareVideo } : {}), ...(same && old.compareBatch ? { compareBatch: old.compareBatch } : {}),
+    }
+  })
+  try { await controlPreviewVideos(song.id, song.revision, 'start', true, undefined, sceneIds) }
+  catch (error) { update(id, (s) => { Object.assign(s.proof!, { status: 'failed', error: message(error) }) }); throw error }
+  schedule(id)
+  return showView(readShow(id))
+}
+
+async function stepProof(id: string): Promise<void> {
+  const show = readShow(id), { proof } = show
+  if (proof?.status !== 'running') return
+  const state = await getPreviewVideos(proof.previewId)
+  if (state?.status === 'running') return
+  const scenes = state?.scenes.filter((s) => proof.sceneIds.includes(s.sceneId)) ?? []
+  const patch = (change: Partial<NonNullable<PreviewShow['proof']>>) => update(id, (s) => { if (s.proof?.status === 'running') Object.assign(s.proof, change) })
+  if (!scenes.length || scenes.some((s) => s.status !== 'ready')) {
+    patch({ status: 'failed', error: scenes.find((s) => s.error)?.error ?? state?.error ?? 'A prova parou antes de terminar.' })
+    return
+  }
+  const singer = scenes.find((s) => s.sceneId === proof.compareSceneId)
+  if (show.preset === SHOW_COMMON_PRESET || !singer || proof.compareVideo || proof.compareError) { patch({ status: 'review' }); return }
+  try {
+    if (!proof.compareBatch) { patch({ compareBatch: await startComparison(readPreviewPlan(proof.previewId), singer) }); return }
+    const video = await readComparison(proof.previewId, proof.compareBatch)
+    if (video) patch({ compareVideo: video })
+  } catch (error) { patch({ compareError: message(error) }) }
+}
+
+/** A receita escolhida vale para o show inteiro; os vídeos da prova são aproveitados. */
+export async function approveShowProof(id: string, preset: ComfyBuiltInPreset): Promise<PreviewShowView> {
+  const show = readShow(id), { proof } = show
+  if (proof?.status !== 'review') throw new Error('A prova ainda não terminou.')
+  if (preset !== show.preset) {
+    if (preset === SHOW_COMMON_PRESET && proof.compareSceneId && !proof.compareVideo) throw new Error('A comparação no modo comum não ficou pronta.')
+    update(id, (s) => { s.preset = preset })
+    const p = readPreviewPlan(proof.previewId)
+    try {
+      // Música mudada depois da prova: os vídeos dela já não valem, e o plano novo nasce na receita escolhida.
+      if (p.revision === proof.revision && p.approvedRevision === p.revision) await adoptShowPreset(p.id, proof.compareVideo && proof.compareSceneId ? { sceneId: proof.compareSceneId, video: proof.compareVideo } : undefined)
+    } catch (error) { update(id, (s) => { s.preset = show.preset }); throw error }
+  }
+  return showView(update(id, (s) => { s.proof!.status = 'approved' }))
+}
+
+async function guarded(key: string, step: () => Promise<void>): Promise<void> {
+  if (busy.has(key)) return
+  busy.add(key)
+  try { await step() } finally { busy.delete(key) }
+}
+
+/** Um passo do show. As partes andam separadas: a IA escrevendo uma ideia não trava os vídeos nem a pausa. */
+export async function advanceShow(id: string): Promise<void> {
+  await Promise.all([
+    guarded(`${id}:images`, () => stepImages(id)),
+    guarded(`${id}:proof`, () => stepProof(id)),
+    guarded(`${id}:videos`, () => stepVideos(id)),
+  ])
+}
+
+/** Na abertura do app nada recomeça sozinho. */
+export function restoreShows(): void {
+  for (const show of listShows()) {
+    if (!working(show)) continue
+    try {
+      update(show.id, (s) => {
+        if (s.images === 'running') s.images = 'paused'
+        if (s.videos.status === 'running') { requeueCurrent(s); s.videos.status = 'paused' }
+        if (s.proof?.status === 'running') Object.assign(s.proof, { status: 'failed', error: 'O Atlas fechou durante a prova. Continue para terminar.' })
+      })
+    } catch { /* um show com arquivo faltando não impede os outros */ }
+  }
+}

@@ -11,6 +11,8 @@ export const SHOW_MAX_SONGS = 4
 export const SHOW_PRESENTATIONS = ['show', 'dvd', 'studio', 'acoustic'] as const satisfies readonly PreviewPresentation[]
 /** Full HD já existente no Atlas; os clipes comuns continuam no padrão. */
 export const SHOW_PRESET: ComfyBuiltInPreset = 'ltx-2.3-hq-b'
+/** O modo dos clipes comuns, para comparar na prova. */
+export const SHOW_COMMON_PRESET: ComfyBuiltInPreset = 'ltx-2.3-hq-a'
 
 /** Três cenas do refrão, vistas antes de gerar o resto. */
 export interface ShowProof {
@@ -21,6 +23,9 @@ export interface ShowProof {
   /** A cena do cantor no modo comum, para comparar. */
   compareSceneId?: string
   compareVideo?: PreviewVideoFile
+  /** Lote da comparação já enviado: nunca é repetido. */
+  compareBatch?: string
+  compareError?: string
   error?: string
 }
 export interface PreviewShow {
@@ -34,7 +39,7 @@ export interface PreviewShow {
   /** Previews na ordem do show. */
   songs: string[]
   images: 'idle' | 'running' | 'paused'
-  videos: { status: 'idle' | 'running' | 'paused'; queue: { previewId: string; revision: number }[] }
+  videos: { status: 'idle' | 'running' | 'paused'; queue: { previewId: string; revision: number }[]; current?: string }
   preset: ComfyBuiltInPreset
   proof?: ShowProof
   /** Aviso por música. */

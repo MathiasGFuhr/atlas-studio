@@ -1,0 +1,162 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PreviewProject } from '../../../shared/atlasPreview/contracts'
+import type { PreviewShow, PreviewShowView } from '../../../shared/atlasPreview/show'
+import type { PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
+
+/** A fila é testada sobre um estado em memória; cada serviço de baixo tem os próprios testes. */
+const m = vi.hoisted(() => ({
+  show: null as unknown as PreviewShow, plans: {} as Record<string, PreviewProject>, videos: {} as Record<string, PreviewVideoProduction>, voices: new Set<string>(),
+  startSong: vi.fn(), pauseAuto: vi.fn(), resumeAuto: vi.fn(), prepare: vi.fn(), control: vi.fn(), adopt: vi.fn(), compareStart: vi.fn(), compareRead: vi.fn(),
+}))
+vi.mock('./PreviewShowStore', () => ({
+  readShow: () => structuredClone(m.show), writeShow: (s: PreviewShow) => { m.show = structuredClone(s); return s }, listShows: () => [structuredClone(m.show)], showOfPreview: () => structuredClone(m.show),
+}))
+vi.mock('./PreviewShowService', () => ({ showView: (show: PreviewShow): PreviewShowView => ({ show, canAssemble: false, missing: [], songs: show.songs.map((id) => {
+  const a = m.plans[id]!.automation, v = m.videos[id]
+  const state = !a ? (show.notes[id] ? 'problem' : m.voices.has(id) ? 'needs-voices' : 'waiting') : a.status === 'failed' ? 'problem' : a.status === 'paused' ? 'paused' : a.status !== 'review' ? 'creating' : v?.status === 'complete' ? 'ready' : 'approved'
+  return { previewId: id, name: id, duration: 10, state, staleVisual: false, scenes: 0, readyVideos: 0, flagged: 0 }
+}) }) }))
+vi.mock('./AtlasPreviewService', () => ({ readPreviewPlan: (id: string) => structuredClone(m.plans[id]), pauseAutomaticPreview: m.pauseAuto, resumeAutomaticPreview: m.resumeAuto }))
+vi.mock('./AtlasPreviewVideoProductionService', () => ({ preparePreviewVideos: m.prepare, controlPreviewVideos: m.control, adoptShowPreset: m.adopt, onShowVideosSettled: vi.fn(), getPreviewVideos: async (id: string) => m.videos[id] ?? null }))
+vi.mock('./showVisual', () => ({ startShowSong: m.startSong, showVisualReady: (p: PreviewProject) => p.automation?.phase === 'frames' }))
+vi.mock('./showProof', async (original) => ({ ...(await original<object>()), startComparison: m.compareStart, readComparison: m.compareRead, songRefrain: () => ({ start: 10, end: 20 }) }))
+vi.mock('../comfy', () => ({ comfyQueueService: {} }))
+vi.mock('../comfy/comfyStore', () => ({ sqliteComfyStore: {} }))
+vi.mock('../editor/editorMedia', () => ({ probeEditorMedia: vi.fn() }))
+vi.mock('../flow/FlowMusicPlanService', () => ({ getFlowMusicSnapshot: () => ({ plan: null }) }))
+
+import { advanceShow, approveShowProof, pauseShowImages, pauseShowVideos, restoreShows, resumeShowImages, startShowProof, startShowVideos } from './showRunner'
+
+const auto = (status: string, phase = 'frames') => ({ status, phase, references: [], sceneReferences: {}, config: {} }) as never
+const video = (id: string, status: PreviewVideoProduction['status'], error?: string): PreviewVideoProduction => ({
+  previewId: id, revision: 1, status, deliveryNumber: 1, ...(error ? { error } : {}),
+  scenes: (['singer', 'band', 'audience', 'singer'] as const).map((track, i) => ({ sceneId: `${track}${i}`, number: i + 1, title: track, track, engine: track === 'audience' ? 'flow' : 'comfy', start: i * 5, end: i * 5 + 5, framePath: '', prompt: '', fingerprint: '', status: status === 'complete' ? 'ready' : 'waiting' })),
+})
+const steps = async (n = 1) => { for (let i = 0; i < n; i++) await advanceShow('show') }
+
+beforeEach(() => {
+  vi.resetAllMocks(); m.voices.clear(); m.videos = {}
+  m.show = { schemaVersion: 1, id: 'show', name: 'Ao vivo', channelId: 'c', secondaryChannelId: null, leadId: 'a', songs: ['a', 'b', 'c'], directedOrder: ['a', 'b', 'c'], images: 'running', videos: { status: 'idle', queue: [] }, preset: 'ltx-2.3-hq-b', notes: {}, deliveryNumber: 1, createdAt: '', updatedAt: '' }
+  m.plans = Object.fromEntries(['a', 'b', 'c'].map((id) => [id, { id, name: 'Música ' + id, revision: 1, approvedRevision: null, scenes: [] } as unknown as PreviewProject]))
+  m.plans.a!.automation = auto('review')
+  m.startSong.mockImplementation(async (_: string, id: string) => { m.plans[id]!.automation = auto('analyzing', 'analyzing') })
+  m.pauseAuto.mockImplementation((id: string) => { m.plans[id]!.automation!.status = 'paused' })
+  m.resumeAuto.mockImplementation((id: string) => { m.plans[id]!.automation!.status = 'frames' })
+  m.prepare.mockImplementation(async (id: string) => (m.videos[id] ??= video(id, 'prepared')))
+  m.control.mockImplementation(async (id: string, _r: number, action: string) => { m.videos[id]!.status = action === 'pause' ? 'paused' : 'running'; return m.videos[id] })
+})
+
+describe('imagens, uma música por vez', () => {
+  it('uma falha não segura a próxima, e o motivo fica na música', async () => {
+    m.startSong.mockRejectedValueOnce(new Error('Conecte uma IA.'))
+    await steps()
+    expect(m.show.notes).toEqual({ b: 'Conecte uma IA.' })
+    await steps(3)
+    expect(m.startSong.mock.calls.map((c) => c[1])).toEqual(['b', 'c'])
+    m.plans.c!.automation = auto('review'); await steps()
+    expect(m.show.images).toBe('idle')
+  })
+  it('música sem "quem canta" conferido espera, e começa quando a pessoa confere', async () => {
+    m.voices.add('b')
+    await steps(); expect(m.startSong.mock.calls.map((c) => c[1])).toEqual(['c'])
+    m.plans.c!.automation = auto('review'); await steps(); expect(m.show.images).toBe('running')
+    m.voices.clear(); await steps(); expect(m.startSong.mock.calls.map((c) => c[1])).toEqual(['c', 'b'])
+  })
+  it('espera o visual e a música anterior', async () => {
+    m.plans.a!.automation = auto('references', 'references'); await steps()
+    m.plans.a!.automation = auto('frames'); await steps()
+    expect(m.startSong).not.toHaveBeenCalled()
+  })
+  it('pausar para a música em andamento e nenhuma outra começa; continuar exige confirmação', async () => {
+    await steps(); pauseShowImages('show'); await steps(2)
+    expect(m.pauseAuto).toHaveBeenCalledWith('b', 1); expect(m.startSong).toHaveBeenCalledTimes(1); expect(m.show.images).toBe('paused')
+    expect(() => resumeShowImages('show', false, true)).toThrow(/Confirme/)
+    resumeShowImages('show', true, true)
+    expect(m.resumeAuto).toHaveBeenCalledWith('b', 1, true, true); expect(m.show.images).toBe('running')
+  })
+})
+
+describe('vídeos, uma música por vez', () => {
+  beforeEach(() => {
+    m.show.images = 'idle'; m.show.proof = { previewId: 'a', revision: 1, sceneIds: [], status: 'approved' }
+    for (const id of ['a', 'b']) Object.assign(m.plans[id]!, { automation: auto('review'), approvedRevision: 1 })
+    m.plans.c!.automation = auto('review')
+  })
+  it('exige confirmação e prova aprovada', async () => {
+    await expect(startShowVideos('show', false)).rejects.toThrow(/Autorize/)
+    m.show.proof!.status = 'review'
+    await expect(startShowVideos('show', true)).rejects.toThrow('Veja a prova antes de gerar o show.')
+    expect(m.control).not.toHaveBeenCalled()
+  })
+  it('gera só as aprovadas, a segunda depois que a primeira termina', async () => {
+    await startShowVideos('show', true); await steps(3)
+    expect(m.control.mock.calls.map((c) => [c[0], c[2]])).toEqual([['a', 'start']])
+    m.videos.a = video('a', 'complete'); await steps(2)
+    expect(m.control.mock.calls.map((c) => c[0])).toEqual(['a', 'b'])
+    m.videos.b = video('b', 'complete'); await steps(2)
+    expect(m.show.videos).toEqual({ status: 'idle', queue: [] })
+  })
+  it('música mudada depois da confirmação não gera; as outras seguem, com aviso', async () => {
+    await startShowVideos('show', true); m.plans.a!.revision = 2
+    await steps(3)
+    expect(m.control.mock.calls.map((c) => c[0])).toEqual(['b'])
+    expect(m.show.notes.a).toBe('Mudou depois da confirmação. Aprove e gere de novo.')
+  })
+  it('falha em uma música vira aviso e a próxima começa', async () => {
+    await startShowVideos('show', true); await steps()
+    m.videos.a = video('a', 'paused', 'GPU sem saldo'); await steps(2)
+    expect(m.show.notes.a).toBe('GPU sem saldo'); expect(m.control.mock.calls.map((c) => c[0])).toEqual(['a', 'b'])
+  })
+  it('pausar a música em andamento pausa o show inteiro', async () => {
+    await startShowVideos('show', true); await steps()
+    m.videos.a = video('a', 'paused'); await steps(2)
+    expect(m.show.videos).toMatchObject({ status: 'paused', queue: [{ previewId: 'a', revision: 1 }, { previewId: 'b', revision: 1 }] })
+    expect(m.control).toHaveBeenCalledTimes(1)
+  })
+  it('o botão de pausa para o provedor e guarda a fila', async () => {
+    await startShowVideos('show', true); await steps(); await pauseShowVideos('show'); await steps(2)
+    expect(m.control.mock.calls.map((c) => [c[0], c[2]])).toEqual([['a', 'start'], ['a', 'pause']])
+    expect(m.show.videos.queue).toHaveLength(2)
+  })
+  it('ao reabrir, tudo volta pausado e nada é enviado', () => {
+    m.show.images = 'running'; m.show.videos = { status: 'running', queue: [{ previewId: 'b', revision: 1 }], current: 'a' }; m.show.proof!.status = 'running'
+    restoreShows()
+    expect(m.show).toMatchObject({ images: 'paused', videos: { status: 'paused' }, proof: { status: 'failed' } })
+    for (const fn of [m.control, m.startSong, m.resumeAuto, m.compareStart]) expect(fn).not.toHaveBeenCalled()
+  })
+})
+
+describe('prova', () => {
+  beforeEach(() => { m.show.images = 'idle'; Object.assign(m.plans.a!, { approvedRevision: 1 }) })
+  const done = (ids: string[]) => { const v = video('a', 'paused'); for (const s of v.scenes) if (ids.includes(s.sceneId)) s.status = 'ready'; m.videos.a = v }
+  it('gera cantor, banda e plateia do refrão, compara o cantor e espera a pessoa', async () => {
+    await expect(startShowProof('show', false)).rejects.toThrow(/Autorize/)
+    await startShowProof('show', true)
+    const ids = ['singer3', 'band1', 'audience2']
+    expect(m.control).toHaveBeenCalledWith('a', 1, 'start', true, undefined, expect.arrayContaining(ids))
+    await steps(); expect(m.compareStart).not.toHaveBeenCalled()
+    done(ids); m.compareStart.mockResolvedValue('lote'); m.compareRead.mockResolvedValue(null)
+    await steps(3)
+    expect(m.compareStart).toHaveBeenCalledTimes(1); expect(m.show.proof!.status).toBe('running')
+    m.compareRead.mockResolvedValue({ path: 'x', url: 'comum', duration: 5, width: 1600, height: 896, fps: 25 }); await steps(2)
+    expect(m.show.proof).toMatchObject({ status: 'review', compareSceneId: 'singer3', compareVideo: { url: 'comum' } })
+    await approveShowProof('show', 'ltx-2.3-hq-a')
+    expect(m.show).toMatchObject({ preset: 'ltx-2.3-hq-a', proof: { status: 'approved' } })
+    expect(m.adopt).toHaveBeenCalledWith('a', { sceneId: 'singer3', video: expect.objectContaining({ url: 'comum' }) })
+  })
+  it('comparação que falha não impede ver a prova', async () => {
+    await startShowProof('show', true); done(['singer3', 'band1', 'audience2'])
+    m.compareStart.mockRejectedValue(new Error('sem placa')); await steps(2)
+    expect(m.show.proof).toMatchObject({ status: 'review', compareError: 'sem placa' })
+  })
+  it('falha na prova mostra o motivo, e o modo comum dispensa a comparação', async () => {
+    await startShowProof('show', true); m.videos.a = video('a', 'paused', 'Nenhuma GPU de 48 GB livre'); await steps()
+    expect(m.show.proof).toMatchObject({ status: 'failed', error: 'Nenhuma GPU de 48 GB livre' })
+    await startShowProof('show', true, 'ltx-2.3-hq-a'); done(['singer3', 'band1', 'audience2']); await steps(2)
+    expect(m.show).toMatchObject({ preset: 'ltx-2.3-hq-a', proof: { status: 'review' } }); expect(m.compareStart).not.toHaveBeenCalled()
+  })
+  it('sem música aprovada não há prova', async () => {
+    m.plans.a!.approvedRevision = null
+    await expect(startShowProof('show', true)).rejects.toThrow('Aprove as cenas de uma música para gerar a prova.')
+  })
+})

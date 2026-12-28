@@ -53,6 +53,8 @@ const imageExts=new Set(['.png','.jpg','.jpeg','.webp'])
 const audioExts=new Set(['.wav','.mp3','.m4a','.aac','.flac','.ogg'])
 const active=new Set<string>()
 const automaticWorkers=new Set<string>()
+/** Há um executor nesta sessão? Depois de reabrir o app, o plano ainda diz "criando". */
+export const automaticWorking=(id:string)=>automaticWorkers.has(id)
 const pauseRequested=new Set<string>()
 const waveformJobs=new Map<string,Promise<EditorWaveform>>()
 function hash(s:string|Buffer){return createHash('sha256').update(s).digest('hex')}

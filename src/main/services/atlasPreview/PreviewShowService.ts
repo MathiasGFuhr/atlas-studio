@@ -6,9 +6,10 @@ import { musicRepository } from '../../repositories/musicRepository'
 import { automationRunning, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { SHOW_MAX_SONGS, SHOW_MIN_SONGS, SHOW_PRESET, staleShowVisual, type PreviewShow, type PreviewShowView, type ShowSong, type ShowSongState } from '../../../shared/atlasPreview/show'
 import type { PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
-import { assertPreviewRemovable, createPreview, deletePreview, getPreviewProjectDir, readPreviewPlan } from './AtlasPreviewService'
+import { assertPreviewRemovable, automaticWorking, createPreview, deletePreview, getPreviewProjectDir, readPreviewPlan } from './AtlasPreviewService'
 import { tryReadJsonDurable } from './durableJson'
 import { getShowDir, readShow, writeShow } from './PreviewShowStore'
+import { getPreviewConcept } from './previewConceptService'
 import { readPreviewVoices } from './previewVoiceStore'
 
 export const readVideoState = (previewId: string) => tryReadJsonDurable<PreviewVideoProduction>(path.join(getPreviewProjectDir(previewId), 'video-production', 'state.json'))
@@ -22,10 +23,12 @@ function voicesPending(show: PreviewShow, previewId: string): boolean {
 
 function songState(show: PreviewShow, p: PreviewProject, video: PreviewVideoProduction | null): ShowSongState {
   const a = p.automation
+  // Na principal, a ideia ainda é conversa da pessoa com a IA.
+  if (!a && p.id !== show.leadId && getPreviewConcept(p.id).stage) return 'creating'
   if (!a) return show.notes[p.id] ? 'problem' : voicesPending(show, p.id) ? 'needs-voices' : 'waiting'
   if (a.status === 'failed') return 'problem'
   if (a.status === 'paused') return 'paused'
-  if (automationRunning(a)) return 'creating'
+  if (automationRunning(a)) return automaticWorking(p.id) ? 'creating' : 'paused'
   if (p.approvedRevision !== p.revision) return 'review'
   if (!video || video.revision !== p.revision) return 'approved'
   if (video.status === 'running') return 'videos'

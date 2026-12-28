@@ -34,6 +34,7 @@ vi.mock('../production/releaseAi', () => ({ runReleaseAi: m.ai }))
 
 import { applyPreviewBatchMutation, getPreviewProjectDir, importAutomaticReference, readPreviewPlan, startAutomaticPreview, syncPreview } from './AtlasPreviewService'
 import { createShow, getShow } from './PreviewShowService'
+import { readShow, writeShow } from './PreviewShowStore'
 import { getPreviewConcept } from './previewConceptService'
 import { staleShowVisual } from '../../../shared/atlasPreview/show'
 import { applyShowVisual, showVisualReady, startShow, startShowSong } from './showVisual'
@@ -111,6 +112,18 @@ describe('mesmo visual nas outras músicas', () => {
     expect(b.automation!.config).toMatchObject({ presentation: 'dvd', withBand: true, concept: { title: 'Vela', wardrobeSinger: 'jaqueta de couro preta', wardrobeBand: 'coletes jeans', scenery: 'galpão de madeira', palette: 'âmbar e preto', objects: idea.objects, lighting: 'uma única luz quente' } })
     expect(getPreviewConcept(song).idea?.title).toBe('Vela')
     expect(staleShowVisual(a, b)).toEqual([])
+  })
+  it('enquanto a IA escreve a música aparece criando; pausar nessa hora não começa nada', async () => {
+    const { show, song } = await ready()
+    let answer!: (value: unknown) => void
+    m.ai.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const starting = startShowSong(show.id, song, {})
+    await vi.advanceTimersByTimeAsync(10)
+    expect(getShow(show.id).songs.map((s) => s.state)).toEqual(['review', 'creating', 'waiting'])
+    writeShow({ ...readShow(show.id), images: 'paused' })
+    answer({ provider: 'Codex', data: { reply: '', idea } })
+    expect(await starting).toBeNull()
+    expect(readPreviewPlan(song).automation).toBeUndefined()
   })
   it('a IA recebe o papel da música no show e o visual fixo', async () => {
     const { show, song } = await ready()

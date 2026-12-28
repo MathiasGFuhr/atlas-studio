@@ -23,6 +23,9 @@ vi.mock('../media/localImageUrl', () => ({ toAtlasMediaUrl: (f: string) => f }))
 vi.mock('../editor/editorMedia', () => ({ buildWaveform: vi.fn() }))
 vi.mock('../audio/ffmpeg', () => ({ runFfmpeg: vi.fn(), runFfmpegResult: vi.fn() }))
 vi.mock('../audio/audioProbe', () => ({ probeAudioDuration: async (f: string) => (f.endsWith(mocks.broken || '?') ? null : 10) }))
+vi.mock('./previewChatContext', () => ({ collectFullPreviewSystemContext: vi.fn() }))
+vi.mock('../production/releaseAi', () => ({ runReleaseAi: vi.fn() }))
+vi.mock('../audio/VoiceTranscriptionService', () => ({ isVoiceNotePath: () => true }))
 vi.mock('../flow/FlowMusicPlanService', () => ({ getFlowMusicSnapshot: () => ({ plan: null }), analyzeFlowMusic: vi.fn() }))
 
 import { createPreview, deletePreview, ideasFromOtherPreviews, openingsFromOtherPreviews, readPreviewPlan, getPreviewProjectDir, shotsFromOtherPreviews } from './AtlasPreviewService'
@@ -86,6 +89,16 @@ describe('músicas do mesmo show', () => {
     expect(looksFromOtherPreviews(getPreviewProjectDir(second), ['daniel'])).toHaveLength(1)
     expect(openingsFromOtherPreviews(second).map((o) => o.title).sort()).toEqual(['Cena ' + first, 'Cena ' + other.id].sort())
     expect(shotsFromOtherPreviews(second)).toHaveLength(2)
+  })
+})
+
+describe('situação de cada música', () => {
+  it('produção que ficou sem ninguém trabalhando aparece pausada, não "criando"', async () => {
+    const { show } = await createShow({ name: '', songs: songs('1', '2'), secondaryChannelId: null })
+    const p = readPreviewPlan(show.songs[0]!)
+    p.automation = { status: 'frames', phase: 'frames', references: [], sceneReferences: {}, config: {} } as never
+    writeJsonDurable(path.join(getPreviewProjectDir(p.id), 'plan.json'), p)
+    expect(getShow(show.id).songs.map((s) => s.state)).toEqual(['paused', 'waiting'])
   })
 })
 

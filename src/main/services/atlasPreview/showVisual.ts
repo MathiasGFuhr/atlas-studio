@@ -26,10 +26,12 @@ const readyLead = (leadId: string) => {
   return lead
 }
 
-export async function startShowSong(showId: string, previewId: string, deps: NeuralChatRuntimeDeps): Promise<PreviewProject> {
+export async function startShowSong(showId: string, previewId: string, deps: NeuralChatRuntimeDeps): Promise<PreviewProject | null> {
   const show = readShow(showId)
   if (!show.songs.includes(previewId) || previewId === show.leadId) throw new Error('Música não encontrada neste show.')
   const config = await askShowSongConcept(previewId, readyLead(show.leadId).automation!.config, deps)
+  // A pessoa pausou enquanto a IA escrevia.
+  if (readShow(showId).images !== 'running') return null
   // Relê a principal: o visual pode ter mudado enquanto a IA escrevia.
   return startSharedAutomaticPreview(previewId, readyLead(show.leadId), config)
 }
