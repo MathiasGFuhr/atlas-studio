@@ -24,15 +24,17 @@ import { getPreviewProjectDir, readPreviewPlan, syncPreview, ideasFromOtherPrevi
 import { tryReadJsonDurable, writeJsonDurable } from './durableJson'
 import { openingRule, type OpeningShot } from './previewOpening'
 import { formatAudioIntelligenceForPrompt } from './previewAudioIntelligence'
-import { looksFromOtherPreviews, mentionsClothes, sameLook, type PreviewLook } from './previewLooks'
+import { lookQualityIssues, looksFromOtherPreviews, mentionsClothes, sameLook, type PreviewLook } from './previewLooks'
 import { collectFullPreviewSystemContext, type FullPreviewSystemContext } from './previewChatContext'
 
 type Stored = Omit<PreviewConceptSnapshot, 'previewId' | 'stage' | 'error'>
 const EMPTY: Stored = { config: null, idea: null, ideaConfig: null, previous: null, messages: [], provider: null, basis: [] }
 const MAX_MESSAGES = 40
-/** Vezes que a IA refaz sozinha um figurino repetido. */
+/** Vezes que a IA refaz sozinha um figurino repetido, genérico ou caricato. */
 const LOOK_RETRIES = 2
 const MAX_LOOK_PHOTOS = 4
+/** Quantos clipes mais recentes do mesmo artista entram na trava de repetição para nunca esgotar o guarda-roupa real. */
+const MAX_RECENT_LOOK_CHECK = 6
 const running = new Map<string, 'music' | 'idea'>()
 const lastError = new Map<string, string>()
 
@@ -73,22 +75,23 @@ export function savePreviewConcept(input: PreviewConceptSaveInput): void {
   write(input.previewId, { ...read(input.previewId), config: withoutConcept(input.config), idea: input.idea })
 }
 
-const lookLine = (look: PreviewLook) => `- "${look.clip}"${look.artist ? ` (${look.artist})` : ''}: ${[
-  look.singer && `cantor: ${look.singer.slice(0, 260)}`, look.second && `segundo cantor: ${look.second.slice(0, 260)}`, look.band && `banda: ${look.band.slice(0, 420)}`,
+const lookLine = (look: PreviewLook) => `- "${look.clip}": ${[
+  look.singer && `cantor: ${look.singer.slice(0, 140)}`, look.second && `segundo cantor: ${look.second.slice(0, 140)}`, look.band && `banda: ${look.band.slice(0, 220)}`,
 ].filter(Boolean).join(' | ')}`
 
-/** Onde o figurino da ideia repete outro clipe, a ideia anterior ou a foto oficial. */
+/** Onde o figurino da ideia repete outro clipe recente do mesmo artista, a ideia anterior ou a foto oficial. */
 function repeatedLooks(idea: PreviewConceptIdea, before: PreviewConceptIdea | null, official: { singer?: unknown; second?: unknown; band?: unknown }, looks: PreviewLook[]): string[] {
   const own = (value: unknown) => ({ text: typeof value === 'string' ? value : '', where: 'a da foto oficial' })
   const was = (text: string | undefined) => ({ text: text ?? '', where: 'a da ideia anterior' })
-  const clips = (key: 'singer' | 'second' | 'band') => looks.map((l) => ({ text: l[key], where: `a do clipe "${l.clip}"` }))
+  const recent = looks.filter((l) => l.sameArtist).slice(0, MAX_RECENT_LOOK_CHECK)
+  const clips = (key: 'singer' | 'second' | 'band') => recent.map((l) => ({ text: l[key], where: `a do clipe "${l.clip}"` }))
   const singers = [...clips('singer'), ...clips('second')]
   return [
-    { who: 'do cantor', text: idea.wardrobeSinger, others: [own(official.singer), was(before?.wardrobeSinger), ...singers] },
-    { who: 'do segundo cantor', text: idea.wardrobeSecond, others: [own(official.second), was(before?.wardrobeSecond), ...singers] },
-    { who: 'da banda', text: idea.wardrobeBand, others: [own(official.band), was(before?.wardrobeBand), ...clips('band')] },
-  ].flatMap(({ who, text, others }) => {
-    const match = others.find((o) => sameLook(text, o.text))
+    { who: 'do cantor', scope: 'singer' as const, text: idea.wardrobeSinger, others: [own(official.singer), was(before?.wardrobeSinger), ...singers] },
+    { who: 'do segundo cantor', scope: 'singer' as const, text: idea.wardrobeSecond, others: [own(official.second), was(before?.wardrobeSecond), ...singers] },
+    { who: 'da banda', scope: 'band' as const, text: idea.wardrobeBand, others: [own(official.band), was(before?.wardrobeBand), ...clips('band')] },
+  ].flatMap(({ who, scope, text, others }) => {
+    const match = others.find((o) => sameLook(text, o.text, scope))
     return match ? [`a roupa ${who} ainda ficou parecida com ${match.where}`] : []
   })
 }
@@ -128,7 +131,7 @@ export function buildPreviewConceptPrompt(params: {
       `CANTOR: ${cast?.stageName ?? project.channelName ?? 'artista do canal'}`,
       describe('Traços fixos', cast?.immutableTraits), describe('Marcas', cast?.distinctiveMarks), describe('Gosto de figurino (estilo, não uniforme)', cast?.wardrobeNotes),
       describe('Estilo musical', cast?.musicalStyleNotes), describe('Equipamento oficial', cast?.officialEquipmentNotes),
-      config.withBand && cast?.bandMembers.length ? `Banda: ${cast.bandMembers.map((m) => `${m.name} (${m.instrument})`).join(', ')}` : '',
+      config.withBand && cast?.bandMembers.length ? `Banda: ${cast.bandMembers.map((m) => `${m.name} (${m.instrument}${m.appearanceNotes ? ` — ${m.appearanceNotes.slice(0, 140)}` : ''})`).join('; ')}` : '',
       second ? `SEGUNDO CANTOR: ${second.stageName}. ${[second.immutableTraits, second.wardrobeNotes].filter(Boolean).join(' ').slice(0, 900)}` : '',
     ].filter(Boolean).join('\n'),
     `LETRA:\n${context.songLyrics.trim().slice(0, 8000) || '(não cadastrada)'}`,
@@ -141,9 +144,23 @@ export function buildPreviewConceptPrompt(params: {
     text
       ? `NOVA MENSAGEM DO USUÁRIO:\n${text}\n\nResponda à mensagem em "reply" (curto, falado, sem listas nem markdown) e devolva em "idea" a ideia completa. Mude só o que a mensagem pede e o que depende disso; copie o resto igual. Se for apenas uma pergunta, responda e devolva a ideia sem mudanças. Mude "settings" somente se o usuário pedir outro tipo de clipe, tirar ou incluir banda ou plateia. Tipos: ${PRESENTATION_IDS.map((id) => `${id} = ${PRESENTATIONS[id].label}`).join('; ')}. Se ele pedir para gerar ou aprovar, diga que a geração começa no botão "Aprovar ideia e gerar prévia".`
       : `Apresente ${idea ? 'uma ideia claramente DIFERENTE da atual' : 'a sua ideia'}. Em "reply", conte em duas ou três frases o que a música transmite e por que a ideia combina com ela. ${config.autoPresentation ? 'Em "settings", devolva o tipo que você escolheu, com a banda e a plateia dele, e diga em "reply" qual foi e por quê.' : 'Em "settings", repita as escolhas do usuário.'}`,
-    params.otherIdeas?.length ? `IDEIAS DOS OUTROS CLIPES DO USUÁRIO. Cada vídeo é único: não repita a história, o tipo de lugar, a luz nem a paleta, a não ser que o usuário peça:\n${params.otherIdeas.join('\n')}` : '',
-    `FIGURINO ÚNICO: cada clipe tem um look próprio, totalmente diferente dos outros, para o cantor e para cada músico da banda. As fotos oficiais mostram só quem são as pessoas (rosto, cabelo, corpo, marcas) e os instrumentos: não copie a roupa das fotos oficiais, nem peça, nem tecido, nem cor. Descreva essa roupa oficial em "official" (vazio para quem não aparece) e crie outra em "idea". Mude a peça principal, a silhueta, os tecidos, a paleta, o calçado e os acessórios, e deixe a roupa nascer desta música e deste cenário; trocar só o tom ou um detalhe não conta como look novo. Só repita uma roupa se o usuário pedir.`,
-    params.looks?.some((l) => l.singer || l.band) ? `LOOKS JÁ USADOS NOS OUTROS CLIPES (proibido repetir, nem parecido):\n${params.looks.filter((l) => l.singer || l.band).map(lookLine).join('\n')}` : '',
+    params.otherIdeas?.length ? `IDEIAS DE OUTROS CLIPES DO USUÁRIO (não repita a mesma história nem o mesmo tipo de lugar/cenário; na iluminação e paleta, preserve sempre cores cinematográficas reais e fiéis ao universo deste artista — nunca invente paletas berrantes ou artificiais só para diferir de outros artistas):\n${params.otherIdeas.join('\n')}` : '',
+    `DIREÇÃO DE FIGURINO (FODA, AUTORAL E 100% FIEL AO ARTISTA — ZERO GENÉRICO, ZERO RIDÍCULO):
+- Estude primeiro as fotos oficiais anexadas (CharacterSheet e BandSheet), os instrumentos reais da banda, a idade, o porte e o clima da música: eles definem o UNIVERSO ESTÉTICO e a assinatura visual deste artista (ex.: folk nórdico/ancestral, rock clássico, blues, indie, acústico, gospel contemporâneo, pop etc.). O figurino deste clipe TEM QUE NASCER DE DENTRO DESSE UNIVERSO e parecer algo que este artista realmente vestiria num show lendário, DVD oficial ou clipe de cinema.
+- Crie um figurino NOVO para este clipe — não copie a roupa das fotos oficiais nem repita um look recente deste mesmo artista. Descreva a roupa da foto oficial em "official" (vazio para quem não aparece) e crie um novo figurino autoral em "idea".
+- NADA GENÉRICO, NADA SEM GRAÇA: proibido look básico de shopping, "camiseta lisa + calça comum" ou visual apagado. Todo cantor e cada integrante da banda precisa de um look marcante, fotogênico e com presença cênica forte: peça protagonista de corte e silhueta imponentes (ex.: sobretudo, manto estruturado, casaco longo, jaqueta com caráter e textura, colete artesanal, túnica em camadas, camisa trabalhada, blazer de palco com peso), sobreposições bem resolvidas, tecidos naturais e táteis com patina e desgaste reais (couro envelhecido, camurça, lã grossa/feltro, linho rústico, veludo pesado, sarja encorpada, jeans selvedge, tricô de trama forte, algodão pesado), calçados com personalidade (botas de couro gastas, coturnos, Chelsea, derby/oxford encorpado coerentes com o artista) e acessórios autênticos na medida certa (cinto de couro com fivela de metal oxidado, anéis/braceletes/correntes/pingentes no metal certo, bordados ou ferragens artesanais quando combinam com o artista).
+- NADA RIDÍCULO, CARICATO OU FORA DO PERSONAGEM: variar o figurino significa criar novas silhuetas, cortes, camadas, texturas e combinações DENTRO do DNA visual do artista — NUNCA inverter o estilo dele nem banir suas cores-base e materiais naturais (preto, carvão, grafite, marrom, tabaco, vinho, ferrugem, musgo, marinho, areia, cru, couro, lã, linho, jeans podem e devem continuar sendo usados em peças e combinações novas). Proibido vestir um artista fora do gênero (como transformar artista nórdico, folk ou rock em figurino corporativo engomado, passarela vanguardista artificial ou bloco de cores berrantes). Salvo pedido explícito do usuário ou se já fizer parte real das fotos oficiais, evite cores neon/primárias/pastel artificiais (azul-cobalto saturado, amarelo-açafrão/mimosa/enxofre/limão, verde-limão, rosa-talco, rosa-framboesa, lilás-pálido, azul-piscina, laranja de sinalização), tecidos estranhos ao palco (neoprene, faille/mikado de seda engomado, tafetá, gorgorão, seersucker, ripstop, náilon fosco, verniz brilhante), peças deslocadas (saia lápis, vestido-casulo, jardineira colorida, bermuda de alfaiataria, calça balão, sapatilha da mesma cor da calça, tênis branco de quadra em banda folk/rock) e enfeites de cerâmica, resina, acrílico, porcelana ou esmalte.
+- Figurino NÃO imita cor de refletor de palco: a iluminação do cenário pode ter contraste cinematográfico, mas a roupa continua vestível, orgânica, profunda e crível em close-up.
+- Só repita uma roupa se o usuário pedir.`,
+    (() => {
+      const cleanLooks = (params.looks ?? [])
+        .filter((l) => l.sameArtist && (l.singer || l.band))
+        .filter((l) => lookQualityIssues({ singer: l.singer, second: l.second, band: l.band }).length === 0)
+        .slice(0, MAX_RECENT_LOOK_CHECK)
+      return cleanLooks.length
+        ? `LOOKS RECENTES DESTE ARTISTA (evite repetir exatamente o mesmo conjunto; mantenha-se no mesmo universo estético autêntico do artista):\n${cleanLooks.map(lookLine).join('\n')}`
+        : ''
+    })(),
     params.lookPhotos ? `${params.lookPhotos === 1 ? 'A 1 última imagem anexada é o look' : `As ${params.lookPhotos} últimas imagens anexadas são looks`} de outros clipes: servem só para você não repetir essas roupas. Não as descreva em "official".` : '',
     openingRule(params.openings ?? []),
     `COMO ESCREVER A IDEIA:
@@ -151,7 +168,7 @@ export function buildPreviewConceptPrompt(params: {
 - Super-realista: lugares, luzes, roupas e objetos que existem e que uma equipe conseguiria filmar hoje. Nada de fantasia, cenário impossível, efeito mágico ou metáfora que não dá para fotografar.
 - As imagens fora da apresentação (B-roll) mostram o mundo da letra: lugares, objetos e natureza.${tellsStory(config.presentation) ? '' : ' Nunca banda, cantor, instrumentos, microfone ou palco vazio.'}
 - title: nome curto da ideia. story: o que acontece do começo ao fim. mood: sentimento e energia.
-- wardrobeSinger: roupa completa e inédita do cantor, começando pela peça principal com tecido e cor (depois as outras peças, calçado, acessórios), um único figurino do começo ao fim. wardrobeSecond: do segundo cantor, vazio se for solo. wardrobeBand: a de cada músico da banda, também inédita, vazio se não houver.
+- wardrobeSinger: figurino completo, marcante e inédito do cantor, começando pela peça protagonista com corte, tecido, cor e acabamento/desgaste, seguido das camadas internas, calça/saia/vestido, calçado e acessórios icônicos (um único figurino do começo ao fim; foque nas roupas sem repetir descrição de rosto/idade/rugas que já vêm do perfil oficial). wardrobeSecond: do segundo cantor com o mesmo nível de detalhe, vazio se for solo. wardrobeBand: figurino próprio, marcante e coerente para CADA integrante cadastrado da banda (peça protagonista, tecido, cor, calçado e detalhe/tatuagem preservada de todos os músicos, sem cortar ninguém), vazio se não houver banda.
 - scenery: lugar, hora do dia, arquitetura, materiais, ${tellsStory(config.presentation) ? 'de três a cinco lugares reais da história, na mesma região, com o principal primeiro' : 'um único cenário'}. props: ${tellsStory(config.presentation) ? 'objetos da história, sem microfone nem equipamento de show' : 'microfone e objetos de cena'}. lighting, palette e camera: luz, cores e linguagem de câmera. audience: quem é e como reage, vazio se não houver plateia. Onde a lista diz "Só a plateia", o cantor fica calado e o momento é do público cantando, de perto. Fora disso, o público canta junto em um ou outro refrão; no resto, escuta e reage.
 ${tellsStory(config.presentation) ? '- Isto é um clipe com história: story tem começo, virada e fim, e o cantor é o personagem principal. Nos trechos cantados ele canta dentro da história; nos outros, ele vive a cena sem cantar. Nunca palco nem apresentação.\n' : ''}- moments: de 5 a 12 trechos em ordem, com start e end em segundos dentro da duração, seguindo as partes reais da música. Cada um diz o que se vê ali; o primeiro começa em 0 e é a abertura do vídeo, com a imagem única que prende o espectador. Nos trechos cantados pelo cantor ele aparece de perto; nos instrumentais, sem canto.
 - objects: todo objeto, veículo ou animal que aparece em mais de um trecho ou cena (carro, carta, cadeira, celular, mala, cachorro). Cada um vira uma imagem de referência, para sair igual no clipe inteiro; sem ela, cada cena mostraria um diferente. name: curto em português, com o substantivo primeiro ("Carro antigo"). english: o nome em inglês, com o substantivo por último ("vintage car"). look: modelo ou tipo, cor, material, desgaste e marcas. Até 6, os que mais aparecem primeiro; lista vazia só se nada se repetir. Não inclua roupa, microfone, instrumentos da banda nem o cenário, que já têm imagem própria. story, props e moments citam esses mesmos objetos.
@@ -198,16 +215,28 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     let idea = normalizeConceptIdea(data.idea, project.duration, input.text ? input.idea : null)
     // Na conversa e no pedido escrito, a roupa que a pessoa quer prevalece, mesmo repetida.
     const mustDiffer = !input.text && !mentionsClothes(config.brief)
-    // Relê os outros clipes a cada resposta: outra ideia pode ter ficado pronta enquanto esta era escrita.
-    const repeats = () => (mustDiffer ? repeatedLooks(idea, input.idea, (data.official ?? {}) as Record<string, unknown>, looksFromOtherPreviews(getPreviewProjectDir(id), channels)) : [])
-    let repeated = repeats()
-    for (let attempt = 0; repeated.length && attempt < LOOK_RETRIES; attempt++) {
-      const retry = await ask(`\n\nFIGURINO RECUSADO: ${repeated.join('; ')}. Devolva a ideia abaixo com um figurino realmente novo, de outra peça principal e outra paleta, e ajuste só o que depender dele. Em "reply", apresente a ideia normalmente, sem citar esta correção.${config.autoPresentation ? ` Mantenha em "settings" o mesmo tipo: ${JSON.stringify(data.settings)}.` : ''}\n${JSON.stringify(idea)}`).catch(() => null)
+    // Relê os outros clipes do mesmo artista a cada resposta e audita repetição, genericidade ou caricatura.
+    const checkWardrobe = () => {
+      if (!mustDiffer) return []
+      const official = (data.official ?? {}) as Record<string, unknown>
+      return [
+        ...repeatedLooks(idea, input.idea, official, looksFromOtherPreviews(getPreviewProjectDir(id), channels)),
+        ...lookQualityIssues({
+          singer: idea.wardrobeSinger,
+          second: config.formation === 'duo' ? idea.wardrobeSecond : '',
+          band: config.withBand ? idea.wardrobeBand : '',
+          official,
+        }),
+      ]
+    }
+    let issues = checkWardrobe()
+    for (let attempt = 0; issues.length && attempt < LOOK_RETRIES; attempt++) {
+      const retry = await ask(`\n\nFIGURINO RECUSADO: ${issues.join('; ')}. Reescreva o figurino na ideia abaixo para entregar um look FODA, autoral, marcante e 100% fiel ao universo visual do artista visto nas fotos oficiais e nos instrumentos — diferente dos looks recentes e da foto oficial sem ficar genérico nem cair em cores berrantes, tecidos sintéticos ou peças caricatas — ajustando só o que depender dele. Em "reply", apresente a ideia normalmente, sem citar esta correção.${config.autoPresentation ? ` Mantenha em "settings" o mesmo tipo: ${JSON.stringify(data.settings)}.` : ''}\n${JSON.stringify(idea)}`).catch(() => null)
       // A ideia já escrita vale mais que a nova tentativa: segue com o aviso.
       if (!retry) break
       ;({ data, provider } = retry)
       idea = normalizeConceptIdea(data.idea, project.duration, idea)
-      repeated = repeats()
+      issues = checkWardrobe()
     }
     const settings = (data.settings ?? {}) as Partial<Pick<PreviewAutomaticConfig, 'presentation' | 'withBand' | 'audience'>>
     // Só a conversa e o "IA escolhe" mudam as escolhas da tela, e a banda precisa existir no cadastro.
@@ -220,7 +249,7 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     // Sem banda cadastrada não há o que gerar: a tela já mostra o clipe sem ela.
     const nextConfig = cast?.bandMembers.length ? requested : { ...requested, withBand: false }
     const createdAt = new Date().toISOString()
-    const warning = repeated.length ? `\n\nAtenção: ${repeated.join('; ')}. Peça outra roupa aqui antes de aprovar.` : ''
+    const warning = issues.length ? `\n\nAtenção: ${issues.join('; ')}. Peça outra roupa aqui antes de aprovar.` : ''
     const reply = (typeof data.reply === 'string' && data.reply.trim() ? data.reply.trim() : 'Ideia atualizada.').slice(0, 4000 - warning.length) + warning
     const messages: PreviewConceptMessage[] = [
       ...stored.messages,

@@ -204,12 +204,60 @@ describe('ideia do clipe', () => {
       expect(prompt(0)).toContain('1 última imagem')
     })
 
-    it('na imagem do look, a foto oficial vale para a pessoa e não para a roupa', () => {
+    it('na imagem do look, a foto oficial vale para a pessoa e não para a roupa, sem vazar paleta de refletor de palco', () => {
       const layout = { entities: [{ kind: 'singer', name: 'Marcos' }], cameras: [{ id: 'c' }] } as unknown as StageLayout
-      const jobs = referencePlan({ ...config, withBand: true, concept: idea }, layout, { bandMembers: [], wardrobeNotes: 'sempre de couro' } as never, null, { main: 'r', band: 'b' })
-      for (const key of ['singer', 'band']) expect(jobs.find((j) => j.key === key)!.prompt).toContain('Do NOT copy the clothing')
+      const jobs = referencePlan({ ...config, withBand: true, concept: { ...idea, palette: 'Azul-cobalto e laranja de sinalização' } }, layout, { bandMembers: [], wardrobeNotes: 'sempre de couro' } as never, null, { main: 'r', band: 'b' })
+      for (const key of ['singer', 'band']) {
+        const prompt = jobs.find((j) => j.key === key)!.prompt
+        expect(prompt).toContain('Do NOT copy the clothing')
+        expect(prompt).not.toContain('Azul-cobalto e laranja')
+        expect(prompt).not.toContain('varanda de madeira')
+      }
       // O figurino aprovado não concorre com o gosto do cadastro.
       expect(jobs[0].prompt).not.toContain('sempre de couro')
+    })
+
+    it('reprova automaticamente figurino ridículo/caricato ou genérico e força look autoral fiel ao artista', async () => {
+      m.ai
+        .mockResolvedValueOnce(
+          answer({
+            wardrobeSinger: 'Blusa estruturada de faille de seda amarelo-açafrão, calça azul-cobalto e alfinete de esmalte azul-água',
+          }),
+        )
+        .mockResolvedValueOnce(answer({ wardrobeSinger: 'Camiseta preta básica e calça jeans' }))
+        .mockResolvedValueOnce(answer({ wardrobeSinger: fresh }))
+      const snap = await askPreviewConcept({ previewId: 'p', config, idea: null })
+      expect(m.ai).toHaveBeenCalledTimes(3)
+      expect(prompt(1)).toContain('FIGURINO RECUSADO')
+      expect(prompt(2)).toContain('genérico')
+      expect(snap.idea?.wardrobeSinger).toBe(fresh)
+    })
+
+    it('looks de outros artistas não entram no prompt e looks antigos quebrados não contaminam o novo clipe', async () => {
+      clip('OutroArtista', { sourceChannelId: 'c-outro', channelName: 'Outro', automation: { config: { concept: { ...idea, wardrobeSinger: suede } }, references: [] } })
+      clip('AntigoRidiculo', { automation: { config: { concept: { ...idea, wardrobeSinger: 'Saia lápis de neoprene fosco lilás-pálido e sapatilhas de verniz' } }, references: [] } })
+      m.ai.mockResolvedValueOnce(answer({ wardrobeSinger: suede }))
+      const snap = await askPreviewConcept({ previewId: 'p', config, idea: null })
+      expect(prompt(0)).not.toContain(suede)
+      expect(prompt(0)).not.toContain('AntigoRidiculo')
+      expect(prompt(0)).not.toContain('LOOKS RECENTES DESTE ARTISTA')
+      expect(m.ai).toHaveBeenCalledOnce()
+      expect(snap.idea?.wardrobeSinger).toBe(suede)
+    })
+
+    it('preserva figurinos completos de bandas com 6 integrantes sem cortar no meio da frase', async () => {
+      const sixMembers =
+        'Eirik veste colete pesado de couro preto envelhecido com ferragens de bronze sobre túnica sem mangas de linho carvão e coturnos gastos. ' +
+        'Liv usa manto curto de veludo vinho escuro com costura artesanal sobre vestido longo de linho grafite e botas de amarração. ' +
+        'Harald veste sobretudo aberto de lã feltro cinza-ardósia com lapelas rústicas sobre camisa de linho cru e calça de sarja preta. ' +
+        'Astrid usa jaqueta cropped de camurça ferrugem com mangas arregaçadas exibindo a tatuagem, regata preta pesada e calça jeans selvedge escura. ' +
+        'Torvald veste colete longo de sarja encerada grafite sobre camisa de flanela escura com mangas dobradas, cinto largo e botas pretas. ' +
+        'Ingrid usa túnica sem mangas de lã grossa musgo-escuro com cinto de couro trançado, calça cargo de lona preta e coturnos de couro fosco.'
+      expect(sixMembers.length).toBeGreaterThan(750)
+      m.ai.mockResolvedValueOnce(answer({ wardrobeSinger: fresh, wardrobeBand: sixMembers }))
+      const snap = await askPreviewConcept({ previewId: 'p', config: { ...config, withBand: true }, idea: null })
+      expect(snap.idea?.wardrobeBand).toBe(sixMembers)
+      expect(snap.idea?.wardrobeBand).toContain('Ingrid usa túnica')
     })
   })
 })
