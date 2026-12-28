@@ -214,4 +214,110 @@ describe('entrada única dos modelos gratuitos', () => {
     const text = JSON.stringify([await target.testProvider('groq'), target.getSnapshot(), target.listUsage(), getDb().prepare('SELECT * FROM ai_model_usage').all()])
     for (const secret of [KEY, 'Responda apenas', 'OK-RESPOSTA']) expect(text).not.toContain(secret)
   })
+
+  it('completeChat aceita tool_calls, visão apenas em modelo de visão e registra tarefa do Editor', async () => {
+    service.activeModels.mockResolvedValue(['qwen/qwen3.8-27b', 'openai/gpt-oss-20b'])
+    const toolCallReply: ServiceReply = {
+      status: 200,
+      servedBy: 'groq/qwen/qwen3.8-27b',
+      upstreamStatus: 200,
+      retryAfterMs: null,
+      errorCode: null,
+      content: null,
+      toolCalls: [{ id: 'c1', type: 'function', function: { name: 'get_timeline', arguments: '{}' } }],
+      finishReason: 'tool_calls',
+      inputTokens: 120,
+      outputTokens: 25,
+    }
+    service.chat.mockResolvedValueOnce(toolCallReply)
+    const target = hub()
+    const res = await target.completeChat({
+      provider: 'groq',
+      taskId: 'editor.tool_step',
+      dataClass: 'internal',
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Confira este quadro' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AA==' } }] },
+      ],
+      maxTokens: 1024,
+      tools: [{ type: 'function', function: { name: 'get_timeline', parameters: { type: 'object', properties: {} } } }],
+    })
+    expect(res.ok).toBe(true)
+    expect(res.modelUsed).toBe('qwen/qwen3.8-27b')
+    expect(res.toolCalls).toHaveLength(1)
+    expect(rows()[0]).toMatchObject({ taskId: 'editor.tool_step', outcome: 'ok', requestedModel: 'qwen/qwen3.8-27b' })
+
+    // Modelo somente texto bloqueia anexos de imagem
+    const blockedVision = await target.completeChat({
+      provider: 'groq',
+      model: 'openai/gpt-oss-20b',
+      taskId: 'editor.chat',
+      dataClass: 'internal',
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Veja' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AA==' } }] },
+      ],
+      maxTokens: 512,
+    })
+    expect(blockedVision).toMatchObject({ ok: false, outcome: 'blocked', reasonCode: 'attachments_not_allowed' })
+  })
+
+  it('getEditorReadiness informa estado e cota restante honestamente', () => {
+    const target = hub()
+    expect(target.getEditorReadiness('groq')).toMatchObject({ ready: true })
+    store.setEnabled(false)
+    expect(target.getEditorReadiness('groq').ready).toBe(false)
+    store.setEnabled(true)
+    use(50)
+    expect(target.getEditorReadiness('groq')).toMatchObject({ ready: false })
+  })
+
+  it('completeChatWithFailover troca automaticamente para o próximo provedor conectado ao vencer a cota diária ou 429', async () => {
+    store.saveKey({ provider: 'cloudflare', accountId: 'a1b2c3d4'.repeat(4), apiKey: 'cf-token_'.padEnd(40, 'x'), noBillingConfirmed: true })
+    use(50) // Groq bateu 50/50 hoje
+    service.activeModels.mockImplementation(async (p) =>
+      p === 'cloudflare' ? ['@cf/qwen/qwen3.8-27b'] : ['qwen/qwen3.8-27b'],
+    )
+    service.chat.mockResolvedValueOnce({
+      ...good,
+      servedBy: 'cloudflare/@cf/qwen/qwen3.8-27b',
+      content: 'Atendido automaticamente pela Cloudflare.',
+    })
+
+    const target = hub()
+    // Mesmo com Groq em 50/50, autoRotate mantém pronto apontando para a Cloudflare
+    expect(target.getEditorReadiness('groq').ready).toBe(true)
+    expect(target.getEditorReadiness('free_auto').ready).toBe(true)
+
+    const switches: Array<{ from: string; to: string }> = []
+    const res = await target.completeChatWithFailover({
+      preferredProvider: 'groq',
+      taskId: 'editor.chat',
+      dataClass: 'internal',
+      messages: [{ role: 'user', content: 'Faz a intro' }],
+      maxTokens: 1024,
+      onProviderSwitched: (info) => switches.push({ from: info.from, to: info.to }),
+    })
+    expect(res.ok).toBe(true)
+    expect(res.providerUsed).toBe('cloudflare')
+    expect(res.switchedFrom).toBe('groq')
+    expect(switches).toEqual([{ from: 'groq', to: 'cloudflare' }])
+
+    // Se autoRotate for desligado, Groq em 50/50 fica bloqueado sem trocar
+    await target.setAutoRotate(false)
+    expect(target.getEditorReadiness('groq').ready).toBe(false)
+  })
+
+  it('completeChatWithFailover nunca faz retry quando há desvio (diverted)', async () => {
+    store.saveKey({ provider: 'cloudflare', accountId: 'a1b2c3d4'.repeat(4), apiKey: 'cf-token_'.padEnd(40, 'x'), noBillingConfirmed: true })
+    service.activeModels.mockResolvedValue(['qwen/qwen3.8-27b', '@cf/qwen/qwen3.8-27b'])
+    service.chat.mockResolvedValueOnce({ ...good, servedBy: 'outro/modelo' })
+    const res = await hub().completeChatWithFailover({
+      preferredProvider: 'free_auto',
+      taskId: 'editor.chat',
+      dataClass: 'internal',
+      messages: [{ role: 'user', content: 'oi' }],
+      maxTokens: 256,
+    })
+    expect(res).toMatchObject({ ok: false, outcome: 'diverted', reasonCode: 'unexpected_provider' })
+    expect(service.chat).toHaveBeenCalledTimes(1)
+  })
 })

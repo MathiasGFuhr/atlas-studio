@@ -1,4 +1,4 @@
-import { normalizeChannelLinks, type ChannelLink, type ReleaseArtRequest, type ReleaseUseResult, type ReleaseView } from '../src/shared/releasePackage'
+import { normalizeChannelLinks, type ChannelLink, type ReleaseArtRequest, type ReleaseTextsRequest, type ReleaseUseResult, type ReleaseView } from '../src/shared/releasePackage'
 import { emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionCenterData, type ProductionArtworkKind } from '../src/shared/productionCenter'
 import { AI_PROVIDERS, type AiModelsSnapshot, type AiProviderId, type AiTestResult, type AiUsageEntry } from '../src/shared/aiModels/contracts'
 import type {
@@ -102,13 +102,16 @@ import {
  */
 
 let mockAiModelsEnabled = false
+let mockAiModelsAutoRotate = true
 function mockAiModels(): AiModelsSnapshot {
   return {
     enabled: mockAiModelsEnabled,
+    autoRotate: mockAiModelsAutoRotate,
     encryptionAvailable: true,
     providers: Object.values(AI_PROVIDERS).map((spec) => ({
       id: spec.id, name: spec.name, status: 'no_key', keyHint: null, usedToday: 0, dailyLimit: 50, pausedUntil: null,
       allowedClasses: [...spec.allowedClasses], keyUrl: spec.keyUrl, privacyUrl: spec.privacyUrl,
+      privacyNote: spec.privacyNote, keyHelp: spec.keyHelp,
     })),
     catalog: { version: null, syncedAt: null },
   }
@@ -364,7 +367,7 @@ export const mockApi = {
       const project=projects.find(p=>p.id===id)
       return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
     },
-    releaseTexts:async(_id:string):Promise<ReleaseView>=>{throw new Error('Geração de textos disponível no aplicativo desktop.')},
+    releaseTexts:async(_id:string,_request?:ReleaseTextsRequest):Promise<ReleaseView>=>{throw new Error('Geração de textos disponível no aplicativo desktop.')},
     releaseReferences:async(_id:string,_paths:string[]):Promise<ReleaseView>=>{throw new Error('Referências disponíveis no aplicativo desktop.')},
     releaseArt:async(_id:string,_request:ReleaseArtRequest):Promise<ReleaseView>=>{throw new Error('Geração de imagens disponível no aplicativo desktop.')},
     releaseUseArt:async(_id:string,_artId:string):Promise<ReleaseUseResult>=>{throw new Error('Arte disponível no aplicativo desktop.')},
@@ -3364,6 +3367,10 @@ export const mockApi = {
     listUsage: async (): Promise<AiUsageEntry[]> => [],
     setEnabled: async (enabled: boolean) => {
       mockAiModelsEnabled = enabled
+      return mockAiModels()
+    },
+    setAutoRotate: async (autoRotate: boolean) => {
+      mockAiModelsAutoRotate = autoRotate
       return mockAiModels()
     },
     saveKey: async () => {

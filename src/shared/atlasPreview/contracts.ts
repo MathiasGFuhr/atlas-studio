@@ -13,6 +13,8 @@ export const PREVIEW_TRACKS: { id: PreviewTrack; name: string }[] = [
 export const PreviewModeSchema = z.enum(['manual', 'assisted', 'automatic'])
 export const PreviewEngineSchema = z.enum(['comfy', 'flow'])
 export type PreviewEngine = z.infer<typeof PreviewEngineSchema>
+export const PreviewAiProviderSchema = z.enum(['codex', 'claude', 'antigravity'])
+export type PreviewAiProvider = z.infer<typeof PreviewAiProviderSchema>
 type EngineScene = { track: PreviewTrack; singing?: boolean; stageLights?: boolean; title?: string; imagePrompt?: string; videoPrompt?: string }
 /** Plateia cantando. Cenas antigas não têm a marca: o texto criado pelo Atlas revela o canto. */
 export const crowdSinging = (s: EngineScene): boolean => {
@@ -220,6 +222,8 @@ export interface PreviewProject {
   captions?: PreviewCaption[];
   /** `null` é escolha explícita: usa o modelo ativo no Flow. */
   imageModel?: string|null;
+  /** IA escolhida pelo usuário para ideia, escrita de cenas, revisão e conversa. Ausente/null usa a primeira IA conectada. */
+  aiProvider?: PreviewAiProvider|null;
   /** O usuário deixou a IA criar, mover e remover câmeras do palco. Sem isso, só ele mexe. */
   aiCameras?: boolean;
   automation?: PreviewAutomation; sourceChannelId?: string|null;
@@ -260,6 +264,7 @@ export const PreviewEditSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('mode'), mode: PreviewModeSchema }).strict(),
   z.object({ kind: z.literal('secondSinger'), channelId: z.string().min(1).max(128).nullable() }).strict(),
   z.object({ kind: z.literal('imageModel'), imageModel: z.string().trim().min(1).max(120).nullable() }).strict(),
+  z.object({ kind: z.literal('aiProvider'), provider: PreviewAiProviderSchema.nullable() }).strict(),
   z.object({ kind: z.literal('aiCameras'), allowed: z.boolean() }).strict(),
   z.object({ kind: z.literal('restoreStage'), layoutId: id }).strict(),
   z.object({ kind: z.literal('approve') }).strict(),
@@ -347,11 +352,16 @@ export function formatPreviewError(error: unknown): string {
   const raw = String(error instanceof Error ? error.message : error)
     .replace(/^Error invoking remote method '[^']+':\s*(?:(?:Zod)?Error:\s*)?/i, '')
     .trim()
-  if (/you['’]ve hit your usage limit|usage limit|rate.?limit|quota exceeded/i.test(raw)) {
-    const retryAt = /try again at ([^.\n]+)/i.exec(raw)?.[1]?.trim()
+  if (/you['’]ve hit your (?:usage )?limit|usage limit|rate.?limit|quota exceeded|credit balance is too low|overloaded_error/i.test(raw)) {
+    const retryAt = /(?:try again at|resets?(?:\s+at)?)\s+([^.\n]+)/i.exec(raw)?.[1]?.trim()
+    const isClaude = /\bclaude\b|anthropic/i.test(raw)
+    const isCodex = /\bcodex\b|chatgpt\.com|openai/i.test(raw) || /^Reading prompt from stdin/i.test(raw)
+    const isAntigravity = /\bantigravity\b|\bagy\b|\bgemini\b/i.test(raw)
+    const who = isClaude ? 'O Claude' : isCodex ? 'O Codex' : isAntigravity ? 'O Antigravity' : 'A IA escolhida'
+    const others = isClaude ? 'Codex ou Antigravity' : isCodex ? 'Claude ou Antigravity' : isAntigravity ? 'Codex ou Claude' : 'outra IA conectada'
     return retryAt
-      ? `O Codex atingiu o limite de uso da conta. Tente novamente às ${retryAt} ou troque para Claude ou Antigravity.`
-      : 'O Codex atingiu o limite de uso da conta. Aguarde a renovação da cota ou troque para Claude ou Antigravity.'
+      ? `${who} atingiu o limite de uso da conta. Tente novamente às ${retryAt} ou troque para ${others}.`
+      : `${who} atingiu o limite de uso da conta. Aguarde a renovação da cota ou troque para ${others}.`
   }
   if (/^Reading prompt from stdin/i.test(raw)) {
     const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)

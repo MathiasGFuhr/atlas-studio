@@ -19,6 +19,8 @@ export interface PreviewComfyProgress {
   outputDir?:string
   timing?:ComfyTiming
 }
+/** Placa do último lote de lipsync concluído. `off` só com o encerramento confirmado pela RunPod. */
+export interface PreviewComfyGpu { off:boolean; message?:string }
 export interface PreviewVideoScene {
   sceneId:string; number:number; title:string; track:PreviewTrack; engine:'comfy'|'flow'; start:number; end:number
   framePath:string; prompt:string; fingerprint:string; status:PreviewVideoStatus
@@ -33,6 +35,8 @@ export interface PreviewVideoProduction {
   /** Durable reservation; never repeat an ambiguous submission. */
   batch?:{engine:'comfy'|'flow'; token:string; id?:string; sceneIds:string[]; flowSceneIds?:Record<string,string>; location?:string; flowProjectId?:string}
   comfyProgress?:PreviewComfyProgress
+  /** Último lote de lipsync concluído; mostra o encerramento da GPU enquanto o Flow continua. */
+  comfyBatchId?:string; comfyGpu?:PreviewComfyGpu
   deliveryNumber:number
   comfyPreset?:string; flowModel?:string; comfySettingsKey?:string; flowSettingsKey?:string
 }
@@ -77,6 +81,19 @@ export function planPreviewVideos(p:PreviewProject,preset?:string):PreviewVideoP
       status:skipped?'skipped':'waiting'}
   })
   return {previewId:p.id,revision:p.revision,status:'prepared',scenes,deliveryNumber:1}
+}
+/** Frase da tela de Vídeos quando a GPU já não tem trabalho; null enquanto houver lipsync por fazer. */
+export function lipsyncDoneText(state:PreviewVideoProduction|null):string|null {
+  const scenes=state?.scenes.filter(s=>s.status!=='skipped')??[]
+  const lipsyncs=scenes.filter(s=>s.engine==='comfy')
+  if(!state||state.batch?.engine==='comfy'||!lipsyncs.length||lipsyncs.some(s=>s.status!=='ready'))return null
+  const gpu=state.comfyGpu
+  const left=scenes.filter(s=>s.engine==='flow'&&s.status!=='ready').length
+  return [
+    gpu?.off?'Lipsyncs prontos, GPU desligada.':'Lipsyncs prontos.',
+    gpu?.off?null:gpu?.message,
+    left===0?null:left===1?'Falta só uma cena do Flow.':'Faltam só as cenas do Flow.',
+  ].filter(Boolean).join(' ')
 }
 const COMFY_JOB_STAGE_LABEL:Partial<Record<ComfyJobStatus,string>>={
   pending:'Aguardando no Atlas',

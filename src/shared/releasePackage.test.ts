@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { RELEASE_COVER_RULES, buildReleaseArtPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, filledChannelLinks, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseResearch, normalizeReleaseTexts, releaseImagePrompt, youtubeVideoId } from './releasePackage'
+import { RELEASE_COVER_RULES, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, extractDescriptionEditorialSnippet, filledChannelLinks, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTexts, normalizeReleaseTitles, releaseImagePrompt, youtubeVideoId } from './releasePackage'
 
 describe('Links do cantor', () => {
   it('aceita nomes livres, completa https e ignora linhas vazias', () => {
@@ -37,11 +37,71 @@ describe('Descrição profissional', () => {
     const long = composeReleaseDescription(texts, { artistName: 'Artur', links, language: 'pt-BR', lyrics: 'verso\n'.repeat(1200) })
     expect(long).not.toContain('LETRA'); expect(long).toContain('#Fe #Folk')
   })
-  it('separa as partes, tira links e aceita de 3 a 5 hashtags válidas', () => {
-    const base = { titles: [{ title: 'T' }], hook: 'Um\nDois', about: 'Ouça em www.falso.com hoje', invite: 'E você?', tags: [] }
+  it('separa as partes, tira links, aceita convite vazio e de 3 a 5 hashtags válidas', () => {
+    const base = { titles: [{ title: 'T' }], hook: 'Um\nDois', about: 'Ouça em www.falso.com hoje', invite: '', tags: [] }
     const result = normalizeReleaseTexts({ ...base, hashtags: ['Música Cristã', '#Fe', '#fe', '', '#a', '#b', '#c', '#d'] })
-    expect(result).toMatchObject({ description: 'Um\nDois', about: 'Ouça em hoje', invite: 'E você?', hashtags: '#MúsicaCristã #Fe #a #b #c' })
+    expect(result).toMatchObject({ description: 'Um\nDois', about: 'Ouça em hoje', invite: '', hashtags: '#MúsicaCristã #Fe #a #b #c' })
+    expect(composeReleaseDescription(result, { artistName: 'Artur', links: [], language: 'pt-BR', lyrics: 'Verso' })).toBe(
+      ['Um\nDois', 'SOBRE A MÚSICA\nOuça em hoje', 'LETRA\nVerso', '#MúsicaCristã #Fe #a #b #c'].join('\n\n'),
+    )
     expect(() => normalizeReleaseTexts({ ...base, about: '' })).toThrow(/descrição/)
+  })
+  it('extrai só o texto editorial das descrições recentes, sem links, letra nem hashtags', () => {
+    const full = [
+      'Stonehound — Let the Good Days Be Good\nStop borrowing tomorrow’s trouble.',
+      'ABOUT THE SONG\nFunny how fast your brain looks for a catch when things go right. https://spam.example',
+      'LISTEN NOW\nSpotify: https://open.spotify.com/a',
+      'LYRICS\nI am tired of keeping one eye open',
+      '#Stonehound #RockAndRoll',
+    ].join('\n\n')
+    const snippet = extractDescriptionEditorialSnippet(full)
+    expect(snippet).toContain('Stop borrowing tomorrow’s trouble.')
+    expect(snippet).toContain('Funny how fast your brain looks for a catch')
+    expect(snippet).not.toContain('ABOUT THE SONG')
+    expect(snippet).not.toContain('Spotify')
+    expect(snippet).not.toContain('keeping one eye open')
+    expect(snippet).not.toContain('spam.example')
+    expect(snippet).not.toContain('#Stonehound')
+  })
+  it('monta pesquisa e chamada dedicada de descrição com voz da formação, memória e regras anticlichê', () => {
+    const ctx = {
+      songName: 'Let the Good Days Be Good', artistName: 'Stonehound', languageBlock: 'IDIOMA: en',
+      lyrics: '[Intro: electric guitar]\nLet the good days be good', recentTitles: ['Old Song'],
+      recentDescriptions: ['Abertura antiga do canal que não deve se repetir.'],
+      channelDescription: 'Classic rock and roll band from Texas.',
+      projectDescription: 'Faixa principal do EP.',
+      formationType: 'band' as const, artistNotes: '', neuralBlock: 'Evitar tom formal.',
+    }
+    const researchPrompt = buildReleaseResearchPrompt(ctx)
+    expect(researchPrompt).toContain('descrições reais')
+    expect(researchPrompt).toContain('descriptionPatterns')
+    expect(researchPrompt).toContain('Classic rock and roll band from Texas.')
+    expect(researchPrompt).toContain('Stonehound (banda)')
+
+    const research = {
+      examples: [{ title: 'Roadhouse Blues', channel: 'Band', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', why: 'direto' }],
+      patterns: ['curto'], avoid: ['clichê'],
+      descriptionPatterns: ['abre em primeira pessoa com cena concreta'],
+      descriptionAvoid: ['terceira pessoa robótica'],
+      provider: 'Codex', checkedAt: '2026-12-28T00:00:00.000Z',
+    }
+    const descPrompt = buildReleaseDescriptionPrompt(ctx, research, {
+      title: 'Stop Ruining Your Good Days',
+      rejectedDescriptions: ['A quick electric guitar run opens Stonehound.'],
+    })
+    for (const expected of [
+      '1ª pessoa do plural',
+      'Stop Ruining Your Good Days',
+      'abre em primeira pessoa com cena concreta',
+      'terceira pessoa robótica',
+      'Abertura antiga do canal que não deve se repetir.',
+      'A quick electric guitar run opens Stonehound.',
+      'The song speaks to anyone who',
+      'devolva string vazia "" por padrão',
+      'NUNCA narre o arranjo como bula técnica',
+    ]) expect(descPrompt).toContain(expected)
+    expect(normalizeReleaseTitles({ titles: [{ title: 'Um', angle: 'a', reason: 'r' }] })).toHaveLength(1)
+    expect(normalizeReleaseDescription({ hook: 'Linha forte', about: 'Texto real', invite: '', hashtags: ['#Stonehound'], tags: ['stonehound'] })).toMatchObject({ description: 'Linha forte', about: 'Texto real', invite: '', hashtags: '#Stonehound', tags: 'stonehound' })
   })
 })
 describe('Textos e pesquisa', () => {
@@ -56,7 +116,13 @@ describe('Textos e pesquisa', () => {
     expect(youtubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1')).toBe('dQw4w9WgXcQ')
     expect(youtubeVideoId('https://youtu.be/dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ')
     expect(youtubeVideoId('https://youtube.com.evil.com/watch?v=dQw4w9WgXcQ')).toBeNull()
-    expect(normalizeReleaseResearch({ examples: [{ url: 'https://youtu.be/dQw4w9WgXcQ', why: 'a' }, { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', why: 'b' }, { url: 'https://site.com', why: 'c' }], patterns: ['p'], avoid: [] }).candidates).toEqual([{ id: 'dQw4w9WgXcQ', why: 'a' }])
+    expect(normalizeReleaseResearch({
+      examples: [{ url: 'https://youtu.be/dQw4w9WgXcQ', why: 'a' }, { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', why: 'b' }, { url: 'https://site.com', why: 'c' }],
+      patterns: ['p'], avoid: [], descriptionPatterns: ['voz natural'], descriptionAvoid: ['resumo escolar'],
+    })).toEqual({
+      candidates: [{ id: 'dQw4w9WgXcQ', why: 'a' }],
+      patterns: ['p'], avoid: [], descriptionPatterns: ['voz natural'], descriptionAvoid: ['resumo escolar'],
+    })
   })
 })
 describe('Par título e thumb', () => {

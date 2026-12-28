@@ -22,6 +22,7 @@ interface IdeaStepProps {
   concept: PreviewConceptState
   slot: HTMLElement | null
   modelField: ReactNode
+  aiPicker?: ReactNode
   stageDirty: boolean
   onOpenStage: () => void
   /** Põe ou tira o segundo cantor do mapa. */
@@ -30,7 +31,7 @@ interface IdeaStepProps {
   onStep: (step: PreviewStep) => void
 }
 
-export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpenStage, onSecondSinger, onStart, onStep }: IdeaStepProps) {
+export function IdeaStep({ p, busy, concept, slot, modelField, aiPicker, stageDirty, onOpenStage, onSecondSinger, onStart, onStep }: IdeaStepProps) {
   const { config, changeConfig: change, idea } = concept
   const a = p.automation
   const [channels, setChannels] = useState<Channel[]>([])
@@ -106,7 +107,7 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
     {!manual && idea && waiting && voices.voices && <div className="ap-notice-line" role="status"><p><strong>{waiting}</strong> Depois disso o Atlas cria as imagens.</p><Button secondary onClick={() => { const title = document.getElementById('ap-voices-title'); title?.scrollIntoView({ block: 'start' }) }}>Ver quem canta</Button></div>}
 
     {concept.loading ? <div className="ap-blank" role="status"><Loader2 size={22} className="ap-spin" /><p>Abrindo a ideia…</p></div>
-      : idea ? <ConceptPanel concept={concept} singer={singer} disabled={busy} />
+      : idea ? <ConceptPanel concept={concept} singer={singer} disabled={busy} aiPicker={aiPicker} />
         : <div className="ap-idea-start">
           <h2>{concept.stage ? conceptStageText[concept.stage] : 'Primeiro, a ideia do clipe'}</h2>
           <p role="status">{concept.stage ? 'Pode levar alguns minutos. Se quiser, saia desta tela: a ideia continua sendo escrita.' : 'Escolha o tipo de clipe. A IA ouve a música e propõe história, roupas, cenário e luz. Você lê, muda o que quiser, e só depois as imagens são criadas.'}</p>
@@ -119,6 +120,7 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
 
     <footer className="ap-step-footer">
       <span>{choicesText(config)} <button type="button" className="ap-link" disabled={locked} aria-label="Mudar as escolhas do clipe" onClick={() => setDialog('choices')}>Mudar</button></span>
+      {!manual && !idea && aiPicker}
       <Button secondary onClick={onOpenStage}><MapIcon size={15} /> Palco e câmeras</Button>
       <Button secondary onClick={() => setDialog('advanced')}><SlidersHorizontal size={15} /> Opções avançadas</Button>
     </footer>

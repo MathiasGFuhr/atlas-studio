@@ -103,4 +103,13 @@ describe('conferência da produção automática', () => {
     expect(request.images).toEqual([frames[2]!.path, frames[3]!.path])
     expect(request.prompt).toContain('1. imagem 2: Look · Daniel\n   comparar com: imagem 1')
   })
+  it('encaminha o provedor de IA escolhido no projeto na conferência de referências e cenas', async () => {
+    m.ai.mockReset().mockResolvedValue({ provider: 'Antigravity', data: { flags: [] } })
+    const p = { ...build(), aiProvider: 'antigravity' as const }
+    const reviewer = createPreviewImageReviewer({})
+    await reviewer.references(p, p.automation!.references)
+    await reviewer.scenes(p, [p.scenes[0]!])
+    expect(m.ai.mock.calls[0]![1].provider).toBe('antigravity')
+    expect(m.ai.mock.calls[1]![1].provider).toBe('antigravity')
+  })
 })

@@ -1839,10 +1839,15 @@ export async function sendPreviewChat(
     throw new Error('A montagem mudou antes do envio. Tente novamente.')
   }
   const providers = listPreviewAiProviders(deps)
-  const chosenProvider: PreviewAiProvider | undefined = input.provider
-    ? providers.find((p) => p.id === input.provider && p.ready)?.id
+  const requestedProvider = input.provider ?? currentProject.aiProvider ?? undefined
+  const chosenProvider: PreviewAiProvider | undefined = requestedProvider
+    ? providers.find((p) => p.id === requestedProvider && p.ready)?.id
     : providers.find((p) => p.ready)?.id
   if (!chosenProvider) {
+    if (requestedProvider) {
+      const status = providers.find((p) => p.id === requestedProvider)
+      throw new Error(`${status?.label ?? requestedProvider} não está conectado. Conecte em Configurações ou escolha outra IA.`)
+    }
     throw new Error(
       'Nenhum provedor de IA (Codex, Claude ou Antigravity) está conectado. Conecte em Configurações para usar o Chat do Atlas Preview.',
     )

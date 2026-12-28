@@ -55,13 +55,19 @@ function pauseLabel(until: string | null): string {
   return `Em pausa até ${today ? hour(date) : shortDateTime(until)}`
 }
 
+const TASK_LABELS: Readonly<Record<AiUsageEntry['taskId'], string>> = {
+  'provider.test': 'Teste',
+  'editor.chat': 'Editor',
+  'editor.tool_step': 'Editor (ferramenta)',
+}
+
 /** Informação que o provedor não deu aparece como traço, nunca como zero. */
 export function usageRow(entry: AiUsageEntry): UsageRow {
   const { inputTokens, outputTokens, durationMs, outcome, reasonCode } = entry
   const reason = reasonCode ? `: ${describeAiReason(reasonCode)}` : ''
   return {
     when: shortDateTime(entry.createdAt),
-    what: 'Teste',
+    what: TASK_LABELS[entry.taskId] ?? entry.taskId,
     provider: isAiProviderId(entry.provider) ? AI_PROVIDERS[entry.provider].name : entry.provider,
     model: entry.requestedModel.split('/').at(-1) ?? entry.requestedModel,
     tokens: inputTokens === null && outputTokens === null ? NOT_INFORMED : `${inputTokens ?? NOT_INFORMED} / ${outputTokens ?? NOT_INFORMED}`,

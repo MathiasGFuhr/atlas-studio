@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const m = vi.hoisted(() => ({
-  values: new Map<string, string>(), root: '', scenes: [] as Array<Record<string, any>>, add: vi.fn(), start: vi.fn(), ai: vi.fn(), verify: vi.fn(), register: vi.fn((i: { localPath: string }) => ({ id: 'ref:' + i.localPath })), cast: vi.fn(), options: vi.fn(), download: vi.fn(), approve: vi.fn(), imported: [] as Array<{ kind: string; name: string; sha256: string; data: Buffer }>, selected: vi.fn(),
+  values: new Map<string, string>(), root: '', scenes: [] as Array<Record<string, any>>, add: vi.fn(), start: vi.fn(), ai: vi.fn(), verify: vi.fn(), register: vi.fn((i: { localPath: string }) => ({ id: 'ref:' + i.localPath })), cast: vi.fn(), options: vi.fn(), download: vi.fn(), approve: vi.fn(), imported: [] as Array<{ kind: string; name: string; sha256: string; data: Buffer }>, selected: vi.fn(), recentDescs: [] as string[],
 }))
 vi.mock('../../db/database', () => ({
   getDb: () => ({ prepare: (sql: string) => ({
@@ -14,9 +14,9 @@ vi.mock('../../db/database', () => ({
   }), persist: () => {} }), requestDatabasePersistSoon: () => true,
 }))
 vi.mock('../../paths', () => ({ getUserDataPath: () => m.root }))
-vi.mock('../../repositories/projectRepository', () => ({ projectRepository: { get: (id: string) => id === 'flow' ? { id, workspace: 'flow' } : { id, name: 'Minha Música', channelId: 'c', songLyrics: 'Eu fico aqui' }, create: () => ({ id: 'flow' }) } }))
+vi.mock('../../repositories/projectRepository', () => ({ projectRepository: { get: (id: string) => id === 'flow' ? { id, workspace: 'flow' } : { id, name: 'Minha Música', description: 'Notas da música', channelId: 'c', songLyrics: 'Eu fico aqui' }, create: () => ({ id: 'flow' }) } }))
 vi.mock('../../repositories/musicRepository', () => ({ musicRepository: { list: () => [] } }))
-vi.mock('../../repositories/channelRepository', () => ({ channelRepository: { get: () => ({ id: 'c', name: 'Daniel', description: '' }), listRecentTitles: () => ['Antigo'] } }))
+vi.mock('../../repositories/channelRepository', () => ({ channelRepository: { get: () => ({ id: 'c', name: 'Daniel', description: 'Canal de louvor autoral' }), listRecentTitles: () => ['Antigo'], listRecentDescriptions: () => m.recentDescs } }))
 vi.mock('../../repositories/channelLinksRepository', () => ({ channelLinksRepository: { get: () => [{ name: 'Spotify', url: 'https://s.com/' }] } }))
 vi.mock('../../repositories/quickPromptRepository', () => ({ quickPromptRepository: { list: () => [
   { id: '1', name: 'Titulos', text: 'MASTER ARCHITECTURE: ENGENHARIA DE TÍTULOS' }, { id: '2', name: 'DIREÇÃO MASTER THUMB', text: 'DIREÇÃO MASTER THUMBNAILS' }], listTabs: () => [] } }))
@@ -41,29 +41,63 @@ const example = { title: 'Real', channel: 'Canal', url: 'https://www.youtube.com
 beforeEach(() => {
   m.root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-release-test-'))
   const photo = path.join(m.root, 'artist.png'); fs.writeFileSync(photo, 'x')
-  m.values.clear(); m.scenes = []
+  m.values.clear(); m.scenes = []; m.recentDescs = ['Abertura publicada antes no canal.\n\nOUÇA NAS PLATAFORMAS\nSpotify: https://s.com/']
   m.cast.mockReset().mockReturnValue({ stageName: 'Daniel de Jesus', primaryPhotoPath: photo, characterSheetPath: null, bandSheetPath: null, formationType: 'solo' })
   m.add.mockReset().mockImplementation((_b: string, input: object) => { m.scenes.push({ id: 's' + m.scenes.length, projectId: 'flow', status: 'draft', jobs: [], assets: [], ...input }); return { scenes: [...m.scenes] } })
   m.start.mockReset().mockImplementation(async () => { for (const s of m.scenes) if (s.status === 'draft') { s.status = 'queued'; s.jobs = [{}] } })
   m.verify.mockReset().mockResolvedValue([example, example, example])
-  m.ai.mockReset().mockImplementation(async (_d: unknown, r: { name: string }) => ({ provider: 'Codex', data: r.name === 'release-research' ? { examples: [], patterns: ['curto'], avoid: ['clichê'] }
-    : r.name === 'release-texts' ? { titles: [{ title: 'Título forte', angle: 'a', reason: 'r' }], hook: 'Texto', about: 'História', invite: 'E você?', hashtags: ['#fe'], tags: ['fé'] } : { thumbnails: [dir, dir, dir], covers } }))
+  m.ai.mockReset().mockImplementation(async (_d: unknown, r: { name: string }) => ({ provider: 'Codex', data: r.name === 'release-research'
+    ? { examples: [], patterns: ['curto'], avoid: ['clichê'], descriptionPatterns: ['abertura humana direta'], descriptionAvoid: ['resumo em terceira pessoa'] }
+    : r.name === 'release-texts'
+      ? { titles: [{ title: 'Título forte', angle: 'a', reason: 'r' }] }
+      : r.name === 'release-description'
+        ? { hook: 'Texto', about: 'História', invite: '', hashtags: ['#fe'], tags: ['fé'] }
+        : { thumbnails: [dir, dir, dir], covers } }))
   m.options.mockReset().mockResolvedValue({ items: [{ choices: [{ quality: 'saved', label: '' }] }] }); m.download.mockReset(); m.approve.mockReset()
 })
 afterEach(() => fs.rmSync(m.root, { recursive: true, force: true }))
 
 describe('Pacote de lançamento', () => {
-  it('pesquisa no YouTube antes de escrever, usa prompt master e memórias, e inclui os links do cantor', async () => {
+  it('pesquisa títulos e descrições no YouTube, faz chamada dedicada para descrição com memória e inclui os links do cantor', async () => {
+    const stages: unknown[] = [], reply = m.ai.getMockImplementation()!
+    m.ai.mockImplementation(async (d: unknown, r: { name: string }) => { stages.push([r.name, getRelease('m').stage]); return reply(d, r) })
     const view = await generateReleaseTexts('m', deps)
-    expect(m.ai.mock.calls.map(c => [c[1].name, Boolean(c[1].webSearch)])).toEqual([['release-research', true], ['release-texts', false]])
-    const prompt = m.ai.mock.calls[1]![1].prompt as string
-    for (const part of ['ENGENHARIA DE TÍTULOS', '"Real" (Canal)', 'curto', 'gosta de títulos curtos', 'Antigo', 'Eu fico aqui']) expect(prompt).toContain(part)
-    expect(view.texts?.description).toBe('Texto\n\nSOBRE A MÚSICA\nHistória\n\nOUÇA NAS PLATAFORMAS\nSpotify: https://s.com/\n\nLETRA\nEu fico aqui\n\nE você?\n\n#fe')
+    expect(stages).toEqual([['release-research', 'research'], ['release-texts', 'texts'], ['release-description', 'description']])
+    expect(m.ai.mock.calls.map(c => [c[1].name, Boolean(c[1].webSearch)])).toEqual([['release-research', true], ['release-texts', false], ['release-description', false]])
+    const titlesPrompt = m.ai.mock.calls[1]![1].prompt as string
+    for (const part of ['ENGENHARIA DE TÍTULOS', '"Real" (Canal)', 'curto', 'gosta de títulos curtos', 'Antigo', 'Eu fico aqui']) expect(titlesPrompt).toContain(part)
+    const descPrompt = m.ai.mock.calls[2]![1].prompt as string
+    for (const part of ['Título forte', 'abertura humana direta', 'resumo em terceira pessoa', 'Canal de louvor autoral', 'Notas da música', 'Abertura publicada antes no canal.', 'Eu fico aqui']) expect(descPrompt).toContain(part)
+    expect(descPrompt).not.toContain('https://s.com/')
+    expect(view.texts?.description).toBe('Texto\n\nSOBRE A MÚSICA\nHistória\n\nOUÇA NAS PLATAFORMAS\nSpotify: https://s.com/\n\nLETRA\nEu fico aqui\n\n#fe')
     expect(view.stage).toBeNull()
-    // A pesquisa recente é reaproveitada e os títulos descartados não voltam.
+    // A pesquisa recente com padrões de descrição é reaproveitada; títulos e descrições descartados entram na memória.
     await generateReleaseTexts('m', deps)
-    expect(m.ai).toHaveBeenCalledTimes(3)
-    expect(m.ai.mock.calls[2]![1].prompt).toContain('Título forte')
+    expect(m.ai).toHaveBeenCalledTimes(5)
+    expect(m.ai.mock.calls[3]![1].prompt).toContain('Título forte')
+    expect(m.ai.mock.calls[4]![1].prompt).toContain('Texto História')
+  })
+  it('permite gerar só outra descrição preservando os títulos e refaz pesquisas antigas sem padrões de descrição', async () => {
+    await generateReleaseTexts('m', deps)
+    const saved = JSON.parse(m.values.get('release_package:v1:m')!)
+    delete saved.research.descriptionPatterns
+    m.values.set('release_package:v1:m', JSON.stringify(saved))
+    m.ai.mockClear()
+    const reply = m.ai.getMockImplementation()!
+    m.ai.mockImplementation(async (d: unknown, r: { name: string }) => r.name === 'release-description'
+      ? { provider: 'Codex', data: { hook: 'Nova abertura', about: 'Novo texto humano', invite: '', hashtags: ['#fe'], tags: ['fé'] } }
+      : reply(d, r))
+    const next = await generateReleaseTexts('m', deps, { scope: 'description', title: 'Título escolhido na tela' })
+    expect(m.ai.mock.calls.map(c => c[1].name)).toEqual(['release-research', 'release-description'])
+    expect(m.ai.mock.calls[1]![1].prompt).toContain('Título escolhido na tela')
+    expect(m.ai.mock.calls[1]![1].prompt).toContain('Texto História')
+    expect(next.texts?.titles.map(t => t.title)).toEqual(['Título forte'])
+    expect(next.texts?.description).toContain('Nova abertura')
+    expect(next.texts?.description).toContain('Novo texto humano')
+    // Outra música do mesmo cantor recebe a descrição gerada aqui como memória antirrepetição.
+    m.ai.mockClear()
+    await generateReleaseTexts('outra', deps)
+    expect(m.ai.mock.calls[2]![1].prompt).toContain('Nova abertura Novo texto humano')
   })
   it('não escreve títulos quando a pesquisa não traz vídeos reais', async () => {
     m.verify.mockResolvedValue([example])

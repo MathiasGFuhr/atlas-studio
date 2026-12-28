@@ -8,7 +8,7 @@ import {
   type FlowModelPricingStatus,
 } from './flowAccountCapabilities'
 
-export const DEFAULT_AI_STUDIO_IMAGE_MODEL = 'Nano Banana 3'
+export const DEFAULT_AI_STUDIO_IMAGE_MODEL = 'Nano Banana 2.1'
 
 export interface AiStudioFlowImageModelOption {
   /** Identificador real do modelo aceito pelo Google Flow / FlowPilot (ex.: "Nano Banana Pro", "Nano Banana 2.1"). */

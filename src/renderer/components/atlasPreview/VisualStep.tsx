@@ -52,8 +52,8 @@ function visualText(p:PreviewProject):string{
   if(a.status==='frames')return 'As cenas já estão sendo criadas a partir dele. Clique numa imagem para ver grande, trocar ou pedir outra.'
   return 'Clique numa imagem para ver grande, trocar ou pedir outra.'
 }
-export function VisualStep({p,busy,slot,modelField,onOpenStage,onPause,onResume,onFinish,onReconcile,onRegenerateReference,onSelectReferenceVersion,onImportReference,onStep}:{
-  p:PreviewProject;busy:boolean;slot:HTMLElement|null;modelField:ReactNode
+export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,onResume,onFinish,onReconcile,onRegenerateReference,onSelectReferenceVersion,onImportReference,onStep}:{
+  p:PreviewProject;busy:boolean;slot:HTMLElement|null;modelField:ReactNode;aiPicker?:ReactNode
   onOpenStage:()=>void;onPause:()=>void;onResume:()=>void;onFinish:()=>void
   onReconcile:(confirmResetUnverified:boolean)=>Promise<unknown>|void
   onRegenerateReference:(input:PreviewReferenceRegenerateInput)=>Promise<unknown>|void
@@ -135,7 +135,7 @@ export function VisualStep({p,busy,slot,modelField,onOpenStage,onPause,onResume,
   }
   return <>
     <StepAction slot={slot}>{running&&<Button secondary disabled={busy} title="Impede novos envios; o que já foi enviado pode terminar" onClick={onPause}><Pause size={15}/> Pausar</Button>}{stopped?<Button disabled={busy} onClick={onResume}><Play size={15}/> Continuar</Button>:<Button onClick={()=>onStep('scenes')}>Ver as cenas</Button>}</StepAction>
-    <div className="ap-step-intro"><div><h2>{visualTitle(p)}</h2><p>{visualText(p)}</p></div>{stopped&&<Button secondary disabled={busy} onClick={onFinish}>Encerrar e editar à mão</Button>}</div>
+    <div className="ap-step-intro"><div><h2>{visualTitle(p)}</h2><p>{visualText(p)}</p></div>{(aiPicker||stopped)&&<div className="ap-stage-toolbar">{aiPicker}{stopped&&<Button secondary disabled={busy} onClick={onFinish}>Encerrar e editar à mão</Button>}</div>}</div>
     {a.status!=='review'&&<div className="ap-visual-progress"><div><span>Visual: {refsReady} de {a.references.length}</span><progress aria-label="Imagens do visual prontas" max={Math.max(1,a.references.length)} value={refsReady}/></div><div><span>Cenas: {ready} de {p.scenes.length}</span><progress aria-label="Cenas prontas" max={Math.max(1,p.scenes.length)} value={ready}/></div></div>}
     {a.error&&<p role="alert" className="ap-error">{a.error}</p>}
     {!running&&staleDependents.length>0&&<div className="ap-notice-line" role="status"><p><strong>Referências dependentes desatualizadas.</strong> {staleDependents.map(d=>d.title).join(', ')} ainda mostram a versão anterior e não são usadas nas novas cenas. Refaça para alinhar os ângulos do palco com a nova referência.</p>{firstStaleRoot&&<Button secondary disabled={busy||scenesBusy} onClick={()=>void onRegenerateReference({key:firstStaleRoot.key,includeDependents:true,confirmedPaidRun:true,uploadConsent:true})}><RefreshCw size={14}/> Refazer dependentes</Button>}</div>}

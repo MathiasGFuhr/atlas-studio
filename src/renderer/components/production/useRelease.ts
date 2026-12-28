@@ -11,8 +11,8 @@ export function useRelease(projectId: string) {
   const [failed, setFailed] = useState(false)
   const [running, setRunning] = useState(false)
   const [picked, setPicked] = useState(0)
-  const generatedAt = view?.texts?.generatedAt
-  useEffect(() => setPicked(0), [generatedAt])
+  const titlesKey = view?.texts?.titles.map(t => t.title).join('\n') ?? ''
+  useEffect(() => setPicked(0), [titlesKey])
   const alive = useRef(true), seq = useRef(0)
   const load = useCallback(async () => {
     const run = ++seq.current

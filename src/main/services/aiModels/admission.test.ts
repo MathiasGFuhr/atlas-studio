@@ -16,13 +16,16 @@ describe('bloqueios dos modelos gratuitos', () => {
     [{ dataClass: 'confidential' }, 'data_class_not_allowed'],
     [{ dataClass: undefined }, 'data_class_not_allowed'],
     [{ hasAttachments: true }, 'attachments_not_allowed'],
+    [{ hasAttachments: true, allowVision: true }, null],
     [{}, null],
   ])('antes do serviço: %j → %s', (change, code) => {
     expect(admitLocal({ ...local, ...change })).toBe(code)
   })
 
   it.each<[Partial<CatalogFacts>, string | null]>([
-    [{ model: 'openai/gpt-oss-120b' }, 'model_not_approved'],
+    [{ model: 'openai/nao-aprovado' }, 'model_not_approved'],
+    [{ model: 'openai/gpt-oss-20b', hasAttachments: true }, 'attachments_not_allowed'],
+    [{ model: 'qwen/qwen3.8-27b', activeModels: ['qwen/qwen3.8-27b'], hasAttachments: true }, null],
     [{ catalogVersion: null }, 'catalog_missing'],
     [{ activeModels: [] }, 'model_unavailable'],
     [{ noBillingConfirmed: false }, 'cost_not_free'],
@@ -35,10 +38,10 @@ describe('bloqueios dos modelos gratuitos', () => {
     expect(admitCatalog({ ...catalog, ...change })).toBe(code)
   })
 
-  it('só aprova Groq e Cloudflare, sem conteúdo sigiloso', () => {
-    expect(Object.keys(AI_PROVIDERS)).toEqual(['groq', 'cloudflare'])
+  it('só aprova provedores oficiais gratuitos, sem conteúdo sigiloso', () => {
+    expect(Object.keys(AI_PROVIDERS)).toEqual(['groq', 'cloudflare', 'google', 'mistral', 'openrouter'])
     expect(Object.values(AI_PROVIDERS).flatMap((provider) => provider.allowedClasses)).not.toContain('confidential')
-    expect([isAiProviderId('groq'), isAiProviderId('gemini'), isAiProviderId(null)]).toEqual([true, false, false])
+    expect([isAiProviderId('groq'), isAiProviderId('google'), isAiProviderId('mistral'), isAiProviderId('openrouter'), isAiProviderId('gemini'), isAiProviderId(null)]).toEqual([true, true, true, true, false, false])
     expect(describeAiReason('disabled')).toBe('desligado')
   })
 })

@@ -1,12 +1,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { getDb } from '../../db/database'
+import { getUserDataPath } from '../../paths'
 import { projectRepository } from '../../repositories/projectRepository'
 import { canLinkProductionFlow, readProductionFlowLink, readProductionPrimaryThumbnail } from '../../repositories/productionCenterRepository'
 import { flowStudioRepository } from '../../repositories/flowStudioRepository'
 import { scanFolderForReferenceTags } from '../flow/flowFolderSync'
 import { sameLipSyncFolder } from '../../../shared/lipSyncRefs'
 import { normalizeFlowTagName } from '../../../shared/flowStudio'
+import { previewMontageCovers, type MontageCover } from './previewMontageCover'
 import type { Project } from '../../../shared/types'
 import type { ProjectCatalogCover, ProjectCatalogCoverKind, ProjectCatalogCovers } from '../../../shared/projectCatalogCover'
 
@@ -131,7 +133,7 @@ function referenceCandidates(project: Project, flowId: string | null): Candidate
     "SELECT image_path FROM lipsync_refs WHERE project_id = ? AND COALESCE(NULLIF(TRIM(subject),''),'singer') = 'singer' AND COALESCE(NULLIF(TRIM(status),''),'active') = 'active' ORDER BY sort_order ASC, created_at ASC LIMIT 8",
   ).all(project.id) as {image_path:string}[]
   for (const row of lipSync) add(row.image_path, 'singer')
-  const order: Record<ProjectCatalogCoverKind, number> = {thumbnail:0,scenario:1,outfit:2,singer:3}
+  const order: Record<ProjectCatalogCoverKind, number> = {thumbnail:0,scene:1,scenario:2,outfit:3,singer:4}
   return candidates.sort((a,b)=>order[a.kind]-order[b.kind])
 }
 
@@ -164,7 +166,7 @@ async function previewLocalImage(filePath: string): Promise<string | null> {
   } catch { return null }
 }
 
-async function projectCover(project: Project, getFlowProjects: () => Project[], preview: Preview): Promise<ProjectCatalogCover | null> {
+async function projectCover(project: Project, getFlowProjects: () => Project[], montageCovers: MontageCover[], preview: Preview): Promise<ProjectCatalogCover | null> {
   const seen = new Set<string>()
   async function first(candidates: Candidate[]): Promise<ProjectCatalogCover | null> {
     let attempts=0
@@ -194,6 +196,9 @@ async function projectCover(project: Project, getFlowProjects: () => Project[], 
   if (registeredThumb) return registeredThumb
   const folderThumb = await first(folderThumbnails(project.projectFolderPath).map(filePath=>({kind:'thumbnail',filePath})))
   if (folderThumb) return folderThumb
+  // Without a thumbnail, the project's own Atlas Preview montage tells one video from another.
+  const montage = await first(montageCovers)
+  if (montage) return montage
   return first(referenceCandidates(project,linkedFlow(project,getFlowProjects)))
 }
 
@@ -202,12 +207,13 @@ export async function getProjectCatalogCovers(ids: string[], preview: Preview = 
   if (!Array.isArray(ids) || ids.length>MAX_BATCH || ids.some(id=>typeof id!=='string'||!id.trim()||id.length>128)) throw new Error('Selecione até 24 projetos do catálogo.')
   let flowProjects: Project[] | undefined
   const getFlowProjects = () => flowProjects ??= projectRepository.list({workspace:'flow'})
+  const montages = previewMontageCovers(path.join(getUserDataPath(),'atlas-preview'))
   const entries: [string,ProjectCatalogCover|null][] = []
   // Sequential async reads/decodes avoid a burst of large images on the main process.
   for (const id of new Set(ids)) {
     try {
       const project=projectRepository.get(id)
-      entries.push([id,project && project.workspace!=='flow' ? await projectCover(project,getFlowProjects,preview) : null])
+      entries.push([id,project && project.workspace!=='flow' ? await projectCover(project,getFlowProjects,montages.get(id) ?? [],preview) : null])
     } catch { entries.push([id,null]) }
   }
   return Object.fromEntries(entries)

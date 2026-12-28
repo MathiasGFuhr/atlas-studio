@@ -157,8 +157,22 @@ function buildComfyProgress(view:ComfyBatchView):PreviewComfyProgress{
     ...(view.timing?{timing:view.timing}:{}),
   }
 }
+/** O encerramento da GPU continua depois do lote: lê a situação atual sem afirmar que desligou antes da confirmação. */
+function refreshComfyGpu(state:PreviewVideoProduction){
+  delete state.comfyGpu
+  const id=state.comfyBatchId
+  if(!id||state.batch?.engine==='comfy')return
+  try{
+    const setup=sqliteComfyStore.getBatchSetup?.(id)
+    if(setup?.podReleased||setup?.managedRunpod&&!setup.baseUrl){state.comfyGpu={off:true};return}
+    const closing=sqliteComfyStore.readManualPodCleanup().some(e=>e.batchId===id&&e.attempts===0)
+    const note=closing?'A GPU desliga em 1 minuto.':comfyQueueService.view(id)?.batch.lastError
+    state.comfyGpu={off:false,...(note?{message:note}:{})}
+  }catch{/* sem dados do lote, a tela só não fala da GPU */}
+}
 async function refresh(state:PreviewVideoProduction){
   const batch=state.batch
+  refreshComfyGpu(state)
   if(!batch){delete state.comfyProgress;return}
   if(!batch.id&&batch.location){
     if(batch.engine==='comfy')batch.id=comfyQueueService.listViews().find(v=>v.batch.outputDir===batch.location)?.batch.id
@@ -212,7 +226,10 @@ async function refresh(state:PreviewVideoProduction){
     if(remote.status==='paused'&&state.status==='running'){state.status='paused';stopSession(state.previewId)}
     if(remote.status==='running')settled=false
   }
-  if(settled){delete state.batch;delete state.comfyProgress}
+  if(settled){
+    delete state.batch;delete state.comfyProgress
+    if(batch.engine==='comfy'){state.comfyBatchId=batch.id;refreshComfyGpu(state)}
+  }
   if(state.status==='uncertain'){
     stopSession(state.previewId)
     if(!state.batch&&!state.scenes.some(s=>s.status==='uncertain')){state.status='paused';delete state.error}

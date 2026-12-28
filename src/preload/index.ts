@@ -250,7 +250,7 @@ const api = {
     productionImportArt: (id: string, kind: import('../shared/productionCenter').ProductionArtworkKind, paths: string[]) =>
       ipcRenderer.invoke(IPC.projects.productionImportArt, id, kind, paths) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
     releaseGet: (id: string) => ipcRenderer.invoke(IPC.projects.releaseGet, id) as Promise<import('../shared/releasePackage').ReleaseView>,
-    releaseTexts: (id: string) => ipcRenderer.invoke(IPC.projects.releaseTexts, id) as Promise<import('../shared/releasePackage').ReleaseView>,
+    releaseTexts: (id: string, request?: import('../shared/releasePackage').ReleaseTextsRequest) => ipcRenderer.invoke(IPC.projects.releaseTexts, id, request) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseReferences: (id: string, paths: string[]) => ipcRenderer.invoke(IPC.projects.releaseReferences, id, paths) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseArt: (id: string, request: import('../shared/releasePackage').ReleaseArtRequest) => ipcRenderer.invoke(IPC.projects.releaseArt, id, request) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseUseArt: (id: string, artId: string) => ipcRenderer.invoke(IPC.projects.releaseUseArt, id, artId) as Promise<import('../shared/releasePackage').ReleaseUseResult>,
@@ -2136,7 +2136,7 @@ const api = {
       flowVideoResolution?: string | null
       autonomyLevel?: 'step_by_step' | 'concept_and_refs' | 'autonomous_bounded'
       finalizationMode?: 'auto_export' | 'review_before_export'
-      editingDirectorProvider?: 'claude' | 'codex' | 'antigravity' | 'manual'
+      editingDirectorProvider?: import('../shared/agents/claude').EditingDirectorProvider
       editingDirectorAutonomyMode?:
         | 'manual'
         | 'assisted'
@@ -2288,6 +2288,8 @@ const api = {
       ipcRenderer.invoke(IPC.aiModels.getSnapshot) as Promise<import('../shared/aiModels/contracts').AiModelsSnapshot>,
     setEnabled: (enabled: boolean) =>
       ipcRenderer.invoke(IPC.aiModels.setEnabled, enabled) as Promise<import('../shared/aiModels/contracts').AiModelsSnapshot>,
+    setAutoRotate: (autoRotate: boolean) =>
+      ipcRenderer.invoke(IPC.aiModels.setAutoRotate, autoRotate) as Promise<import('../shared/aiModels/contracts').AiModelsSnapshot>,
     saveKey: (input: import('../shared/aiModels/contracts').SaveKeyInput) =>
       ipcRenderer.invoke(IPC.aiModels.saveKey, input) as Promise<import('../shared/aiModels/contracts').AiModelsSnapshot>,
     clearKey: (provider: import('../shared/aiModels/contracts').AiProviderId) =>

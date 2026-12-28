@@ -20,6 +20,12 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (active === '500') return json(500, { error: { message: `boom ${mark}` } })
   if (active === 'net') throw new TypeError('fetch failed')
   if (active === 'redirect') return new Response(null, { status: 302, headers: { location: 'https://example.com/' } })
+  if (url.hostname === 'generativelanguage.googleapis.com') {
+    return json(200, {
+      candidates: [{ content: { role: 'model', parts: [{ text: `OK ${mark}` }] }, finishReason: 'STOP' }],
+      ...(active === 'nousage' ? {} : { usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 7, totalTokenCount: 18 } }),
+    })
+  }
   return json(200, {
     id: 'x', object: 'chat.completion', created: 1, model: 'openai/gpt-oss-20b',
     choices: [{ index: 0, message: { role: 'assistant', content: `OK ${mark}` }, finish_reason: 'stop' }],

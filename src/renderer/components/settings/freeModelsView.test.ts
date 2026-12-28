@@ -13,6 +13,8 @@ const groq: AiProviderView = {
 describe('textos dos modelos gratuitos', () => {
   it('mostra o uso como foi informado', () => {
     expect(usageRow(ok)).toEqual({ when: '26/12 14:02', what: 'Teste', provider: 'Groq', model: 'gpt-oss-20b', tokens: '11 / 7', time: '0,8 s', result: 'Respondeu' })
+    expect(usageRow({ ...ok, taskId: 'editor.chat' }).what).toBe('Editor')
+    expect(usageRow({ ...ok, taskId: 'editor.tool_step' }).what).toBe('Editor (ferramenta)')
   })
 
   it('não troca informação ausente por zero', () => {

@@ -26,6 +26,7 @@ import {
   resolveProductionLtxPreset,
   type LtxOperationalPresetId,
 } from '@shared/aiStudio/ltxVersionCatalog'
+import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '@shared/aiStudio/flowImageModels'
 import { isLegacyArtificialFlowFinancialBlock } from '@shared/aiStudio/flowAccountCapabilities'
 import {
   COMFY_SCENE_STATE_LABELS,
@@ -329,9 +330,9 @@ export const DEFAULT_CREATION_PREFERENCES: StudioCreationDefaults = {
     maxDurationSec: null,
   },
   brollResolutionStrategy: 'editor_ai',
-  imageModel: 'Nano Banana 3',
-  referenceImageModel: 'Nano Banana 3',
-  sceneImageModel: 'Nano Banana 3',
+  imageModel: DEFAULT_AI_STUDIO_IMAGE_MODEL,
+  referenceImageModel: DEFAULT_AI_STUDIO_IMAGE_MODEL,
+  sceneImageModel: DEFAULT_AI_STUDIO_IMAGE_MODEL,
   brollModel: '',
   flowModality: 'auto',
   flowDownloadQuality: 'original',

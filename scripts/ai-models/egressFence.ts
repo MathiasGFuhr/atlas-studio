@@ -2,11 +2,14 @@
  * Cerca de rede: o serviço só alcança o catálogo assinado e, durante um pedido,
  * o endereço de conversa do provedor escolhido. Todo o resto falha antes de sair.
  */
-export type FencedProvider = 'groq' | 'cloudflare'
+export type FencedProvider = 'groq' | 'cloudflare' | 'google' | 'mistral' | 'openrouter'
 
 const ALLOWED: Readonly<Record<FencedProvider, readonly RegExp[]>> = {
   groq: [/^POST https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/, /^GET https:\/\/api\.groq\.com\/openai\/v1\/models$/],
   cloudflare: [/^POST https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-f0-9]{32}\/ai\/v1\/chat\/completions$/],
+  google: [/^POST https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/[A-Za-z0-9._-]+:generateContent$/],
+  mistral: [/^POST https:\/\/api\.mistral\.ai\/v1\/chat\/completions$/],
+  openrouter: [/^POST https:\/\/openrouter\.ai\/api\/v1\/chat\/completions$/],
 }
 /** O que o provedor respondeu ao pedido de conversa. `status` 0: saiu, mas não houve resposta. */
 export interface Upstream {

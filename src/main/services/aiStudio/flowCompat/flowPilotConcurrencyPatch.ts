@@ -96,6 +96,23 @@ const __atlasRateLimitCooldownMs = (() => {
 })();
 let __atlasLastGlobalSubmitAtMs = 0;
 let __atlasRateLimitedUntilMs = 0;
+// Tempo em que uma geração sem resultado confirmado ainda pode aparecer na grade do projeto.
+const __atlasOrphanWindowMs = Math.max(100, Number(process.env.ATLAS_FLOWPILOT_ORPHAN_WINDOW_MS ?? "90000") || 90_000);
+// Recusas em que o Flow não gera nada: não deixam imagem atrasada na grade.
+const __atlasNoMediaRejections = new Set(["rate_limited", "credits_exhausted", "generation_blocked"]);
+function __atlasMarkOrphan(lane) {
+    // A raia "new" abre um projeto vazio a cada job: a pendência de um não alcança a grade do outro.
+    if (!lane || lane.key === "new") return;
+    lane.unverifiedOrphanUntilMs = Math.max(lane.unverifiedOrphanUntilMs || 0, Date.now() + __atlasOrphanWindowMs);
+}
+/** Sem correlação por rede, enviar com pendência na grade só gastaria uma geração que seria descartada. */
+async function __atlasWaitLaneOrphan(lane, jobId) {
+    let remainingMs = 0;
+    while ((remainingMs = (lane.unverifiedOrphanUntilMs || 0) - Date.now()) > 0) {
+        try { globalThis.__atlasTouchActiveFlowJob?.(jobId); } catch { /* noop */ }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(15_000, remainingMs)));
+    }
+}
 const __atlasNetworkGenTimeoutMs = Math.max(10_000, Number(process.env.ATLAS_FLOWPILOT_NETWORK_GEN_TIMEOUT_MS ?? String(15 * 60_000)) || (15 * 60_000));
 let __atlasDownloads = 0;
 const __atlasDownloadWaiters = [];
@@ -1159,9 +1176,7 @@ async function __atlasSafeImageFallbackWaitForResults(page, request, before, fal
     const orphanUntilMs = isOwnMark ? ownMark.priorUntilMs : (lane?.unverifiedOrphanUntilMs || 0);
     const hasRecentOrphan = orphanUntilMs > Date.now();
     if (inFlightOnLane > 1 || hasRecentOrphan) {
-        if (lane) {
-            lane.unverifiedOrphanUntilMs = Math.max(lane.unverifiedOrphanUntilMs || 0, Date.now() + 90_000);
-        }
+        __atlasMarkOrphan(lane);
         throw new FlowPilotError("post_submit_uncertain", "{reason}", {
             reason: hasRecentOrphan
                 ? "blind_grid_fallback_blocked_by_orphan_generation"
@@ -1173,7 +1188,18 @@ async function __atlasSafeImageFallbackWaitForResults(page, request, before, fal
             before.ids.add(claimedId);
         }
     }
-    const items = await fallbackWaitForResults();
+    let items;
+    try {
+        items = await fallbackWaitForResults();
+    } catch (err) {
+        if (__atlasNoMediaRejections.has(err?.code)) {
+            if (ctx) ctx.explicitProviderReject = true;
+            if (isOwnMark && lane.unverifiedOrphanUntilMs === ownMark.untilMs) {
+                lane.unverifiedOrphanUntilMs = ownMark.priorUntilMs;
+            }
+        }
+        throw err;
+    }
     if (Array.isArray(items) && lane?.claimedMediaIds instanceof Set) {
         for (const item of items) {
             const mid = item?.mediaId || item?.id;
@@ -1366,9 +1392,7 @@ async function __atlasResolveCorrelatedImageResults(page, request, before, captu
         if (correlationNeverProven && (!lane || (inFlightOnLane <= 1 && !hasPriorOrphan))) {
             return await __atlasSafeImageFallbackWaitForResults(page, request, before, fallbackWaitForResults);
         }
-        if (lane) {
-            lane.unverifiedOrphanUntilMs = Math.max(lane.unverifiedOrphanUntilMs || 0, Date.now() + 90_000);
-        }
+        __atlasMarkOrphan(lane);
         throw new FlowPilotError("post_submit_uncertain", "{reason}", {
             reason: "unrecognized_network_response_while_pipelined",
         });
@@ -2340,7 +2364,7 @@ globalThis.__atlasFlowPilotSubmitGate = {
                             __atlasStats.sameProjectImageConcurrency = 1;
                         } else if (ctx.lane) {
                             const priorUntilMs = ctx.lane.unverifiedOrphanUntilMs || 0;
-                            ctx.lane.unverifiedOrphanUntilMs = Math.max(priorUntilMs, Date.now() + 90_000);
+                            __atlasMarkOrphan(ctx.lane);
                             ctx.selfOrphanMark = { untilMs: ctx.lane.unverifiedOrphanUntilMs, priorUntilMs };
                         }
                     }
@@ -2733,6 +2757,7 @@ function __atlasInLane(driver, key, fn, opts = {}) {
             __atlasWakeLaneWaiters(lane);
         };
         await __atlasAcquireLaneSubmitLock(lane);
+        if (opts.image === true && !wantPipelinedImage) await __atlasWaitLaneOrphan(lane, opts.jobId);
         // Espera pela vez no mesmo projeto: não entra em totalMs e explica o tempo "sumido" entre imagens.
         const laneWaitMs = Date.now() - laneQueuedAtMs;
         let submitLockReleased = false;
@@ -2801,8 +2826,8 @@ function __atlasInLane(driver, key, fn, opts = {}) {
                     if (idx >= 0) ctx.page.__atlasActiveImageCaptures.splice(idx, 1);
                 }
             }
-            if (!__atlasJobOk && ctx.generating && !ctx.explicitProviderReject && lane) {
-                lane.unverifiedOrphanUntilMs = Math.max(lane.unverifiedOrphanUntilMs || 0, Date.now() + 90_000);
+            if (!__atlasJobOk && ctx.generating && !ctx.explicitProviderReject) {
+                __atlasMarkOrphan(lane);
             }
             if (ctx.gateRelease) { const r = ctx.gateRelease; ctx.gateRelease = null; r(); }
             releaseSameProjectSubmitLock();
@@ -3080,7 +3105,7 @@ if (__atlasMax > 1) {
                 ctx?.markGenerationDone?.();
             }
             onProgress?.(status, receipt);
-        }, onSpend), { pipelinedImage, pipelinedVideo });
+        }, onSpend), { pipelinedImage, pipelinedVideo, image: job?.request?.type === "image", jobId: job?.id });
     };
     const __atlasOrigListMedia = RealFlowDriver.prototype.listMedia;
     RealFlowDriver.prototype.listMedia = function (project) {

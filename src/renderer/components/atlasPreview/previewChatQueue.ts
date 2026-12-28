@@ -62,9 +62,16 @@ export class PreviewChatQueue {
     return answer
   }
 
-  retry(id: string): void {
+  retry(id: string, provider?: PreviewAiProvider): void {
     const job = this.jobs.find((j) => j.id === id && j.status === 'failed')
-    if (job) this.update([...this.jobs.filter((j) => j !== job), { ...job, status: 'waiting', error: undefined }])
+    if (job) this.update([...this.jobs.filter((j) => j !== job), { ...job, ...(provider ? { provider } : {}), status: 'waiting', error: undefined }])
+  }
+
+  /** Pedidos ainda na fila acompanham a troca de IA antes de começarem. */
+  retargetWaiting(provider: PreviewAiProvider): void {
+    if (!this.jobs.some((j) => j.status === 'waiting' && j.provider !== provider)) return
+    this.jobs = this.jobs.map((j) => (j.status === 'waiting' ? { ...j, provider } : j))
+    for (const view of this.views) view()
   }
 
   /** Um pedido que já está com a IA não pode ser desfeito por aqui. */

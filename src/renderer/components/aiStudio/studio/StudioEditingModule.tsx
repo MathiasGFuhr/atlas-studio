@@ -855,7 +855,7 @@ export function StudioEditingModule({
                     {provider === 'manual'
                       ? EDITING_DIRECTOR_PROVIDER_LABELS[provider]
                       : `${EDITING_DIRECTOR_PROVIDER_LABELS[provider]} · ${
-                          directorReadiness[provider].ready ? 'Pronto' : 'Offline'
+                          directorReadiness[provider]?.ready ? 'Pronto' : 'Offline'
                         }`}
                   </option>
                 ))}

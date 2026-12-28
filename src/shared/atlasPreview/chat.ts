@@ -3,16 +3,17 @@ import { PreviewVoiceSchema } from './voices'
 import { VoiceAudioMetaSchema, type VoiceAudioMeta } from '../voice/voiceInput'
 import {
   MotionSegmentSchema,
+  PreviewAiProviderSchema,
   ShotAngleSchema,
   PreviewModeSchema,
   PreviewTrackSchema,
   STAGE_NAME_MAX_LENGTH,
+  type PreviewAiProvider,
   type PreviewProject,
   type PreviewTrack,
 } from './contracts'
 
-export const PreviewAiProviderSchema = z.enum(['codex', 'claude', 'antigravity'])
-export type PreviewAiProvider = z.infer<typeof PreviewAiProviderSchema>
+export { PreviewAiProviderSchema, type PreviewAiProvider }
 
 export interface PreviewAiProviderStatus {
   id: PreviewAiProvider

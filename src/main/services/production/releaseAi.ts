@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { getUserDataPath } from '../../paths'
 import { listNeuralChatProviders, type NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import type { NeuralChatProvider } from '../../../shared/neural/contracts'
 import { isNeuralEnabled } from '../neural/NeuralAccessPolicy'
 import { resolveNeuralOwner } from '../neural/NeuralIdentity'
 import { retrieveChatNeuralContext } from '../neural/NeuralRetrievalService'
@@ -33,17 +34,37 @@ export function parseReleaseJson(raw: string | Record<string, unknown>): Record<
 }
 
 const NO_AI = 'Conecte uma IA (Codex, Claude ou Antigravity) em Configurações.'
+function resolveReleaseAiProvider(
+  deps: NeuralChatRuntimeDeps,
+  options: { provider?: NeuralChatProvider | null; webSearch?: boolean } = {},
+) {
+  const all = listNeuralChatProviders(deps)
+  const ready = all.filter(p => p.ready)
+  const supportsWeb = (p: (typeof all)[number]) =>
+    p.id === 'codex' || (p.id === 'claude' && deps.claudeService?.getStatus().activeModality === 'claude_cli')
+  if (options.provider) {
+    const chosen = all.find(p => p.id === options.provider)
+    if (!chosen?.ready) {
+      throw new Error(`${chosen?.label ?? options.provider} não está conectado. Conecte em Configurações ou escolha outra IA.`)
+    }
+    if (options.webSearch && !supportsWeb(chosen)) {
+      throw new Error(`${chosen.label} não suporta pesquisa na web. Escolha o Codex ou o Claude (CLI).`)
+    }
+    return chosen
+  }
+  // A pesquisa só existe no Codex e no Claude pelo CLI.
+  const provider = options.webSearch ? ready.find(supportsWeb) : ready[0]
+  if (!provider) throw new Error(options.webSearch ? 'Conecte o Codex ou o Claude (CLI) em Configurações para pesquisar títulos no YouTube.' : NO_AI)
+  return provider
+}
 /** Para antes de gastar qualquer coisa quando não há IA para responder. */
-export function assertReleaseAiReady(deps: NeuralChatRuntimeDeps): void {
-  if (!listNeuralChatProviders(deps).some(p => p.ready)) throw new Error(NO_AI)
+export function assertReleaseAiReady(deps: NeuralChatRuntimeDeps, provider?: NeuralChatProvider | null): void {
+  resolveReleaseAiProvider(deps, { provider })
 }
 
 /** Mesmos provedores conectados do Chat Neural, somente leitura e sem ferramentas do Atlas. */
-export async function runReleaseAi(deps: NeuralChatRuntimeDeps, request: { name: string; schema: object; prompt: string; images?: string[]; webSearch?: boolean }): Promise<{ data: Record<string, unknown>; provider: string }> {
-  const ready = listNeuralChatProviders(deps).filter(p => p.ready)
-  // A pesquisa só existe no Codex e no Claude pelo CLI.
-  const provider = request.webSearch ? ready.find(p => p.id === 'codex' || (p.id === 'claude' && deps.claudeService?.getStatus().activeModality === 'claude_cli')) : ready[0]
-  if (!provider) throw new Error(request.webSearch ? 'Conecte o Codex ou o Claude (CLI) em Configurações para pesquisar títulos no YouTube.' : NO_AI)
+export async function runReleaseAi(deps: NeuralChatRuntimeDeps, request: { name: string; schema: object; prompt: string; images?: string[]; webSearch?: boolean; provider?: NeuralChatProvider | null }): Promise<{ data: Record<string, unknown>; provider: string }> {
+  const provider = resolveReleaseAiProvider(deps, { provider: request.provider, webSearch: request.webSearch })
   const images = request.images?.length
     ? (await prepareVisionImageBatch(request.images, { cacheDir: path.join(getUserDataPath(), 'release-packages', 'vision-cache'), maxLongEdgePx: 960, qscale: 4 })).map(i => i.visionPath)
     : []

@@ -380,7 +380,14 @@ async function approveRemoteFrame(p:PreviewProject,image:PreviewScene['images'][
 }
 export async function patchPreview(id:string,expected:number,op:PreviewEdit):Promise<PreviewProject>{
   if(active.has(id))throw new Error('Aguarde a preparação da geração terminar.')
-  const p=syncPreview(id);checkRevision(p,expected)
+  const p=syncPreview(id)
+  if(op.kind==='aiProvider'){
+    const nextProvider=op.provider??null
+    if((p.aiProvider??null)===nextProvider)return p
+    p.aiProvider=nextProvider
+    return save(p,false)
+  }
+  checkRevision(p,expected)
   if(op.kind==='imageModel'){
     const nextModel=op.imageModel??null
     if((p.imageModel??null)===nextModel)return p

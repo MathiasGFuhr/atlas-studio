@@ -103,7 +103,7 @@ function parse(raw: unknown): Map<number, WrittenScene> {
  */
 export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralChatRuntimeDeps = {}): Promise<SceneWriterResult> {
   const { project, scenes, config, layout } = input
-  assertReleaseAiReady(deps)
+  assertReleaseAiReady(deps, project.aiProvider)
   input.onStart?.()
   const context = await collectFullPreviewSystemContext({ project, previewDir: getPreviewProjectDir(project.id), selectedSceneId: null })
   const secondId = config.formation === 'duo' ? config.secondaryChannelId : null
@@ -169,6 +169,7 @@ ${story ? '- Os lugares são os da história, na mesma região: o principal é o
     const recent = [...done.entries()].sort(([a], [b]) => a - b).map(([i, w]) => `${i + 1}. [${w.track}] ${w.shot.slice(0, 170)}`).join('\n')
     const { data, provider: used } = await runReleaseAi(deps, {
       name: 'preview-scenes', schema: SCHEMA,
+      ...(project.aiProvider ? { provider: project.aiProvider } : {}),
       prompt: [
         brief,
         `TODAS AS CENAS, EM ORDEM:\n${scenes.map((s, i) => describeScene(s, i + 1, singers, captions)).join('\n')}`,

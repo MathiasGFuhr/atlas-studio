@@ -6,7 +6,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   FlowPilotServiceManager,
   detectFlowPilotInstallDir,
+  readFlowPilotFatalReasonFromLog,
   repairChromeProfileDir,
+  repairCorruptFlowPilotConfig,
+  repairCorruptFlowPilotCreditsTail,
   resolveNodeRuntime,
   resolveSelectorCompatRegisterPath,
 } from './FlowPilotServiceManager'
@@ -340,5 +343,120 @@ describe('FlowPilotServiceManager', () => {
       existsSyncImpl: (p) => p === packedAsarPath,
     })
     expect(onlyPacked).toBeNull()
+  })
+
+  it('recupera config.json preenchido com bytes nulos ou inválido preservando backup e acceptUploadRights=false', () => {
+    const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-fp-cfg-'))
+    tempDirs.push(cfgDir)
+    const cfgPath = path.join(cfgDir, 'config.json')
+
+    // Arquivo ausente não é criado do nada
+    expect(repairCorruptFlowPilotConfig(cfgDir)).toEqual({ repaired: false, backupPath: null })
+    expect(fs.existsSync(cfgPath)).toBe(false)
+
+    // Cenário real de queda NTFS: 255 bytes 0x00
+    fs.writeFileSync(cfgPath, Buffer.alloc(255, 0))
+    const repairedNul = repairCorruptFlowPilotConfig(cfgDir)
+    expect(repairedNul.repaired).toBe(true)
+    expect(repairedNul.backupPath && fs.existsSync(repairedNul.backupPath)).toBe(true)
+    const recovered = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+      port: number
+      acceptUploadRights: boolean
+      logLevel: string
+    }
+    expect(recovered.port).toBe(47820)
+    expect(recovered.acceptUploadRights).toBe(false)
+    expect(recovered.logLevel).toBe('info')
+
+    // Segunda chamada com arquivo já válido não regrava nem cria novo backup
+    const custom = { ...recovered, monthlyCreditLimit: 500, idleMinutes: 60 }
+    fs.writeFileSync(cfgPath, JSON.stringify(custom, null, 2), 'utf8')
+    expect(repairCorruptFlowPilotConfig(cfgDir)).toEqual({ repaired: false, backupPath: null })
+    expect(JSON.parse(fs.readFileSync(cfgPath, 'utf8'))).toEqual(custom)
+
+    // Schema inválido (porta fora da faixa) também é recuperado
+    fs.writeFileSync(cfgPath, JSON.stringify({ port: 80 }), 'utf8')
+    expect(repairCorruptFlowPilotConfig(cfgDir).repaired).toBe(true)
+    expect((JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { port: number }).port).toBe(47820)
+  })
+
+  it('remove cauda de bytes nulos no credits.jsonl preservando linhas válidas e evita tocar arquivo saudável', () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-fp-data-'))
+    tempDirs.push(dataDir)
+    const creditsPath = path.join(dataDir, 'credits.jsonl')
+    const validContent =
+      '{"jobId":"j1","model":"Nano Banana 2.1","credits":0,"at":"2026-12-28T13:20:00.000Z"}\n'
+
+    // Arquivo limpo não é alterado
+    fs.writeFileSync(creditsPath, validContent, 'utf8')
+    expect(repairCorruptFlowPilotCreditsTail(dataDir)).toEqual({
+      repaired: false,
+      trimmedBytes: 0,
+      backupPath: null,
+    })
+
+    // Cauda preenchida com NUL após queda
+    fs.writeFileSync(creditsPath, Buffer.concat([Buffer.from(validContent, 'utf8'), Buffer.alloc(1166, 0)]))
+    const res = repairCorruptFlowPilotCreditsTail(dataDir)
+    expect(res.repaired).toBe(true)
+    expect(res.trimmedBytes).toBe(1166)
+    expect(res.backupPath && fs.existsSync(res.backupPath)).toBe(true)
+    expect(fs.readFileSync(creditsPath, 'utf8')).toBe(validContent)
+
+    // Não mexe se houver dados não-nulos após o primeiro byte zero
+    const mixed = Buffer.concat([Buffer.from(validContent, 'utf8'), Buffer.from([0, 0, 0x7b, 0x7d])])
+    fs.writeFileSync(creditsPath, mixed)
+    expect(repairCorruptFlowPilotCreditsTail(dataDir).repaired).toBe(false)
+    expect(fs.readFileSync(creditsPath).equals(mixed)).toBe(true)
+  })
+
+  it('ensureStarted repara config.json corrompido antes de lançar e extrai causa fatal real do log se falhar', async () => {
+    const dir = makeInstallDir()
+    const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-fp-boot-cfg-'))
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-fp-boot-data-'))
+    tempDirs.push(cfgDir, dataDir)
+    const cfgPath = path.join(cfgDir, 'config.json')
+    const logPath = path.join(dir, 'service-stdout.log')
+
+    // Grava erro antigo no log (não deve ser atribuído à nova tentativa) e corrompe config.json
+    fs.writeFileSync(logPath, 'FlowPilot service failed: EADDRINUSE old error\n', 'utf8')
+    fs.writeFileSync(cfgPath, Buffer.alloc(255, 0))
+
+    let configValidAtSpawn = false
+    const manager = new FlowPilotServiceManager({
+      detectDir: () => dir,
+      resolveNode: () => ({ command: 'node' }),
+      logPath,
+      configDir: cfgDir,
+      dataDir,
+      startLockPath: path.join(dir, 'start.lock'),
+      readServicePid: () => null,
+      fetchImpl: async () => new Response('down', { status: 503 }),
+      spawnImpl: () => {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { acceptUploadRights: boolean }
+        configValidAtSpawn = parsed.acceptUploadRights === false
+        fs.appendFileSync(
+          logPath,
+          'FlowPilot service failed: listen EADDRINUSE: address already in use 127.0.0.1:47820\n',
+          'utf8',
+        )
+        const fakeChild = new EventEmitter() as unknown as ReturnType<typeof import('node:child_process').spawn>
+        ;(fakeChild as { unref: () => void }).unref = () => undefined
+        return fakeChild
+      },
+    })
+
+    const res = await manager.ensureStarted({ httpUrl: 'http://127.0.0.1:47820', timeoutMs: 350 })
+    expect(configValidAtSpawn).toBe(true)
+    expect(res.started).toBe(false)
+    expect(res.error).toContain('porta local do FlowPilot já está em uso')
+
+    // Verifica leitura direta de erro de config inválida com bytes nulos
+    const cfgErrLog = path.join(dir, 'cfg-err.log')
+    fs.writeFileSync(
+      cfgErrLog,
+      'FlowPilot service failed: Invalid configuration file C:\\Users\\Test\\AppData\\Roaming\\FlowPilot\\config.json: Unexpected token \0\n',
+    )
+    expect(readFlowPilotFatalReasonFromLog(cfgErrLog, 0)).toContain('config.json corrompido')
   })
 })

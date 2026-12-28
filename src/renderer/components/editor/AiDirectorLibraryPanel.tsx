@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import {
   EDITING_DIRECTOR_PROVIDER_LABELS,
+  isFreeEditingDirectorProvider,
   normalizeEditingDirectorAutonomyMode,
   normalizeEditingDirectorProvider,
   resolveEditingDirectorSelection,
@@ -32,6 +33,12 @@ import {
   type EditingDirectorProvider,
   type EditingDirectorReadinessMap,
 } from '@shared/agents/claude'
+import {
+  AI_AUTO_ROTATION_ORDER,
+  AI_PROVIDERS,
+  type AiModelsSnapshot,
+  type AiProviderId,
+} from '@shared/aiModels/contracts'
 import type { AgentModelInfo } from '@shared/agents/types'
 import type { CreativeToolkitSnapshot } from '@shared/creativeEngine/capabilityRegistry'
 import {
@@ -75,7 +82,18 @@ import {
   type PendingChatTurn,
 } from '@shared/editor/editorChatTurn'
 
-const DIRECTOR_PROVIDER_IDS = new Set(['claude', 'codex', 'antigravity', 'manual'])
+const DIRECTOR_PROVIDER_IDS = new Set([
+  'claude',
+  'codex',
+  'antigravity',
+  'free_auto',
+  'groq',
+  'cloudflare',
+  'google',
+  'mistral',
+  'openrouter',
+  'manual',
+])
 
 const PENDING_PHASE_LABELS: Record<string, string> = {
   sending: 'Enviando',
@@ -223,8 +241,93 @@ const PROVIDER_CARDS: Array<{
   { id: 'claude', shortLabel: 'Claude', vendor: 'Anthropic' },
   { id: 'codex', shortLabel: 'Codex', vendor: 'OpenAI' },
   { id: 'antigravity', shortLabel: 'Antigravity', vendor: 'Google' },
+  { id: 'free_auto', shortLabel: 'Grátis (Auto)', vendor: 'Rodízio gratuito' },
+  { id: 'groq', shortLabel: 'Groq (Grátis)', vendor: 'Groq · Grátis' },
+  { id: 'cloudflare', shortLabel: 'Cloudflare (Grátis)', vendor: 'Cloudflare · Grátis' },
+  { id: 'google', shortLabel: 'Gemini (Grátis)', vendor: 'Google · Grátis' },
+  { id: 'mistral', shortLabel: 'Mistral (Grátis)', vendor: 'Mistral · Grátis' },
+  { id: 'openrouter', shortLabel: 'OpenRouter (Grátis)', vendor: 'OpenRouter :free' },
   { id: 'manual', shortLabel: 'Local', vendor: 'No computador' },
 ]
+
+function buildFreeProviderModels(provider: AiProviderId): AgentModelInfo[] {
+  return AI_PROVIDERS[provider].editorModels.map((model) => ({
+    id: model.id,
+    label: model.label,
+    inputModalities: model.supportsVision ? ['text', 'image'] : ['text'],
+  }))
+}
+
+function summarizeFreeAutoReadiness(snapshot: AiModelsSnapshot | null): { ready: boolean; detail: string } {
+  if (!snapshot) {
+    return { ready: false, detail: 'Configure provedores gratuitos em Configurações → Assistentes de IA.' }
+  }
+  if (!snapshot.enabled) {
+    return { ready: false, detail: 'Modelos gratuitos desligados. Ligue em Configurações → Assistentes de IA.' }
+  }
+  const configured = AI_AUTO_ROTATION_ORDER
+    .map((id) => snapshot.providers.find((item) => item.id === id))
+    .filter((view): view is NonNullable<typeof view> => Boolean(view && view.keyHint !== null))
+  if (configured.length === 0) {
+    return { ready: false, detail: 'Nenhuma IA gratuita conectada. Adicione chaves em Configurações → Assistentes de IA.' }
+  }
+  const available = configured.filter(
+    (view) => (view.status === 'connected' || view.status === 'key_saved' || view.status === 'unavailable') && view.usedToday < view.dailyLimit,
+  )
+  const totalLimit = configured.reduce((sum, view) => sum + view.dailyLimit, 0)
+  const totalRemaining = available.reduce((sum, view) => sum + Math.max(0, view.dailyLimit - view.usedToday), 0)
+  if (available.length === 0) {
+    return { ready: false, detail: 'Todas as IAs gratuitas conectadas atingiram o limite agora.' }
+  }
+  return {
+    ready: true,
+    detail: `Rodízio automático · ${totalRemaining}/${totalLimit} pedidos hoje (${available.map((v) => v.name).join(' → ')})`,
+  }
+}
+
+function summarizeFreeProviderReadiness(
+  snapshot: AiModelsSnapshot | null,
+  provider: AiProviderId,
+): { ready: boolean; detail: string } {
+  const name = AI_PROVIDERS[provider].name
+  if (!snapshot) {
+    return { ready: false, detail: `Configure ${name} em Configurações → Assistentes de IA.` }
+  }
+  if (!snapshot.enabled) {
+    return { ready: false, detail: `Modelos gratuitos desligados. Ligue em Configurações → Assistentes de IA.` }
+  }
+  const view = snapshot.providers.find((item) => item.id === provider)
+  if (!view || view.status === 'no_key') {
+    return { ready: false, detail: `${name} sem chave configurada.` }
+  }
+  if (view.status === 'key_refused') {
+    return { ready: false, detail: `Chave da ${name} recusada. Troque em Configurações.` }
+  }
+  const canAutoRotate = snapshot.autoRotate !== false
+  if (view.status === 'paused' || view.usedToday >= view.dailyLimit) {
+    if (canAutoRotate) {
+      const backup = AI_AUTO_ROTATION_ORDER
+        .filter((id) => id !== provider)
+        .map((id) => snapshot.providers.find((item) => item.id === id))
+        .find((item) => Boolean(item && item.keyHint !== null && (item.status === 'connected' || item.status === 'key_saved') && item.usedToday < item.dailyLimit))
+      if (backup) {
+        const backupRemaining = Math.max(0, backup.dailyLimit - backup.usedToday)
+        return {
+          ready: true,
+          detail: `${name} no limite · troca automática pronta (${backup.name} · ${backupRemaining}/${backup.dailyLimit} hoje)`,
+        }
+      }
+    }
+    return view.status === 'paused'
+      ? { ready: false, detail: `${name} em pausa temporária por limite.` }
+      : { ready: false, detail: `Limite diário atingido (${view.usedToday}/${view.dailyLimit} hoje).` }
+  }
+  const remaining = Math.max(0, view.dailyLimit - view.usedToday)
+  return {
+    ready: true,
+    detail: `Modo grátis · ${remaining}/${view.dailyLimit} pedidos hoje`,
+  }
+}
 
 const QC_CRITERION_LABELS: Record<string, string> = {
   musicalFidelity: 'Fidelidade musical',
@@ -527,11 +630,28 @@ export function AiDirectorLibraryPanel({
   const [claudeStatus, setClaudeStatus] = useState<ClaudeProviderStatus | null>(null)
   const [codexStatus, setCodexStatus] = useState<CodexStatus | null>(null)
   const [agyStatus, setAgyStatus] = useState<AntigravityStatus | null>(null)
+  const [aiModelsSnapshot, setAiModelsSnapshot] = useState<AiModelsSnapshot | null>(null)
   const [modelsByProvider, setModelsByProvider] = useState<{
     claude: AgentModelInfo[]
     codex: AgentModelInfo[]
     antigravity: AgentModelInfo[]
-  }>({ claude: [], codex: [], antigravity: [] })
+    free_auto: AgentModelInfo[]
+    groq: AgentModelInfo[]
+    cloudflare: AgentModelInfo[]
+    google: AgentModelInfo[]
+    mistral: AgentModelInfo[]
+    openrouter: AgentModelInfo[]
+  }>(() => ({
+    claude: [],
+    codex: [],
+    antigravity: [],
+    free_auto: [],
+    groq: buildFreeProviderModels('groq'),
+    cloudflare: buildFreeProviderModels('cloudflare'),
+    google: buildFreeProviderModels('google'),
+    mistral: buildFreeProviderModels('mistral'),
+    openrouter: buildFreeProviderModels('openrouter'),
+  }))
   const [selectedModel, setSelectedModel] = useState<string>('')
   const [autonomyMode, setAutonomyMode] = useState<EditingDirectorAutonomyMode>(() => {
     if (initialAutonomyMode) {
@@ -707,16 +827,17 @@ export function AiDirectorLibraryPanel({
   const loadProviderStates = useCallback(async () => {
     setRefreshingProviders(true)
     try {
-      const [cl, cx, ag, settings, caps] = await Promise.all([
+      const [cl, cx, ag, caps, freeSnap] = await Promise.all([
         api.claude.status().catch(() => null),
         api.codex.status().catch(() => null),
         api.antigravity.status().catch(() => null),
-        api.settings.get().catch(() => null),
         api.agents.getCapabilities().catch(() => null),
+        api.aiModels?.getSnapshot ? api.aiModels.getSnapshot().catch(() => null) : Promise.resolve(null),
       ])
       if (cl) setClaudeStatus(cl)
       if (cx) setCodexStatus(cx)
       if (ag) setAgyStatus(ag)
+      if (freeSnap) setAiModelsSnapshot(freeSnap)
       if (cl?.authState === 'initializing' && api.claude?.healthCheck) {
         void api.claude.healthCheck().then((fresh) => { if (fresh) setClaudeStatus(fresh) }).catch(() => undefined)
       }
@@ -734,6 +855,12 @@ export function AiDirectorLibraryPanel({
           claude: caps.claude?.models ?? [],
           codex: caps.codex?.models ?? [],
           antigravity: caps.antigravity?.models ?? [],
+          free_auto: [],
+          groq: buildFreeProviderModels('groq'),
+          cloudflare: buildFreeProviderModels('cloudflare'),
+          google: buildFreeProviderModels('google'),
+          mistral: buildFreeProviderModels('mistral'),
+          openrouter: buildFreeProviderModels('openrouter'),
         })
       }
     } finally {
@@ -942,8 +1069,14 @@ export function AiDirectorLibraryPanel({
         ready: Boolean(agyStatus?.connected && agyStatus?.authenticated !== false),
         detail: agyStatus?.message || 'Não conectado',
       },
+      free_auto: summarizeFreeAutoReadiness(aiModelsSnapshot),
+      groq: summarizeFreeProviderReadiness(aiModelsSnapshot, 'groq'),
+      cloudflare: summarizeFreeProviderReadiness(aiModelsSnapshot, 'cloudflare'),
+      google: summarizeFreeProviderReadiness(aiModelsSnapshot, 'google'),
+      mistral: summarizeFreeProviderReadiness(aiModelsSnapshot, 'mistral'),
+      openrouter: summarizeFreeProviderReadiness(aiModelsSnapshot, 'openrouter'),
     }),
-    [agyStatus, claudeStatus, codexStatus],
+    [agyStatus, aiModelsSnapshot, claudeStatus, codexStatus],
   )
 
   const resolvedSelection = useMemo(
@@ -964,6 +1097,7 @@ export function AiDirectorLibraryPanel({
   const handleSelectProvider = useCallback(
     (next: EditingDirectorProvider) => {
       const normalized = normalizeEditingDirectorProvider(next, 'manual')
+      setSelectedModel('')
       onProviderChange(normalized)
       void api.settings
         .update({ defaultEditingDirectorProvider: normalized })
@@ -1254,6 +1388,9 @@ export function AiDirectorLibraryPanel({
       }
       if (result?.cinematicExpansionSession) setExpansionSession(result.cinematicExpansionSession)
       void loadConversation()
+      if (api.aiModels?.getSnapshot) {
+        void api.aiModels.getSnapshot().then((fresh) => { if (fresh) setAiModelsSnapshot(fresh) }).catch(() => undefined)
+      }
       // Native plans are separate from historic expansion sessions; refresh after every terminal turn.
       void api.editor.getAtlasFlowPlan?.(projectId).then(setAtlasFlowPlan).catch(() => undefined)
       // Sessões antigas continuam disponíveis para acompanhar resultados existentes.
@@ -2128,7 +2265,7 @@ export function AiDirectorLibraryPanel({
             {providerPickerOpen ? (
               <div
                 data-testid="editor-provider-picker-menu"
-                className="absolute left-0 top-full z-30 mt-1 w-44 rounded-xl border border-border-soft bg-card p-1 shadow-lg"
+                className="absolute left-0 top-full z-30 mt-1 w-52 rounded-xl border border-border-soft bg-card p-1 shadow-lg"
               >
                 {PROVIDER_CARDS.map((card) => {
                   const active = selectedProvider === card.id
@@ -2254,6 +2391,18 @@ export function AiDirectorLibraryPanel({
               >
                 Trocar agora
               </button>
+            </div>
+          ) : null}
+
+          {/* Aviso discreto do modo grátis com cota restante */}
+          {isFreeEditingDirectorProvider(selectedProvider) && resolvedSelection.ready ? (
+            <div
+              data-testid="editor-free-mode-banner"
+              className="mx-4 mt-3 flex shrink-0 items-center justify-between gap-2 rounded-xl border border-border-soft bg-elevated/60 px-3 py-1.5 text-xs text-muted"
+            >
+              <span className="truncate">
+                {resolvedSelection.reason} · 1 pedido por vez com todas as ferramentas
+              </span>
             </div>
           ) : null}
 

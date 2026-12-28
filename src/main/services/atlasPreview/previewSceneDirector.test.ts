@@ -265,4 +265,14 @@ describe('palco de longe', () => {
     expect(check('Close-up of the singer at the microphone with a distant row of amber lights behind')).toMatch(/bem longe/)
     expect(check('Extreme wide shot over the crowd, strobe lights exploding over the tiny stage')).toMatch(/estrobo/)
   })
+
+  it('usa o provedor de IA escolhido no projeto tanto na verificação quanto na escrita das cenas', async () => {
+    const scenes = skeleton()
+    const withProvider = { ...project, aiProvider: 'claude' as const }
+    answer((r) => ({ provider: 'Claude', data: { scenes: asked(r.prompt).map((i) => good(scenes[i], i)) } }))
+    const out = await writePreviewScenes({ project: withProvider, scenes, config, layout })
+    expect(m.ready).toHaveBeenCalledWith({}, 'claude')
+    expect(m.ai.mock.calls[0][1].provider).toBe('claude')
+    expect(out.provider).toBe('Claude')
+  })
 })

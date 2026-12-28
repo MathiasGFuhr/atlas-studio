@@ -1418,4 +1418,40 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    expect(sent.refOverrides.includeIds).not.toContain(staleFrontPath)
    expect(sent.imagePrompt).toContain('WARDROBE LOCK:')
  })
+ it('persists chosen aiProvider without losing revision or approval and passes the switched provider on resume',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   const rev0=p.revision
+   p=await patchPreview(p.id,p.revision,{kind:'aiProvider',provider:'claude'})
+   expect(p.aiProvider).toBe('claude')
+   expect(p.revision).toBe(rev0)
+   expect(syncPreview(p.id).aiProvider).toBe('claude')
+
+   const seenProviders:(string|null|undefined)[]=[]
+   let attempt=0
+   setPreviewSceneWriter(async input=>{
+     seenProviders.push(input.project.aiProvider)
+     attempt++
+     if(attempt===1)throw new Error('Claude usage limit reached')
+     return {scenes:input.scenes,provider:input.project.aiProvider??'codex',written:input.scenes.length,memories:0}
+   })
+   try{
+     p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+     await vi.advanceTimersByTimeAsync(200)
+     p=syncPreview(p.id)
+     expect(p.automation?.status).toBe('failed')
+     expect(seenProviders).toEqual(['claude'])
+
+     // Troca a IA enquanto a produção está falha e retoma com o novo provedor
+     p=await patchPreview(p.id,p.revision,{kind:'aiProvider',provider:'codex'})
+     expect(p.aiProvider).toBe('codex')
+     p=resumeAutomaticPreview(p.id,p.revision,true,true)
+     await vi.advanceTimersByTimeAsync(200)
+     p=syncPreview(p.id)
+     expect(seenProviders).toEqual(['claude','codex'])
+     expect(p.automation?.direction?.provider).toBe('codex')
+   }finally{
+     setPreviewSceneWriter(null)
+   }
+ })
 })

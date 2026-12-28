@@ -47,6 +47,17 @@ describe('toUserFacingError', () => {
     expect(result.endsWith('…')).toBe(true)
     expect(result.length).toBeLessThanOrEqual(180)
   })
+
+  it('preserva mensagens locais com loopback e continua filtrando dumps longos com URLs externas', () => {
+    const localMsg =
+      'O FlowPilot foi iniciado, mas não respondeu em http://127.0.0.1:47820 após 12s. Verifique C:\\Users\\Test\\AppData\\Local\\FlowPilot\\logs\\service-stdout.log.'
+    const formatted = toUserFacingError(localMsg, 'Não foi possível iniciar o FlowPilot.')
+    expect(formatted).toContain('127.0.0.1:47820')
+    expect(formatted).not.toBe('Não foi possível iniciar o FlowPilot.')
+
+    const externalDump = `Upstream request failed for https://example.com/api/v1/very/long/internal/endpoint?trace=${'a'.repeat(80)}`
+    expect(toUserFacingError(externalDump, 'Erro externo.')).toBe('Erro externo.')
+  })
 })
 
 describe('formatAiStudioUserFacingError', () => {

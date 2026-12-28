@@ -172,4 +172,58 @@ describe('vida do serviço dos modelos gratuitos', () => {
     await service.ensureStarted()
     expect(children).toHaveLength(2)
   })
+
+  it('repassa tools e interpreta tool_calls e cancelamento por signal', async () => {
+    const seen: Record<string, unknown>[] = []
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      seen.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'tool_calls',
+              message: {
+                content: null,
+                tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'get_timeline', arguments: '{"detail":"compact"}' } }],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 40, completion_tokens: 12 },
+        }),
+        { status: 200, headers: { 'x-routed-via': 'groq/qwen/qwen3.8-27b', 'x-atlas-upstream': '200' } },
+      )
+    }) as unknown as typeof fetch
+
+    const service = manager([{}], fetchMock)
+    const reply = await service.chat({
+      provider: 'groq',
+      model: 'qwen/qwen3.8-27b',
+      messages: [{ role: 'user', content: 'faz a intro' }],
+      maxTokens: 1024,
+      tools: [{ type: 'function', function: { name: 'get_timeline', parameters: { type: 'object', properties: {} } } }],
+      toolChoice: 'auto',
+      temperature: 0.2,
+    })
+    expect(seen[0]).toMatchObject({
+      model: 'groq:qwen/qwen3.8-27b',
+      tool_choice: 'auto',
+      temperature: 0.2,
+    })
+    expect(reply.toolCalls).toEqual([
+      { id: 'call_1', type: 'function', function: { name: 'get_timeline', arguments: '{"detail":"compact"}' } },
+    ])
+    expect(reply.finishReason).toBe('tool_calls')
+
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      service.chat({
+        provider: 'groq',
+        model: 'qwen/qwen3.8-27b',
+        messages: [{ role: 'user', content: 'oi' }],
+        maxTokens: 64,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ code: 'aborted' })
+  })
 })
