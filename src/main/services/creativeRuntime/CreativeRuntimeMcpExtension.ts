@@ -325,7 +325,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'hyperframes_catalog',
     description:
-      'Consulta o catálogo de animações prontas HyperFrames do Atlas: identificação do cantor (lower_third), títulos (title), sobreposições (overlay), transições (transition) e fundos (background). Devolve id, descrição, formatos, duração e as variáveis editáveis (texto, cor, fonte) com limites e padrões. Consulte antes de criar uma animação do zero. Busca em português, por exemplo "refrão impacto" ou "nome do cantor discreto".',
+      'Consulta o catálogo de animações prontas HyperFrames do Atlas: letra cantada sincronizada (lyrics), identificação do cantor (lower_third), títulos (title), sobreposições (overlay), transições (transition) e fundos (background). Devolve id, descrição, formatos, duração e as variáveis editáveis (texto, cor, fonte) com limites e padrões. Consulte antes de criar uma animação do zero. Busca em português, por exemplo "refrão impacto" ou "nome do cantor discreto".',
     readOnly: true,
     paidExternal: false,
     inputJsonSchema: {
@@ -341,7 +341,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'hyperframes_render',
     description:
-      'Renderiza uma peça do catálogo HyperFrames com os seus textos, cores e fonte, sem internet e sem custo, e importa em editor_assets (retorna `editorAssetId`). Use `insert_clip` em timeline_apply_patch para colocar na timeline. Transparência e formato são definidos pela peça. Use previewOnly=true para conferir antes: a prévia não é importada.',
+      'Renderiza uma peça do catálogo HyperFrames com os seus textos, cores e fonte, sem internet e sem custo, e importa em editor_assets (retorna `editorAssetId`). Use `insert_clip` em timeline_apply_patch para colocar na timeline. Transparência e formato são definidos pela peça. Use previewOnly=true para conferir antes: a prévia não é importada. A imagem devolvida é o quadro central; em letra cantada, flash e transição ele pode cair em um intervalo vazio (nonBlankVerified=false não indica falha nesses casos).',
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {

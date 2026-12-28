@@ -10,10 +10,14 @@ O Atlas já citava o HyperFrames, mas as peças da biblioteca não estavam nele:
 
 ## O que entra
 
-- 39 peças de `heygen-com/hyperframes` (Apache-2.0), úteis para videoclipe e diferentes entre si: identificação do cantor, títulos, sobreposições, transições e fundos.
+- 78 peças de `heygen-com/hyperframes` (Apache-2.0), úteis para videoclipe e diferentes entre si: identificação do cantor, títulos, sobreposições, transições e fundos.
 - Cada peça funciona offline: GSAP e fontes vão junto, sem CDN.
 - Duas ferramentas MCP, iguais para todas as IAs: `hyperframes_catalog` (consulta) e `hyperframes_render` (renderiza e importa).
 - As instruções do Editor mandam consultar o catálogo antes de criar do zero.
+
+## Ampliação de 28/12/2026
+
+Mathias não tem o After Effects; a integração com ele ficou fora. O catálogo passou de 39 para 78 peças. A novidade é a categoria `lyrics` (letra cantada): a IA envia as frases das legendas com início e fim, e o Atlas distribui as palavras dentro de cada frase. O tempo de cada palavra é, portanto, estimado pelo comprimento, não medido na voz. Foram retiradas as peças com texto fixo em inglês, sem acentos, com fundo que manchava o título ou parecidas com outras.
 
 ## O que não entra
 

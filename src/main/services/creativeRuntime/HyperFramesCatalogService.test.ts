@@ -3,6 +3,7 @@ import { auditSandboxScriptSafety } from '../../../shared/creativeRuntime/sandbo
 import { HyperFramesCatalogService } from './HyperFramesCatalogService'
 
 const service = new HyperFramesCatalogService()
+const SUNG = [{ text: 'Teu', start: 0.2, end: 0.6 }, { text: 'amor', start: 0.6, end: 1.2, emphasis: true }]
 
 function composeOk(input: Parameters<typeof service.compose>[0]) {
   const res = service.compose(input)
@@ -20,9 +21,9 @@ function expectRefusal(input: Parameters<typeof service.compose>[0], code: strin
 describe('HyperFramesCatalogService', () => {
   it('monta todas as peças offline, dentro do limite e aprovadas pelo sandbox', () => {
     const pieces = service.search({})
-    expect(pieces.length).toBeGreaterThanOrEqual(35)
+    expect(pieces.length).toBeGreaterThanOrEqual(75)
     for (const piece of pieces) {
-      const { htmlSource } = composeOk({ pieceId: piece.id })
+      const { htmlSource } = composeOk({ pieceId: piece.id, variables: piece.category === 'lyrics' ? { words: SUNG } : {} })
       expect(auditSandboxScriptSafety('html_css_svg', htmlSource), piece.id).toEqual({ safe: true, violations: [] })
       expect(htmlSource, piece.id).not.toMatch(/(?:src|href)=["']https?:|url\(["']?https?:|cdn\.jsdelivr/)
       expect(htmlSource, piece.id).not.toMatch(/\{\{[\w:]+\}\}/)
@@ -81,6 +82,39 @@ describe('HyperFramesCatalogService', () => {
     expect(composeOk({ pieceId: 'aurora-drift' })).toMatchObject({ width: 960, height: 540 })
     expect(composeOk({ pieceId: 'aurora-drift', width: 1080, height: 1920 })).toMatchObject({ width: 540, height: 960 })
     expect(composeOk({ pieceId: 'lt-clean-bar' })).toMatchObject({ width: 1920, height: 1080 })
+  })
+
+  it('recebe a letra cantada e ajusta a duração ao fim da última palavra', () => {
+    const words = [{ text: 'Tu', start: 0, end: 0.4 }, { text: 'és', start: 0.4, end: 0.8 }, { text: '</script>', start: 1, end: 6, emphasis: true }]
+    const res = composeOk({ pieceId: 'caption-kinetic-slam', variables: { words } })
+    expect(res.durationSec).toBe(6.6)
+    expect(res.htmlSource).toContain('"text":"\\u003c/script>"')
+    expect(service.search({ query: 'letra cantada karaokê' })[0]?.category).toBe('lyrics')
+  })
+
+  it('aceita a frase inteira da legenda e distribui as palavras dentro do tempo dela', () => {
+    const { htmlSource } = composeOk({ pieceId: 'caption-kinetic-slam', variables: { words: [{ text: 'Teu amor me encontrou', start: 1, end: 3, emphasis: 'amor' }] } })
+    const list = JSON.parse(htmlSource.match(/var WORDS = (\[.*?\]);/)![1]!) as Array<{ text: string; start: number; end: number; emphasis?: boolean }>
+    expect(list.map((w) => w.text)).toEqual(['Teu', 'amor', 'me', 'encontrou'])
+    expect(list[0]!.start).toBe(1)
+    expect(list[3]!.end).toBe(3)
+    expect(list.map((w) => Boolean(w.emphasis))).toEqual([false, true, false, false])
+    expect(list.every((w, i) => i === 0 || w.start >= list[i - 1]!.start)).toBe(true)
+  })
+
+  it('recusa letra com tempos impossíveis e explica o motivo', () => {
+    const bad = (words: unknown, durationSec?: number) => expectRefusal({ pieceId: 'caption-highlight', variables: { words }, durationSec }, 'HYPERFRAMES_INVALID_VARIABLE')
+    expect(bad([])).toContain('words')
+    expect(bad([{ text: 'a', start: 1, end: 1 }])).toContain('item 1')
+    expect(bad([{ text: 'a', start: 1, end: 2 }, { text: 'b', start: 0, end: 0.5 }])).toContain('item 2')
+    expect(bad([{ text: 'a', start: 0, end: 5 }], 3)).toContain('3')
+    bad([{ text: ' ', start: 0, end: 1 }])
+    bad([{ text: 'a', start: '0', end: 1 }])
+    bad('Teu amor')
+  })
+
+  it('exige os tempos reais: não renderiza letra de exemplo', () => {
+    expect(expectRefusal({ pieceId: 'caption-highlight' }, 'HYPERFRAMES_WORDS_REQUIRED')).toContain('get_full_lyrics_and_captions')
   })
 
   it('define o papel de composição pela categoria', () => {

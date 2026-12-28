@@ -38,6 +38,39 @@ const elastic = (id, category, name, description, tags, opts = {}) => ({
 
 const TITLE = 'Título da Música'
 
+/** Letra cantada: exemplo de formato; a IA informa a letra real do trecho. */
+const SUNG = [
+  { text: 'Teu', start: 0.2, end: 0.6 }, { text: 'amor', start: 0.6, end: 1.2, emphasis: true }, { text: 'me', start: 1.2, end: 1.45 },
+  { text: 'encontrou', start: 1.45, end: 2.4 }, { text: 'e', start: 2.7, end: 2.9 }, { text: 'mudou', start: 2.9, end: 3.4 },
+  { text: 'minha', start: 3.4, end: 3.8 }, { text: 'história', start: 3.8, end: 4.7, emphasis: true },
+]
+const WORDS = { id: 'words', type: 'words', default: SUNG, description: 'Letra cantada em ordem: [{ text, start, end, emphasis? }]. text pode ser uma palavra ou a frase inteira da legenda (as palavras são distribuídas no tempo dela). start e end em segundos a partir do início do clipe. emphasis: true destaca o item; um texto destaca só essa palavra. Obrigatória: o padrão é só exemplo.' }
+const BY_INDEX = 'new Set({{js:words}}.map(function (w, i) { return w.emphasis ? i : -1; }))'
+const BY_TEXT = 'new Set({{js:words}}.filter(function (w) { return w.emphasis; }).map(function (w) { return w.text.toLowerCase().replace(/[^\\p{L}]/gu, ""); }))'
+const lyrics = (id, name, description, tags, font, opts = {}) => ({
+  id, kind: 'components', category: 'lyrics', name, description, tags,
+  timing: 'elastic', defaultDuration: 5.5, minDuration: 1, maxDuration: 20, fonts: [font], titleFont: font,
+  params: [WORDS, ...(opts.colors ?? []).map(([key, hex, text]) => color(key, hex, text))],
+  patches: [
+    { find: opts.transcript ? /var TRANSCRIPT = \[[\s\S]*?\n\s*\];/ : /var WORDS = \[[\s\S]*?\n\s*\];/, replace: `var ${opts.transcript ? 'TRANSCRIPT' : 'WORDS'} = {{js:words}};` },
+    ...(opts.keywords === 'index' ? [{ find: /new Set\(\[8, 12, 15, 24, 27\]\)/, replace: BY_INDEX }] : []),
+    ...(opts.keywords === 'text' ? [{ find: /new Set\(\["hyperframes"[^\]]*\]\)/, replace: BY_TEXT }] : []),
+    ...(opts.duration ? [{ find: 'var DURATION = 8;', replace: 'var DURATION = {{dur}};' }] : []),
+    ...(opts.colors ?? []).map(([key, , , find]) => ({ find, replace: `{{css:${key}}}`, all: true })),
+    ...(opts.patches ?? []),
+  ],
+  ...(opts.css ? { css: opts.css } : {}),
+})
+
+/** Efeito de texto distribuído como trecho: a demonstração traz a animação; o fundo dela sai. */
+const snippet = (id, name, description, tags, opts) => ({
+  id, kind: 'components', fromDemo: true, category: 'title', name, description, tags,
+  timing: 'hold', native: opts.native, inEnd: opts.inEnd, outLen: 0.4, fadeOut: 0.4, defaultDuration: opts.duration ?? 4,
+  fonts: opts.fonts ?? ['Inter'], titleFont: opts.titleFont ?? 'Inter',
+  params: opts.params ?? [], upstream: opts.upstream ?? {}, hide: opts.hide ?? [], theme: opts.theme ?? {}, patches: opts.patches ?? [], fit: opts.fit ?? [],
+  css: `body,#demo{background:transparent !important}#demo{color:{{css:textColor}}}${opts.css ?? ''}`,
+})
+
 export const PIECES = [
   // ——— Identificação do cantor ———
   lowerThird('lt-accent-underline', 'Nome com linha', 'Nome sobe, uma linha de destaque se desenha e a música aparece embaixo. Sem fundo, elegante.', ['discreto', 'elegante', 'linha'], ['Oswald', 'Space Mono'], '#46e5b7'),
@@ -182,6 +215,161 @@ export const PIECES = [
       { find: 'demo: true,', replace: 'demo: false,' },
       { find: 'x: 240,\n            y: 140,\n            width: 1440,\n            height: 800,\n            roundness: 40,', replace: 'x: 0, y: 0, width: 1920, height: 1080, roundness: 0,' },
       { find: 'DUR = 10;', replace: 'DUR = {{dur}};' },
+    ],
+  },
+
+  // ——— Letra cantada ———
+  lyrics('caption-highlight', 'Letra com realce', 'Cada palavra cantada ganha um fundo colorido no tempo da voz.', ['letra', 'karaokê', 'realce', 'forte'], 'Montserrat', { colors: [['accentColor', '#ff1745', 'Cor do realce.', '#ff1745'], ['accentColor2', '#df1238', 'Fim do degradê do realce.', '#df1238']] }),
+  lyrics('caption-clip-wipe', 'Letra que se abre', 'Cada palavra é revelada da esquerda para a direita.', ['letra', 'limpo', 'suave'], 'Poppins', { css: '.wp-word{line-height:1.35 !important}', keywords: 'index', colors: [['textColor', '#ffffff', 'Cor do texto.', '#ffffff'], ['accentColor', '#ffd700', 'Cor das palavras em destaque.', '#FFD700']] }),
+  lyrics('caption-glitch-rgb', 'Letra com interferência', 'Letra com separação de cores e linhas de monitor antigo.', ['letra', 'glitch', 'rock', 'energia'], 'Space Grotesk', { transcript: true, css: '.gl-overlay,.gl-scanlines{background:none !important}' }),
+  lyrics('caption-gradient-fill', 'Letra em degradê', 'Palavras preenchidas por degradê vibrante, com entrada elástica.', ['letra', 'colorido', 'alegre'], 'Montserrat'),
+  lyrics('caption-kinetic-slam', 'Uma palavra por vez', 'Palavra gigante ocupa a tela, uma de cada vez, com entradas alternadas.', ['letra', 'refrão', 'impacto', 'grande'], 'Anton', { keywords: 'index', colors: [['textColor', '#ffffff', 'Cor do texto.', '#ffffff'], ['accentColor', '#ffd700', 'Cor das palavras em destaque.', '#FFD700']] }),
+  lyrics('caption-matrix-decode', 'Letra decodificada', 'Caracteres embaralham antes de formar cada palavra.', ['letra', 'tecnológico', 'mistério'], 'Space Grotesk', { colors: [['textColor', '#00ff41', 'Cor do texto.', '#00ff41']] }),
+  lyrics('caption-neon-glow', 'Letra néon', 'Brilho de néon acende na palavra cantada.', ['letra', 'neon', 'noite', 'brilho'], 'Outfit', { keywords: 'index', colors: [['accentColor', '#ff0099', 'Néon das palavras em destaque.', '#FF0099'], ['glowColor', '#00fff0', 'Néon das demais palavras.', '#00FFF0']] }),
+  lyrics('caption-particle-burst', 'Letra com faíscas', 'Palavras em destaque soltam uma explosão de partículas.', ['letra', 'festa', 'refrão', 'partículas'], 'Outfit', { keywords: 'index' }),
+  lyrics('caption-pill-karaoke', 'Karaokê em pílula', 'Barra clara com a frase; a palavra cantada escurece.', ['letra', 'karaokê', 'legível'], 'Poppins', { transcript: true, duration: true, colors: [['activeColor', '#1c1e1d', 'Cor da palavra cantada.', '#1C1E1D'], ['pillColor', '#e7e5e7', 'Cor da barra.', '#e7e5e7']] }),
+  lyrics('caption-texture', 'Letra em madeira', 'Letra grande com textura de madeira passando por dentro.', ['letra', 'madeira', 'country', 'rústico', 'textura'], 'Anton', {
+    css: '#lv-container *{line-height:1.35 !important}', keywords: 'index', colors: [['textColor', '#ffd0a0', 'Cor do texto.', '#ffd0a0'], ['accentColor', '#ffaa44', 'Cor das palavras em destaque.', '#FFAA44']],
+    patches: [{ find: '"compositions/components/" + TEXTURE + ".png"', replace: '{{asset:wood-066.png}}' }],
+  }),
+  lyrics('caption-weight-shift', 'Letra que engrossa', 'A palavra cantada passa de fina a pesada.', ['letra', 'elegante', 'suave'], 'Montserrat', { transcript: true, duration: true }),
+
+  // ——— Mais títulos ———
+  elastic('caret-swap', 'title', 'Troca com cursor', 'Um cursor colorido apaga uma frase e escreve outra no lugar.', ['pergunta', 'resposta', 'virada'], {
+    titleFont: 'Inter', theme: {}, vertical: true, duration: 4.5, extra: { fadeOut: 0.4 },
+    upstream: { from_text: { default: 'Eu andava sozinho', maxLength: 40 }, to_text: { default: 'Até te encontrar', maxLength: 40 }, font_size: { default: 120 }, color: { default: '#ffffff' }, caret_color: { default: '#f2c46d' }, caret_color_end: { default: '#f2784b' }, font_weight: { default: '700' } },
+    patches: [{ find: '"Caret Swap Geist", system-ui', replace: 'Inter, system-ui' }, { find: /@font-face \{\s*font-family: "Caret Swap Geist";[\s\S]*?\}/, replace: '' }],
+  }),
+  elastic('kinetic-type-swap', 'title', 'Palavra que gira', 'Frase fixa com uma palavra que troca por outras, separadas por vírgula.', ['frase', 'dinâmico', 'lista'], {
+    upstream: { prefix: { default: 'Deus é', maxLength: 24 }, options: { default: 'amor,graça,fiel', maxLength: 80 }, suffix: { maxLength: 24 }, exit: { default: 'fade' } },
+  }),
+  elastic('line-swap', 'title', 'Um verso dá lugar ao outro', 'O primeiro verso sai por cima e o segundo entra com uma palavra sublinhada.', ['verso', 'letra', 'contraste'], {
+    upstream: { line_a: { default: 'Eu estava perdido', maxLength: 44 }, line_b: { default: 'Tua mão me encontrou', maxLength: 44 }, underline_word: { default: 'mão', maxLength: 24 }, swap_at: { max: 12 }, exit: { default: 'fade' } }, duration: 4,
+  }),
+  elastic('logo-brand-close', 'title', 'Encerramento com nome', 'Nome grande monta letra por letra, com frase e endereço embaixo.', ['encerramento', 'canal', 'créditos', 'assinatura'], {
+    fonts: ['Inter', 'JetBrains Mono'],
+    upstream: { wordmark: { default: 'NOME DO CANTOR', maxLength: 18 }, tagline: { default: 'Inscreva-se no canal', maxLength: 48 }, url: { default: '@canal', maxLength: 40 }, exit: { default: 'fade' } }, duration: 5,
+  }),
+  elastic('particle-text-dissolve', 'title', 'Texto de partículas', 'Partículas se juntam e formam o texto, ou o texto se desfaz nelas.', ['partículas', 'poeira', 'mágico', 'abertura'], {
+    upstream: { text: { default: 'Esperança', maxLength: 16 }, direction: { default: 'in' }, exit: { default: 'fade' } },
+  }),
+  elastic('push-in', 'title', 'Aproximação lenta', 'O título ganha foco enquanto a câmera se aproxima devagar.', ['calmo', 'cinema', 'emoção'], { upstream: { text: { default: TITLE, maxLength: 24 } }, extra: { css: '#root,#root *,.pi-camera::after{background:none !important}' } }),
+  elastic('scan-band', 'title', 'Faixa de distorção', 'Uma faixa diagonal cruza o texto e o separa em cores por um instante.', ['glitch', 'rock', 'corte'], {
+    fonts: ['Inter'], upstream: { wordmark: { default: 'ELE VIVE', maxLength: 10 } }, duration: 3.5,
+  }),
+  elastic('text-match-cut', 'title', 'Corte entre frases', 'Uma frase vira outra no meio do movimento de câmera.', ['corte', 'movimento', 'dinâmico'], {
+    theme: {}, upstream: { text_a: { default: 'Quando tudo falhou', maxLength: 24 }, text_b: { default: 'Deus permaneceu', maxLength: 24 }, background: { default: 'transparent' } }, hide: ['background'], duration: 3.5,
+  }),
+  elastic('text-shimmer', 'title', 'Brilho no texto', 'Um reflexo dourado passa uma vez por dentro das letras.', ['brilho', 'elegante', 'luxo', 'dourado'], {
+    theme: { textColor: '#dcae5a', accentColor: '#fff3d6' }, upstream: { text: { default: TITLE, maxLength: 24 } }, duration: 4,
+    patches: [{ find: 'var(--fg, white) 50%', replace: '#ffffff 50%' }], extra: { fadeOut: 0.4 },
+  }),
+  elastic('spring-pop', 'title', 'Selo que salta', 'Selo pequeno salta na tela e assenta. Bom para "NOVO" ou "AO VIVO".', ['selo', 'aviso', 'curto'], { upstream: { text: { default: 'NOVA MÚSICA', maxLength: 16 } }, hide: ['overshoot', 'fromScale'], duration: 3, extra: { fadeOut: 0.35 } }),
+  elastic('count-up', 'title', 'Contador', 'Número sobe até o valor final. Use só com números reais.', ['número', 'marca', 'comemoração'], {
+    upstream: { end: { default: 100000 }, suffix: { default: '', maxLength: 14 }, prefix: { maxLength: 8 }, exit: { default: 'fade' } }, duration: 4,
+    // O caractere invisível impede o GSAP de ler "100.000" como o número 100.
+    patches: [{ find: 'toLocaleString("en-US")', replace: 'toLocaleString("pt-BR") + "\\u200b"' }],
+  }),
+  {
+    id: 'morph-text', kind: 'components', category: 'title', name: 'Palavras que se fundem', description: 'Uma palavra derrete e vira a próxima.', tags: ['líquido', 'transformação', 'palavras'],
+    timing: 'elastic', defaultDuration: 7.5, minDuration: 5, maxDuration: 15, fadeOut: 0.4, fonts: ['Inter'], titleFont: 'Inter',
+    params: [text('word1', 'Fé', 'Primeira palavra.', 18), text('word2', 'Esperança', 'Segunda palavra.', 18), text('word3', 'Amor', 'Terceira palavra.', 18)], theme: { textColor: '#ffffff' }, upstream: {}, hide: [],
+    patches: [{ find: /<li data-font[\s\S]*<\/li>/, replace: '<li>{{html:word1}}</li><li>{{html:word2}}</li><li>{{html:word3}}</li>' }],
+  },
+  {
+    id: 'mk-callout-highlight', kind: 'blocks', category: 'title', name: 'Frase que acende', description: 'Frase apagada acende palavra por palavra, em ritmo constante.', tags: ['verso', 'letra', 'leitura', 'calmo'],
+    timing: 'elastic', defaultDuration: 6, minDuration: 3, fonts: ['Inter'], titleFont: 'Inter', params: [text('text', 'Ainda que eu ande pelo vale, não temerei mal algum', 'Frase.', 110)],
+    patches: [
+      { find: 'scheme: "light",', replace: 'scheme: "dark",' }, { find: 'text: "Functionality was our goal from the very beginning"', replace: 'text: {{js:text}}' },
+      { find: 'fontSize: 60', replace: 'fontSize: 88' }, { find: 'maxWidth: 700', replace: 'maxWidth: 1400' }, { find: 'x: 1030', replace: 'x: null' }, { find: 'align: "left"', replace: 'align: "center"' },
+      { find: 'sweep: { start: 1.2, end: 6.2 }', replace: 'sweep: { start: 0.6, end: {{dur}} - 1.2 }' }, { find: 'DUR = 8;', replace: 'DUR = {{dur}};' },
+    ],
+  },
+  {
+    id: 'hw-path-text', kind: 'blocks', category: 'title', name: 'Escrita na curva', description: 'Frase manuscrita aparece ao longo de uma linha ondulada.', tags: ['manuscrito', 'poético', 'estrada', 'viagem'],
+    timing: 'elastic', defaultDuration: 6, minDuration: 4, fonts: ['Caveat'], titleFont: 'Caveat', params: [text('text', 'por onde eu for, Tu estás comigo', 'Frase curta.', 42)],
+    patches: [
+      { find: 'text: "come on this wild journey with me..."', replace: 'text: {{js:text}}' }, { find: 'fontSize: 92', replace: 'fontSize: 104' }, { find: 'DUR = 6;', replace: 'DUR = {{dur}};' },
+      { find: /@font-face \{\s*font-family: "Caveat";[\s\S]*?\}/, replace: '' },
+    ],
+  },
+  {
+    id: 'hw-text-cloud', kind: 'blocks', category: 'title', name: 'Balão desenhado', description: 'Balão de fala desenhado à mão, com texto digitado.', tags: ['balão', 'divertido', 'manuscrito'],
+    timing: 'elastic', defaultDuration: 5, minDuration: 3.5, fonts: ['Caveat'], titleFont: 'Caveat', params: [text('text', 'essa é pra você!', 'Fala curta.', 40)],
+    patches: [
+      { find: 'text: "what are you looking at?"', replace: 'text: {{js:text}}' }, { find: 'DUR = 6;', replace: 'DUR = {{dur}};' }, { find: /@font-face \{\s*font-family: "Caveat";[\s\S]*?\}/, replace: '' },
+    ],
+  },
+  {
+    id: 'yt-logo-intro', kind: 'blocks', category: 'title', name: 'Vinheta com selo', description: 'Selo com iniciais, frase curta e título em cartela.', tags: ['vinheta', 'canal', 'abertura', 'cartela'],
+    timing: 'elastic', defaultDuration: 5, minDuration: 4, fonts: ['Inter'], titleFont: 'Inter', role: 'full_frame',
+    params: [text('initials', 'NC', 'Iniciais do selo.', 3), text('kicker', 'NOVA MÚSICA', 'Frase curta.', 22), text('title', TITLE, 'Título.', 24)],
+    patches: [
+      { find: 'scheme: "light",', replace: 'scheme: "dark",' }, { find: 'logoText: "YT"', replace: 'logoText: {{js:initials}}' }, { find: 'kicker: "LET\'S DIVE IN"', replace: 'kicker: {{js:kicker}}' }, { find: 'title: "yt-logo-intro"', replace: 'title: {{js:title}}' }, { find: 'DUR = 6;', replace: 'DUR = {{dur}};' }, { find: 'arrow: { enabled: true }', replace: 'arrow: { enabled: false }' },
+    ],
+  },
+  snippet('tracking-in', 'Letras que se aproximam', 'Título e linha de apoio entram com as letras afastadas e se juntam.', ['cinema', 'elegante', 'abertura', 'drama'], {
+    native: 4, inEnd: 1.6, params: [text('kicker', 'Nome do Cantor', 'Linha de apoio.', 40), text('text', TITLE, 'Título.', 28), TEXT_COLOR], hide: ['tone'], fit: [{ selector: '.headline', maxWidth: 1250 }],
+    patches: [{ find: 'Editorial motion', replace: '{{html:kicker}}' }, { find: 'TRACKING IN', replace: '{{html:text}}' }], css: '.panel{width:1700px;zoom:1.25}.label{color:inherit}.headline{white-space:nowrap}',
+  }),
+  snippet('typewriter', 'Máquina de escrever', 'O texto é digitado com cursor piscando.', ['digitado', 'carta', 'história'], {
+    native: 5, inEnd: 1.8, duration: 4.5, fonts: ['Space Mono'], titleFont: 'Space Mono', params: [TEXT_COLOR], upstream: { text: { default: 'Esta é a minha história', maxLength: 34 }, tone: { default: 'accent' } }, hide: ['tone'],
+    css: ':root{--brand:{{css:textColor}}}.hf-catalog-typewriter{font-family:"Space Mono",monospace !important}.hf-catalog-typewriter i{background:{{css:textColor}} !important}',
+  }),
+  snippet('line-by-line-slide', 'Três versos', 'Três linhas entram uma após a outra.', ['verso', 'estrofe', 'letra'], {
+    native: 5, inEnd: 1.2, duration: 5, params: [text('line1', 'Ele me chamou', 'Linha 1.', 24), text('line2', 'Ele me curou', 'Linha 2.', 24), text('line3', 'Ele me amou', 'Linha 3.', 24), TEXT_COLOR], upstream: { tone: { default: 'accent' } }, hide: ['tone', 'size', 'density'],
+    patches: [{ find: 'Design faster', replace: '{{html:line1}}' }, { find: 'Render cleaner', replace: '{{html:line2}}' }, { find: 'Ship louder', replace: '{{html:line3}}' }], css: ':root{--brand:{{css:textColor}}}.hf-catalog-line-by-line-slide{line-height:1.2 !important;overflow:visible !important}',
+  }),
+  snippet('rgb-glitch-text', 'Falha de cor', 'Palavra treme com separação de vermelho e azul.', ['glitch', 'rock', 'impacto'], {
+    native: 5, inEnd: 1.1, duration: 2.5, params: [TEXT_COLOR], upstream: { text: { default: 'ELE VIVE', maxLength: 14 }, tone: { default: 'accent' } }, hide: ['tone'],
+    css: ':root{--brand:{{css:textColor}}}.demo-frame{zoom:1 !important}.demo-label{display:none}.hf-catalog-rgb-glitch-text{width:1800px !important;height:300px !important;font-size:240px !important;line-height:1.2 !important;text-align:center}.hf-catalog-rgb-glitch-text strong{color:{{css:textColor}} !important}',
+  }),
+  snippet('focus-blur-resolve', 'Foco que chega', 'Duas palavras saem do desfoque e ficam nítidas.', ['foco', 'suave', 'emoção'], {
+    native: 5, inEnd: 1.2, params: [text('word1', 'Santo', 'Primeira parte.', 10), text('word2', 'Espírito', 'Segunda parte.', 10), TEXT_COLOR], upstream: { tone: { default: 'accent' }, size: { default: 'standard' } }, hide: ['tone', 'size'],
+    patches: [{ find: '<span>Crystal</span><span>clear</span>', replace: '<span>{{html:word1}}</span><span>{{html:word2}}</span>' }], css: ':root{--brand:{{css:textColor}}}.hf-catalog-focus-blur-resolve{line-height:1.2 !important}',
+  }),
+  snippet('bottom-up-letters', 'Letras que saltam', 'As letras sobem uma a uma com um pequeno salto.', ['alegre', 'letras', 'leve'], {
+    native: 4, inEnd: 1.8, params: [text('text', 'Alegria no Senhor', 'Título.', 20), TEXT_COLOR], hide: ['unit'], fit: [{ selector: '.hf-bottom-up-letters', maxWidth: 1650 }],
+    patches: [{ find: 'Build with motion', replace: '{{html:text}}' }], css: '.hf-bottom-up-letters{white-space:nowrap}',
+  }),
+  snippet('perspective-marquee', 'Faixa de palavras', 'Etiquetas com palavras correm em perspectiva.', ['faixa', 'movimento', 'palavras'], {
+    native: 5, inEnd: 4.4, duration: 5, theme: { accentColor: '#f2c46d' }, upstream: { words: { default: 'FÉ, ESPERANÇA, AMOR, GRAÇA', maxLength: 90 }, tone: { default: 'accent' } }, hide: ['tone'], params: [], css: '.hf-catalog-perspective-marquee span{color:#16120e !important}',
+  }),
+  snippet('pendulum-swing', 'Placa pendurada', 'Placa balança como letreiro de madeira e para.', ['placa', 'country', 'rústico', 'letreiro'], {
+    native: 5, inEnd: 3.6, duration: 5, theme: { accentColor: '#c98a4b' }, params: [text('text', 'BEM-VINDO', 'Texto da placa.', 14)], upstream: { tone: { default: 'accent' } }, hide: ['tone'],
+    patches: [{ find: 'Hanging&nbsp;Sign', replace: '{{html:text}}' }], css: '.swing-label{display:none}.demo-frame{transform:scale(2.8) !important}.hf-catalog-pendulum-swing__body{white-space:nowrap}',
+  }),
+
+  // ——— Mais sobreposições ———
+  {
+    id: 'hw-frame', kind: 'blocks', category: 'overlay', name: 'Moldura à mão', description: 'Moldura desenhada com legenda manuscrita; a cena aparece no centro.', tags: ['moldura', 'manuscrito', 'família', 'lembrança'],
+    timing: 'elastic', defaultDuration: 6, minDuration: 3.5, fonts: ['Caveat'], titleFont: 'Caveat', params: [text('caption', 'nossa história', 'Legenda.', 30)],
+    patches: [
+      { find: 'caption: "our trip!"', replace: 'caption: {{js:caption}}' }, { find: 'slot: { x: 480, y: 180, w: 960, h: 620 }', replace: 'slot: { x: 260, y: 90, w: 1400, h: 780 }' }, { find: 'DUR = 8;', replace: 'DUR = {{dur}};' },
+      { find: /@font-face \{\s*font-family: "Caveat";[\s\S]*?\}/, replace: '' },
+    ],
+    css: '#hw-fr-root{background:transparent !important}#hw-fr-media{visibility:hidden !important}',
+  },
+
+  // ——— Mais transições ———
+  elastic('paper-collage-reveal', 'transition', 'Papéis rasgados', 'Recortes de papel cobrem o quadro e voam, revelando a cena.', ['papel', 'colagem', 'abertura'], {
+    titleFont: null, fonts: [], theme: {}, duration: 2.6,
+    extra: { css: '.pcr-content-default{display:none !important}#root,.pcr-content{background:transparent !important}' },
+  }),
+  {
+    id: 'mk-clone-wall-transition', kind: 'blocks', category: 'transition', name: 'Parede de palavras', description: 'Uma parede com a palavra repetida cobre o quadro, inverte as cores e some. O quadro fica coberto do início até cerca de 1,9 s: troque o plano antes disso.', tags: ['palavra', 'impacto', 'refrão'],
+    timing: 'hold', native: 2.4, inEnd: 1.8, outLen: 0.55, defaultDuration: 2.4, maxDuration: 4, fonts: ['Inter'], titleFont: 'Inter',
+    params: [text('word', 'Aleluia', 'Palavra repetida.', 14)],
+    patches: [{ find: 'word: "HyperFrames"', replace: 'word: {{js:word}}' }, { find: 'enabled: true, // outgoing-frame', replace: 'enabled: false, // outgoing-frame' }],
+  },
+
+  // ——— Mais fundos ———
+  {
+    id: 'yt-lcd-background', kind: 'blocks', category: 'background', name: 'Tela antiga com título', description: 'Cartela com linhas de monitor, grão e título com franja de cor.', tags: ['retrô', 'monitor', 'cartela', 'abertura'],
+    timing: 'elastic', defaultDuration: 6, minDuration: 4, fonts: ['Inter'], titleFont: 'Inter', params: [text('title', TITLE, 'Título.', 24), text('subtitle', 'nome do cantor', 'Linha de apoio.', 40)],
+    patches: [
+      { find: 'scheme: "light",', replace: 'scheme: "dark",' }, { find: 'title: "yt-lcd"', replace: 'title: {{js:title}}' }, { find: 'subtitle: "background 01"', replace: 'subtitle: {{js:subtitle}}' },
+      { find: 'fontSize: 230', replace: 'fontSize: Math.min(230, 2900 / Math.max(1, {{js:title}}.length))' }, { find: 'DUR = 10;', replace: 'DUR = {{dur}};' },
     ],
   },
 ]

@@ -1,0 +1,121 @@
+<div id="root" data-composition-id="push-in" data-duration="{{dur}}" data-fps="30">
+        <style>
+          *,
+          *::before,
+          *::after {
+            box-sizing: border-box;
+          }
+          #root {
+            position: absolute;
+            inset: 0;
+            overflow: hidden;
+            container-type: size;
+            isolation: isolate;
+            color: var(--fg, #f8fafc);
+            font-family: var(--font-display, Inter, system-ui, sans-serif);
+            pointer-events: none;
+          }
+          .pi-clip {
+            position: absolute;
+            inset: 0;
+            overflow: hidden;
+          }
+          .pi-camera {
+            position: absolute;
+            inset: 0;
+            display: grid;
+            place-items: center;
+            overflow: hidden;
+            background:
+              radial-gradient(
+                ellipse at 50% 48%,
+                color-mix(in srgb, var(--surface, #303747) 92%, white) 0%,
+                var(--surface, #303747) 27%,
+                var(--bg, #0b0c0e) 100%
+              ),
+              var(--bg, #0b0c0e);
+            transform-origin: 50% 50%;
+            will-change: transform, opacity;
+          }
+          .pi-camera::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            background: radial-gradient(
+              ellipse at 50% 48%,
+              transparent 24%,
+              color-mix(in srgb, var(--bg, #0b0c0e) 20%, transparent) 58%,
+              color-mix(in srgb, var(--bg, #0b0c0e) 88%, transparent) 100%
+            );
+          }
+          .pi-headline {
+            position: relative;
+            z-index: 1;
+            width: min(78cqw, 116cqh);
+            color: var(--fg, #f8fafc);
+            font-size: clamp(24px, 12cqw, 144px);
+            font-weight: 740;
+            line-height: 0.94;
+            letter-spacing: -0.055em;
+            text-align: center;
+            overflow-wrap: anywhere;
+            text-shadow: 0 1.5cqh 5cqh color-mix(in srgb, var(--bg, #0b0c0e) 62%, transparent);
+          }
+        </style>
+        <div
+          id="push-in-clip"
+          class="pi-clip clip"
+          data-start="0"
+          data-duration="{{dur}}"
+          data-track-index="0"
+        >
+          <div class="pi-camera">
+            <div class="pi-headline"></div>
+          </div>
+        </div>
+        <script type="text/atlas-piece">
+          (function () {
+            "use strict";
+            var root = document.getElementById("root");
+            var camera = root.querySelector(".pi-camera");
+            var headline = root.querySelector(".pi-headline");
+            var vars =
+              window.__hyperframes && window.__hyperframes.getVariables
+                ? window.__hyperframes.getVariables()
+                : {};
+            var text = vars.text == null ? "Focus" : String(vars.text);
+            var intensity =
+              vars.intensity === "subtle" || vars.intensity === "bold"
+                ? vars.intensity
+                : "standard";
+            var scales = { subtle: 1.08, standard: 1.12, bold: 1.18 };
+            var finalScale = scales[intensity];
+            headline.textContent = text;
+            var IN_BASE = 0.8;
+            var OUT_BASE = 0.65;
+            var duration = Math.max(0.001, parseFloat(root.dataset.duration || "4"));
+            var fixedDuration = IN_BASE + OUT_BASE;
+            var phaseScale = duration < fixedDuration ? duration / fixedDuration : 1;
+            var IN = IN_BASE * phaseScale;
+            var OUT = OUT_BASE * phaseScale;
+            var HOLD = Math.max(0, duration - IN - OUT);
+            var OUT_START = IN + HOLD;
+            var inScale = HOLD > 0 ? 1 + (finalScale - 1) * 0.24 : finalScale;
+            var tl = gsap.timeline({ paused: true });
+            tl.fromTo(
+              camera,
+              { scale: 1, opacity: 1 },
+              { scale: inScale, opacity: 1, duration: IN, ease: "sine.inOut" },
+              0,
+            );
+            if (HOLD > 0) {
+              tl.to(camera, { scale: finalScale, duration: HOLD, ease: "none" }, IN);
+            }
+            tl.to(camera, { opacity: 0, duration: OUT, ease: "power2.in" }, OUT_START);
+            tl.seek(0);
+            window.__timelines = window.__timelines || {};
+            window.__timelines["push-in"] = tl;
+          })();
+        </script>
+      </div>
+<style>#root,#root *,.pi-camera::after{background:none !important}</style>

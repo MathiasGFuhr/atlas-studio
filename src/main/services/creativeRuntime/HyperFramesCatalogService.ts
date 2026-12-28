@@ -8,16 +8,27 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { app } from 'electron'
+import { distributeWordTimingsInCue } from '../editor/hyperframesPoc'
 import type { CompositionRole } from './titleOverlayQuality'
 
-export type HyperFramesCategory = 'lower_third' | 'title' | 'overlay' | 'transition' | 'background'
-export const HYPERFRAMES_CATEGORIES: readonly HyperFramesCategory[] = ['lower_third', 'title', 'overlay', 'transition', 'background']
+export type HyperFramesCategory = 'lyrics' | 'lower_third' | 'title' | 'overlay' | 'transition' | 'background'
+export const HYPERFRAMES_CATEGORIES: readonly HyperFramesCategory[] = ['lyrics', 'lower_third', 'title', 'overlay', 'transition', 'background']
 
-type ParamValue = string | number | boolean
+/** Palavra cantada, com tempos em segundos a partir do início do clipe. */
+export interface HyperFramesWord {
+  text: string
+  start: number
+  end: number
+  emphasis?: boolean
+}
+type ParamValue = string | number | boolean | HyperFramesWord[]
+const MAX_WORDS = 90
+/** Respiro depois da última palavra, para a saída da letra terminar. */
+const WORDS_TAIL_SEC = 0.6
 
 export interface HyperFramesParam {
   id: string
-  type: 'string' | 'number' | 'boolean' | 'enum' | 'color'
+  type: 'string' | 'number' | 'boolean' | 'enum' | 'color' | 'words'
   default: ParamValue
   description: string
   options?: string[]
@@ -51,6 +62,8 @@ export interface HyperFramesPiece {
   fonts: string[]
   titleFont: string | null
   libs: string[]
+  /** Segundos de esmaecimento final, nas peças sem saída própria. */
+  fadeOut?: number
   fit: Array<{ selector: string; maxWidth: number }>
   params: HyperFramesParam[]
   forcedVariables: Record<string, ParamValue>
@@ -89,6 +102,7 @@ export function resolveHyperFramesCatalogDir(): string {
 const normalize = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 const STOPWORDS = new Set(['de', 'do', 'da', 'dos', 'das', 'com', 'para', 'por', 'um', 'uma', 'no', 'na', 'em', 'e', 'o', 'a', 'que'])
 const CATEGORY_WORDS: Record<HyperFramesCategory, string> = {
+  lyrics: 'letra cantada karaoke legenda palavras voz sincronizada',
   lower_third: 'nome cantor artista identificacao lower third tarja credito',
   title: 'titulo texto lettering tipografia frase letra abertura',
   overlay: 'sobreposicao efeito overlay',
@@ -107,6 +121,46 @@ function describeAccepted(p: HyperFramesParam): string {
   if (p.type === 'boolean') return 'true ou false'
   if (p.type === 'number') return `número${p.min !== undefined ? ` a partir de ${p.min}` : ''}${p.max !== undefined ? ` até ${p.max}` : ''}`
   return `texto não vazio de até ${p.maxLength ?? 200} caracteres`
+}
+
+/** Item que a IA envia: uma palavra ou a frase inteira da legenda. */
+interface HyperFramesLyricItem {
+  text: string
+  start: number
+  end: number
+  /** true destaca o item; um texto destaca só essa palavra dentro da frase. */
+  emphasis?: boolean | string
+}
+
+const bareWord = (s: string): string => normalize(s).replace(/[^\p{L}\p{N}]/gu, '')
+
+/** As legendas do Atlas têm tempo por frase: as palavras são distribuídas dentro dela pelo comprimento. */
+function expandLyrics(items: HyperFramesLyricItem[]): HyperFramesWord[] {
+  return items.flatMap((item) =>
+    distributeWordTimingsInCue(item.text, item.start, item.end).map((w) => {
+      const emphasis = typeof item.emphasis === 'string' ? bareWord(item.emphasis) === bareWord(w.word) : item.emphasis === true
+      return { text: w.word, start: w.startSec, end: w.endSec, ...(emphasis ? { emphasis } : {}) }
+    }),
+  )
+}
+
+/** Primeiro problema da letra, em palavras que a IA consegue corrigir; `null` quando está certa. */
+function wordsProblem(value: unknown): string | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_WORDS) {
+    return `"words" precisa ser uma lista de 1 a ${MAX_WORDS} itens no formato { text, start, end, emphasis? }.`
+  }
+  let previousStart = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const w = value[i] as Partial<HyperFramesLyricItem> | null
+    const at = `item ${i + 1}`
+    if (!w || typeof w.text !== 'string' || !w.text.trim() || w.text.length > 200) return `No ${at} de "words", text precisa ter de 1 a 200 caracteres.`
+    if (typeof w.start !== 'number' || typeof w.end !== 'number' || !Number.isFinite(w.start) || !Number.isFinite(w.end) || w.start < 0 || w.end <= w.start) {
+      return `No ${at} de "words", start e end precisam ser segundos, com end maior que start.`
+    }
+    if (w.start < previousStart) return `O ${at} de "words" começa antes do anterior. Mantenha a ordem cantada.`
+    previousStart = w.start
+  }
+  return null
 }
 
 function isAccepted(p: HyperFramesParam, value: unknown): value is ParamValue {
@@ -198,9 +252,28 @@ export class HyperFramesCatalogService {
       }
     }
 
-    const durationSec = input.durationSec ?? piece.defaultDuration
+    const wordsParam = piece.params.find((p) => p.type === 'words')
+    let sung: HyperFramesWord[] | null = null
+    if (wordsParam) {
+      const given = input.variables?.[wordsParam.id]
+      if (given === undefined) {
+        return { ok: false, code: 'HYPERFRAMES_WORDS_REQUIRED', message: `"${piece.id}" precisa da letra em "words". Leia as frases e os tempos em get_full_lyrics_and_captions e converta para segundos a partir do início do clipe.` }
+      }
+      const problem = wordsProblem(given)
+      if (problem) return { ok: false, code: 'HYPERFRAMES_INVALID_VARIABLE', message: problem }
+      sung = expandLyrics(given as HyperFramesLyricItem[])
+      if (sung.length > MAX_WORDS) {
+        return { ok: false, code: 'HYPERFRAMES_INVALID_VARIABLE', message: `A letra tem ${sung.length} palavras; o máximo por clipe é ${MAX_WORDS}. Divida em mais clipes.` }
+      }
+    }
+    const sungEnd = sung ? Math.max(...sung.map((w) => w.end)) : 0
+    const durationSec = input.durationSec ?? (sung ? Number((sungEnd + WORDS_TAIL_SEC).toFixed(3)) : piece.defaultDuration)
     if (!Number.isFinite(durationSec) || durationSec < piece.minDuration || durationSec > piece.maxDuration) {
       return { ok: false, code: 'HYPERFRAMES_DURATION_OUT_OF_RANGE', message: `"${piece.id}" aceita de ${piece.minDuration} a ${piece.maxDuration} segundos.` }
+    }
+
+    if (sungEnd > durationSec) {
+      return { ok: false, code: 'HYPERFRAMES_INVALID_VARIABLE', message: `A letra em "words" vai até ${sungEnd} s, mas o clipe tem ${durationSec} s. Aumente durationSec ou divida a letra.` }
     }
 
     const byId = new Map(piece.params.map((p) => [p.id, p]))
@@ -209,6 +282,10 @@ export class HyperFramesCatalogService {
       const param = byId.get(id)
       if (!param) {
         return { ok: false, code: 'HYPERFRAMES_INVALID_VARIABLE', message: `"${piece.id}" não tem a variável "${id}". Aceitas: ${[...byId.keys()].join(', ') || 'nenhuma'}.` }
+      }
+      if (param.type === 'words') {
+        values[id] = sung!
+        continue
       }
       if (!isAccepted(param, value)) {
         return { ok: false, code: 'HYPERFRAMES_INVALID_VARIABLE', message: `Valor inválido em "${id}". Use ${describeAccepted(param)}.` }
@@ -281,7 +358,7 @@ window.__timelines = {};
   var variables = ${scriptJson(variables)};
   window.__hyperframes = { getVariables: function () { return Object.assign({}, variables); } };
   var fluid = ${piece.fluid}, fit = ${scriptJson(piece.fit)}, families = ${scriptJson(piece.fonts)};
-  var duration = ${durationSec}, hold = ${scriptJson(timing)};
+  var duration = ${durationSec}, fadeOut = ${piece.fadeOut ?? 0}, hold = ${scriptJson(timing)};
   window.addEventListener('error', function (e) { window.__ATLAS_PIECE_ERROR__ = String(e.message || e.error); });
 
   // Entrada e saída na velocidade original; o tempo extra fica parado no meio.
@@ -295,6 +372,7 @@ window.__timelines = {};
     Object.keys(window.__timelines).forEach(function (id) {
       window.__timelines[id].pause().totalTime(t, false);
     });
+    if (fadeOut) document.getElementById('atlas-hf-stage').style.opacity = String(Math.max(0, Math.min(1, (duration - timeSec) / fadeOut)));
   };
   // Algumas peças só registram a animação depois de conferir a fonte.
   function waitTimeline(deadline) {
@@ -309,7 +387,7 @@ window.__timelines = {};
   function boot() {
     // Mesma ligação do runtime HyperFrames: texto por atributo e variável CSS com o nome do parâmetro.
     Object.keys(variables).forEach(function (id) {
-      document.documentElement.style.setProperty('--' + id, String(variables[id]));
+      if (typeof variables[id] !== 'object') document.documentElement.style.setProperty('--' + id, String(variables[id]));
     });
     document.querySelectorAll('[data-var-text]').forEach(function (el) {
       var value = variables[el.getAttribute('data-var-text')];

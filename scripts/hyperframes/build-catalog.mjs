@@ -30,9 +30,18 @@ const FONTS = {
   'League Gothic': fixed('league-gothic', 400),
   'Bebas Neue': fixed('bebas-neue', 400),
   Caveat: fixed('caveat', 700),
+  Poppins: fixed('poppins', 700),
+  Anton: fixed('anton', 400),
+  'Instrument Serif': fixed('instrument-serif', 400),
+  'Space Grotesk': variable('space-grotesk', '300 700'),
+  Outfit: variable('outfit', '100 900'),
 }
 
 function replaceStrict(source, id, { find, replace, all }) {
+  if (find instanceof RegExp) {
+    if (!find.test(source)) throw new Error(`${id}: padrão não encontrado na peça de origem: ${find}`)
+    return source.replace(find, () => replace)
+  }
   if (!source.includes(find)) throw new Error(`${id}: trecho não encontrado na peça de origem: ${find.slice(0, 80)}`)
   return all ? source.split(find).join(replace) : source.replace(find, () => replace)
 }
@@ -78,7 +87,8 @@ function buildParams(piece, source) {
 }
 
 function toOfflineMarkup(piece, dir) {
-  const file = path.join(dir, `${piece.id}.html`)
+  // Alguns efeitos vêm como trecho solto; nesses, a demonstração da peça já traz texto e animação montados.
+  const file = path.join(dir, piece.fromDemo ? 'demo.html' : `${piece.id}.html`)
   const original = fs.readFileSync(file, 'utf8')
   let html = original
   for (const patch of piece.patches) html = replaceStrict(html, piece.id, patch)
@@ -88,11 +98,12 @@ function toOfflineMarkup(piece, dir) {
   html = html.replace(/<script\s+src="https:\/\/cdn\.jsdelivr\.net\/npm\/gsap@[^"]+"\s*><\/script>/g, '')
   html = html.replace(/<link\b[^>]*fonts\.(?:googleapis|gstatic)\.com[^>]*>/g, '')
   html = html.replace(/<!--[\s\S]*?-->/g, '')
-  html = html.replace(/url\((["']?)(assets\/[^"')]+)\1\)/g, (_m, _q, rel) => {
+  html = html.replace(/url\((["']?)(?:\.\/)?((?:assets\/)?[\w./-]+\.(?:woff2|png|jpg|svg))\1\)/g, (_m, _q, rel) => {
     const mime = { '.woff2': 'font/woff2', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml' }[path.extname(rel)]
     if (!mime) throw new Error(`${piece.id}: recurso sem tipo conhecido: ${rel}`)
     return `url("data:${mime};base64,${fs.readFileSync(path.join(dir, rel)).toString('base64')}")`
   })
+  html = html.replace(/\{\{asset:([\w.-]+)\}\}/g, (_m, name) => JSON.stringify(`data:image/png;base64,${fs.readFileSync(path.join(dir, name)).toString('base64')}`))
   if (piece.timing === 'elastic') html = html.replace(/data-duration="[\d.]+"/g, 'data-duration="{{dur}}"')
 
   const styles = [...html.matchAll(/<head[\s\S]*?<\/head>/g)].flatMap((h) => [...h[0].matchAll(/<style[^>]*>[\s\S]*?<\/style>/g)].map((s) => s[0]))
@@ -100,6 +111,8 @@ function toOfflineMarkup(piece, dir) {
   let body = html.match(/<body[^>]*>([\s\S]*)<\/body>/)?.[1] ?? html
   const template = body.match(/^\s*<template>([\s\S]*)<\/template>\s*$/)
   if (template) body = template[1]
+  // Estilos do Atlas por último, para valer sobre os da peça.
+  if (piece.css) body += `\n<style>${piece.css}</style>`
   if (/<template>/.test(body)) throw new Error(`${piece.id}: template não desembrulhado`)
 
   // Os scripts da peça só rodam depois das fontes prontas (medidas de texto corretas).
@@ -123,7 +136,7 @@ fs.copyFileSync(path.join(root, 'node_modules/gsap/dist/gsap.min.js'), path.join
 fs.copyFileSync(path.join(root, 'node_modules/gsap/dist/CustomEase.min.js'), path.join(out, 'lib/CustomEase.min.js'))
 fs.copyFileSync(path.join(upstream, 'LICENSE'), path.join(out, 'LICENSE'))
 
-const ROLE = { lower_third: 'title_overlay', title: 'title_overlay', overlay: 'effect_overlay', transition: 'effect_overlay', background: 'full_frame' }
+const ROLE = { lyrics: 'title_overlay', lower_third: 'title_overlay', title: 'title_overlay', overlay: 'effect_overlay', transition: 'effect_overlay', background: 'full_frame' }
 const pieces = PIECES.map((piece) => {
   const dir = path.join(upstream, 'registry', piece.kind, piece.id)
   const { markup, original, needsCustomEase } = toOfflineMarkup(piece, dir)
@@ -137,6 +150,7 @@ const pieces = PIECES.map((piece) => {
     defaultDuration: piece.defaultDuration, minDuration: piece.minDuration ?? (piece.timing === 'hold' ? Number((piece.inEnd + piece.outLen).toFixed(2)) : 1.5), maxDuration: piece.maxDuration ?? 15,
     ...(piece.renderHeight ? { renderHeight: piece.renderHeight } : {}),
     fonts: piece.fonts, titleFont: piece.titleFont, libs: ['gsap', ...(needsCustomEase ? ['CustomEase'] : [])],
+    ...(piece.fadeOut ? { fadeOut: piece.fadeOut } : {}),
     fit: piece.fit ?? [], params, forcedVariables: forced,
     source: `https://github.com/heygen-com/hyperframes/tree/main/registry/${piece.kind}/${piece.id}`,
   }

@@ -63,6 +63,31 @@
       "family": "Caveat",
       "file": "caveat.woff2",
       "weights": "100 900"
+    },
+    {
+      "family": "Poppins",
+      "file": "poppins.woff2",
+      "weights": "100 900"
+    },
+    {
+      "family": "Anton",
+      "file": "anton.woff2",
+      "weights": "100 900"
+    },
+    {
+      "family": "Instrument Serif",
+      "file": "instrument-serif.woff2",
+      "weights": "100 900"
+    },
+    {
+      "family": "Space Grotesk",
+      "file": "space-grotesk.woff2",
+      "weights": "300 700"
+    },
+    {
+      "family": "Outfit",
+      "file": "outfit.woff2",
+      "weights": "100 900"
     }
   ],
   "pieces": [
@@ -147,7 +172,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -237,7 +267,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -326,7 +361,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -416,7 +456,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -505,7 +550,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -594,7 +644,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -683,7 +738,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -773,7 +833,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -862,7 +927,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -952,7 +1022,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -1070,7 +1145,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -1140,7 +1220,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -1217,7 +1302,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -1387,7 +1477,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -1504,7 +1599,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -1598,7 +1698,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -1707,7 +1812,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -1795,7 +1905,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -1914,7 +2029,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -2013,7 +2133,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -2115,7 +2240,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -2202,7 +2332,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -2279,7 +2414,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -2691,7 +2831,12 @@
             "Archivo Black",
             "League Gothic",
             "Bebas Neue",
-            "Caveat"
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
           ],
           "description": "Fonte principal.",
           "via": "font"
@@ -3180,6 +3325,3970 @@
       ],
       "forcedVariables": {},
       "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/mk-background"
+    },
+    {
+      "id": "caption-highlight",
+      "name": "Letra com realce",
+      "category": "lyrics",
+      "description": "Cada palavra cantada ganha um fundo colorido no tempo da voz.",
+      "tags": [
+        "letra",
+        "karaokê",
+        "realce",
+        "forte"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5.5,
+      "minDuration": 1,
+      "maxDuration": 20,
+      "fonts": [
+        "Montserrat"
+      ],
+      "titleFont": "Montserrat",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "words",
+          "type": "words",
+          "default": [
+            {
+              "text": "Teu",
+              "start": 0.2,
+              "end": 0.6
+            },
+            {
+              "text": "amor",
+              "start": 0.6,
+              "end": 1.2,
+              "emphasis": true
+            },
+            {
+              "text": "me",
+              "start": 1.2,
+              "end": 1.45
+            },
+            {
+              "text": "encontrou",
+              "start": 1.45,
+              "end": 2.4
+            },
+            {
+              "text": "e",
+              "start": 2.7,
+              "end": 2.9
+            },
+            {
+              "text": "mudou",
+              "start": 2.9,
+              "end": 3.4
+            },
+            {
+              "text": "minha",
+              "start": 3.4,
+              "end": 3.8
+            },
+            {
+              "text": "história",
+              "start": 3.8,
+              "end": 4.7,
+              "emphasis": true
+            }
+          ],
+          "description": "Letra cantada em ordem: [{ text, start, end, emphasis? }]. text pode ser uma palavra ou a frase inteira da legenda (as palavras são distribuídas no tempo dela). start e end em segundos a partir do início do clipe. emphasis: true destaca o item; um texto destaca só essa palavra. Obrigatória: o padrão é só exemplo.",
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#ff1745",
+          "description": "Cor do realce.",
+          "via": "token"
+        },
+        {
+          "id": "accentColor2",
+          "type": "color",
+          "default": "#df1238",
+          "description": "Fim do degradê do realce.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Montserrat",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/caption-highlight"
+    },
+    {
+      "id": "caption-clip-wipe",
+      "name": "Letra que se abre",
+      "category": "lyrics",
+      "description": "Cada palavra é revelada da esquerda para a direita.",
+      "tags": [
+        "letra",
+        "limpo",
+        "suave"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5.5,
+      "minDuration": 1,
+      "maxDuration": 20,
+      "fonts": [
+        "Poppins"
+      ],
+      "titleFont": "Poppins",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "words",
+          "type": "words",
+          "default": [
+            {
+              "text": "Teu",
+              "start": 0.2,
+              "end": 0.6
+            },
+            {
+              "text": "amor",
+              "start": 0.6,
+              "end": 1.2,
+              "emphasis": true
+            },
+            {
+              "text": "me",
+              "start": 1.2,
+              "end": 1.45
+            },
+            {
+              "text": "encontrou",
+              "start": 1.45,
+              "end": 2.4
+            },
+            {
+              "text": "e",
+              "start": 2.7,
+              "end": 2.9
+            },
+            {
+              "text": "mudou",
+              "start": 2.9,
+              "end": 3.4
+            },
+            {
+              "text": "minha",
+              "start": 3.4,
+              "end": 3.8
+            },
+            {
+              "text": "história",
+              "start": 3.8,
+              "end": 4.7,
+              "emphasis": true
+            }
+          ],
+          "description": "Letra cantada em ordem: [{ text, start, end, emphasis? }]. text pode ser uma palavra ou a frase inteira da legenda (as palavras são distribuídas no tempo dela). start e end em segundos a partir do início do clipe. emphasis: true destaca o item; um texto destaca só essa palavra. Obrigatória: o padrão é só exemplo.",
+          "via": "token"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#ffd700",
+          "description": "Cor das palavras em destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Poppins",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/caption-clip-wipe"
+    },
+    {
+      "id": "caption-glitch-rgb",
+      "name": "Letra com interferência",
+      "category": "lyrics",
+      "description": "Letra com separação de cores e linhas de monitor antigo.",
+      "tags": [
+        "letra",
+        "glitch",
+        "rock",
+        "energia"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5.5,
+      "minDuration": 1,
+      "maxDuration": 20,
+      "fonts": [
+        "Space Grotesk"
+      ],
+      "titleFont": "Space Grotesk",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "words",
+          "type": "words",
+          "default": [
+            {
+              "text": "Teu",
+              "start": 0.2,
+              "end": 0.6
+            },
+            {
+              "text": "amor",
+              "start": 0.6,
+              "end": 1.2,
+              "emphasis": true
+            },
+            {
+              "text": "me",
+              "start": 1.2,
+              "end": 1.45
+            },
+            {
+              "text": "encontrou",
+              "start": 1.45,
+              "end": 2.4
+            },
+            {
+              "text": "e",
+              "start": 2.7,
+              "end": 2.9
+            },
+            {
+              "text": "mudou",
+              "start": 2.9,
+              "end": 3.4
+            },
+            {
+              "text": "minha",
+              "start": 3.4,
+              "end": 3.8
+            },
+            {
+              "text": "história",
+              "start": 3.8,
+              "end": 4.7,
+              "emphasis": true
+            }
+          ],
+          "description": "Letra cantada em ordem: [{ text, start, end, emphasis? }]. text pode ser uma palavra ou a frase inteira da legenda (as palavras são distribuídas no tempo dela). start e end em segundos a partir do início do clipe. emphasis: true destaca o item; um texto destaca só essa palavra. Obrigatória: o padrão é só exemplo.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Space Grotesk",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/caption-glitch-rgb"
+    },
+    {
+      "id": "caption-gradient-fill",
+      "name": "Letra em degradê",
+      "category": "lyrics",
+      "description": "Palavras preenchidas por degradê vibrante, com entrada elástica.",
+      "tags": [
+        "letra",
+        "colorido",
+        "alegre"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5.5,
+      "minDuration": 1,
+      "maxDuration": 20,
+      "fonts": [
+        "Montserrat"
+      ],
+      "titleFont": "Montserrat",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "words",
+          "type": "words",
+          "default": [
+            {
+              "text": "Teu",
+              "start": 0.2,
+              "end": 0.6
+            },
+            {
+              "text": "amor",
+              "start": 0.6,
+              "end": 1.2,
+              "emphasis": true
+            },
+            {
+              "text": "me",
+              "start": 1.2,
+              "end": 1.45
+            },
+            {
+              "text": "encontrou",
+              "start": 1.45,
+              "end": 2.4
+            },
+            {
+              "text": "e",
+              "start": 2.7,
+              "end": 2.9
+            },
+            {
+              "text": "mudou",
+              "start": 2.9,
+              "end": 3.4
+            },
+            {
+              "text": "minha",
+              "start": 3.4,
+              "end": 3.8
+            },
+            {
+              "text": "história",
+              "start": 3.8,
+              "end": 4.7,
+              "emphasis": true
+            }
+          ],
+          "description": "Letra cantada em ordem: [{ text, start, end, emphasis? }]. text pode ser uma palavra ou a frase inteira da legenda (as palavras são distribuídas no tempo dela). start e end em segundos a partir do início do clipe. emphasis: true destaca o item; um texto destaca só essa palavra. Obrigatória: o padrão é só exemplo.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Montserrat",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/caption-gradient-fill"
+    },
+    {
+      "id": "caption-kinetic-slam",
+      "name": "Uma palavra por vez",
+      "category": "lyrics",
+      "description": "Palavra gigante ocupa a tela, uma de cada vez, com entradas alternadas.",
+      "tags": [
+        "letra",
+        "refrão",
+        "impacto",
+        "grande"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5.5,
+      "minDuration": 1,
+      "maxDuration": 20,
+      "fonts": [
+        "Anton"
+      ],
+      "titleFont": "Anton",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "words",
+          "type": "words",
+          "default": [
+            {
+              "text": "Teu",
+              "start": 0.2,
+              "end": 0.6
+            },
+            {
+              "text": "amor",
+              "start": 0.6,
+              "end": 1.2,
+              "emphasis": true
+            },
+            {
+              "text": "me",
+              "start": 1.2,
+              "end": 1.45
+            },
+            {
+              "text": "encontrou",
+              "start": 1.45,
+              "end": 2.4
+            },
+            {
+              "text": "e",
+              "start": 2.7,
+              "end": 2.9
+            },
+            {
+              "text": "mudou",
+              "start": 2.9,
+              "end": 3.4
+            },
+            {
+              "text": "minha",
+              "start": 3.4,
+              "end": 3.8
+            },
+            {
+              "text": "história",
+              "start": 3.8,
+              "end": 4.7,
+              "emphasis": true
+            }
+          ],
+          "description": "Letra cantada em ordem: [{ text, start, end, emphasis? }]. text pode ser uma palavra ou a frase inteira da legenda (as palavras são distribuídas no tempo dela). start e end em segundos a partir do início do clipe. emphasis: true destaca o item; um texto destaca só essa palavra. Obrigatória: o padrão é só exemplo.",
+          "via": "token"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#ffd700",
+          "description": "Cor das palavras em destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Anton",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/caption-kinetic-slam"
+    },
+    {
+      "id": "caption-matrix-decode",
+      "name": "Letra decodificada",
+      "category": "lyrics",
+      "description": "Caracteres embaralham antes de formar cada palavra.",
+      "tags": [
+        "letra",
+        "tecnológico",
+        "mistério"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5.5,
+      "minDuration": 1,
+      "maxDuration": 20,
+      "fonts": [
+        "Space Grotesk"
+      ],
+      "titleFont": "Space Grotesk",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "words",
+          "type": "words",
+          "default": [
+            {
+              "text": "Teu",
+              "start": 0.2,
+              "end": 0.6
+            },
+            {
+              "text": "amor",
+              "start": 0.6,
+              "end": 1.2,
+              "emphasis": true
+            },
+            {
+              "text": "me",
+              "start": 1.2,
+              "end": 1.45
+            },
+            {
+              "text": "encontrou",
+              "start": 1.45,
+              "end": 2.4
+            },
+            {
+              "text": "e",
+              "start": 2.7,
+              "end": 2.9
+            },
+            {
+              "text": "mudou",
+              "start": 2.9,
+              "end": 3.4
+            },
+            {
+              "text": "minha",
+              "start": 3.4,
+              "end": 3.8
+            },
+            {
+              "text": "história",
+              "start": 3.8,
+              "end": 4.7,
+              "emphasis": true
+            }
+          ],
+          "description": "Letra cantada em ordem: [{ text, start, end, emphasis? }]. text pode ser uma palavra ou a frase inteira da legenda (as palavras são distribuídas no tempo dela). start e end em segundos a partir do início do clipe. emphasis: true destaca o item; um texto destaca só essa palavra. Obrigatória: o padrão é só exemplo.",
+          "via": "token"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#00ff41",
+          "description": "Cor do texto.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Space Grotesk",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/caption-matrix-decode"
+    },
+    {
+      "id": "caption-neon-glow",
+      "name": "Letra néon",
+      "category": "lyrics",
+      "description": "Brilho de néon acende na palavra cantada.",
+      "tags": [
+        "letra",
+        "neon",
+        "noite",
+        "brilho"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5.5,
+      "minDuration": 1,
+      "maxDuration": 20,
+      "fonts": [
+        "Outfit"
+      ],
+      "titleFont": "Outfit",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "words",
+          "type": "words",
+          "default": [
+            {
+              "text": "Teu",
+              "start": 0.2,
+              "end": 0.6
+            },
+            {
+              "text": "amor",
+              "start": 0.6,
+              "end": 1.2,
+              "emphasis": true
+            },
+            {
+              "text": "me",
+              "start": 1.2,
+              "end": 1.45
+            },
+            {
+              "text": "encontrou",
+              "start": 1.45,
+              "end": 2.4
+            },
+            {
+              "text": "e",
+              "start": 2.7,
+              "end": 2.9
+            },
+            {
+              "text": "mudou",
+              "start": 2.9,
+              "end": 3.4
+            },
+            {
+              "text": "minha",
+              "start": 3.4,
+              "end": 3.8
+            },
+            {
+              "text": "história",
+              "start": 3.8,
+              "end": 4.7,
+              "emphasis": true
+            }
+          ],
+          "description": "Letra cantada em ordem: [{ text, start, end, emphasis? }]. text pode ser uma palavra ou a frase inteira da legenda (as palavras são distribuídas no tempo dela). start e end em segundos a partir do início do clipe. emphasis: true destaca o item; um texto destaca só essa palavra. Obrigatória: o padrão é só exemplo.",
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#ff0099",
+          "description": "Néon das palavras em destaque.",
+          "via": "token"
+        },
+        {
+          "id": "glowColor",
+          "type": "color",
+          "default": "#00fff0",
+          "description": "Néon das demais palavras.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Outfit",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/caption-neon-glow"
+    },
+    {
+      "id": "caption-particle-burst",
+      "name": "Letra com faíscas",
+      "category": "lyrics",
+      "description": "Palavras em destaque soltam uma explosão de partículas.",
+      "tags": [
+        "letra",
+        "festa",
+        "refrão",
+        "partículas"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5.5,
+      "minDuration": 1,
+      "maxDuration": 20,
+      "fonts": [
+        "Outfit"
+      ],
+      "titleFont": "Outfit",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "words",
+          "type": "words",
+          "default": [
+            {
+              "text": "Teu",
+              "start": 0.2,
+              "end": 0.6
+            },
+            {
+              "text": "amor",
+              "start": 0.6,
+              "end": 1.2,
+              "emphasis": true
+            },
+            {
+              "text": "me",
+              "start": 1.2,
+              "end": 1.45
+            },
+            {
+              "text": "encontrou",
+              "start": 1.45,
+              "end": 2.4
+            },
+            {
+              "text": "e",
+              "start": 2.7,
+              "end": 2.9
+            },
+            {
+              "text": "mudou",
+              "start": 2.9,
+              "end": 3.4
+            },
+            {
+              "text": "minha",
+              "start": 3.4,
+              "end": 3.8
+            },
+            {
+              "text": "história",
+              "start": 3.8,
+              "end": 4.7,
+              "emphasis": true
+            }
+          ],
+          "description": "Letra cantada em ordem: [{ text, start, end, emphasis? }]. text pode ser uma palavra ou a frase inteira da legenda (as palavras são distribuídas no tempo dela). start e end em segundos a partir do início do clipe. emphasis: true destaca o item; um texto destaca só essa palavra. Obrigatória: o padrão é só exemplo.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Outfit",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/caption-particle-burst"
+    },
+    {
+      "id": "caption-pill-karaoke",
+      "name": "Karaokê em pílula",
+      "category": "lyrics",
+      "description": "Barra clara com a frase; a palavra cantada escurece.",
+      "tags": [
+        "letra",
+        "karaokê",
+        "legível"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5.5,
+      "minDuration": 1,
+      "maxDuration": 20,
+      "fonts": [
+        "Poppins"
+      ],
+      "titleFont": "Poppins",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "words",
+          "type": "words",
+          "default": [
+            {
+              "text": "Teu",
+              "start": 0.2,
+              "end": 0.6
+            },
+            {
+              "text": "amor",
+              "start": 0.6,
+              "end": 1.2,
+              "emphasis": true
+            },
+            {
+              "text": "me",
+              "start": 1.2,
+              "end": 1.45
+            },
+            {
+              "text": "encontrou",
+              "start": 1.45,
+              "end": 2.4
+            },
+            {
+              "text": "e",
+              "start": 2.7,
+              "end": 2.9
+            },
+            {
+              "text": "mudou",
+              "start": 2.9,
+              "end": 3.4
+            },
+            {
+              "text": "minha",
+              "start": 3.4,
+              "end": 3.8
+            },
+            {
+              "text": "história",
+              "start": 3.8,
+              "end": 4.7,
+              "emphasis": true
+            }
+          ],
+          "description": "Letra cantada em ordem: [{ text, start, end, emphasis? }]. text pode ser uma palavra ou a frase inteira da legenda (as palavras são distribuídas no tempo dela). start e end em segundos a partir do início do clipe. emphasis: true destaca o item; um texto destaca só essa palavra. Obrigatória: o padrão é só exemplo.",
+          "via": "token"
+        },
+        {
+          "id": "activeColor",
+          "type": "color",
+          "default": "#1c1e1d",
+          "description": "Cor da palavra cantada.",
+          "via": "token"
+        },
+        {
+          "id": "pillColor",
+          "type": "color",
+          "default": "#e7e5e7",
+          "description": "Cor da barra.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Poppins",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/caption-pill-karaoke"
+    },
+    {
+      "id": "caption-texture",
+      "name": "Letra em madeira",
+      "category": "lyrics",
+      "description": "Letra grande com textura de madeira passando por dentro.",
+      "tags": [
+        "letra",
+        "madeira",
+        "country",
+        "rústico",
+        "textura"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5.5,
+      "minDuration": 1,
+      "maxDuration": 20,
+      "fonts": [
+        "Anton"
+      ],
+      "titleFont": "Anton",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "words",
+          "type": "words",
+          "default": [
+            {
+              "text": "Teu",
+              "start": 0.2,
+              "end": 0.6
+            },
+            {
+              "text": "amor",
+              "start": 0.6,
+              "end": 1.2,
+              "emphasis": true
+            },
+            {
+              "text": "me",
+              "start": 1.2,
+              "end": 1.45
+            },
+            {
+              "text": "encontrou",
+              "start": 1.45,
+              "end": 2.4
+            },
+            {
+              "text": "e",
+              "start": 2.7,
+              "end": 2.9
+            },
+            {
+              "text": "mudou",
+              "start": 2.9,
+              "end": 3.4
+            },
+            {
+              "text": "minha",
+              "start": 3.4,
+              "end": 3.8
+            },
+            {
+              "text": "história",
+              "start": 3.8,
+              "end": 4.7,
+              "emphasis": true
+            }
+          ],
+          "description": "Letra cantada em ordem: [{ text, start, end, emphasis? }]. text pode ser uma palavra ou a frase inteira da legenda (as palavras são distribuídas no tempo dela). start e end em segundos a partir do início do clipe. emphasis: true destaca o item; um texto destaca só essa palavra. Obrigatória: o padrão é só exemplo.",
+          "via": "token"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffd0a0",
+          "description": "Cor do texto.",
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#ffaa44",
+          "description": "Cor das palavras em destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Anton",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/caption-texture"
+    },
+    {
+      "id": "caption-weight-shift",
+      "name": "Letra que engrossa",
+      "category": "lyrics",
+      "description": "A palavra cantada passa de fina a pesada.",
+      "tags": [
+        "letra",
+        "elegante",
+        "suave"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5.5,
+      "minDuration": 1,
+      "maxDuration": 20,
+      "fonts": [
+        "Montserrat"
+      ],
+      "titleFont": "Montserrat",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "words",
+          "type": "words",
+          "default": [
+            {
+              "text": "Teu",
+              "start": 0.2,
+              "end": 0.6
+            },
+            {
+              "text": "amor",
+              "start": 0.6,
+              "end": 1.2,
+              "emphasis": true
+            },
+            {
+              "text": "me",
+              "start": 1.2,
+              "end": 1.45
+            },
+            {
+              "text": "encontrou",
+              "start": 1.45,
+              "end": 2.4
+            },
+            {
+              "text": "e",
+              "start": 2.7,
+              "end": 2.9
+            },
+            {
+              "text": "mudou",
+              "start": 2.9,
+              "end": 3.4
+            },
+            {
+              "text": "minha",
+              "start": 3.4,
+              "end": 3.8
+            },
+            {
+              "text": "história",
+              "start": 3.8,
+              "end": 4.7,
+              "emphasis": true
+            }
+          ],
+          "description": "Letra cantada em ordem: [{ text, start, end, emphasis? }]. text pode ser uma palavra ou a frase inteira da legenda (as palavras são distribuídas no tempo dela). start e end em segundos a partir do início do clipe. emphasis: true destaca o item; um texto destaca só essa palavra. Obrigatória: o padrão é só exemplo.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Montserrat",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/caption-weight-shift"
+    },
+    {
+      "id": "caret-swap",
+      "name": "Troca com cursor",
+      "category": "title",
+      "description": "Um cursor colorido apaga uma frase e escreve outra no lugar.",
+      "tags": [
+        "pergunta",
+        "resposta",
+        "virada"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4.5,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap",
+        "CustomEase"
+      ],
+      "fadeOut": 0.4,
+      "fit": [],
+      "params": [
+        {
+          "id": "from_text",
+          "type": "string",
+          "default": "Eu andava sozinho",
+          "description": "The phrase covered by the expanding caret.",
+          "maxLength": 40,
+          "via": "variable"
+        },
+        {
+          "id": "to_text",
+          "type": "string",
+          "default": "Até te encontrar",
+          "description": "The replacement phrase, typed one character at a time.",
+          "maxLength": 40,
+          "via": "variable"
+        },
+        {
+          "id": "font_size",
+          "type": "number",
+          "default": 120,
+          "description": "Maximum size in pixels. Both phrases shrink together to fit the host.",
+          "min": 36,
+          "max": 160,
+          "via": "variable"
+        },
+        {
+          "id": "font_weight",
+          "type": "enum",
+          "default": "700",
+          "description": "Weight used by both phrases. Every option is included in the bundled Geist font.",
+          "options": [
+            "400",
+            "500",
+            "600",
+            "700"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "color",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Color of both phrases.",
+          "via": "variable"
+        },
+        {
+          "id": "caret_color",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Top color of the caret gradient.",
+          "via": "variable"
+        },
+        {
+          "id": "caret_color_end",
+          "type": "color",
+          "default": "#f2784b",
+          "description": "Bottom color of the caret gradient.",
+          "via": "variable"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/caret-swap"
+    },
+    {
+      "id": "kinetic-type-swap",
+      "name": "Palavra que gira",
+      "category": "title",
+      "description": "Frase fixa com uma palavra que troca por outras, separadas por vírgula.",
+      "tags": [
+        "frase",
+        "dinâmico",
+        "lista"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "prefix",
+          "type": "string",
+          "default": "Deus é",
+          "description": "Fixed sentence text before the rolling word slot.",
+          "maxLength": 24,
+          "via": "variable"
+        },
+        {
+          "id": "options",
+          "type": "string",
+          "default": "amor,graça,fiel",
+          "description": "Comma-separated words shown in the rolling slot.",
+          "maxLength": 80,
+          "via": "variable"
+        },
+        {
+          "id": "suffix",
+          "type": "string",
+          "default": "",
+          "description": "Fixed sentence text after the rolling word slot.",
+          "maxLength": 24,
+          "via": "variable"
+        },
+        {
+          "id": "cues",
+          "type": "string",
+          "default": "",
+          "description": "Comma-separated seconds (from mount start) for each word swap. Empty keeps the authored even spread.",
+          "maxLength": 200,
+          "via": "variable"
+        },
+        {
+          "id": "exit",
+          "type": "enum",
+          "default": "fade",
+          "description": "Optional departure. Default none: the sentence holds until the frame cuts.",
+          "options": [
+            "none",
+            "fade",
+            "up"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/kinetic-type-swap"
+    },
+    {
+      "id": "line-swap",
+      "name": "Um verso dá lugar ao outro",
+      "category": "title",
+      "description": "O primeiro verso sai por cima e o segundo entra com uma palavra sublinhada.",
+      "tags": [
+        "verso",
+        "letra",
+        "contraste"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "line_a",
+          "type": "string",
+          "default": "Eu estava perdido",
+          "description": "First line; holds center inside the mask, then exits up on the swap beat.",
+          "maxLength": 44,
+          "via": "variable"
+        },
+        {
+          "id": "line_b",
+          "type": "string",
+          "default": "Tua mão me encontrou",
+          "description": "Replacement line; enters bottom-up on the swap beat and holds.",
+          "maxLength": 44,
+          "via": "variable"
+        },
+        {
+          "id": "swap_at",
+          "type": "number",
+          "default": 1.5,
+          "description": "Second (from mount start) of the beat replacement. Clamped so the swap and underline complete before any exit.",
+          "min": 0,
+          "max": 12,
+          "via": "variable"
+        },
+        {
+          "id": "underline_word",
+          "type": "string",
+          "default": "mão",
+          "description": "First case-insensitive substring match in line B gets the accent underline after landing. Empty disables it.",
+          "maxLength": 24,
+          "via": "variable"
+        },
+        {
+          "id": "exit",
+          "type": "enum",
+          "default": "fade",
+          "description": "Optional departure. Default none: the landed line holds until the frame cuts.",
+          "options": [
+            "none",
+            "fade",
+            "up"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/line-swap"
+    },
+    {
+      "id": "logo-brand-close",
+      "name": "Encerramento com nome",
+      "category": "title",
+      "description": "Nome grande monta letra por letra, com frase e endereço embaixo.",
+      "tags": [
+        "encerramento",
+        "canal",
+        "créditos",
+        "assinatura"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 5,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter",
+        "JetBrains Mono"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "wordmark",
+          "type": "string",
+          "default": "NOME DO CANTOR",
+          "description": "Brand name whose letters cascade into the centered lockup.",
+          "maxLength": 18,
+          "via": "variable"
+        },
+        {
+          "id": "tagline",
+          "type": "string",
+          "default": "Inscreva-se no canal",
+          "description": "Optional tagline that settles beneath the wordmark. Empty hides it.",
+          "maxLength": 48,
+          "via": "variable"
+        },
+        {
+          "id": "url",
+          "type": "string",
+          "default": "@canal",
+          "description": "Optional mono URL line beneath the tagline. Empty hides it.",
+          "maxLength": 40,
+          "via": "variable"
+        },
+        {
+          "id": "exit",
+          "type": "enum",
+          "default": "fade",
+          "description": "Optional departure. Films end on the still hold, so the default is none.",
+          "options": [
+            "none",
+            "fade",
+            "up"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/logo-brand-close"
+    },
+    {
+      "id": "particle-text-dissolve",
+      "name": "Texto de partículas",
+      "category": "title",
+      "description": "Partículas se juntam e formam o texto, ou o texto se desfaz nelas.",
+      "tags": [
+        "partículas",
+        "poeira",
+        "mágico",
+        "abertura"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Esperança",
+          "description": "The line that assembles from (or dissolves into) the particle cloud.",
+          "maxLength": 16,
+          "via": "variable"
+        },
+        {
+          "id": "direction",
+          "type": "enum",
+          "default": "in",
+          "description": "in assembles the text from the cloud and holds it crisp; out erases the text into the cloud and holds empty.",
+          "options": [
+            "in",
+            "out"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "density",
+          "type": "enum",
+          "default": "med",
+          "description": "Particle count cap for the field.",
+          "options": [
+            "low",
+            "med",
+            "high"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "exit",
+          "type": "enum",
+          "default": "fade",
+          "description": "Optional departure. Default none: the end state holds until the frame cuts.",
+          "options": [
+            "none",
+            "fade",
+            "up"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/particle-text-dissolve"
+    },
+    {
+      "id": "push-in",
+      "name": "Aproximação lenta",
+      "category": "title",
+      "description": "O título ganha foco enquanto a câmera se aproxima devagar.",
+      "tags": [
+        "calmo",
+        "cinema",
+        "emoção"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Título da Música",
+          "description": "Text centered in the camera frame.",
+          "maxLength": 24,
+          "via": "variable"
+        },
+        {
+          "id": "intensity",
+          "type": "enum",
+          "default": "standard",
+          "description": "Final camera scale reached by the push.",
+          "options": [
+            "subtle",
+            "standard",
+            "bold"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/push-in"
+    },
+    {
+      "id": "scan-band",
+      "name": "Faixa de distorção",
+      "category": "title",
+      "description": "Uma faixa diagonal cruza o texto e o separa em cores por um instante.",
+      "tags": [
+        "glitch",
+        "rock",
+        "corte"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 3.5,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "wordmark",
+          "type": "string",
+          "default": "ELE VIVE",
+          "description": "Text displayed by the scan effect.",
+          "maxLength": 10,
+          "via": "variable"
+        },
+        {
+          "id": "band_angle",
+          "type": "number",
+          "default": 12,
+          "description": "Diagonal angle of the distortion band in degrees.",
+          "min": -30,
+          "max": 30,
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/scan-band"
+    },
+    {
+      "id": "text-match-cut",
+      "name": "Corte entre frases",
+      "category": "title",
+      "description": "Uma frase vira outra no meio do movimento de câmera.",
+      "tags": [
+        "corte",
+        "movimento",
+        "dinâmico"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 3.5,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text_a",
+          "type": "string",
+          "default": "Quando tudo falhou",
+          "description": "The line on screen before the cut.",
+          "maxLength": 24,
+          "via": "variable"
+        },
+        {
+          "id": "text_b",
+          "type": "string",
+          "default": "Deus permaneceu",
+          "description": "The line that continues the move after the cut.",
+          "maxLength": 24,
+          "via": "variable"
+        },
+        {
+          "id": "mode",
+          "type": "enum",
+          "default": "scale-down",
+          "description": "Which property carries the cut. Both texts ride the same curve.",
+          "options": [
+            "scale-down",
+            "scale-up",
+            "tracking-in",
+            "slide-left",
+            "slide-right",
+            "slide-up",
+            "slide-down"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "sweep",
+          "type": "enum",
+          "default": "on",
+          "description": "Cyan-to-blue bar sweeping through the glyphs around the cut.",
+          "options": [
+            "on",
+            "off"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {
+        "background": "transparent"
+      },
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/text-match-cut"
+    },
+    {
+      "id": "text-shimmer",
+      "name": "Brilho no texto",
+      "category": "title",
+      "description": "Um reflexo dourado passa uma vez por dentro das letras.",
+      "tags": [
+        "brilho",
+        "elegante",
+        "luxo",
+        "dourado"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fadeOut": 0.4,
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Título da Música",
+          "description": "Text receiving the single shimmer pass.",
+          "maxLength": 24,
+          "via": "variable"
+        },
+        {
+          "id": "sweep_at",
+          "type": "number",
+          "default": 1.2,
+          "description": "Requested start time for the shimmer sweep.",
+          "min": 0.2,
+          "max": 2,
+          "via": "variable"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#dcae5a",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#fff3d6",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/text-shimmer"
+    },
+    {
+      "id": "spring-pop",
+      "name": "Selo que salta",
+      "category": "title",
+      "description": "Selo pequeno salta na tela e assenta. Bom para \"NOVO\" ou \"AO VIVO\".",
+      "tags": [
+        "selo",
+        "aviso",
+        "curto"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 3,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fadeOut": 0.35,
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "NOVA MÚSICA",
+          "description": "Text displayed inside the badge.",
+          "maxLength": 16,
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/spring-pop"
+    },
+    {
+      "id": "count-up",
+      "name": "Contador",
+      "category": "title",
+      "description": "Número sobe até o valor final. Use só com números reais.",
+      "tags": [
+        "número",
+        "marca",
+        "comemoração"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "start",
+          "type": "number",
+          "default": 0,
+          "description": "First value shown by the count.",
+          "via": "variable"
+        },
+        {
+          "id": "end",
+          "type": "number",
+          "default": 100000,
+          "description": "Final value where the count lands.",
+          "via": "variable"
+        },
+        {
+          "id": "prefix",
+          "type": "string",
+          "default": "",
+          "description": "Optional text shown before the value.",
+          "maxLength": 8,
+          "via": "variable"
+        },
+        {
+          "id": "suffix",
+          "type": "string",
+          "default": "",
+          "description": "Optional text shown after the value.",
+          "maxLength": 14,
+          "via": "variable"
+        },
+        {
+          "id": "glow",
+          "type": "boolean",
+          "default": false,
+          "description": "Optional soft accent glow under the count. Off by default.",
+          "via": "variable"
+        },
+        {
+          "id": "exit",
+          "type": "enum",
+          "default": "fade",
+          "description": "Optional departure. Default none: the landed value holds until the frame cuts.",
+          "options": [
+            "none",
+            "fade",
+            "up"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/count-up"
+    },
+    {
+      "id": "morph-text",
+      "name": "Palavras que se fundem",
+      "category": "title",
+      "description": "Uma palavra derrete e vira a próxima.",
+      "tags": [
+        "líquido",
+        "transformação",
+        "palavras"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 7.5,
+      "minDuration": 5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fadeOut": 0.4,
+      "fit": [],
+      "params": [
+        {
+          "id": "word1",
+          "type": "string",
+          "default": "Fé",
+          "description": "Primeira palavra.",
+          "maxLength": 18,
+          "via": "token"
+        },
+        {
+          "id": "word2",
+          "type": "string",
+          "default": "Esperança",
+          "description": "Segunda palavra.",
+          "maxLength": 18,
+          "via": "token"
+        },
+        {
+          "id": "word3",
+          "type": "string",
+          "default": "Amor",
+          "description": "Terceira palavra.",
+          "maxLength": 18,
+          "via": "token"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/morph-text"
+    },
+    {
+      "id": "mk-callout-highlight",
+      "name": "Frase que acende",
+      "category": "title",
+      "description": "Frase apagada acende palavra por palavra, em ritmo constante.",
+      "tags": [
+        "verso",
+        "letra",
+        "leitura",
+        "calmo"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 6,
+      "minDuration": 3,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Ainda que eu ande pelo vale, não temerei mal algum",
+          "description": "Frase.",
+          "maxLength": 110,
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/mk-callout-highlight"
+    },
+    {
+      "id": "hw-path-text",
+      "name": "Escrita na curva",
+      "category": "title",
+      "description": "Frase manuscrita aparece ao longo de uma linha ondulada.",
+      "tags": [
+        "manuscrito",
+        "poético",
+        "estrada",
+        "viagem"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 6,
+      "minDuration": 4,
+      "maxDuration": 15,
+      "fonts": [
+        "Caveat"
+      ],
+      "titleFont": "Caveat",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "por onde eu for, Tu estás comigo",
+          "description": "Frase curta.",
+          "maxLength": 42,
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Caveat",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/hw-path-text"
+    },
+    {
+      "id": "hw-text-cloud",
+      "name": "Balão desenhado",
+      "category": "title",
+      "description": "Balão de fala desenhado à mão, com texto digitado.",
+      "tags": [
+        "balão",
+        "divertido",
+        "manuscrito"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5,
+      "minDuration": 3.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Caveat"
+      ],
+      "titleFont": "Caveat",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "essa é pra você!",
+          "description": "Fala curta.",
+          "maxLength": 40,
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Caveat",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/hw-text-cloud"
+    },
+    {
+      "id": "yt-logo-intro",
+      "name": "Vinheta com selo",
+      "category": "title",
+      "description": "Selo com iniciais, frase curta e título em cartela.",
+      "tags": [
+        "vinheta",
+        "canal",
+        "abertura",
+        "cartela"
+      ],
+      "role": "full_frame",
+      "transparent": false,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5,
+      "minDuration": 4,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "initials",
+          "type": "string",
+          "default": "NC",
+          "description": "Iniciais do selo.",
+          "maxLength": 3,
+          "via": "token"
+        },
+        {
+          "id": "kicker",
+          "type": "string",
+          "default": "NOVA MÚSICA",
+          "description": "Frase curta.",
+          "maxLength": 22,
+          "via": "token"
+        },
+        {
+          "id": "title",
+          "type": "string",
+          "default": "Título da Música",
+          "description": "Título.",
+          "maxLength": 24,
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/yt-logo-intro"
+    },
+    {
+      "id": "tracking-in",
+      "name": "Letras que se aproximam",
+      "category": "title",
+      "description": "Título e linha de apoio entram com as letras afastadas e se juntam.",
+      "tags": [
+        "cinema",
+        "elegante",
+        "abertura",
+        "drama"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4,
+      "inEnd": 1.6,
+      "outLen": 0.4,
+      "defaultDuration": 4,
+      "minDuration": 2,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fadeOut": 0.4,
+      "fit": [
+        {
+          "selector": ".headline",
+          "maxWidth": 1250
+        }
+      ],
+      "params": [
+        {
+          "id": "kicker",
+          "type": "string",
+          "default": "Nome do Cantor",
+          "description": "Linha de apoio.",
+          "maxLength": 40,
+          "via": "token"
+        },
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Título da Música",
+          "description": "Título.",
+          "maxLength": 28,
+          "via": "token"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "token"
+        },
+        {
+          "id": "tracking",
+          "type": "enum",
+          "default": "standard",
+          "description": "Multiplies the letter-spacing the timeline drives, so the reveal starts and settles proportionally wider or tighter.",
+          "options": [
+            "tight",
+            "standard",
+            "wide"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "rise",
+          "type": "enum",
+          "default": "standard",
+          "description": "Vertical offset the text starts from, which the timeline reads as the start of its travel and eases to zero.",
+          "options": [
+            "subtle",
+            "standard",
+            "bold"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/tracking-in"
+    },
+    {
+      "id": "typewriter",
+      "name": "Máquina de escrever",
+      "category": "title",
+      "description": "O texto é digitado com cursor piscando.",
+      "tags": [
+        "digitado",
+        "carta",
+        "história"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 5,
+      "inEnd": 1.8,
+      "outLen": 0.4,
+      "defaultDuration": 4.5,
+      "minDuration": 2.2,
+      "maxDuration": 15,
+      "fonts": [
+        "Space Mono"
+      ],
+      "titleFont": "Space Mono",
+      "libs": [
+        "gsap"
+      ],
+      "fadeOut": 0.4,
+      "fit": [],
+      "params": [
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "token"
+        },
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Esta é a minha história",
+          "description": "Line that types itself out character by character.",
+          "maxLength": 34,
+          "via": "variable"
+        },
+        {
+          "id": "caret",
+          "type": "enum",
+          "default": "line",
+          "description": "Caret shape: a thin rule, a terminal-style block, or no caret at all.",
+          "options": [
+            "line",
+            "block",
+            "none"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Space Mono",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {
+        "tone": "accent"
+      },
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/typewriter"
+    },
+    {
+      "id": "line-by-line-slide",
+      "name": "Três versos",
+      "category": "title",
+      "description": "Três linhas entram uma após a outra.",
+      "tags": [
+        "verso",
+        "estrofe",
+        "letra"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 5,
+      "inEnd": 1.2,
+      "outLen": 0.4,
+      "defaultDuration": 5,
+      "minDuration": 1.6,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fadeOut": 0.4,
+      "fit": [],
+      "params": [
+        {
+          "id": "line1",
+          "type": "string",
+          "default": "Ele me chamou",
+          "description": "Linha 1.",
+          "maxLength": 24,
+          "via": "token"
+        },
+        {
+          "id": "line2",
+          "type": "string",
+          "default": "Ele me curou",
+          "description": "Linha 2.",
+          "maxLength": 24,
+          "via": "token"
+        },
+        {
+          "id": "line3",
+          "type": "string",
+          "default": "Ele me amou",
+          "description": "Linha 3.",
+          "maxLength": 24,
+          "via": "token"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "token"
+        },
+        {
+          "id": "direction",
+          "type": "enum",
+          "default": "left",
+          "description": "Which side the lines slide in from as the timeline drives the offset.",
+          "options": [
+            "left",
+            "right"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {
+        "tone": "accent"
+      },
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/line-by-line-slide"
+    },
+    {
+      "id": "rgb-glitch-text",
+      "name": "Falha de cor",
+      "category": "title",
+      "description": "Palavra treme com separação de vermelho e azul.",
+      "tags": [
+        "glitch",
+        "rock",
+        "impacto"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 5,
+      "inEnd": 1.1,
+      "outLen": 0.4,
+      "defaultDuration": 2.5,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fadeOut": 0.4,
+      "fit": [],
+      "params": [
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "token"
+        },
+        {
+          "id": "text",
+          "type": "string",
+          "default": "ELE VIVE",
+          "description": "The word shown on all three stacked copies.",
+          "maxLength": 14,
+          "via": "variable"
+        },
+        {
+          "id": "intensity",
+          "type": "enum",
+          "default": "standard",
+          "description": "Scales the red and cyan offsets the timeline drives, so the split reads as a hairline or a hard tear.",
+          "options": [
+            "subtle",
+            "standard",
+            "extreme"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {
+        "tone": "accent"
+      },
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/rgb-glitch-text"
+    },
+    {
+      "id": "focus-blur-resolve",
+      "name": "Foco que chega",
+      "category": "title",
+      "description": "Duas palavras saem do desfoque e ficam nítidas.",
+      "tags": [
+        "foco",
+        "suave",
+        "emoção"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 5,
+      "inEnd": 1.2,
+      "outLen": 0.4,
+      "defaultDuration": 4,
+      "minDuration": 1.6,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fadeOut": 0.4,
+      "fit": [],
+      "params": [
+        {
+          "id": "word1",
+          "type": "string",
+          "default": "Santo",
+          "description": "Primeira parte.",
+          "maxLength": 10,
+          "via": "token"
+        },
+        {
+          "id": "word2",
+          "type": "string",
+          "default": "Espírito",
+          "description": "Segunda parte.",
+          "maxLength": 10,
+          "via": "token"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "token"
+        },
+        {
+          "id": "blur",
+          "type": "enum",
+          "default": "standard",
+          "description": "Scales the blur radius the timeline drives, so the focus pull starts as a light haze or a full smear.",
+          "options": [
+            "soft",
+            "standard",
+            "heavy"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {
+        "tone": "accent",
+        "size": "standard"
+      },
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/focus-blur-resolve"
+    },
+    {
+      "id": "bottom-up-letters",
+      "name": "Letras que saltam",
+      "category": "title",
+      "description": "As letras sobem uma a uma com um pequeno salto.",
+      "tags": [
+        "alegre",
+        "letras",
+        "leve"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4,
+      "inEnd": 1.8,
+      "outLen": 0.4,
+      "defaultDuration": 4,
+      "minDuration": 2.2,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fadeOut": 0.4,
+      "fit": [
+        {
+          "selector": ".hf-bottom-up-letters",
+          "maxWidth": 1650
+        }
+      ],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Alegria no Senhor",
+          "description": "Título.",
+          "maxLength": 20,
+          "via": "token"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "token"
+        },
+        {
+          "id": "direction",
+          "type": "enum",
+          "default": "up",
+          "description": "Where each span starts. Up starts below the baseline and rises, down starts above and drops.",
+          "options": [
+            "up",
+            "down"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "travel",
+          "type": "enum",
+          "default": "standard",
+          "description": "How far each span starts from its resting position, from 0.45em to 1.5em.",
+          "options": [
+            "close",
+            "standard",
+            "far"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/bottom-up-letters"
+    },
+    {
+      "id": "perspective-marquee",
+      "name": "Faixa de palavras",
+      "category": "title",
+      "description": "Etiquetas com palavras correm em perspectiva.",
+      "tags": [
+        "faixa",
+        "movimento",
+        "palavras"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 5,
+      "inEnd": 4.4,
+      "outLen": 0.4,
+      "defaultDuration": 5,
+      "minDuration": 4.8,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fadeOut": 0.4,
+      "fit": [],
+      "params": [
+        {
+          "id": "tilt",
+          "type": "enum",
+          "default": "standard",
+          "description": "How far the marquee plane leans back toward the horizon.",
+          "options": [
+            "flat",
+            "standard",
+            "steep"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "travel",
+          "type": "enum",
+          "default": "standard",
+          "description": "Scales the offset the timeline drives, so the strip covers a shorter or longer run in the same time.",
+          "options": [
+            "short",
+            "standard",
+            "long"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "words",
+          "type": "string",
+          "default": "FÉ, ESPERANÇA, AMOR, GRAÇA",
+          "description": "Comma separated pill labels. The list is laid down twice so the strip still reads as a continuous loop.",
+          "maxLength": 90,
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {
+        "tone": "accent"
+      },
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/perspective-marquee"
+    },
+    {
+      "id": "pendulum-swing",
+      "name": "Placa pendurada",
+      "category": "title",
+      "description": "Placa balança como letreiro de madeira e para.",
+      "tags": [
+        "placa",
+        "country",
+        "rústico",
+        "letreiro"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 5,
+      "inEnd": 3.6,
+      "outLen": 0.4,
+      "defaultDuration": 5,
+      "minDuration": 4,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fadeOut": 0.4,
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "BEM-VINDO",
+          "description": "Texto da placa.",
+          "maxLength": 14,
+          "via": "token"
+        },
+        {
+          "id": "pivot",
+          "type": "enum",
+          "default": "top-center",
+          "description": "Where the content hangs from. The swing rotates about this point, so the top edge stays pinned.",
+          "options": [
+            "top-center",
+            "top-left",
+            "top-right"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "amplitude",
+          "type": "enum",
+          "default": "standard",
+          "description": "How far the first swing reaches before it settles. Every later swing scales with it, so the pendulum still comes to rest upright.",
+          "options": [
+            "gentle",
+            "standard",
+            "wide"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "direction",
+          "type": "enum",
+          "default": "right",
+          "description": "Which side the pendulum swings in from: right lifts the first swing clockwise, left mirrors it.",
+          "options": [
+            "right",
+            "left"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#c98a4b",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {
+        "tone": "accent"
+      },
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/pendulum-swing"
+    },
+    {
+      "id": "hw-frame",
+      "name": "Moldura à mão",
+      "category": "overlay",
+      "description": "Moldura desenhada com legenda manuscrita; a cena aparece no centro.",
+      "tags": [
+        "moldura",
+        "manuscrito",
+        "família",
+        "lembrança"
+      ],
+      "role": "effect_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 6,
+      "minDuration": 3.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Caveat"
+      ],
+      "titleFont": "Caveat",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "caption",
+          "type": "string",
+          "default": "nossa história",
+          "description": "Legenda.",
+          "maxLength": 30,
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Caveat",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/hw-frame"
+    },
+    {
+      "id": "paper-collage-reveal",
+      "name": "Papéis rasgados",
+      "category": "transition",
+      "description": "Recortes de papel cobrem o quadro e voam, revelando a cena.",
+      "tags": [
+        "papel",
+        "colagem",
+        "abertura"
+      ],
+      "role": "effect_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 2.6,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "panels",
+          "type": "number",
+          "default": 6,
+          "description": "How many torn paper scraps cover the frame.",
+          "min": 4,
+          "max": 8,
+          "via": "variable"
+        },
+        {
+          "id": "tone",
+          "type": "enum",
+          "default": "mixed",
+          "description": "Color per scrap. Mixed seeds a different tone per scrap for a real scrapbook mix.",
+          "options": [
+            "cream",
+            "kraft",
+            "mixed"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "spread",
+          "type": "enum",
+          "default": "outward",
+          "description": "Outward sends each scrap away from the frame center. Scatter sends every scrap the same general direction with seeded variance.",
+          "options": [
+            "outward",
+            "scatter"
+          ],
+          "via": "variable"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/paper-collage-reveal"
+    },
+    {
+      "id": "mk-clone-wall-transition",
+      "name": "Parede de palavras",
+      "category": "transition",
+      "description": "Uma parede com a palavra repetida cobre o quadro, inverte as cores e some. O quadro fica coberto do início até cerca de 1,9 s: troque o plano antes disso.",
+      "tags": [
+        "palavra",
+        "impacto",
+        "refrão"
+      ],
+      "role": "effect_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 2.4,
+      "inEnd": 1.8,
+      "outLen": 0.55,
+      "defaultDuration": 2.4,
+      "minDuration": 2.35,
+      "maxDuration": 4,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "word",
+          "type": "string",
+          "default": "Aleluia",
+          "description": "Palavra repetida.",
+          "maxLength": 14,
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/mk-clone-wall-transition"
+    },
+    {
+      "id": "yt-lcd-background",
+      "name": "Tela antiga com título",
+      "category": "background",
+      "description": "Cartela com linhas de monitor, grão e título com franja de cor.",
+      "tags": [
+        "retrô",
+        "monitor",
+        "cartela",
+        "abertura"
+      ],
+      "role": "full_frame",
+      "transparent": false,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 6,
+      "minDuration": 4,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "title",
+          "type": "string",
+          "default": "Título da Música",
+          "description": "Título.",
+          "maxLength": 24,
+          "via": "token"
+        },
+        {
+          "id": "subtitle",
+          "type": "string",
+          "default": "nome do cantor",
+          "description": "Linha de apoio.",
+          "maxLength": 40,
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat",
+            "Poppins",
+            "Anton",
+            "Instrument Serif",
+            "Space Grotesk",
+            "Outfit"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/yt-lcd-background"
     }
   ]
 }
