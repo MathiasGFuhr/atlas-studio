@@ -410,6 +410,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyMusicInbox,
   },
+  {
+    version: 81,
+    name: 'music-compilations',
+    backup: true,
+    up: applyMusicCompilations,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -1793,6 +1799,45 @@ function applyMusicInbox(database: AppDatabase): SchemaStepResult {
       created_at TEXT NOT NULL,
       done_at TEXT
     );
+  `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/**
+ * Migração v81 (Aditiva, backup: true):
+ * Cria `music_compilations` para persistir o histórico de coletâneas musicais quinzenais,
+ * garantindo antirrepetição de faixas/sequências, alternância visual e vínculos com Editor e Calendário.
+ */
+function applyMusicCompilations(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS music_compilations (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'draft',
+      visual_mode TEXT NOT NULL DEFAULT 'single_image',
+      visual_preset TEXT NOT NULL DEFAULT 'cinema_breathing',
+      show_track_titles INTEGER NOT NULL DEFAULT 1,
+      track_gap_sec REAL NOT NULL DEFAULT 1.2,
+      fade_sec REAL NOT NULL DEFAULT 1.5,
+      tracks_json TEXT NOT NULL DEFAULT '[]',
+      total_duration_sec REAL NOT NULL DEFAULT 0,
+      selected_title TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      hashtags TEXT NOT NULL DEFAULT '',
+      tags TEXT NOT NULL DEFAULT '',
+      release_state_json TEXT NOT NULL DEFAULT '{}',
+      selected_thumb_path TEXT,
+      single_image_path TEXT,
+      editor_project_id TEXT,
+      scheduled_video_id TEXT,
+      scheduled_date TEXT,
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_music_compilations_channel_created
+      ON music_compilations(channel_id, created_at DESC);
   `)
   return { historyCreated: 0, musicCreated: 0 }
 }

@@ -295,6 +295,11 @@ export const channelRepository = {
     } catch {
       /* tabela opcional em bancos parciais de teste */
     }
+    try {
+      db.prepare('DELETE FROM music_compilations WHERE channel_id = ?').run(id)
+    } catch {
+      /* tabela opcional em bancos parciais de teste */
+    }
     db.prepare('DELETE FROM channels WHERE id = ?').run(id)
     for (const video of videos) {
       removeVideoThumbnailFile(video.thumbnailPath)

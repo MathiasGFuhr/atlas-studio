@@ -2393,6 +2393,122 @@ const api = {
     speak: (request: import('../shared/voice/voiceSpeech').VoiceSpeakRequest) =>
       ipcRenderer.invoke(IPC.voice.speak, request) as Promise<Uint8Array>,
   },
+  compilations: {
+    getWorkspace: (channelId?: string | null) =>
+      ipcRenderer.invoke(IPC.compilations.getWorkspace, channelId) as Promise<
+        import('../shared/compilations').CompilationWorkspace
+      >,
+    previewSelection: (input: {
+      channelId?: string | null
+      count?: number
+      maxOverlapWithPrevious?: number
+      pinnedTrackIds?: string[]
+      excludedTrackIds?: string[]
+      trackGapSec?: number
+      seed?: number
+      excludeCompilationId?: string | null
+    }) =>
+      ipcRenderer.invoke(IPC.compilations.previewSelection, input) as Promise<
+        import('../shared/compilations').CompilationSelectionPlan
+      >,
+    create: (input: {
+      channelId?: string | null
+      name?: string
+      count?: number
+      maxOverlapWithPrevious?: number
+      visualMode?: import('../shared/compilations').CompilationVisualMode
+      visualPreset?: import('../shared/compilations').CompilationVisualPresetId
+      showTrackTitles?: boolean
+      trackGapSec?: number
+      fadeSec?: number
+      tracks?: Array<{
+        trackId: string
+        projectId?: string | null
+        title?: string
+        audioPath?: string
+        durationSec?: number
+        imagePath?: string | null
+      }>
+      scheduledDate?: string | null
+      singleImagePath?: string | null
+      notes?: string
+    }) =>
+      ipcRenderer.invoke(IPC.compilations.create, input) as Promise<
+        import('../shared/compilations').CompilationRecord
+      >,
+    update: (
+      id: string,
+      patch: Partial<{
+        name: string
+        status: import('../shared/compilations').CompilationStatus
+        visualMode: import('../shared/compilations').CompilationVisualMode
+        visualPreset: import('../shared/compilations').CompilationVisualPresetId
+        showTrackTitles: boolean
+        trackGapSec: number
+        fadeSec: number
+        tracks: Array<{
+          trackId: string
+          projectId?: string | null
+          title?: string
+          audioPath?: string
+          durationSec?: number
+          imagePath?: string | null
+        }>
+        selectedTitle: string
+        description: string
+        hashtags: string
+        tags: string
+        scheduledDate: string | null
+        notes: string
+        singleImagePath: string | null
+        selectedThumbPath: string | null
+        rebuildDescriptionChapters: boolean
+      }>,
+    ) =>
+      ipcRenderer.invoke(IPC.compilations.update, { id, patch }) as Promise<
+        import('../shared/compilations').CompilationRecord
+      >,
+    remove: (id: string) =>
+      ipcRenderer.invoke(IPC.compilations.remove, id) as Promise<boolean>,
+    generateTexts: (id: string) =>
+      ipcRenderer.invoke(IPC.compilations.generateTexts, id) as Promise<
+        import('../shared/compilations').CompilationRecord
+      >,
+    generateThumbs: (input: {
+      id: string
+      retryArtId?: string
+      confirmedPaidRun: boolean
+      uploadConsent: boolean
+    }) =>
+      ipcRenderer.invoke(IPC.compilations.generateThumbs, input) as Promise<
+        import('../shared/compilations').CompilationRecord
+      >,
+    applyThumb: (input: { id: string; artId: string; alsoUseAsSingleImage?: boolean }) =>
+      ipcRenderer.invoke(IPC.compilations.applyThumb, input) as Promise<
+        import('../shared/compilations').CompilationRecord
+      >,
+    pickImage: (input: {
+      id: string
+      target: 'thumb' | 'single_image' | 'track_image'
+      trackId?: string
+    }) =>
+      ipcRenderer.invoke(IPC.compilations.pickImage, input) as Promise<
+        import('../shared/compilations').CompilationRecord | null
+      >,
+    buildEditorProject: (input: { id: string; recreate?: boolean }) =>
+      ipcRenderer.invoke(IPC.compilations.buildEditorProject, input) as Promise<{
+        compilation: import('../shared/compilations').CompilationRecord
+        editorProjectId: string
+      }>,
+    scheduleInCalendar: (input: {
+      id: string
+      scheduledDate: string
+      status?: import('../shared/types').ChannelVideoStatus
+    }) =>
+      ipcRenderer.invoke(IPC.compilations.scheduleInCalendar, input) as Promise<
+        import('../shared/compilations').CompilationRecord
+      >,
+  },
 }
 
 contextBridge.exposeInMainWorld('atlas', api)

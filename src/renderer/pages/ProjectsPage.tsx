@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, FolderOpen, Music2, Plus, Search, UserRound } from 'lucide-react'
+import { ArrowLeft, Disc3, FolderOpen, Music2, Plus, Search, UserRound } from 'lucide-react'
+import { isCompilationFocusChannel } from '@shared/compilations'
 import type { Channel, Project, ProjectRemovalItem, ProjectType } from '@shared/types'
 import type { ProjectCatalogCovers } from '@shared/projectCatalogCover'
 import type { ProjectCatalogActivities } from '@shared/projectCatalogActivity'
@@ -338,6 +339,15 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
             </header>
             <div data-tour="page-actions" className="catalog-project-toolbar">
               {searchField}
+              {canUseLiveDirector && selected.channelId && isCompilationFocusChannel(selected.name) && (
+                <Button
+                  variant="secondary"
+                  icon={<Disc3 className="h-4 w-4" />}
+                  onClick={() => navigate(`/coletaneas?canal=${encodeURIComponent(selected.channelId!)}`)}
+                >
+                  Coletâneas
+                </Button>
+              )}
               {inboxFolder && <Button variant="secondary" icon={<FolderOpen className="h-4 w-4" />} onClick={() => openFolder(selected.channelId!)}>Abrir pasta</Button>}
               {canCreate && <Button icon={<Plus className="h-4 w-4" />} disabled={importing} onClick={openCreate}>{importing ? 'Importando...' : 'Novo projeto'}</Button>}
             </div>

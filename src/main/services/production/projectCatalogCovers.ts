@@ -202,6 +202,43 @@ async function projectCover(project: Project, getFlowProjects: () => Project[], 
   return first(referenceCandidates(project,linkedFlow(project,getFlowProjects)))
 }
 
+/** Resolve o melhor arquivo de imagem local do projeto (sem gerar preview base64). */
+export function resolveProjectCoverFilePath(projectId: string): string | null {
+  const project = projectRepository.get(projectId)
+  if (!project || project.workspace === 'flow') return null
+  const seen = new Set<string>()
+  const pickFirst = (candidates: Candidate[]): string | null => {
+    for (const candidate of candidates) {
+      if (!readableImage(candidate.filePath)) continue
+      const key = normalizedPath(candidate.filePath)
+      if (seen.has(key)) continue
+      seen.add(key)
+      return candidate.filePath
+    }
+    return null
+  }
+  const direct: Candidate[] = []
+  if (project.scheduledVideoId) {
+    const row = getDb()
+      .prepare('SELECT thumbnail_path FROM channel_videos WHERE id = ? AND project_id = ?')
+      .get(project.scheduledVideoId, project.id) as { thumbnail_path: string | null } | undefined
+    if (imageFile(row?.thumbnail_path)) direct.push({ kind: 'thumbnail', filePath: row.thumbnail_path })
+  }
+  const primary = readProductionPrimaryThumbnail(project.id)
+  if (primary && readableImage(primary.filePath)) {
+    direct.push({ kind: 'thumbnail', filePath: primary.filePath })
+  }
+  const fromDirect = pickFirst(direct)
+  if (fromDirect) return fromDirect
+  const fromFolder = pickFirst(folderThumbnails(project.projectFolderPath).map((filePath) => ({ kind: 'thumbnail', filePath })))
+  if (fromFolder) return fromFolder
+  const montages = previewMontageCovers(path.join(getUserDataPath(), 'atlas-preview'))
+  const fromMontage = pickFirst(montages.get(project.id) ?? [])
+  if (fromMontage) return fromMontage
+  const flowProjects = projectRepository.list({ workspace: 'flow' })
+  return pickFirst(referenceCandidates(project, linkedFlow(project, () => flowProjects)))
+}
+
 /** Retrieve only the requested catalogue IDs, in bounded batches, without mutating production or Flow. */
 export async function getProjectCatalogCovers(ids: string[], preview: Preview = previewLocalImage): Promise<ProjectCatalogCovers> {
   if (!Array.isArray(ids) || ids.length>MAX_BATCH || ids.some(id=>typeof id!=='string'||!id.trim()||id.length>128)) throw new Error('Selecione até 24 projetos do catálogo.')
