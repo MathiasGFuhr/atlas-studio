@@ -7,7 +7,6 @@ import { projectTimeline } from '../../../shared/atlasPreview/timeline'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
 import { createExactReferenceSelection, toRefSnapshot, DEFAULT_VIDEO_GENERATION_SETTINGS, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS } from '../../../shared/flowVideo'
 import type { EditorClip, EditorTimeline } from '../../../shared/editor/types'
-import { insertTextClip } from '../../../shared/editor/timelineOps'
 import { automationRunning, type PreviewCatalog, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { comfyQueueService } from '../comfy'
 import { sqliteComfyStore } from '../comfy/comfyStore'
@@ -19,6 +18,7 @@ import { importEditorMedia, probeEditorMedia } from '../editor/editorMedia'
 import { runFfmpeg } from '../audio/ffmpeg'
 import { toAtlasMediaUrl } from '../media/localImageUrl'
 import { getPreviewProjectDir, readPreviewPlan, ensurePreviewVideoFlow } from './AtlasPreviewService'
+import { addPreviewCaptions, CAPTION_TRACK } from '../../../shared/atlasPreview/showTimeline'
 import { showOfPreview } from './PreviewShowStore'
 import { hasDurableJson, readJsonDurable, writeJsonDurable, writeJsonFsync } from './durableJson'
 
@@ -382,14 +382,7 @@ async function deliver(p:PreviewProject,state:PreviewVideoProduction){
     if(!current||first&&current.timeline.clips.length)throw new Error('A timeline de destino foi alterada. Nenhuma edição manual foi sobrescrita.')
     let timeline:EditorTimeline
     if(first){
-      timeline={...data.timeline,clips,tracks:[{id:'captions',kind:'text' as const,name:'Legenda',muted:false,hidden:false,locked:false},...data.timeline.tracks]}
-      for(const c of p.captions??[]){
-        if(c.end<=c.start||c.start>=p.duration)continue
-        const result=insertTextClip(timeline,'classic-bold',{trackId:'captions',start:c.start,duration:Math.min(c.end,p.duration)-c.start,exactStart:true,title:c.text,subtitle:''})
-        timeline=result.timeline
-        const clip=timeline.clips.find(x=>x.id===result.clipId)
-        if(clip?.text){clip.text.yPercent=88;clip.text.motionId=null;clip.text.align='center';clip.text.titleStyle={fontSizePercent:3.5,color:'#ffffff',textTransform:'none'};clip.text.showPlate=false}
-      }
+      timeline=addPreviewCaptions({...data.timeline,clips,tracks:[CAPTION_TRACK,...data.timeline.tracks]},p.captions,p.duration)
     }else timeline=appendClips(current.timeline,clips,data.timeline.tracks)
     const original=first?timeline:appendClips(editorRepository.getAiOriginalTimeline(editor.id)??current.timeline,clips,data.timeline.tracks)
     const updated=editorRepository.updateProject(editor.id,{timeline,expectedVersion:current.timelineVersion})
