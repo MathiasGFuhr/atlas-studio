@@ -2518,7 +2518,7 @@ export class EditorAiDirectorService {
     }
 
     const freeReadiness = (
-      id: 'free_auto' | 'groq' | 'sambanova' | 'cloudflare' | 'google' | 'mistral' | 'openrouter',
+      id: 'free_auto' | 'groq' | 'cloudflare' | 'google' | 'mistral' | 'openrouter',
       fallbackLabel: string,
     ) =>
       this.deps.aiModelsHub
@@ -2543,7 +2543,6 @@ export class EditorAiDirectorService {
       },
       free_auto: freeReadiness('free_auto', 'Modo grátis automático'),
       groq: freeReadiness('groq', 'Groq'),
-      sambanova: freeReadiness('sambanova', 'SambaNova'),
       cloudflare: freeReadiness('cloudflare', 'Cloudflare'),
       google: freeReadiness('google', 'Google Gemini'),
       mistral: freeReadiness('mistral', 'Mistral'),

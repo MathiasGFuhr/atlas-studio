@@ -47,7 +47,7 @@ export function sanitizeLogString(value: string): string {
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
     .replace(/Basic\s+[A-Za-z0-9+/=]{8,}/gi, 'Basic [redacted]')
     .replace(
-      /\b(?:rpa|sk|atk|ghp|gho|github_pat|sb_secret|AIza|eyJ)[A-Za-z0-9._-]{12,}\b/g,
+      /\b(?:rpa|sk|atk|ghp|gho|github_pat|sb_secret|AIza|AQ\.|eyJ)[A-Za-z0-9._-]{12,}\b/g,
       '[redacted]',
     )
     .replace(

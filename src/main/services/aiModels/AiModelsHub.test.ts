@@ -321,32 +321,29 @@ describe('entrada única dos modelos gratuitos', () => {
     expect(service.chat).toHaveBeenCalledTimes(1)
   })
 
-  it('roda rodízio automático para SambaNova mesmo sem catálogo remoto do FreeLLMAPI', async () => {
+  it('classifica HTTP 402 como billing_required, exibe o código HTTP seguro e faz rodízio para o próximo provedor', async () => {
     store.setEnabled(true)
-    store.saveKey({ provider: 'sambanova', apiKey: 'samba-'.padEnd(32, 'S'), noBillingConfirmed: true })
-    service.ensureStarted.mockResolvedValue({ catalogVersion: null, lastSyncMs: null })
-    service.activeModels.mockImplementation(async (provider) =>
-      provider === 'sambanova' ? ['gemma-4-31B-it', 'gpt-oss-120b'] : [],
-    )
-    service.chat.mockResolvedValueOnce({ ...good, servedBy: 'sambanova/gemma-4-31B-it', content: 'Pronto pela SambaNova' })
+    store.saveKey({ provider: 'mistral', apiKey: 'mistralKey'.padEnd(28, 'M'), noBillingConfirmed: true })
+    service.activeModels.mockResolvedValue(['qwen/qwen3.8-27b', 'ministral-8b-2512', 'mistral-large-4'])
+    service.chat.mockResolvedValueOnce({ ...good, status: 502, upstreamStatus: 402, errorCode: 'upstream_failed', content: null })
+    const tested = await hub().testProvider('mistral')
+    expect(tested.outcome).toBe('failed')
+    expect(tested.reasonCode).toBe('billing_required')
+    expect(tested.message).toContain('(HTTP 402)')
 
+    service.chat
+      .mockResolvedValueOnce({ ...good, status: 502, upstreamStatus: 402, errorCode: 'upstream_failed', content: null })
+      .mockResolvedValueOnce({ ...good, servedBy: 'groq/qwen/qwen3.8-27b', content: 'Atendido pela Groq' })
     const switched: Array<{ from: string; to: string }> = []
     const res = await hub().completeChatWithFailover({
-      preferredProvider: 'free_auto',
+      preferredProvider: 'mistral',
       taskId: 'editor.chat',
       dataClass: 'internal',
       messages: [{ role: 'user', content: 'ajuste a transição' }],
       maxTokens: 256,
       onProviderSwitched: (info) => switched.push({ from: info.from, to: info.to }),
     })
-
-    expect(res).toMatchObject({
-      ok: true,
-      providerUsed: 'sambanova',
-      modelUsed: 'gemma-4-31B-it',
-      switchedFrom: 'groq',
-      content: 'Pronto pela SambaNova',
-    })
-    expect(switched).toEqual([{ from: 'groq', to: 'sambanova' }])
+    expect(res).toMatchObject({ ok: true, providerUsed: 'groq', switchedFrom: 'mistral', content: 'Atendido pela Groq' })
+    expect(switched).toEqual([{ from: 'mistral', to: 'groq' }])
   })
 })

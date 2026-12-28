@@ -90,6 +90,7 @@ const FAILOVER_ELIGIBLE_REASONS: ReadonlySet<AiReasonCode> = new Set<AiReasonCod
   'provider_error',
   'timeout',
   'access_denied',
+  'billing_required',
   'key_refused',
   'key_rejected',
   'key_missing',
@@ -700,12 +701,20 @@ function judge(reply: ServiceReply, expected: string): Pick<Verdict, 'outcome' |
   // Decide pelo que o provedor respondeu: o serviço local também usa 429 para recusas próprias.
   if (reply.upstreamStatus === null) return failed('service_unavailable')
   if (reply.upstreamStatus === 401 || reply.errorCode === 'provider_authentication_failed') return failed('key_refused')
+  if (reply.upstreamStatus === 402) return failed('billing_required')
   if (reply.upstreamStatus === 403) return failed('access_denied')
   if (reply.upstreamStatus === 429) return failed('rate_limited')
   return failed('provider_error')
 }
 
-function message(name: string, { outcome, reasonCode }: Verdict): string {
+function message(name: string, { outcome, reasonCode, reply }: Verdict): string {
   if (!reasonCode) return `${name} respondeu.`
-  return `${name}: ${outcome === 'blocked' ? 'bloqueado, ' : ''}${describeAiReason(reasonCode)}.`
+  const httpCode =
+    outcome === 'failed' &&
+    (reasonCode === 'provider_error' || reasonCode === 'billing_required' || reasonCode === 'access_denied') &&
+    typeof reply?.upstreamStatus === 'number' &&
+    reply.upstreamStatus >= 400
+      ? ` (HTTP ${reply.upstreamStatus})`
+      : ''
+  return `${name}: ${outcome === 'blocked' ? 'bloqueado, ' : ''}${describeAiReason(reasonCode)}${httpCode}.`
 }
