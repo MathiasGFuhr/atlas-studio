@@ -28,6 +28,9 @@ import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,ty
 import { readPreviewVoices } from './previewVoiceStore'
 import { usableVoiceTurns } from '../../../shared/atlasPreview/voices'
 import { ownerStationGate } from '../security/ownerStationGate'
+import { extraImageLimit } from '../../../shared/atlasPreview/imageReview'
+import { REVIEW_BATCH, type PreviewImageReviewer } from './previewImageReview'
+import { acceptReference,prepareReferenceRedos,prepareSceneRedos,recordReferenceReview,recordSceneReview,referencesForPerson,referencesToReview,scenesToReview,settleSceneRedos } from './previewAutoReview'
 
 const root=()=>path.join(getUserDataPath(),'atlas-preview')
 const safeId=(id:string)=>{if(!/^[a-zA-Z0-9_-]{1,96}$/.test(id))throw new Error('ID de Preview inválido.');return id}
@@ -736,7 +739,7 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   })
   const stageJob=references.find(r=>r.key==='stage')!
   if(!tellsStory(config.presentation))stageJob.prompt+=' Fixed equipment positions, in meters relative to the stage center: '+validatedLayout.entities.filter(e=>e.kind!=='audience').map(e=>e.name+': X='+e.position.x+', Y='+e.position.y).join('; ')+'. For the empty set render equipment only, no performers.'
-  p.automation={config,status:'analyzing',phase:'analyzing',references,sceneReferences:{}}
+  p.automation={config,status:'analyzing',phase:'analyzing',references,sceneReferences:{},...(config.autoReview===false?{}:{imageReview:{limit:extraImageLimit(p.duration),used:0,references:{},scenes:{}}})}
   save(p,true);launchAutomatic(id);return p
 }
 
@@ -859,6 +862,64 @@ function bindGeneratedReferences(p:PreviewProject,forceTarget?:PreviewAutomation
 /** A IA que escreve as cenas, ligada na abertura do app com os provedores conectados. */
 let sceneWriter:((input:SceneWriterInput)=>Promise<SceneWriterResult>)|null=null
 export function setPreviewSceneWriter(writer:typeof sceneWriter){sceneWriter=writer}
+let imageReviewer:PreviewImageReviewer|null=null
+export function setPreviewImageReviewer(reviewer:PreviewImageReviewer|null){imageReviewer=reviewer}
+/**
+ * Pergunta à IA e grava a resposta no plano lido de novo: enquanto ela confere, a pessoa pode mudar a montagem.
+ * Duas falhas seguidas e a produção segue sem conferir esta etapa; o motivo aparece na tela.
+ */
+async function askImageReview(p:PreviewProject,kind:'references'|'scenes',progress:{done:number;total:number},images:Record<string,string>,ask:()=>ReturnType<PreviewImageReviewer['scenes']>):Promise<PreviewProject>{
+  p.automation!.imageReview!.checking={kind,...progress};save(p)
+  let flags:Awaited<ReturnType<typeof ask>>|null=null,reason=''
+  try{flags=await ask()}catch(err){reason=err instanceof Error?err.message:String(err)}
+  const live=read(p.id),r=live.automation!.imageReview!
+  r.checking=undefined
+  if(flags){
+    r.failures=undefined
+    if(kind==='references')recordReferenceReview(live,images,flags)
+    else recordSceneReview(live,images,flags)
+  }else{
+    r.failures=(r.failures??0)+1
+    if(r.failures>=2){r.failures=undefined;r.skipped={...r.skipped,[kind]:reason}}
+  }
+  return save(live)
+}
+/** Confere o visual antes de ele servir de modelo para as cenas. Devolve se ainda há o que fazer nesta etapa. */
+async function reviewReferences(id:string):Promise<boolean>{
+  let p=read(id)
+  const reviewer=imageReviewer,r=p.automation!.imageReview
+  // Referência refeita a pedido da pessoa é decisão dela.
+  if(!r||!reviewer||p.automation!.afterReferences!==undefined)return false
+  const jobs=r.skipped?.references?[]:referencesToReview(p)
+  if(jobs.length)p=await askImageReview(p,'references',{done:0,total:jobs.length},Object.fromEntries(jobs.map(j=>[j.key,j.referenceId!])),()=>reviewer.references(p,jobs))
+  const a=p.automation!
+  // A pessoa mexeu no visual enquanto a IA conferia: o próximo ciclo decide com o estado novo.
+  if(a.phase!=='references'||a.afterReferences!==undefined||a.references.some(j=>j.status!=='ready'))return true
+  const again=prepareReferenceRedos(p)
+  if(again.length){
+    for(const job of again){recordReferenceHistory(job,job.referenceId);job.referenceId=undefined;job.flowSceneId=undefined;job.status='waiting';job.error=undefined}
+    save(p,true);return true
+  }
+  // Não chegou ao resultado: parar aqui evita criar todas as cenas com o modelo errado.
+  if(referencesForPerson(p).length){a.status='paused';save(p);return true}
+  return jobs.length>0
+}
+/** Com todas as cenas prontas, confere em lotes, refaz as que saíram com defeito e confere só as refeitas. */
+async function reviewScenes(id:string):Promise<boolean>{
+  const p=read(id),reviewer=imageReviewer,r=p.automation!.imageReview
+  if(!r||!reviewer)return false
+  const waiting=r.skipped?.scenes?[]:scenesToReview(p)
+  if(waiting.length){
+    const batch=waiting.slice(0,REVIEW_BATCH),total=Object.keys(p.automation!.sceneReferences).length
+    await askImageReview(p,'scenes',{done:Math.max(0,total-waiting.length),total},Object.fromEntries(batch.map(s=>[s.id,displayImage(s)!.id])),()=>reviewer.scenes(p,batch))
+    return true
+  }
+  const ids=prepareSceneRedos(p,3)
+  save(p,ids.length>0)
+  if(!ids.length)return false
+  await generatePreviewImages(id,p.revision,ids,true,true,true)
+  return true
+}
 function setAutomaticFailure(id:string,err:unknown){
   const p=read(id);if(!p.automation)return
   p.automation.status='failed';p.automation.error=err instanceof Error?err.message:String(err);save(p)
@@ -930,19 +991,24 @@ async function advanceAutomatic(id:string){
     syncReferenceJobs(p)
     if(a.references.some(j=>j.status==='failed'||j.status==='uncertain'))throw new Error('Uma referência não foi concluída. Confira o estado no Flow e retome quando estiver pronto.')
     if(a.references.some(j=>j.status==='queued'||j.status==='running'))return
-    if(a.references.every(j=>j.status==='ready')){bindGeneratedReferences(p);return}
+    if(a.references.every(j=>j.status==='ready')){if(!await reviewReferences(id))bindGeneratedReferences(read(id));return}
     const next=nextReferenceWave(a)
     if(!next.length)throw new Error('Não foi possível resolver as dependências das referências.')
     active.add(id);try{await queueReferenceWave(p,next)}finally{active.delete(id)}
     return
   }
+  if(settleSceneRedos(p))save(p,true)
   if(p.scenes.some(s=>['failed','cancelled'].includes(s.generation?.status??'')))throw new Error('Um frame não foi concluído. Confira o Flow e retome a produção.')
   if(p.scenes.some(s=>['queued','running'].includes(s.generation?.status??'')))return
   // Só as cenas do plano que o usuário confirmou e que nunca tiveram imagem. Cena refeita ou criada depois espera o clique dele.
   // A imagem sem confirmação espera a pessoa conferir; as outras seguem.
   const next=automaticFrameQueue(p).slice(0,3)
   if(!next.length&&p.scenes.some(s=>s.generation?.status==='uncertain'))throw new Error('Há imagem sem confirmação do Flow. Use "Conferir no Flow" para terminar.')
-  if(!next.length){a.status='review';a.error=undefined;save(p);return}
+  if(!next.length){
+    if(await reviewScenes(id))return
+    p=read(id);a=p.automation!
+    a.status='review';a.error=undefined;save(p);return
+  }
   await generatePreviewImages(id,p.revision,next.map(s=>s.id),true,true,true)
 }
 function launchAutomatic(id:string){
@@ -975,6 +1041,9 @@ export function resumeAutomaticPreview(id:string,expected:number,confirmedPaidRu
   if(a.references.some(j=>j.status==='uncertain')||p.scenes.some(s=>s.generation?.status==='uncertain')&&!automaticFrameQueue(p).length)throw new Error('Há imagem sem confirmação do Flow. Use "Conferir no Flow" antes de continuar.')
   for(const j of a.references.filter(r=>r.status==='failed')){j.status='waiting';j.flowSceneId=undefined;j.error=undefined}
   for(const s of p.scenes.filter(s=>['failed','cancelled'].includes(s.generation?.status??'')))s.generation=null
+  // Continuar aceita o visual que a IA apontou e dá nova chance à conferência que não respondeu.
+  for(const j of referencesForPerson(p))acceptReference(p,j)
+  if(a.imageReview){a.imageReview.checking=undefined;a.imageReview.skipped=undefined;a.imageReview.failures=undefined}
   a.status=a.phase;a.error=undefined;a.interrupted=false;save(p);launchAutomatic(id);return p
 }
 
@@ -1073,6 +1142,7 @@ export function selectAutomaticReferenceVersion(id:string,expected:number,key:st
   job.status='ready'
   job.error=undefined
   job.pendingRegenerate=undefined
+  acceptReference(p,job)
   if(a.phase==='frames'||a.status==='review'){
     bindGeneratedReferences(p,a.status==='review'?'review':'paused')
     return p
@@ -1098,6 +1168,7 @@ export function importAutomaticReference(id:string,expected:number,key:string,fi
   job.status='ready'
   job.error=undefined
   job.pendingRegenerate=undefined
+  acceptReference(p,job)
   if(a.phase==='frames'||a.status==='review'){
     bindGeneratedReferences(p,a.status==='review'?'review':'paused')
     return p

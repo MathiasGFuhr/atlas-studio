@@ -92,5 +92,5 @@ Base f570ff3 e HEAD, mesma máquina, mesmas dependências, `--maxWorkers=2`, com
 ## Validações que este ambiente não permite
 
 - **Windows:** abrir o show em pasta com acento e espaço, exportar, fechar no meio da exportação e conferir que não sobra `ffmpeg.exe` nem MP4 incompleto. Apagar arquivos de um projeto pelo chat e conferir a Lixeira.
-- **Flow:** em uma montagem do Preview, gerar imagens das cenas e rodar “Procurar repetidas” e “Revisar rosto e pose com IA”; conferir se os apontamentos batem com as imagens.
+- **Flow:** em uma montagem do Preview, gerar imagens das cenas e rodar “Procurar repetidas” e “Revisar com IA”; conferir se os apontamentos batem com as imagens.
 - **IA conectada:** no mesmo projeto, rodar “Editar com IA” com Claude ou Codex nos presets cinematográfico e dinâmico; conferir cortes por frase, canto sem dissolve longo e desvio de boca no MP4.

@@ -33,11 +33,20 @@ export function visualTitle(p:PreviewProject):string{
   if(a.status==='references')return 'Criando o visual do clipe'
   return 'Este é o visual do clipe'
 }
+/** Referências que a IA não conseguiu acertar, com o motivo. */
+function reviewNotes(p:PreviewProject):{key:string;title:string;note:string}[]{
+  return (p.automation?.references??[]).flatMap(j=>{
+    const mark=p.automation?.imageReview?.references[j.key]
+    return mark?.state==='person'&&mark.imageId===j.referenceId?[{key:j.key,title:j.title,note:mark.notes.join(' · ')}]:[]
+  })
+}
 function visualText(p:PreviewProject):string{
   const a=p.automation!
   if(a.interrupted||a.status==='failed')return 'O que ficou pronto está guardado. Continue quando quiser.'
+  if(a.status==='paused'&&reviewNotes(p).length)return 'A IA ainda vê defeito nas imagens apontadas abaixo. Troque ou crie outra; se estiverem boas para você, continue para criar as cenas.'
   if(a.status==='paused')return a.references.every(r=>r.status==='ready')?'Confira as imagens. Quando estiver do seu gosto, continue para criar as cenas.':'Nenhum pedido novo é enviado enquanto estiver pausado. O que já foi enviado pode terminar.'
   if(a.status==='analyzing')return a.direction?.writing?'As imagens são criadas enquanto a IA escreve cada cena. Pode sair desta tela.':'As imagens começam logo depois disso. Pode sair desta tela.'
+  if(a.status==='references'&&a.imageReview?.checking)return 'A IA está comparando estas imagens com as fotos oficiais antes de criar as cenas. Pode sair desta tela.'
   if(a.status==='references')return 'As cenas começam sozinhas quando estas imagens ficarem prontas. Pode sair desta tela.'
   if(a.status==='frames')return 'As cenas já estão sendo criadas a partir dele. Clique numa imagem para ver grande, trocar ou pedir outra.'
   return 'Clique numa imagem para ver grande, trocar ou pedir outra.'
@@ -124,6 +133,8 @@ export function VisualStep({p,busy,slot,modelField,onOpenStage,onPause,onResume,
     <div className="ap-step-intro"><div><h2>{visualTitle(p)}</h2><p>{visualText(p)}</p></div>{stopped&&<Button secondary disabled={busy} onClick={onFinish}>Encerrar e editar à mão</Button>}</div>
     {a.status!=='review'&&<div className="ap-visual-progress"><div><span>Visual: {refsReady} de {a.references.length}</span><progress aria-label="Imagens do visual prontas" max={Math.max(1,a.references.length)} value={refsReady}/></div><div><span>Cenas: {ready} de {p.scenes.length}</span><progress aria-label="Cenas prontas" max={Math.max(1,p.scenes.length)} value={ready}/></div></div>}
     {a.error&&<p role="alert" className="ap-error">{a.error}</p>}
+    {!running&&reviewNotes(p).map(n=><div key={n.key} className="ap-notice-line" role="status"><p><strong>{n.title}.</strong> {n.note}</p><Button secondary aria-label={`Ver ${n.title}`} onClick={()=>{const job=a.references.find(j=>j.key===n.key);if(job)openReference(job)}}>Ver imagem</Button></div>)}
+    {a.imageReview?.skipped?.references&&<p className="ap-hint" role="status">O visual seguiu sem a conferência da IA: {a.imageReview.skipped.references}</p>}
     {uncertainItems.length>0&&<div className="ap-notice-line" role="region" aria-label="Imagens sem confirmação"><p><strong>{uncertainTitle(uncertainItems.length)}.</strong> {uncertainNames(uncertainItems)}{uncertainItems[0]?.detail?` · ${uncertainItems[0].detail}`:''}</p><div className="ap-stage-toolbar"><Button secondary disabled={busy} onClick={()=>void onReconcile(false)}><RefreshCw size={14}/> Conferir no Flow</Button><Button secondary disabled={busy} onClick={()=>void onReconcile(true)}>Já conferi, liberar</Button></div></div>}
     {people.length>0&&<div className="ap-visual-grid">{people.map((j,i)=>card(j,i,true))}</div>}
     {angles.length>0&&<><h3 className="ap-visual-heading">Ângulos do palco</h3><div className="ap-visual-angles">{angles.map((j,i)=>card(j,i,false))}</div></>}

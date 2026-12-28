@@ -3,10 +3,10 @@ import { ArrowRight, Loader2, ScanEye, Sparkles } from 'lucide-react'
 import { displayImage, formatPreviewError, type PreviewProject, type PreviewScene } from '../../../shared/atlasPreview/contracts'
 import { FRAME_PROBLEMS, type PreviewImageReview } from '../../../shared/atlasPreview/imageReview'
 import { Button } from './controls'
-import { reviewFindings } from './imageReviewFindings'
+import { autoReviewSummary, reviewFindings } from './imageReviewFindings'
 import { getAtlasApi } from '../../lib/api'
 
-/** Conferência antes de aprovar. Só aponta: aprovar e refazer continuam na mão de quem edita. */
+/** Conferência antes de aprovar: o que a produção automática deixou para a pessoa e a revisão pedida por ela, que só aponta. */
 export function ImageReviewPanel({project,onFocusScene}:{project:PreviewProject;onFocusScene:(s:PreviewScene)=>void}){
   const [report,setReport]=useState<PreviewImageReview|null>(null)
   const [running,setRunning]=useState<'local'|'ai'|null>(null)
@@ -18,12 +18,13 @@ export function ImageReviewPanel({project,onFocusScene}:{project:PreviewProject;
     catch(e){setError(formatPreviewError(e))}
     finally{setRunning(null)}
   }
-  const findings=report?reviewFindings(project,report):[]
+  const auto=report?null:autoReviewSummary(project)
+  const findings=report?reviewFindings(project,report):auto?.findings??[]
   return <section className="ap-readiness" aria-label="Conferência das imagens">
-    <div className="ap-panel-head"><div><h2>Conferir as imagens</h2><p>{report?`${report.checked} imagens conferidas${report.ai?` · revisão visual por ${report.ai.provider||'IA'}`:''}`:'Procura imagens repetidas antes de aprovar. A revisão com IA usa a sua conta conectada.'}</p></div>
+    <div className="ap-panel-head"><div><h2>Conferir as imagens</h2><p>{report?`${report.checked} imagens conferidas${report.ai?` · revisão visual por ${report.ai.provider||'IA'}`:''}`:auto?.text??'Procura imagens repetidas antes de aprovar. A revisão com IA usa a sua conta conectada.'}</p></div>
       <div className="ap-stage-toolbar">
         <Button secondary disabled={!!running} onClick={()=>void review(false)}>{running==='local'?<Loader2 size={14} className="ap-spin"/>:<ScanEye size={14}/>} Procurar repetidas</Button>
-        <Button secondary disabled={!!running} onClick={()=>void review(true)}>{running==='ai'?<Loader2 size={14} className="ap-spin"/>:<Sparkles size={14}/>} Revisar rosto e pose com IA</Button>
+        <Button secondary disabled={!!running} onClick={()=>void review(true)}>{running==='ai'?<Loader2 size={14} className="ap-spin"/>:<Sparkles size={14}/>} Revisar com IA</Button>
       </div>
     </div>
     {error&&<p role="alert">{error}</p>}

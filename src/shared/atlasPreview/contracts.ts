@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { PreviewAutoReview } from './imageReview'
 import type { PreviewCaption } from './captions'
 
 export type { PreviewCaption } from './captions'
@@ -139,6 +140,8 @@ export const PreviewAutomaticConfigSchema = z.object({
   engine: PreviewEngineSchema,
   imageModel: z.string().trim().min(1).max(120).nullable().optional(),
   concept: PreviewConceptIdeaSchema.optional(),
+  /** A IA confere as imagens e refaz as que saíram com defeito. Ausente vale ligado. */
+  autoReview: z.boolean().optional(),
 }).strict()
 export type PreviewAutomaticConfig = z.infer<typeof PreviewAutomaticConfigSchema>
 export type ReferenceJobStatus = 'waiting'|'queued'|'running'|'ready'|'failed'|'uncertain'
@@ -184,6 +187,7 @@ export interface PreviewAutomation {
   afterReferences?: 'frames'|'paused'|'review';
   /** Quantas cenas a IA escreveu; ausente em produções anteriores a isso. */
   direction?: {total:number;written:number;writing?:boolean;provider?:string;memories?:number};
+  imageReview?: PreviewAutoReview;
 }
 /** Com as referências prontas, a IA já pode mudar cenas: a criação automática lê o plano de novo a cada envio. */
 export const automationBlocksAiEdits = (a: PreviewAutomation|undefined) => !!a && a.status!=='review' && a.phase!=='frames'

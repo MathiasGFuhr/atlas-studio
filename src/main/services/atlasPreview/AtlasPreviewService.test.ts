@@ -23,7 +23,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { readPreviewPlan, applyPreviewBatchMutation, waitForPreviewIdle, openingsFromOtherPreviews,shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview,seedMusicCuts, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { readPreviewPlan, applyPreviewBatchMutation, waitForPreviewIdle, openingsFromOtherPreviews,shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, setPreviewImageReviewer, getPreviewProjectDir, catalogPreview, createPreview,seedMusicCuts, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
 import { writePreviewVoices } from './previewVoiceStore'
 
 let remoteScenes:any[]
@@ -599,6 +599,91 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      expect(p.automation?.direction).toEqual({total:p.scenes.length,written:p.scenes.length,provider:'Codex',memories:3})
      expect(p.scenes.length).toBeGreaterThan(0)
    }finally{setPreviewSceneWriter(null)}
+ })
+ describe('conferência automática das imagens',()=>{
+   const solo={...config,formation:'solo' as const,secondaryChannelId:null}
+   const reviewer={scenes:vi.fn(),references:vi.fn()}
+   const flag=(sceneId:string)=>({sceneId,problem:'face' as const,note:'Outra pessoa',fix:{replace:'',with:'Exact same face.'}})
+   beforeEach(()=>{reviewer.scenes.mockResolvedValue([]);reviewer.references.mockResolvedValue([]);setPreviewImageReviewer(reviewer)})
+   afterEach(()=>setPreviewImageReviewer(null))
+   async function start(extra={}){
+     vi.useFakeTimers();castFixture()
+     const p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+     return startAutomaticPreview(p.id,p.revision,{...solo,...extra},true,true)
+   }
+   async function run(id:string,until=(p:ReturnType<typeof syncPreview>)=>!['analyzing','references','frames'].includes(p.automation!.status),reply=(n:number)=>finish(n)){
+     for(let i=0;i<60&&!until(syncPreview(id));i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')reply(n)}
+     return syncPreview(id)
+   }
+   it('só confere as cenas depois de todas prontas, refaz a reprovada com o texto corrigido e termina sem aprovar nada',async()=>{
+     let target=''
+     reviewer.scenes.mockImplementationOnce(async(p,scenes)=>{expect(p.scenes.every((s:any)=>s.images.length===1)).toBe(true);target=scenes[0].id;return [flag(target)]})
+     const p=await run((await start()).id),s=p.scenes.find(s=>s.id===target)!
+     expect(p.automation).toMatchObject({status:'review',imageReview:{used:1}})
+     expect(s.images).toHaveLength(2)
+     expect(s.imagePrompt.endsWith(' Exact same face.')).toBe(true)
+     expect(p.scenes.filter(x=>x.id!==target).every(x=>x.images.length===1&&x.inputRevision===1)).toBe(true)
+     expect(reviewer.scenes.mock.calls.at(-1)![1].map((x:any)=>x.id)).toEqual([target])
+     expect(p.automation!.imageReview!.scenes[target]).toMatchObject({state:'ok',retries:1})
+     expect(p.scenes.every(x=>x.chosenImageId===null)).toBe(true)
+     expect(p.approvedRevision).toBeNull()
+   })
+   it('refaz a referência reprovada e as que dependem dela antes de criar qualquer cena',async()=>{
+     reviewer.references.mockImplementationOnce(async p=>{expect(p.scenes.every((s:any)=>!s.generation)).toBe(true);return [flag('singer')]})
+     const p=await run((await start()).id),refs=p.automation!.references
+     expect(p.automation!.status).toBe('review')
+     expect(refs.find(r=>r.key==='singer')).toMatchObject({status:'ready'})
+     expect(refs.find(r=>r.key==='singer')!.prompt).toContain('Exact same face.')
+     expect(Object.fromEntries(refs.map(r=>[r.key,r.historyReferenceIds!.length]))).toMatchObject({singer:2,front:2,rear:2,band:1,stage:1})
+     expect(p.scenes.every(s=>s.images.length===1)).toBe(true)
+   })
+   it('referência que não acerta em 2 novas tentativas pausa antes das cenas; Continuar aceita e segue',async()=>{
+     reviewer.references.mockImplementation(async(_p,jobs)=>jobs.some((j:any)=>j.key==='band')?[flag('band')]:[])
+     let p=await run((await start()).id)
+     expect(p.automation).toMatchObject({status:'paused',phase:'references',imageReview:{references:{band:{state:'person',retries:2,notes:['Outra pessoa']}}}})
+     expect(p.scenes.every(s=>!s.generation&&!s.images.length)).toBe(true)
+     const sent=remoteScenes.length
+     p=await run(resumeAutomaticPreview(p.id,p.revision,true,true).id)
+     expect(p.automation!.status).toBe('review')
+     expect(remoteScenes.length-sent).toBe(p.scenes.length)
+   })
+   it('IA fora do ar não trava: depois de 2 falhas a produção segue e guarda o motivo',async()=>{
+     reviewer.references.mockRejectedValue(new Error('Sem IA'));reviewer.scenes.mockRejectedValue(new Error('Sem IA'))
+     const p=await run((await start()).id)
+     expect(p.automation).toMatchObject({status:'review',imageReview:{used:0,skipped:{references:'Sem IA',scenes:'Sem IA'}}})
+     expect([reviewer.references.mock.calls.length,reviewer.scenes.mock.calls.length]).toEqual([2,2])
+   })
+   it('nova imagem recusada pelo Flow mantém a anterior e não para a produção',async()=>{
+     let target=''
+     reviewer.scenes.mockImplementationOnce(async(_p,scenes)=>{target=scenes[0].id;return [flag(target)]})
+     const {id}=await start()
+     const p=await run(id,undefined,n=>{if(target){remoteScenes[n].status='failed';remoteScenes[n].jobs=[{step:'image',status:'failed'}]}else finish(n)}),s=p.scenes.find(s=>s.id===target)!
+     expect(p.automation).toMatchObject({status:'review',imageReview:{used:2,scenes:{[target]:{state:'person'}}}})
+     expect(s.images).toHaveLength(1)
+     expect(s.images[0].inputRevision).toBe(s.inputRevision)
+     expect(s.imagePrompt).not.toContain('Exact same face.')
+   })
+   it('pausar durante a conferência guarda o resultado e só refaz depois de Continuar',async()=>{
+     let answer:(f:unknown[])=>void=()=>{},asked:any[]=[]
+     reviewer.scenes.mockImplementationOnce((_p,scenes)=>new Promise(resolve=>{asked=scenes;answer=resolve}))
+     let p=await run((await start()).id,()=>asked.length>0)
+     expect(p.automation!.imageReview!.checking).toMatchObject({kind:'scenes'})
+     pauseAutomaticPreview(p.id,p.revision)
+     const sent=remoteScenes.length
+     answer([flag(asked[0].id)]);await vi.advanceTimersByTimeAsync(5400)
+     p=syncPreview(p.id)
+     expect(p.automation).toMatchObject({status:'paused',imageReview:{used:0,scenes:{[asked[0].id]:{state:'redo'}}}})
+     expect(remoteScenes).toHaveLength(sent)
+     p=await run(resumeAutomaticPreview(p.id,p.revision,true,true).id)
+     expect(p.automation).toMatchObject({status:'review',imageReview:{used:1}})
+   })
+   it('desligada na ideia, a IA não é chamada',async()=>{
+     const p=await run((await start({autoReview:false})).id)
+     expect(p.automation!.status).toBe('review')
+     expect(p.automation!.imageReview).toBeUndefined()
+     expect(reviewer.references).not.toHaveBeenCalled()
+     expect(reviewer.scenes).not.toHaveBeenCalled()
+   })
  })
  describe('imagens do visual enquanto a IA escreve as cenas',()=>{
    const solo={...config,formation:'solo' as const,secondaryChannelId:null}

@@ -3,6 +3,7 @@ import { Loader2, Map as MapIcon, SlidersHorizontal, Sparkles } from 'lucide-rea
 import type { Channel } from '../../../shared/types'
 import type { PreviewAutomaticConfig, PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { choosePresentation, PRESENTATIONS, type PreviewPresentation, tellsStory } from '../../../shared/atlasPreview/presentations'
+import { extraImageLimit, MAX_IMAGE_RETRIES } from '../../../shared/atlasPreview/imageReview'
 import { getAtlasApi } from '../../lib/api'
 import { Modal } from '../Modal'
 import { ApprovedConcept, ConceptPanel, conceptStageText } from './ConceptPanel'
@@ -88,6 +89,7 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
   const auto = !!config.autoPresentation
   const alone = !auto && config.presentation === 'solo'
   const picker = <PresentationPicker value={config.presentation} auto={auto} onAuto={() => change({ autoPresentation: true })} disabled={locked} soloBlocked={stageDirty && singersOnStage > 1} onPick={(presentation: PreviewPresentation) => change(choosePresentation(config, presentation))} />
+  const reviewChoice = <label className="ap-check"><input type="checkbox" checked={config.autoReview !== false} disabled={locked} onChange={(e) => change({ autoReview: e.target.checked })} /> <span>A IA confere as imagens e refaz as que saírem com defeito: até {MAX_IMAGE_RETRIES} novas tentativas por imagem e {extraImageLimit(p.duration)} imagens extras no Flow, no total.</span></label>
   const createIdea = () => void concept.ask().catch((e) => concept.setError(conceptErrorText(e)))
 
   return <>
@@ -113,6 +115,7 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
         </div>}
 
     {!manual && !concept.loading && voicesPanel}
+    {!manual && !concept.loading && idea && reviewChoice}
 
     <footer className="ap-step-footer">
       <span>{choicesText(config)} <button type="button" className="ap-link" disabled={locked} aria-label="Mudar as escolhas do clipe" onClick={() => setDialog('choices')}>Mudar</button></span>
@@ -139,6 +142,7 @@ export function IdeaStep({ p, busy, concept, slot, modelField, stageDirty, onOpe
       <div className="ap-shell ap-dialog-form">
         {modelField}
         <p className="ap-hint">Serão criados: cada cantor{config.withBand ? ', banda' : ''}{tellsStory(config.presentation) ? ', cenário principal da história' : ', microfone, cenário vazio, palco em vários ângulos'}{config.audience ? ', plateia' : ''} e uma imagem por cena. Nos vídeos, quem canta, a banda e o palco de longe saem no ComfyUI; o resto, no Flow.</p>
+        {!idea && !manual && reviewChoice}
         {!idea && !manual && <div className="ap-dialog-row"><p>{auto ? 'Para a IA escolher o tipo de clipe, crie a ideia primeiro.' : waiting ?? 'Pular a leitura da ideia e criar as imagens direto da música.'}</p><Button secondary disabled={cannotGenerate || auto} onClick={() => { setDialog(null); onStart(config) }}>Criar sem ver a ideia</Button></div>}
       </div>
     </Modal>
