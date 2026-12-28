@@ -960,6 +960,8 @@ interface ShowNeuralMemoriesResult {
   antiErrorBlock: string
   preferencesBlock: string
   block: string
+  /** Só as regras que a pessoa escreveu ou salvou como erro a evitar, com as palavras dela. */
+  fixedRules: string[]
   negativeVisionExamples: LiveDirectorVisionInput[]
 }
 
@@ -984,6 +986,10 @@ function formatNeuralPromptSection(neural: ShowNeuralMemoriesResult): string[] {
   return out
 }
 
+/** Regras salvas pela pessoa. Vêm antes das dicas de estilo, que são dezenas e ocupavam todo o limite de leitura. */
+const FIXED_RULE_SQL = "(category LIKE 'Erro %' OR category = 'Direção no Atlas Preview')"
+const isFixedRule = (category: string): boolean => /^erro /i.test(category) || category === 'Direção no Atlas Preview'
+
 /** Lê memórias confirmadas (e conta candidatas) do Atlas Neural com prioridade para regras anti-erro. */
 export async function readNeuralMemoriesForShow(
   projectId: string,
@@ -994,10 +1000,10 @@ export async function readNeuralMemoriesForShow(
   try {
     const owner = deps.resolveOwner ? await deps.resolveOwner() : await resolveNeuralOwner()
     if (!owner) {
-      return { enabled: false, accountId: null, count: 0, candidateCount: 0, antiErrorBlock: '', preferencesBlock: '', block: '', negativeVisionExamples: [] }
+      return { enabled: false, accountId: null, count: 0, candidateCount: 0, antiErrorBlock: '', preferencesBlock: '', block: '', fixedRules: [], negativeVisionExamples: [] }
     }
     if (!isNeuralEnabled(owner)) {
-      return { enabled: false, accountId: owner, count: 0, candidateCount: 0, antiErrorBlock: '', preferencesBlock: '', block: '', negativeVisionExamples: [] }
+      return { enabled: false, accountId: owner, count: 0, candidateCount: 0, antiErrorBlock: '', preferencesBlock: '', block: '', fixedRules: [], negativeVisionExamples: [] }
     }
     const db = getDb()
     const cleanSecondaryId = normalizeSecondaryChannelId(channelId, secondaryChannelId)
@@ -1012,6 +1018,7 @@ export async function readNeuralMemoriesForShow(
     ]
     const antiErrorLines: string[] = []
     const preferenceLines: string[] = []
+    const fixedRules: string[] = []
     const negativeVisionExamples: LiveDirectorVisionInput[] = []
     const seenNegPaths = new Set<string>()
     let candidateCount = 0
@@ -1021,7 +1028,7 @@ export async function readNeuralMemoriesForShow(
         .prepare(
           `SELECT id, status FROM ai_studio_memory_items
            WHERE owner_user_id = ? AND status IN ('confirmed', 'candidate') AND deleted_at IS NULL AND ${filter.sql}
-           ORDER BY updated_at DESC, id LIMIT 40`,
+           ORDER BY ${FIXED_RULE_SQL} DESC, updated_at DESC, id LIMIT 40`,
         )
         .all(owner, ...filter.args) as Array<{ id: string; status: string }>
       for (const row of rows) {
@@ -1047,6 +1054,7 @@ export async function readNeuralMemoriesForShow(
         } else {
           preferenceLines.push(line)
         }
+        if (isFixedRule(card.category)) fixedRules.push(redactForPrompt(card.text).slice(0, 280))
         // Anexa até 2 imagens marcadas como erro proibido (exemplo negativo visual) para a IA enxergar o que NÃO repetir.
         const val = item.memoryValue && typeof item.memoryValue === 'object' ? (item.memoryValue as Record<string, unknown>) : null
         const rejPath = typeof val?.rejectedImagePath === 'string' && val.rejectedImagePath.trim() ? val.rejectedImagePath.trim() : null
@@ -1071,10 +1079,11 @@ export async function readNeuralMemoriesForShow(
       antiErrorBlock,
       preferencesBlock,
       block,
+      fixedRules,
       negativeVisionExamples,
     }
   } catch {
-    return { enabled: false, accountId: null, count: 0, candidateCount: 0, antiErrorBlock: '', preferencesBlock: '', block: '', negativeVisionExamples: [] }
+    return { enabled: false, accountId: null, count: 0, candidateCount: 0, antiErrorBlock: '', preferencesBlock: '', block: '', fixedRules: [], negativeVisionExamples: [] }
   }
 }
 

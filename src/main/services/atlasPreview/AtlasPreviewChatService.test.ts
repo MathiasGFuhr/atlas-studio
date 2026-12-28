@@ -69,7 +69,7 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
       ],
     })
     mocks.cast.mockReturnValue(null)
-    mocks.memories.mockResolvedValue({ block: '', count: 0 })
+    mocks.memories.mockResolvedValue({ block: '', count: 0, fixedRules: [] })
   })
 
   afterEach(() => {
@@ -118,6 +118,21 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
     messages.forEach((m, i) => expect(m.role).toBe(i % 2 ? 'assistant' : 'user'))
     for (let i = 0; i < 8; i += 2) expect(messages[i + 1]!.text).toBe(messages[i]!.text.replace('muda', 'Mudei'))
     await expect(send('nao-existe', 'X')).rejects.toThrow(/cena deste pedido não existe mais/)
+  })
+
+  it('cena refeita pela conversa usa o figurino do clipe, não a foto oficial', async () => {
+    let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+    for (const [name, role] of [['oficial', 'singer'], ['look', 'singer'], ['palco', 'stage']] as const) {
+      const file = path.join(mocks.root, `${name}.png`)
+      fs.writeFileSync(file, name)
+      p = importPreviewReference(p.id, p.revision, file, role)
+    }
+    const [official, look, stage] = p.references.map((r) => r.id)
+    p.scenes = [{ track: 'singer', title: 'Verso', start: 10, end: 18, imagePrompt: 'antes', videoPrompt: '', engine: 'comfy', layoutId: p.layoutId, cameraId: p.layouts[0]!.cameras[0]!.id, referenceIds: [look!, stage!], motion: [], locked: false, id: 'cena', inputRevision: 1, images: [], chosenImageId: null }]
+    p.automation = { config: {}, status: 'review', phase: 'frames', sceneReferences: {}, references: [{ key: 'singer', title: 'Look', role: 'singer', prompt: '', dependencies: [], sourceIds: [official!], status: 'ready', referenceId: look! }] } as never
+    const res = executePreviewAiActions({ project: p, selectedSceneId: 'cena', actions: [{ kind: 'update_scene', sceneId: 'cena', imagePrompt: 'depois', referenceIds: [official!, stage!] }], helpers: { stage: () => p.layouts[0]!, validateScene: () => undefined } as never })
+    expect(res.applied[0]!.status).toBe('applied')
+    expect(p.scenes[0]!.referenceIds).toEqual([look, stage])
   })
 
   it('na dupla, mudar o cantor pela conversa muda quem canta na cena e a foto dele', async () => {
@@ -568,7 +583,7 @@ describe('Atlas Preview Chat IA — precisão e respostas que não mentem', () =
     mocks.source.mockReturnValue({ id: 'src-1', workspace: 'music', channelId: 'ch-1', channelName: 'Daniel', name: 'Sem Palavras' })
     mocks.track.mockReturnValue({ id: 'trk-1', projectId: 'src-1', name: 'Sem Palavras', originalPath: mocks.audio, captions: [] })
     mocks.cast.mockReturnValue(null)
-    mocks.memories.mockResolvedValue({ block: '', count: 0 })
+    mocks.memories.mockResolvedValue({ block: '', count: 0, fixedRules: [] })
     p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
   })
   afterEach(() => fs.rmSync(mocks.root, { recursive: true, force: true }))
@@ -692,7 +707,7 @@ describe('Atlas Preview Chat IA — precisão e respostas que não mentem', () =
   })
 
   it('leva as regras do Atlas Neural do cantor e do projeto à IA e diz quantas usou', async () => {
-    mocks.memories.mockResolvedValue({ block: '- [cantor] Sempre pedestal fixo', count: 1 })
+    mocks.memories.mockResolvedValue({ block: '- [cantor] Sempre pedestal fixo', count: 1, fixedRules: [] })
     const answer = await send([])
     expect(mocks.memories).toHaveBeenCalledWith('src-1', 'ch-1', {}, null)
     expect(prompt).toContain('Sempre pedestal fixo')
@@ -712,7 +727,7 @@ describe('Atlas Preview Chat IA — a imagem da cena pedida é criada sozinha', 
     mocks.source.mockReturnValue({ id: 'src-1', workspace: 'music', channelId: 'ch-1', channelName: 'Daniel', name: 'Sem Palavras' })
     mocks.track.mockReturnValue({ id: 'trk-1', projectId: 'src-1', name: 'Sem Palavras', originalPath: mocks.audio, captions: [] })
     mocks.cast.mockReturnValue(null)
-    mocks.memories.mockResolvedValue({ block: '', count: 0 })
+    mocks.memories.mockResolvedValue({ block: '', count: 0, fixedRules: [] })
     remote = []
     const batch = () => ({ id: 'batch', projectId: 'flow-proj', scenes: remote })
     mocks.createBatch.mockImplementation(batch)
@@ -806,5 +821,83 @@ describe('Atlas Preview Chat IA — a imagem da cena pedida é criada sozinha', 
     expect(res.project.scenes.find((s) => s.id === id)!.imagePrompt).toContain('Dark road at night.')
     expect(mocks.addScene).not.toHaveBeenCalled()
     expect(res.snapshot.messages.at(-1)!.recommendedGenerateSceneIds).toBeUndefined()
+  })
+
+  it('chat nunca expõe nem anexa versão antiga da referência nem roupa antiga da ideia após troca no Visual', async () => {
+    for (const [name, role] of [
+      ['oficial', 'singer'],
+      ['look-v1-verde', 'singer'],
+      ['look-v2-roxa', 'singer'],
+      ['palco', 'stage'],
+      ['frontal-v1-verde', 'camera'],
+    ] as const) {
+      const file = path.join(mocks.root, `${name}.png`)
+      fs.writeFileSync(file, name)
+      p = importPreviewReference(p.id, p.revision, file, role)
+    }
+    const [official, lookV1, lookV2, stageRef, frontV1] = p.references.map((r) => r.id) as [string, string, string, string, string]
+    const sceneId = p.scenes[0]!.id
+    const file = path.join(mocks.root, 'atlas-preview', p.id, 'plan.json')
+    const plan = JSON.parse(fs.readFileSync(file, 'utf8'))
+    plan.scenes[0].track = 'singer'
+    plan.scenes[0].referenceIds = [lookV1, frontV1, stageRef]
+    plan.automation = {
+      config: {
+        formation: 'solo', secondaryChannelId: null, withBand: false, presentation: 'show', audience: false, brief: '', engine: 'flow',
+        concept: {
+          title: 'De Frente', story: 'Show', mood: 'Calma',
+          wardrobeSinger: 'Pulôver verde-limão com broche branco', wardrobeSecond: '', wardrobeBand: '',
+          scenery: 'Velódromo', props: '', lighting: 'Luz branca', palette: 'Verde-limão vivo no cantor',
+          camera: '50mm', audience: '', moments: [],
+        },
+      },
+      status: 'review',
+      phase: 'frames',
+      sceneReferences: { [sceneId]: ['singer', 'stage'] },
+      references: [
+        { key: 'singer', title: 'Look · STONEHOUND', role: 'singer', prompt: 'Approved outfit: Pulôver verde-limão', dependencies: [], sourceIds: [official], historyReferenceIds: [lookV1, lookV2], referenceId: lookV2, status: 'ready', customOverride: true },
+        { key: 'stage', title: 'Palco', role: 'stage', prompt: 'Velódromo', dependencies: [], sourceIds: [], historyReferenceIds: [stageRef], referenceId: stageRef, status: 'ready' },
+        { key: 'front', title: 'Palco completo · frontal', role: 'camera', prompt: '', dependencies: ['singer', 'stage'], sourceIds: [], historyReferenceIds: [frontV1], referenceId: frontV1, status: 'ready', versionParents: { [frontV1]: { singer: lookV1, stage: stageRef } } },
+      ],
+    }
+    fs.writeFileSync(file, JSON.stringify(plan))
+
+    let promptSeen = ''
+    const res = await sendPreviewChat(
+      { previewId: p.id, revision: plan.revision, text: 'refaz a cena', provider: 'codex', selectedSceneId: sceneId },
+      {
+        runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: '' }) as never },
+        codexService: {
+          runChatPrompt: async (prompt: string) => {
+            promptSeen = prompt
+            return JSON.stringify({
+              reply: 'Refeita com o look atual.',
+              actions: [
+                {
+                  kind: 'update_scene',
+                  sceneId,
+                  imagePrompt: 'Close-up of STONEHOUND singing at the microphone.',
+                  // Mesmo se a IA devolver o ID antigo (lookV1) ou o frontal desatualizado (frontV1), o executor bloqueia e troca!
+                  referenceIds: [lookV1, frontV1, stageRef],
+                  requestGenerate: false,
+                },
+              ],
+            })
+          },
+        },
+      },
+    )
+
+    // O prompt enviado à IA não contém nem a roupa antiga, nem o ID da v1, nem a foto oficial, nem o frontal desatualizado
+    expect(promptSeen).not.toContain('Pulôver verde-limão')
+    expect(promptSeen).not.toContain('Verde-limão vivo no cantor')
+    expect(promptSeen).not.toContain(`id="${lookV1}"`)
+    expect(promptSeen).not.toContain(`id="${official}"`)
+    expect(promptSeen).not.toContain(`id="${frontV1}"`)
+    expect(promptSeen).toContain(`id="${lookV2}"`)
+
+    // Na cena atualizada, lookV1 virou lookV2 e frontV1 desatualizado foi removido
+    const updated = res.project.scenes.find((s) => s.id === sceneId)!
+    expect(updated.referenceIds).toEqual([lookV2, stageRef])
   })
 })

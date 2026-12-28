@@ -7,12 +7,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import { previewNeuralMemories } from './previewNeuralMemories'
 import { runReleaseAi } from '../production/releaseAi'
 import { DEFAULT_FIX, FRAME_PROBLEMS, type FrameFlag, type FrameLookalikes, type FrameProblem, type PreviewImageReview } from '../../../shared/atlasPreview/imageReview'
 import { displayImage, type PreviewProject, type PreviewReference, type PreviewReferenceJob, type PreviewScene } from '../../../shared/atlasPreview/contracts'
 import { sceneCamera } from '../../../shared/atlasPreview/shotAngles'
 import { projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { tellsStory } from '../../../shared/atlasPreview/presentations'
+import { isReferenceDependentStale, replaceSupersededReferences } from '../../../shared/atlasPreview/referenceConsistency'
 
 export interface ReviewFrame {
   sceneId: string; title: string; path: string
@@ -105,6 +107,8 @@ export async function reviewFramesWithAi(
   frames: readonly ReviewFrame[],
   references: readonly ReviewReference[],
   deps: NeuralChatRuntimeDeps,
+  /** Regras salvas pela pessoa: quebrá-las também é defeito. */
+  rules: readonly string[] = [],
 ): Promise<{ provider: string; flags: FrameFlag[] }> {
   const flags: FrameFlag[] = []
   let provider = ''
@@ -133,12 +137,13 @@ export async function reviewFramesWithAi(
 - outfit: o cantor usa roupa claramente diferente da referência;
 - band: músicos ou instrumentos diferentes dos da referência, a mais ou repetidos;
 - place: outro lugar, outro palco ou outra hora do dia em relação à referência de cenário;
-- position: alguém fora do palco ou trocado de lado em relação à posição pedida (diferença pequena é normal);
+- position: alguém fora do palco, cantor ou músico no meio do público ou com público entre ele e a banda, ou trocado de lado em relação à posição pedida (diferença pequena é normal);
 - script: a imagem não mostra a pessoa, o objeto ou a ação principal do texto pedido;
 - pose: corpo rígido, sorriso de propaganda ou gesto que ninguém faz;
 - mouth: cena de canto com a boca coberta, de costas ou longe demais para sincronizar os lábios;
 - anatomy: mãos, dedos, membros ou instrumento deformados;
 - framing: dois frames desta lista com o mesmo enquadramento e a mesma pose (aponte o segundo).`,
+        rules.length ? `REGRAS SALVAS PELO DIRETOR. Quebrar uma delas em um frame é defeito, com o tipo mais próximo da lista:\n${rules.map((rule) => `- ${rule}`).join('\n')}` : '',
         ANSWER_RULES,
       ].filter(Boolean).join('\n\n'),
     })
@@ -162,15 +167,23 @@ function framePositions(p: PreviewProject, scene: PreviewScene): string {
 }
 
 function reviewFrames(p: PreviewProject, scenes: readonly PreviewScene[]): ReviewFrame[] {
-  const lookId = p.automation?.references.find((job) => job.key === 'singer')?.referenceId
+  const validIds = new Set(p.references.map((r) => r.id))
+  const autoRefs = p.automation?.references ?? []
+  const staleIds = new Set(
+    autoRefs.filter((j) => j.referenceId && isReferenceDependentStale(autoRefs, j)).map((j) => j.referenceId!),
+  )
+  const lookId = autoRefs.find((job) => job.key === 'singer')?.referenceId
   const look = p.references.find((r) => r.id === lookId) ?? p.references.find((r) => r.role === 'singer')
   return scenes.flatMap((scene) => {
     const image = displayImage(scene)
     if (!image) return []
-    const hasSinger = scene.referenceIds.some((id) => p.references.find((r) => r.id === id)?.role === 'singer')
+    const normalized = replaceSupersededReferences(p.automation, scene.referenceIds, validIds).filter(
+      (id) => !staleIds.has(id),
+    )
+    const hasSinger = normalized.some((id) => p.references.find((r) => r.id === id)?.role === 'singer')
     return [{
       sceneId: scene.id, title: scene.title, path: image.path, track: scene.track, prompt: scene.imagePrompt, positions: framePositions(p, scene),
-      referenceIds: [...scene.referenceIds, ...(look && scene.track === 'singer' && !hasSinger ? [look.id] : [])],
+      referenceIds: [...normalized, ...(look && scene.track === 'singer' && !hasSinger ? [look.id] : [])],
     }]
   })
 }
@@ -192,7 +205,7 @@ export function createPreviewImageReviewer(deps: NeuralChatRuntimeDeps): Preview
       // Na primeira passada refaz-se a segunda do par; depois, a que acabou de ser refeita.
       const repeated = new Set(pairs.flatMap(({ sceneIds: [first, second] }) => asked.has(second) ? [second] : asked.has(first) && redone(first) ? [first] : []))
       const readable = reviewFrames(p, scenes).filter((f) => !unreadable.includes(f.sceneId))
-      const { flags } = await reviewFramesWithAi(readable, availableReferences(p), deps)
+      const { flags } = await reviewFramesWithAi(readable, availableReferences(p), deps, (await previewNeuralMemories(p)).fixedRules)
       return [
         ...flags.filter((f) => f.problem !== 'framing' || !repeated.has(f.sceneId)),
         ...[...repeated].map((sceneId): FrameFlag => ({ sceneId, problem: 'framing', note: 'Quase igual à imagem de outra cena.', fix: { replace: '', with: DEFAULT_FIX.framing } })),
@@ -240,7 +253,7 @@ export async function reviewPreviewImages(project: PreviewProject, withAi: boole
     const local = await findLookalikeFrames(frames)
     const report: PreviewImageReview = { ...local, checked: frames.length - local.unreadable.length, images }
     if (!withAi) return report
-    return { ...report, ai: await reviewFramesWithAi(frames.filter((f) => !local.unreadable.includes(f.sceneId)), availableReferences(project), deps) }
+    return { ...report, ai: await reviewFramesWithAi(frames.filter((f) => !local.unreadable.includes(f.sceneId)), availableReferences(project), deps, (await previewNeuralMemories(project)).fixedRules) }
   } finally {
     reviewing.delete(project.id)
   }

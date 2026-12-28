@@ -10,7 +10,7 @@ const mocks=vi.hoisted(()=>({
   createBatch:vi.fn(),getBatch:vi.fn(),getScene:vi.fn(),addScene:vi.fn(),startBatch:vi.fn(),approve:vi.fn(),register:vi.fn(),
   reconcileSceneImage:vi.fn(),acknowledgeSceneReconciliation:vi.fn(),
   removeProject:vi.fn(),editors:vi.fn(),editorAssets:vi.fn(),listBatches:vi.fn(),
-  musicPlan:vi.fn(),cast:vi.fn(),source:vi.fn(),track:vi.fn(),projects:vi.fn(),tracks:vi.fn()
+  musicPlan:vi.fn(),cast:vi.fn(),source:vi.fn(),track:vi.fn(),projects:vi.fn(),tracks:vi.fn(),memories:vi.fn()
 }))
 vi.mock('../../paths',()=>({getUserDataPath:()=>mocks.root}))
 vi.mock('../../repositories/projectRepository',()=>({projectRepository:{get:mocks.source,list:mocks.projects,remove:mocks.removeProject,create:()=>{mocks.created++;return{id:'isolated-flow'}}}}))
@@ -19,7 +19,7 @@ vi.mock('../../repositories/musicRepository',()=>({musicRepository:{get:mocks.tr
 vi.mock('../../repositories/flowImagesRegistry',()=>({flowImagesRegistry:{registerImage:mocks.register}}))
 vi.mock('../../repositories/flowVideoRepository',()=>({flowVideoRepository:{listBatches:mocks.listBatches,getBatch:mocks.getBatch,getScene:mocks.getScene}}))
 vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{createBatch:mocks.createBatch,addScene:mocks.addScene,startBatch:mocks.startBatch,approveSceneImage:mocks.approve,reconcileSceneImage:mocks.reconcileSceneImage,acknowledgeSceneReconciliation:mocks.acknowledgeSceneReconciliation}}))
-vi.mock('../liveDirector/LiveDirectorService',()=>({readArtistCastForChannel:mocks.cast}))
+vi.mock('../liveDirector/LiveDirectorService',()=>({readArtistCastForChannel:mocks.cast,readNeuralMemoriesForShow:mocks.memories}))
 vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
@@ -38,6 +38,7 @@ beforeEach(()=>{
   mocks.source.mockReturnValue({id:'source',workspace:'music',channelId:'channel',channelName:'Artista',name:'Show'})
   mocks.track.mockReturnValue({id:'track',projectId:'source',name:'Música',originalPath:mocks.audio})
   mocks.cast.mockReturnValue(null)
+  mocks.memories.mockResolvedValue({block:'',count:0,fixedRules:[]})
   mocks.projects.mockReturnValue([])
   mocks.tracks.mockReturnValue([])
   const batch=()=>({id:'batch',projectId:'isolated-flow',scenes:[...remoteScenes]})
@@ -971,6 +972,8 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
  })
  it('cenas da banda e do cantor ficam no lugar da foto de cenário e em cima do palco',async()=>{
    vi.useFakeTimers();castFixture()
+   const rule='proibido criar cantor fora do palco'
+   mocks.memories.mockResolvedValue({block:'- '+rule,count:1,fixedRules:[rule]})
    let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
    p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null},true,true)
    for(let i=0;i<40&&p.automation?.status!=='review';i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);p=syncPreview(p.id)}
@@ -982,7 +985,10 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
        expect(o.imagePrompt).toContain('LOCATION LOCK')
        expect(o.imagePrompt).toContain('ignore the place, landscape')
        expect(o.imagePrompt).toContain('stand ON the stage floor')
-       expect(o.imagePrompt).toContain('never empty seats')
+       // De perto, o público fica atrás da câmera: pedir plateia no quadro punha cabeças entre o cantor e a banda.
+       expect(o.imagePrompt).toContain('the camera is up on the stage')
+       expect(o.imagePrompt).not.toContain('FULL HOUSE')
+       expect(o.imagePrompt).toContain(rule)
        expect(o.refOverrides.includeIds.length).toBeLessThanOrEqual(5)
      }
    }
@@ -1014,8 +1020,12 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    expect(shotsFromOtherPreviews(p.id)).toEqual([])
    expect(openingsFromOtherPreviews(other.id).map(s=>s.title)).toEqual([p.scenes.find(s=>s.start<.05)!.title])
    expect(openingsFromOtherPreviews(p.id)).toEqual([])
+   // A regra vale também para as fotos de palco, que são o modelo de todas as cenas.
+   const reference=(key:string)=>mocks.addScene.mock.calls.map(c=>c[1].imagePrompt as string).find(t=>t.startsWith(p.automation!.references.find(r=>r.key===key)!.prompt))!
+   for(const key of ['front','rear','left','right'])expect(reference(key)).toContain(rule)
+   for(const key of ['stage','singer'])expect(reference(key)).not.toContain(rule)
    expect(sent('broll').length).toBeGreaterThan(0)
-   for(const o of sent('broll')){expect(o.imagePrompt).not.toContain('stand ON the stage floor');expect(o.imagePrompt).toContain('B-ROLL LOCK')}
+   for(const o of sent('broll')){expect(o.imagePrompt).not.toContain(rule);expect(o.imagePrompt).not.toContain('stand ON the stage floor');expect(o.imagePrompt).toContain('B-ROLL LOCK')}
    for(const track of ['band','singer','audience','broll'])for(const o of sent(track))expect(o.imagePrompt).toContain('REALISM: this is a real photograph')
    for(const track of ['band','singer','audience'])for(const o of sent(track))expect(o.imagePrompt).not.toContain('B-ROLL LOCK')
    expect(p.automation!.references.find(r=>r.key==='band')!.prompt).toContain('Remove any place shown in the attached sheet')
@@ -1135,6 +1145,18 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    // Também permite voltar à versão gerada anteriormente no Flow
    p=selectAutomaticReferenceVersion(p.id,p.revision,'band',prevRefId)
    expect(p.automation!.references.find(r=>r.key==='band')!.referenceId).toBe(prevRefId)
+ })
+ it('usa Nano Banana 2.1 quando ninguém escolheu o modelo e respeita quem escolheu o padrão do Flow',async()=>{
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
+   expect(p.imageModel).toBe('Nano Banana 2.1')
+   // Montagem antiga, gravada antes de existir a escolha
+   const file=path.join(getPreviewProjectDir(p.id),'plan.json')
+   const {imageModel:_unused,...old}=JSON.parse(fs.readFileSync(file,'utf8'))
+   fs.writeFileSync(file,JSON.stringify(old))
+   p=syncPreview(p.id)
+   expect(p.imageModel).toBe('Nano Banana 2.1')
+   p=await patchPreview(p.id,p.revision,{kind:'imageModel',imageModel:null})
+   expect(syncPreview(p.id).imageModel).toBeNull()
  })
  it('allows switching Flow image model to Nano Banana 2.1 while paused/failed and sends it to subsequent reference and frame jobs',async()=>{
    vi.useFakeTimers();castFixture()
@@ -1299,5 +1321,101 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=await patchPreview(p.id,p.revision,{kind:'imageModel',imageModel:'Nano Banana 2.1'})
    p=resumeAutomaticPreview(p.id,p.revision,true,true)
    expect(p.automation?.status).toBe('frames')
+ })
+
+ it('trocar a referência do cantor no início limpa o figurino antigo da ideia, invalida ângulos dependentes e nunca herda a referência antiga',async()=>{
+   vi.useFakeTimers();castFixture()
+   const concept={
+     title:'De Frente',story:'Show',mood:'Calma',
+     wardrobeSinger:'Pulôver verde-limão com broche branco',wardrobeSecond:'',wardrobeBand:'Moletom violeta',
+     scenery:'Velódromo coberto',props:'Microfone preto',lighting:'Luz branca',
+     palette:'Verde-limão vivo no cantor e violeta na pista',camera:'50mm',audience:'Público',moments:[],
+   }
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false,concept},true,true)
+   // Avança até concluir as referências (pausa antes de gerar frames)
+   for(let i=0;i<24&&p.automation?.phase!=='frames';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+     p=syncPreview(p.id)
+   }
+   p=pauseAutomaticPreview(p.id,p.revision)
+   await vi.advanceTimersByTimeAsync(3600)
+   p=syncPreview(p.id)
+   // Garante que nenhuma cena ainda teve imagem (ainda no início)
+   expect(p.scenes.every(s=>s.images.length===0)).toBe(true)
+   const oldSingerId=p.automation!.references.find(r=>r.key==='singer')!.referenceId!
+   const oldFrontId=p.automation!.references.find(r=>r.key==='front')!.referenceId!
+
+   // 1) Importa novo look do cantor do PC ainda antes dos frames: dependentes (front/left/right/rear) são invalidados!
+   const customLook=path.join(mocks.root,'jaqueta-roxa.png')
+   fs.writeFileSync(customLook,Buffer.from([137,80,78,71,1,2,3]))
+   p=importAutomaticReference(p.id,p.revision,'singer',customLook)
+   const singerAfterImport=p.automation!.references.find(r=>r.key==='singer')!
+   const frontAfterImport=p.automation!.references.find(r=>r.key==='front')!
+   expect(singerAfterImport.referenceId).not.toBe(oldSingerId)
+   expect(p.automation!.config.concept!.wardrobeSinger).toBe('')
+   expect(p.automation!.config.concept!.palette).toBe('')
+   // Dependentes gerados com o look antigo voltam para 'waiting' e a produção pausa na fase de referências
+   expect(frontAfterImport.status).toBe('waiting')
+   expect(frontAfterImport.referenceId).toBeUndefined()
+   expect(frontAfterImport.historyReferenceIds).toContain(oldFrontId)
+   expect(frontAfterImport.prompt).not.toContain('Verde-limão vivo no cantor')
+   expect(p.automation!.phase).toBe('references')
+   expect(p.automation!.status).toBe('paused')
+   // Cenas do cantor já escritas não mantêm a paleta antiga com a roupa descartada
+   for(const s of p.scenes.filter(x=>x.track==='singer')){
+     expect(s.imagePrompt).not.toContain('Verde-limão vivo no cantor')
+   }
+
+   // 1ª retomada: recria os ângulos dependentes com o novo look e pausa para revisão antes dos frames
+   mocks.addScene.mockClear()
+   p=resumeAutomaticPreview(p.id,p.revision,true,true)
+   for(let i=0;i<30&&p.automation?.status==='references';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.phase).toBe('frames')
+   expect(p.automation?.status).toBe('paused')
+   expect(p.scenes.every(s=>s.images.length===0)).toBe(true)
+
+   // 2ª retomada: gera todas as cenas usando APENAS o novo look e os novos ângulos, nunca os antigos
+   p=resumeAutomaticPreview(p.id,p.revision,true,true)
+   for(let i=0;i<60&&p.automation?.status!=='review';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.status).toBe('review')
+   const oldSingerPath=p.references.find(r=>r.id===oldSingerId)!.path
+   const oldFrontPath=p.references.find(r=>r.id===oldFrontId)!.path
+   const newSingerPath=p.references.find(r=>r.id===singerAfterImport.referenceId)!.path
+   for(const [,payload] of mocks.addScene.mock.calls){
+     expect(payload.refOverrides.includeIds).not.toContain(oldSingerPath)
+     expect(payload.refOverrides.includeIds).not.toContain(oldFrontPath)
+   }
+   const singerCalls=mocks.addScene.mock.calls.filter(([,payload])=>payload.refOverrides.includeIds.includes(newSingerPath))
+   expect(singerCalls.length).toBeGreaterThan(0)
+
+   // 2) Depois de pronto (review), importar outro look sem refazer Palco completo: generatePreviewImages recusa anexar Palco completo desatualizado!
+   const secondLook=path.join(mocks.root,'jaqueta-preta.png')
+   fs.writeFileSync(secondLook,Buffer.from([137,80,78,71,4,5,6]))
+   const staleFrontBefore=p.automation!.references.find(r=>r.key==='front')!.referenceId!
+   const staleFrontPath=p.references.find(r=>r.id===staleFrontBefore)!.path
+   const stagePath=p.references.find(r=>r.id===p.automation!.references.find(r=>r.key==='stage')!.referenceId)!.path
+   p=importAutomaticReference(p.id,p.revision,'singer',secondLook)
+   const thirdSingerId=p.automation!.references.find(r=>r.key==='singer')!.referenceId!
+   const thirdSingerPath=p.references.find(r=>r.id===thirdSingerId)!.path
+   const singerScene=p.scenes.find(s=>s.track==='singer')!
+   mocks.addScene.mockClear()
+   await generatePreviewImages(p.id,p.revision,[singerScene.id],true,true)
+   const sent=mocks.addScene.mock.calls[0]![1]
+   expect(sent.refOverrides.includeIds).toContain(thirdSingerPath)
+   expect(sent.refOverrides.includeIds).toContain(stagePath)
+   expect(sent.refOverrides.includeIds).not.toContain(oldSingerPath)
+   expect(sent.refOverrides.includeIds).not.toContain(newSingerPath)
+   expect(sent.refOverrides.includeIds).not.toContain(staleFrontPath)
+   expect(sent.imagePrompt).toContain('WARDROBE LOCK:')
  })
 })

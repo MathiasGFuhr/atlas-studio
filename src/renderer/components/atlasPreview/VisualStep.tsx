@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Check, Image, Loader2, Map as MapIcon, Pause, Play, RefreshCw, Upload } from 'lucide-react'
 import { automationRunning, dependentReferenceJobs, displayImage, type PreviewProject, type PreviewReference, type PreviewReferenceJob, type PreviewReferenceRegenerateInput } from '../../../shared/atlasPreview/contracts'
+import { isReferenceDependentStale, staleDependentReferenceJobs } from '../../../shared/atlasPreview/referenceConsistency'
 import { Modal } from '../Modal'
 import { Button, Field, thumbUrl } from './controls'
 import { uncertainImages, uncertainNames, uncertainTitle, type PreviewStep } from './previewSteps'
@@ -117,15 +118,19 @@ export function VisualStep({p,busy,slot,modelField,onOpenStage,onPause,onResume,
   </>
 
   const refsReady=a.references.filter(r=>r.status==='ready').length
+  const staleDependents=staleDependentReferenceJobs(a.references)
+  const staleKeys=new Set(staleDependents.map(j=>j.key))
+  const firstStaleRoot=staleDependents.find(j=>!j.dependencies.some(k=>staleKeys.has(k)))??staleDependents[0]??null
   const people=a.references.filter(j=>!j.cameraId),angles=a.references.filter(j=>j.cameraId)
   const stopped=!running&&a.status!=='review'
   const card=(j:PreviewReferenceJob,index:number,big:boolean)=>{
     const versions=jobVersions(j,p.references),ref=p.references.find(r=>r.id===j.referenceId)??versions.at(-1)
     const working=['queued','running'].includes(j.status)
-    const label=j.pendingRegenerate?'Será refeita ao concluir':j.status==='ready'?'':statuses[j.status]
-    return <button type="button" key={j.key} className={'ap-visual-card'+(big&&index===0?' ap-visual-main':'')+(ref&&j.status!=='ready'?' ap-visual-redo':'')} aria-label={`Abrir ${j.title}${label?`, ${label}`:''}`} onClick={()=>openReference(j)}>
+    const stale=staleKeys.has(j.key)
+    const label=j.pendingRegenerate?'Será refeita ao concluir':stale?'Desatualizada':j.status==='ready'?'':statuses[j.status]
+    return <button type="button" key={j.key} className={'ap-visual-card'+(big&&index===0?' ap-visual-main':'')+(ref&&(j.status!=='ready'||stale)?' ap-visual-redo':'')} aria-label={`Abrir ${j.title}${label?`, ${label}`:''}`} onClick={()=>openReference(j)}>
       {ref?<img src={thumbUrl(ref.url,big&&index===0?1080:360)} alt=""/>:<span className="ap-visual-blank">{working?<Loader2 size={24} className="ap-spin"/>:<Image size={24}/>}</span>}
-      <span className="ap-visual-name">{j.title}{label&&<small className={j.status==='failed'?'ap-bad':undefined}>{working&&ref&&<Loader2 size={12} className="ap-spin"/>} {label}</small>}</span>
+      <span className="ap-visual-name">{j.title}{label&&<small className={j.status==='failed'||stale?'ap-bad':undefined}>{working&&ref&&<Loader2 size={12} className="ap-spin"/>} {label}</small>}</span>
     </button>
   }
   return <>
@@ -133,6 +138,7 @@ export function VisualStep({p,busy,slot,modelField,onOpenStage,onPause,onResume,
     <div className="ap-step-intro"><div><h2>{visualTitle(p)}</h2><p>{visualText(p)}</p></div>{stopped&&<Button secondary disabled={busy} onClick={onFinish}>Encerrar e editar à mão</Button>}</div>
     {a.status!=='review'&&<div className="ap-visual-progress"><div><span>Visual: {refsReady} de {a.references.length}</span><progress aria-label="Imagens do visual prontas" max={Math.max(1,a.references.length)} value={refsReady}/></div><div><span>Cenas: {ready} de {p.scenes.length}</span><progress aria-label="Cenas prontas" max={Math.max(1,p.scenes.length)} value={ready}/></div></div>}
     {a.error&&<p role="alert" className="ap-error">{a.error}</p>}
+    {!running&&staleDependents.length>0&&<div className="ap-notice-line" role="status"><p><strong>Referências dependentes desatualizadas.</strong> {staleDependents.map(d=>d.title).join(', ')} ainda mostram a versão anterior e não são usadas nas novas cenas. Refaça para alinhar os ângulos do palco com a nova referência.</p>{firstStaleRoot&&<Button secondary disabled={busy||scenesBusy} onClick={()=>void onRegenerateReference({key:firstStaleRoot.key,includeDependents:true,confirmedPaidRun:true,uploadConsent:true})}><RefreshCw size={14}/> Refazer dependentes</Button>}</div>}
     {!running&&reviewNotes(p).map(n=><div key={n.key} className="ap-notice-line" role="status"><p><strong>{n.title}.</strong> {n.note}</p><Button secondary aria-label={`Ver ${n.title}`} onClick={()=>{const job=a.references.find(j=>j.key===n.key);if(job)openReference(job)}}>Ver imagem</Button></div>)}
     {a.imageReview?.skipped?.references&&<p className="ap-hint" role="status">O visual seguiu sem a conferência da IA: {a.imageReview.skipped.references}</p>}
     {uncertainItems.length>0&&<div className="ap-notice-line" role="region" aria-label="Imagens sem confirmação"><p><strong>{uncertainTitle(uncertainItems.length)}.</strong> {uncertainNames(uncertainItems)}{uncertainItems[0]?.detail?` · ${uncertainItems[0].detail}`:''}</p><div className="ap-stage-toolbar"><Button secondary disabled={busy} onClick={()=>void onReconcile(false)}><RefreshCw size={14}/> Conferir no Flow</Button><Button secondary disabled={busy} onClick={()=>void onReconcile(true)}>Já conferi, liberar</Button></div></div>}
@@ -145,7 +151,7 @@ export function VisualStep({p,busy,slot,modelField,onOpenStage,onPause,onResume,
       {activeJob&&<Modal open size="xl" title={activeJob.title} onClose={()=>setModalKey(null)}>
         <div className="ap-shell ap-ref-dialog">
           <div className="ap-panel-head">
-            <p>{activeJob.pendingRegenerate?'Será refeita ao concluir':statuses[activeJob.status]}{lockReason?` · ${lockReason}`:''}</p>
+            <p>{activeJob.pendingRegenerate?'Será refeita ao concluir':isReferenceDependentStale(a.references,activeJob)?'Desatualizada — feita com versão anterior':statuses[activeJob.status]}{lockReason?` · ${lockReason}`:''}</p>
             <div className="ap-stage-toolbar">
               <Button secondary disabled={!!lockReason} onClick={()=>void importFromPc(activeJob.key)}><Upload size={14}/> Usar uma foto do computador</Button>
               {!regenMode&&<Button secondary disabled={!!lockReason} onClick={()=>setRegenMode(true)}><RefreshCw size={14}/> Criar outra</Button>}

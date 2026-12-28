@@ -114,7 +114,8 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
   const duo = singers.length > 1
   const musicians = layout.entities.filter((e) => e.kind === 'musician').map((e) => e.name)
   const bpm = getFlowMusicSnapshot(project.sourceProjectId, project.trackId).plan?.bpm
-  const { moments, ...idea } = config.concept ?? { moments: [] }
+  // Figurinos vêm exclusivamente das imagens de look (que podem mudar na etapa Visual), nunca do texto das cenas.
+  const { moments, wardrobeSinger: _wardrobeSinger, wardrobeSecond: _wardrobeSecond, wardrobeBand: _wardrobeBand, ...idea } = config.concept ?? { moments: [] }
 
   const elsewhere = shotsFromOtherPreviews(project.id)
   const openings = openingsFromOtherPreviews(project.id)

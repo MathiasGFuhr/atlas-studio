@@ -157,6 +157,12 @@ export interface PreviewReferenceJob {
   status: ReferenceJobStatus; flowSceneId?: string; referenceId?: string; error?: string;
   historyReferenceIds?: string[];
   pendingRegenerate?: boolean;
+  /** Referências de origem ativas quando cada versão deste item foi gerada (detecta dependentes desatualizados). */
+  versionParents?: Record<string, Record<string, string>>;
+  /** Snapshot temporário das dependências enviadas no job atualmente em fila/execução. */
+  pendingParents?: Record<string, string>;
+  /** Verdadeiro quando o usuário substituiu/alterou esta referência após a geração inicial. */
+  customOverride?: boolean;
 }
 export const PreviewReferenceRegenerateInputSchema = z.object({
   key: z.string().trim().min(1).max(64),
@@ -205,11 +211,14 @@ export function automaticFrameQueue(p: Pick<PreviewProject,'scenes'|'automation'
   return p.scenes.filter(s => p.automation?.sceneReferences?.[s.id] && !s.images.length && !s.locked && s.imagePrompt.trim() && s.generation?.status!=='uncertain')
 }
 export const automationRunning = (a: PreviewAutomation|undefined) => !!a && ['analyzing','references','frames'].includes(a.status)
+/** Modelo de imagem do Flow numa montagem em que ninguém escolheu outro. */
+export const DEFAULT_PREVIEW_IMAGE_MODEL = 'Nano Banana 2.1'
 export interface PreviewProject {
   schemaVersion: 1; id: string; sourceProjectId: string; trackId: string; name: string; channelName: string|null;
   masterPath: string; masterUrl: string; duration: number; mode: z.infer<typeof PreviewModeSchema>;
   revision: number; layoutId: string; layouts: StageLayout[]; references: PreviewReference[]; scenes: PreviewScene[];
   captions?: PreviewCaption[];
+  /** `null` é escolha explícita: usa o modelo ativo no Flow. */
   imageModel?: string|null;
   /** O usuário deixou a IA criar, mover e remover câmeras do palco. Sem isso, só ele mexe. */
   aiCameras?: boolean;
@@ -338,6 +347,17 @@ export function formatPreviewError(error: unknown): string {
   const raw = String(error instanceof Error ? error.message : error)
     .replace(/^Error invoking remote method '[^']+':\s*(?:(?:Zod)?Error:\s*)?/i, '')
     .trim()
+  if (/you['’]ve hit your usage limit|usage limit|rate.?limit|quota exceeded/i.test(raw)) {
+    const retryAt = /try again at ([^.\n]+)/i.exec(raw)?.[1]?.trim()
+    return retryAt
+      ? `O Codex atingiu o limite de uso da conta. Tente novamente às ${retryAt} ou troque para Claude ou Antigravity.`
+      : 'O Codex atingiu o limite de uso da conta. Aguarde a renovação da cota ou troque para Claude ou Antigravity.'
+  }
+  if (/^Reading prompt from stdin/i.test(raw)) {
+    const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    const errLine = [...lines].reverse().find((l) => /^ERROR:\s*/i.test(l))
+    if (errLine) return errLine.replace(/^ERROR:\s*/i, '').trim().slice(0, 320)
+  }
   if (raw.startsWith('[') && raw.endsWith(']')) {
     try {
       const parsed = JSON.parse(raw) as unknown

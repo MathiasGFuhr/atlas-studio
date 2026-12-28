@@ -2,6 +2,12 @@ import { brollMayShowPerformance } from '../../../shared/atlasPreview/sceneReali
 import { sceneAngle, SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { PRESENTATIONS } from '../../../shared/atlasPreview/presentations'
 import { openingRule, type OpeningShot } from './previewOpening'
+import {
+  conceptForAiContext,
+  isReferenceDependentStale,
+  isReferenceOverridden,
+  supersededReferenceIds,
+} from '../../../shared/atlasPreview/referenceConsistency'
 import { voiceLabel } from '../../../shared/atlasPreview/voices'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -354,18 +360,35 @@ export function buildFullPreviewDirectorPrompt(params: {
         .join('\n')
     : '(sem câmeras)'
 
-  const refsSummary = project.references.length
-    ? project.references
-        .map((r) => `- id="${r.id}" | role=${r.role} | "${r.name}" | arquivo=${r.path}`)
+  const validRefIds = new Set(project.references.map((r) => r.id))
+  const supersededRefs = supersededReferenceIds(project.automation, validRefIds)
+  const autoRefs = project.automation?.references ?? []
+  const staleRefs = new Set(
+    autoRefs
+      .filter((j) => j.referenceId && isReferenceDependentStale(autoRefs, j))
+      .map((j) => j.referenceId!),
+  )
+  const activeRefs = project.references.filter((r) => !supersededRefs.has(r.id) && !staleRefs.has(r.id))
+  const refsSummary = activeRefs.length
+    ? activeRefs
+        .map((r) => {
+          const autoKey = autoRefs.find((j) => j.referenceId === r.id)?.key
+          return `- id="${r.id}" | role=${r.role}${autoKey ? ` | key="${autoKey}" (ATIVA)` : ''} | "${r.name}" | arquivo=${r.path}`
+        })
         .join('\n')
     : '(sem referências cadastradas)'
 
-  const autoRefsSummary = project.automation?.references?.length
-    ? project.automation.references
-        .map(
-          (j) =>
-            `- key="${j.key}" | role=${j.role} | "${j.title}" | status=${j.status} | versões=${j.historyReferenceIds?.length ?? (j.referenceId ? 1 : 0)} | prompt="${j.prompt.replace(/\s+/g, ' ').slice(0, 260)}"`,
-        )
+  const autoRefsSummary = autoRefs.length
+    ? autoRefs
+        .map((j) => {
+          const stale = j.referenceId ? isReferenceDependentStale(autoRefs, j) : false
+          const hidePrompt =
+            ['singer', 'singer2', 'duo', 'band'].includes(j.key) || isReferenceOverridden(j)
+          const promptNote = hidePrompt
+            ? 'visual definido exclusivamente pela imagem ativa (não copiar texto antigo de figurino/ideia)'
+            : `prompt="${j.prompt.replace(/\s+/g, ' ').slice(0, 260)}"`
+          return `- key="${j.key}" | role=${j.role} | "${j.title}" | status=${stale ? 'desatualizada (regerar)' : j.status}${j.referenceId ? ` | refId="${j.referenceId}"` : ''} | versões=${j.historyReferenceIds?.length ?? (j.referenceId ? 1 : 0)} | ${promptNote}`
+        })
         .join('\n')
     : '(sem referências de produção automática)'
 
@@ -441,8 +464,9 @@ export function buildFullPreviewDirectorPrompt(params: {
     .map((m) => `${m.role === 'user' ? 'Diretor' : 'IA'}${m.scene ? ` [sobre a cena id="${m.scene.id}" "${m.scene.title}"]` : ''}: ${m.text.slice(0, 500)}`)
     .join('\n')
 
+  const sanitizedConcept = conceptForAiContext(project)
   const autoBrief = project.automation?.config
-    ? `Tipo de clipe: ${PRESENTATIONS[project.automation.config.presentation].direction} | Formação: ${project.automation.config.formation} | Com banda: ${project.automation.config.withBand ? 'sim' : 'não'} | Com plateia: ${project.automation.config.audience ? 'sim' : 'não'} | Brief: ${project.automation.config.brief || '(padrão)'}${project.automation.config.concept ? ` | Ideia aprovada pelo usuário: ${JSON.stringify(project.automation.config.concept)}` : ''}`
+    ? `Tipo de clipe: ${PRESENTATIONS[project.automation.config.presentation].direction} | Formação: ${project.automation.config.formation} | Com banda: ${project.automation.config.withBand ? 'sim' : 'não'} | Com plateia: ${project.automation.config.audience ? 'sim' : 'não'} | Brief: ${project.automation.config.brief || '(padrão)'}${sanitizedConcept ? ` | Ideia aprovada pelo usuário (referências visuais ativas prevalecem sobre qualquer detalhe antigo): ${JSON.stringify(sanitizedConcept)}` : ''}`
     : `Modo: ${project.mode}`
 
   const lyricsBlock = context.songLyrics.trim()
@@ -503,7 +527,8 @@ export function buildFullPreviewDirectorPrompt(params: {
     `B-ROLL: é o mundo real da música, fora da apresentação: algo concreto que a letra daquele trecho cita (estrada, casa, janela, carta, chuva, animal, carro) ou o lugar e os arredores verdadeiros, reconhecível de imediato e com algo simples acontecendo. ${brollMayShowPerformance(project.automation?.config.presentation) ? 'Este é um clipe musical com história: o cantor pode aparecer no B-roll vivendo a letra, sem cantar e com a foto dele anexada (aí não escreva "no people"); nas cenas singer ele canta dentro da história, nos lugares dela, sem palco e sem microfone.' : 'PROIBIDO mostrar banda, cantor, músicos, instrumentos, microfone, equipamento, palco, bastidor ou luzes de show no B-roll: eles já têm faixa própria. Se o usuário quiser vê-los, use as faixas band ou singer.'} Mantenha a mesma região, hora do dia e luz do cenário e escreva "no people, no silhouettes, no musical instruments, no microphones" no imagePrompt. Nunca abstração ou textura solta.`,
     'PALCO DE LONGE COM LUZES NA BATIDA: exceção à regra do B-roll, para show ao vivo e DVD. Quando o usuário pedir o palco de longe ou luzes no ritmo da música, use a faixa broll com "stageLights":true: "extreme wide" do palco inteiro, pequeno, visto de muito longe, elenco minúsculo e sem rosto. O vídeo vai para o ComfyUI, que ouve a música. Em videoPrompt descreva só a câmera, lenta ou parada, e escreva que as luzes do palco pulsam "in time with the music". Sem estrobo. Não escreva "no people" nem "no stage" nessas cenas. Prefira entrada de refrão e trechos instrumentais, poucos por música.',
     'REALISMO em todas as faixas: escreva só o que uma equipe conseguiria filmar hoje com câmera de verdade: pele natural, mãos corretas, proporções reais, objetos usados, luz de uma fonte do lugar. Nada de CGI, efeito mágico, objeto flutuando, brilho sem fonte, pose ou imagem de banco.',
-    'LADO DO PÚBLICO: em clipe com plateia, cantor e banda tocam de frente para ela. Com a câmera virada para o palco, atrás deles fica só o fundo do palco, nunca plateia, cadeiras ou balcão; o público só aparece além deles quando a câmera está atrás do elenco, que então é visto de costas.',
+    'LADO DO PÚBLICO: em clipe com plateia, cantor e banda tocam de frente para ela. Com a câmera virada para o palco, atrás deles fica só o fundo do palco, nunca plateia, cadeiras ou balcão; o público só aparece além deles quando a câmera está atrás do elenco, que então é visto de costas. De perto (qualquer "angle"), a câmera está em cima do palco e o público fica fora do quadro. Para mostrar cantor e público juntos, use a câmera frontal do mapa em "cameraName", sem "angle".',
+    'FIGURINO: a roupa de cada pessoa é a da foto do figurino do clipe, que pode ter mudado depois da ideia aprovada. Não descreva roupa, cor de roupa nem acessório no `imagePrompt`, e nunca anexe a foto oficial no lugar da do figurino.',
     'PLATEIA: a câmera fica dentro do público, na altura dos olhos, nunca em cima do palco. Quem está em destaque aparece no meio das pessoas, atrás da grade, no mesmo tamanho dos vizinhos.',
     'ORIGINALIDADE: cada clipe tem cenas próprias, nascidas da letra e do lugar, com cara de filmagem real: gente comum, gesto espontâneo, luz com origem visível, sem pose. Se a cena serviria igual em outro clipe, troque por algo que só faz sentido nesta letra.',
     ...(params.usedElsewhere?.length ? [`Ideias já usadas em outros clipes do usuário, não repita: ${params.usedElsewhere.map((s) => `[${s.track}] ${s.title}`).join('; ')}.`] : []),
