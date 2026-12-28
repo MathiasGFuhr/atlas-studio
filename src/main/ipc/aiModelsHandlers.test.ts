@@ -17,7 +17,7 @@ const KEY = 'gsk_abcdefghijklmnop7f3a'
 const groq = { provider: 'groq', apiKey: KEY, noBillingConfirmed: true }
 
 describe('ponte dos modelos gratuitos', () => {
-  const hub = { getSnapshot: vi.fn(), setEnabled: vi.fn(), saveKey: vi.fn(), clearKey: vi.fn(), testProvider: vi.fn(), listUsage: vi.fn(), syncCatalog: vi.fn() }
+  const hub = { getSnapshot: vi.fn(), setEnabled: vi.fn(), setAutoRotate: vi.fn(), saveKey: vi.fn(), clearKey: vi.fn(), testProvider: vi.fn(), listUsage: vi.fn(), syncCatalog: vi.fn() }
   const call = async (name: string, ...args: unknown[]) => handlers.get(`aiModels:${name}`)!({}, ...args)
 
   beforeEach(async () => {

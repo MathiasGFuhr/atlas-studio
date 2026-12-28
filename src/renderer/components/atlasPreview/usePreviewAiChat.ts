@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { getAtlasApi } from '../../lib/api'
 import type { PlaybackStore } from '../../lib/editor/playbackStore'
 import type { PreviewAiChatMessage, PreviewAiProvider, PreviewAiProviderStatus } from '../../../shared/atlasPreview/chat'
@@ -13,6 +13,7 @@ export interface PreviewAiChatOptions {
   store: PlaybackStore
   selectedSceneId: string | null
   disabled: boolean
+  onSelectProvider?: (provider: PreviewAiProvider) => void
   onProjectUpdate: (next: PreviewProject, focusSceneId: string | null, seekSec: number | null) => void
   onExternalSync: (flags: { videoProductionUpdated?: boolean; comfyConfigUpdated?: boolean }) => void
 }
@@ -47,13 +48,17 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
   latest.current = options
   const [messages, setMessages] = useState<PreviewAiChatMessage[]>([])
   const [providers, setProviders] = useState<PreviewAiProviderStatus[]>([])
-  const [provider, setProvider] = useState<PreviewAiProvider | ''>('')
+  const [provider, setLocalProvider] = useState<PreviewAiProvider | ''>(project.aiProvider ?? '')
   const [input, setInput] = useSessionState(`atlas.preview.${project.id}.chat`, '')
   const [voiceDraft, setVoiceDraft] = useState<VoiceAudioMeta | null>(null)
   const queue = queueFor(project.id)
   const jobs = useSyncExternalStore(queue.subscribe, queue.getSnapshot, queue.getSnapshot)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (project.aiProvider) setLocalProvider(project.aiProvider)
+  }, [project.aiProvider])
 
   useEffect(() => {
     let alive = true
@@ -63,19 +68,26 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
         if (!alive) return
         setMessages(snap.messages)
         setProviders(snap.providers)
-        setProvider((prev) =>
-          prev && snap.providers.some((item) => item.id === prev && item.ready)
-            ? prev
-            : snap.providers.find((item) => item.ready)?.id ?? '',
-        )
+        setLocalProvider((prev) => {
+          const preferred = latest.current.project.aiProvider ?? (prev || null)
+          if (preferred && snap.providers.some((item) => item.id === preferred)) return preferred
+          return snap.providers.find((item) => item.ready)?.id ?? ''
+        })
       })
       .catch((err) => { if (alive) setError(formatPreviewError(err)) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
   }, [project.id])
 
+  const setProvider = useCallback((next: PreviewAiProvider) => {
+    setLocalProvider(next)
+    queue.retargetWaiting(next)
+    latest.current.onSelectProvider?.(next)
+  }, [queue])
+
   const readyProviders = providers.filter((item) => item.ready)
-  const effectiveProvider = provider || readyProviders[0]?.id || ''
+  const effectiveProvider: PreviewAiProvider | '' =
+    readyProviders.length === 0 ? '' : provider || readyProviders[0]?.id || ''
 
   useEffect(() => queue.onSettled((job, result) => {
     if (!result) {
@@ -141,7 +153,7 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
     messages, providers, readyProviders, effectiveProvider, setProvider,
     input, setInput, voiceDraft, setVoiceDraft,
     /** Pedidos em andamento, na fila ou com falha. `sending`: algum ainda vai responder. */
-    jobs, sending: jobs.some(active), loading, error, submit, clear, discard, retry: (id: string) => queue.retry(id),
+    jobs, sending: jobs.some(active), loading, error, submit, clear, discard, retry: (id: string) => queue.retry(id, (effectiveProvider || undefined) as PreviewAiProvider | undefined),
   }
 }
 

@@ -11,6 +11,11 @@ import type {
   PreviewAiSendResult,
 } from '../../../shared/atlasPreview/chat'
 import { isObjectReferenceKey, MAX_SCENE_OBJECTS } from '../../../shared/atlasPreview/storyObjects'
+import {
+  applyReferenceRevisionNote,
+  isReferenceDependentStale,
+  replaceSupersededReferences,
+} from '../../../shared/atlasPreview/referenceConsistency'
 import { PreviewAiActionSchema } from '../../../shared/atlasPreview/chat'
 import { usableVoiceTurns, voiceFromText, voiceTakes, type PreviewVoice } from '../../../shared/atlasPreview/voices'
 import { readPreviewVoices } from './previewVoiceStore'
@@ -447,8 +452,20 @@ function findReferences(
   }
   if (want === 'camera') {
     const index = layout?.cameras.findIndex((c) => c.id === cameraId) ?? -1
-    const photo = byId(layout?.cameras[index]?.photoRefId) ?? byKey(CAMERA_REFERENCE_KEYS[index] ?? 'front') ?? byKey('front')
+    const autoRefs = project.automation?.references ?? []
+    const freshCameraKey = (key: string) => {
+      const job = autoRefs.find((r) => r.key === key)
+      return job?.referenceId && !isReferenceDependentStale(autoRefs, job) ? byId(job.referenceId) : undefined
+    }
+    const camPhotoId = layout?.cameras[index]?.photoRefId
+    const camPhotoJob = camPhotoId ? autoRefs.find((r) => r.referenceId === camPhotoId || r.historyReferenceIds?.includes(camPhotoId)) : undefined
+    const camPhoto = camPhotoId && (!camPhotoJob || !isReferenceDependentStale(autoRefs, camPhotoJob))
+      ? byId(camPhotoJob?.referenceId ?? camPhotoId)
+      : undefined
+    const photo = camPhoto ?? freshCameraKey(CAMERA_REFERENCE_KEYS[index] ?? 'front') ?? freshCameraKey('front')
     if (photo) return [photo]
+    const stageFallback = byKey('stage')
+    return stageFallback ? [stageFallback] : []
   }
   return present([findReferenceByRoleOrName(project, want)])
 }
@@ -481,15 +498,14 @@ function findReferenceByRoleOrName(
   return project.references.find((r) => r.role === want && !story.has(r.id))
 }
 
-/** Foto oficial → figurino do clipe feito a partir dela. A oficial na cena refeita trocava a roupa só ali. */
-function wardrobeByOfficial(project: PreviewProject): Map<string, string> {
-  const known = new Set(project.references.map((r) => r.id)), out = new Map<string, string>()
-  for (const key of ['singer', 'singer2', 'duo', 'band']) {
-    const job = project.automation?.references.find((r) => r.key === key)
-    if (!job?.referenceId || !known.has(job.referenceId)) continue
-    for (const id of job.sourceIds) if (!out.has(id)) out.set(id, job.referenceId)
-  }
-  return out
+/** Referências dependentes já desatualizadas (ex.: Palco completo de antes da troca de roupa) não devem ser anexadas. */
+function staleDependentReferenceIds(project: PreviewProject): Set<string> {
+  const autoRefs = project.automation?.references ?? []
+  return new Set(
+    autoRefs
+      .filter((j) => j.referenceId && isReferenceDependentStale(autoRefs, j))
+      .map((j) => j.referenceId!),
+  )
 }
 
 function resolveReferenceIds(
@@ -502,6 +518,7 @@ function resolveReferenceIds(
 ): string[] {
   const validSet = new Set(project.references.map((r) => r.id))
   const story = storyObjectIds(project)
+  const staleDeps = staleDependentReferenceIds(project)
   const isForbiddenForNonVocal = (refId: string) => {
     if (track === 'singer' || story.has(refId)) return false
     const ref = project.references.find((r) => r.id === refId)
@@ -512,13 +529,15 @@ function resolveReferenceIds(
 
   let picked: string[] = []
   if (explicitIds && explicitIds.length > 0) {
-    picked = explicitIds.filter((id) => validSet.has(id) && !isForbiddenForNonVocal(id))
+    picked = replaceSupersededReferences(project.automation, explicitIds, validSet)
+      .filter((id) => validSet.has(id) && !staleDeps.has(id) && !isForbiddenForNonVocal(id))
   } else if (roles && roles.length > 0) {
     picked = roles
       .flatMap((r) => findReferences(project, r, cameraId).map((ref) => ref.id))
-      .filter((id) => !isForbiddenForNonVocal(id))
+      .filter((id) => !staleDeps.has(id) && !isForbiddenForNonVocal(id))
   } else if (fallbackIds && fallbackIds.length > 0) {
-    picked = fallbackIds.filter((id) => validSet.has(id) && !isForbiddenForNonVocal(id))
+    picked = replaceSupersededReferences(project.automation, fallbackIds, validSet)
+      .filter((id) => validSet.has(id) && !staleDeps.has(id) && !isForbiddenForNonVocal(id))
   }
 
   if (picked.length === 0) {
@@ -532,11 +551,10 @@ function resolveReferenceIds(
             : ['stage']
     picked = defaultRoles
       .flatMap((r) => findReferences(project, r, cameraId).map((ref) => ref.id))
-      .filter((id) => !isForbiddenForNonVocal(id))
+      .filter((id) => !staleDeps.has(id) && !isForbiddenForNonVocal(id))
   }
 
-  const wardrobe = wardrobeByOfficial(project)
-  const all = [...new Set(picked.map((id) => wardrobe.get(id) ?? id))]
+  const all = replaceSupersededReferences(project.automation, picked, validSet).filter((id) => !staleDeps.has(id))
   return [...all.filter((id) => !story.has(id)).slice(0, 3), ...all.filter((id) => story.has(id)).slice(0, MAX_SCENE_OBJECTS)]
 }
 
@@ -893,10 +911,11 @@ export function executePreviewAiActions(params: {
           action.cameraId || action.cameraName
             ? resolveCameraId(nextLayout, nextTrack, action.cameraId, action.cameraName, target.cameraId)
             : target.cameraId
+        const validRefIds = new Set(project.references.map((r) => r.id))
         const nextRefIds =
           action.referenceIds || action.referenceRoles || nextTrack !== target.track
             ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId)
-            : target.referenceIds
+            : replaceSupersededReferences(project.automation, target.referenceIds, validRefIds)
         const wasSinging = crowdSinging(target)
         const singing = nextTrack === 'audience' && (action.singing ?? wasSinging)
         const nextImagePrompt =
@@ -1004,10 +1023,11 @@ export function executePreviewAiActions(params: {
             action.cameraId || action.cameraName
               ? resolveCameraId(nextLayout, nextTrack, action.cameraId, action.cameraName, target.cameraId)
               : target.cameraId
+          const validRefIds = new Set(project.references.map((r) => r.id))
           const nextRefIds =
             action.referenceIds || action.referenceRoles || nextTrack !== target.track
               ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId)
-              : target.referenceIds
+              : replaceSupersededReferences(project.automation, target.referenceIds, validRefIds)
           const rawImgPrompt =
             action.imagePrompt != null
               ? action.imagePrompt
@@ -1696,12 +1716,10 @@ export function executePreviewAiActions(params: {
         }
         if (action.prompt?.trim()) {
           job.prompt = action.prompt.trim().slice(0, 8000)
+          job.customOverride = true
         } else if (action.adjustment?.trim()) {
-          const marker = '\nDirector revision note:'
-          const base = job.prompt.includes(marker)
-            ? job.prompt.slice(0, job.prompt.indexOf(marker)).trimEnd()
-            : job.prompt.trimEnd()
-          job.prompt = `${base}${marker} ${action.adjustment.trim()}`.slice(0, 8000)
+          job.prompt = applyReferenceRevisionNote(job.prompt, job.key, action.adjustment)
+          job.customOverride = true
         } else {
           applied.push({ kind: action.kind, status: 'skipped', summary: `Nenhum texto informado para "${job.title}".`, error: 'Prompt vazio.' })
           continue
@@ -1817,10 +1835,15 @@ export async function sendPreviewChat(
     throw new Error('A montagem mudou antes do envio. Tente novamente.')
   }
   const providers = listPreviewAiProviders(deps)
-  const chosenProvider: PreviewAiProvider | undefined = input.provider
-    ? providers.find((p) => p.id === input.provider && p.ready)?.id
+  const requestedProvider = input.provider ?? currentProject.aiProvider ?? undefined
+  const chosenProvider: PreviewAiProvider | undefined = requestedProvider
+    ? providers.find((p) => p.id === requestedProvider && p.ready)?.id
     : providers.find((p) => p.ready)?.id
   if (!chosenProvider) {
+    if (requestedProvider) {
+      const status = providers.find((p) => p.id === requestedProvider)
+      throw new Error(`${status?.label ?? requestedProvider} não está conectado. Conecte em Configurações ou escolha outra IA.`)
+    }
     throw new Error(
       'Nenhum provedor de IA (Codex, Claude ou Antigravity) está conectado. Conecte em Configurações para usar o Chat do Atlas Preview.',
     )

@@ -347,6 +347,28 @@ export const channelRepository = {
       .filter(Boolean)
   },
 
+  listRecentDescriptions(
+    channelId: string,
+    opts?: { excludeVideoId?: string; excludeProjectId?: string; limit?: number },
+  ): string[] {
+    const limit = Math.max(1, Math.min(opts?.limit ?? 8, 20))
+    const rows = getDb()
+      .prepare(
+        `SELECT id, project_id, description FROM channel_videos
+         WHERE channel_id = ?
+           AND COALESCE(publication_kind, 'video') <> 'short'
+           AND TRIM(COALESCE(description, '')) <> ''
+         ORDER BY scheduled_date DESC, updated_at DESC
+         LIMIT ?`,
+      )
+      .all(channelId, limit + 4) as Array<{ id: string; project_id: string | null; description: string }>
+    return rows
+      .filter((row) => row.id !== opts?.excludeVideoId && (!opts?.excludeProjectId || row.project_id !== opts.excludeProjectId))
+      .map((row) => row.description.trim())
+      .filter(Boolean)
+      .slice(0, limit)
+  },
+
   getVideo(id: string): ChannelVideo | null {
     const row = getDb()
       .prepare(

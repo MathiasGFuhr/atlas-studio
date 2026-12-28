@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PreviewConceptMessage, PreviewConceptSnapshot } from '../../../shared/atlasPreview/concept'
-import type { PreviewAutomaticConfig, PreviewConceptIdea } from '../../../shared/atlasPreview/contracts'
+import { formatPreviewError, type PreviewAutomaticConfig, type PreviewConceptIdea } from '../../../shared/atlasPreview/contracts'
 import type { VoiceAudioMeta } from '../../../shared/voice/voiceInput'
 import { getAtlasApi } from '../../lib/api'
 
 const SAVE_DELAY_MS = 700
 const POLL_MS = 2000
 
-export const conceptErrorText = (e: unknown) =>
-  String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '')
+export const conceptErrorText = (e: unknown) => formatPreviewError(e)
 
 export interface PreviewConceptState {
   loading: boolean
@@ -30,7 +29,7 @@ export interface PreviewConceptState {
 }
 
 /** Ideia do clipe e escolhas da produção: guardadas por Preview, editáveis à mão ou em conversa com a IA. */
-export function usePreviewConcept(previewId: string, enabled: boolean, initialConfig: PreviewAutomaticConfig): PreviewConceptState {
+export function usePreviewConcept(previewId: string, enabled: boolean, initialConfig: PreviewAutomaticConfig, beforeAsk?: () => Promise<void>): PreviewConceptState {
   const [loading, setLoading] = useState(enabled)
   const [stage, setStage] = useState<'music' | 'idea' | null>(null)
   const [error, setError] = useState('')
@@ -39,6 +38,8 @@ export function usePreviewConcept(previewId: string, enabled: boolean, initialCo
     ideaConfig: null, previous: null, messages: [], provider: null, basis: [],
   })
   const draftRef = useRef(draft)
+  const beforeAskRef = useRef(beforeAsk)
+  beforeAskRef.current = beforeAsk
   const dirty = useRef(false)
   const asking = useRef(false)
   const alive = useRef(true)
@@ -127,6 +128,7 @@ export function usePreviewConcept(previewId: string, enabled: boolean, initialCo
     setError('')
     setStage('music')
     try {
+      await beforeAskRef.current?.()
       const snap = await getAtlasApi().atlasPreview.conceptAsk({
         previewId, ...draftRef.current, ...(text ? { text } : {}), ...(voiceAudio ? { voiceAudio } : {}),
       })

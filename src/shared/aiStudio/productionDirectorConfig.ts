@@ -175,6 +175,12 @@ export function formatAiStudioDirectorProviderLabel(
   if (provider === 'claude') return 'Claude (Anthropic)'
   if (provider === 'codex') return 'Codex (OpenAI)'
   if (provider === 'antigravity') return 'Antigravity (Google)'
+  if (provider === 'free_auto') return 'Grátis (Automático)'
+  if (provider === 'groq') return 'Groq (Grátis)'
+  if (provider === 'cloudflare') return 'Cloudflare (Grátis)'
+  if (provider === 'google') return 'Google Gemini (Grátis)'
+  if (provider === 'mistral') return 'Mistral (Grátis)'
+  if (provider === 'openrouter') return 'OpenRouter (Grátis)'
   if (provider === 'manual') return 'Edição manual'
   return 'Não definido'
 }

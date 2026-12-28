@@ -373,7 +373,7 @@ async function runCliExec(options: {
           finish()
           return
         }
-        finish(new Error(stderrBuf.trim() || `Codex encerrou com código ${code} (resposta incompleta).`))
+        finish(new Error(formatCodexCliError(stderrBuf, code)))
       })
     })
 
@@ -413,6 +413,54 @@ async function runCliExec(options: {
       /* ignore */
     }
   }
+}
+
+const CODEX_NOISE_LINE_RE =
+  /^(?:Reading prompt from stdin|OpenAI Codex v|-{4,}|workdir:|model:|provider:|approval:|sandbox:|reasoning |session id:|WARNING:|-\s+To (?:review|change|disable)|\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+(?:ERROR|WARN|INFO)\s+codex_skills_extension::)/i
+
+/**
+ * Extrai a causa real de erro do `stderr` do `codex exec` sem vazar o prompt inteiro
+ * (que o Codex CLI ecoa no stderr em modo não-JSON) nem avisos locais de skills/permissões.
+ */
+export function formatCodexCliError(stderr: string, code: number | null): string {
+  const lines = stderr
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+
+  const explicitErrors = lines
+    .filter((line) => /^ERROR:\s*/i.test(line))
+    .map((line) => line.replace(/^ERROR:\s*/i, '').trim())
+    .filter(Boolean)
+
+  const diagnosticPool = explicitErrors.length > 0 ? explicitErrors.join('\n') : stderr
+
+  if (/you['’]ve hit your usage limit|usage limit|rate.?limit|quota exceeded|too many requests|\b429\b/i.test(diagnosticPool)) {
+    const retryAt = /try again (?:at|in) ([^.\n]+)/i.exec(diagnosticPool)?.[1]?.trim()
+    return retryAt
+      ? `O Codex atingiu o limite de uso da sua conta. Tente novamente às ${retryAt} ou troque para outro provedor (Claude ou Antigravity).`
+      : 'O Codex atingiu o limite de uso da sua conta. Aguarde a renovação da cota ou troque para outro provedor (Claude ou Antigravity).'
+  }
+
+  if (/not logged in|unauthorized|invalid api key|authentication failed|\b401\b/i.test(diagnosticPool)) {
+    return 'A sessão do Codex expirou ou não está autenticada. Reconecte o Codex em Configurações.'
+  }
+
+  if (explicitErrors.length > 0) {
+    const unique = [...new Set(explicitErrors)]
+    return unique.join(' | ').slice(0, 400)
+  }
+
+  // Sem linha `ERROR:` explícita: ignore o banner e o eco do prompt (`user\n...`)
+  const userEchoAt = lines.findIndex((line) => line === 'user')
+  const tailLines = (userEchoAt >= 0 ? lines.slice(0, userEchoAt) : lines).filter(
+    (line) => !CODEX_NOISE_LINE_RE.test(line),
+  )
+  const meaningful = tailLines.at(-1)
+  if (meaningful) return meaningful.slice(0, 400)
+
+  return `Codex encerrou com código ${code} (resposta incompleta).`
 }
 
 function extractFinalFromStdout(stdout: string): string {

@@ -17,9 +17,9 @@ const render = (change: Partial<AiModelsSnapshot> = {}, busy: string | null = nu
 const button = (html: string, name: string) => new RegExp(`<button[^>]*aria-label="${name}"[^>]*>`).exec(html)?.[0] ?? ''
 
 describe('cartão dos modelos gratuitos', () => {
-  it('diz que nada usa os modelos, o que pode sair e que não há registro', () => {
+  it('diz onde os modelos atuam, o que pode sair e que não há registro', () => {
     const html = render()
-    for (const text of ['Nenhuma função do Atlas usa estes modelos ainda.', 'Pode receber: conteúdo público e interno', 'Nenhuma chamada ainda.', 'Chave termina em 7f3a', '2 de 50 pedidos hoje', 'Conectado', 'Sem chave']) expect(html).toContain(text)
+    for (const text of ['Provedores sem custo para o Editor (um pedido por vez, com todas as ferramentas).', 'Trocar automaticamente ao acabar a cota', 'Pode receber: conteúdo público e interno', 'Nenhuma chamada ainda.', 'Chave termina em 7f3a', '2 de 50 pedidos hoje', 'Conectado', 'Sem chave']) expect(html).toContain(text)
   })
 
   it('deixa testar desligado, mas não sem chave nem durante outra ação', () => {

@@ -80,4 +80,19 @@ describe('fila de pedidos à IA do Atlas Preview', () => {
     expect(heard).toHaveBeenCalledTimes(1)
     expect(running()).toEqual(['c', 'd'])
   })
+
+  it('trocar a IA atualiza pedidos na fila e permite tentar de novo com o novo provedor', async () => {
+    const { queue, add, settle, send } = setup()
+    add('cena-1', 'a'); add('cena-2', 'a')
+    await settle('cena-1', 'Claude usage limit')
+    const failed = queue.getSnapshot().find((j) => j.status === 'failed')!
+    add('cena-3', 'a')
+    queue.retargetWaiting('antigravity')
+    expect(queue.getSnapshot().find((j) => j.text === 'cena-3')?.provider).toBe('antigravity')
+    await settle('cena-2')
+    expect(send.mock.calls.at(-1)?.[0]).toMatchObject({ text: 'cena-3', provider: 'antigravity' })
+    await settle('cena-3')
+    queue.retry(failed.id, 'antigravity')
+    expect(send.mock.calls.at(-1)?.[0]).toMatchObject({ text: 'cena-1', provider: 'antigravity' })
+  })
 })

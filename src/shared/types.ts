@@ -1518,6 +1518,7 @@ export const IPC = {
   aiModels: {
     getSnapshot: 'aiModels:getSnapshot',
     setEnabled: 'aiModels:setEnabled',
+    setAutoRotate: 'aiModels:setAutoRotate',
     saveKey: 'aiModels:saveKey',
     clearKey: 'aiModels:clearKey',
     testProvider: 'aiModels:testProvider',

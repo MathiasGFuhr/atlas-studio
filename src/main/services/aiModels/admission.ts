@@ -2,6 +2,7 @@ import {
   AI_LIMITS,
   AI_PROVIDERS,
   isAiProviderId,
+  modelSupportsVision,
   type AiBlockCode,
   type AiDataClass,
   type AiProviderId,
@@ -16,6 +17,8 @@ export interface LocalFacts {
   noBillingConfirmed: boolean
   dataClass?: AiDataClass
   hasAttachments: boolean
+  /** Somente true para tarefas autorizadas a enviar quadros a modelos de visão aprovados. */
+  allowVision?: boolean
 }
 
 export interface CatalogFacts {
@@ -27,6 +30,7 @@ export interface CatalogFacts {
   usedToday: number
   pausedUntil: number | null
   now: number
+  hasAttachments?: boolean
 }
 
 /** Bloqueios decididos antes de iniciar o serviço. */
@@ -39,13 +43,14 @@ export function admitLocal(facts: LocalFacts): AiBlockCode | null {
   // Sem classe informada vale como sigiloso.
   const dataClass = facts.dataClass ?? 'confidential'
   if (!AI_PROVIDERS[facts.provider].allowedClasses.includes(dataClass)) return 'data_class_not_allowed'
-  if (facts.hasAttachments) return 'attachments_not_allowed'
+  if (facts.hasAttachments && !facts.allowVision) return 'attachments_not_allowed'
   return null
 }
 
 /** Bloqueios que dependem do catálogo, do custo e da pausa. */
 export function admitCatalog(facts: CatalogFacts): AiBlockCode | null {
   if (!AI_PROVIDERS[facts.provider].models.includes(facts.model)) return 'model_not_approved'
+  if (facts.hasAttachments && !modelSupportsVision(facts.provider, facts.model)) return 'attachments_not_allowed'
   if (!facts.catalogVersion) return 'catalog_missing'
   if (!facts.activeModels.includes(facts.model)) return 'model_unavailable'
   const cost = checkCost(facts)

@@ -78,7 +78,18 @@ test('só atende a rota de conversa, com a senha da sessão', async () => {
   for (const route of ['/', '/api/keys', '/v1/models', '/api/ping']) assert.equal((await service.call(route)).status, 404, route)
   for (const model of ['auto', 'openai/gpt-oss-20b', 'groq/openai/gpt-oss-20b', 'gemini:x']) assert.equal((await service.chat(model)).status, 400, model)
   assert.equal((await service.chat(GROQ, { messages: [{ role: 'user', content: [{ type: 'image_url' }] }] })).status, 400)
+  assert.equal((await service.chat(GROQ, { messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://example.com/a.jpg' } }] }] })).status, 400)
   assert.deepEqual(service.network(), [])
+  assert.equal((await service.chat('groq:qwen/qwen3.8-27b', {
+    tools: [{ type: 'function', function: { name: 'get_timeline', description: 'Lê timeline', parameters: { type: 'object', properties: {} } } }],
+    tool_choice: 'auto',
+    messages: [
+      { role: 'system', content: 'Diretor' },
+      { role: 'user', content: [{ type: 'text', text: 'Veja' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AA==' } }] },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'get_timeline', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c1', name: 'get_timeline', content: '{"ok":true}' },
+    ],
+  })).status, 200)
   service.send({ t: 'models', id: 'm', provider: 'groq' })
   assert.ok((await service.wait('models')).models.includes('openai/gpt-oss-20b'))
   assert.equal((await service.stop()).code, 0)
@@ -113,14 +124,31 @@ test('falha em um provedor nunca chega ao outro', async () => {
 })
 
 test('sucesso informa quem respondeu e sai só pelo endereço de conversa', async () => {
-  const service = await start()
-  for (const [model, via, destination] of [[GROQ, 'groq/openai/gpt-oss-20b', 'POST api.groq.com/openai/v1/chat/completions'], [CF, 'cloudflare/@cf/openai/gpt-oss-20b', `POST api.cloudflare.com/client/v4/accounts/${'ab12'.repeat(8)}/ai/v1/chat/completions`]]) {
+  const GOOGLE_KEY = ['AIzaSy', 'FakeGoogleKey', '0000000000000000'].join('')
+  const MISTRAL_KEY = ['chave', 'falsa', 'teste', 'mistral', '00000000'].join('-')
+  const OR_KEY = ['sk-or-v1-', 'fake-openrouter-', '000000000000'].join('')
+  const service = await start({
+    keys: [
+      ...KEYS,
+      { provider: 'google', key: GOOGLE_KEY },
+      { provider: 'mistral', key: MISTRAL_KEY },
+      { provider: 'openrouter', key: OR_KEY },
+    ],
+  })
+  const cases = [
+    [GROQ, 'groq/openai/gpt-oss-20b', 'POST api.groq.com/openai/v1/chat/completions'],
+    [CF, 'cloudflare/@cf/openai/gpt-oss-20b', `POST api.cloudflare.com/client/v4/accounts/${'ab12'.repeat(8)}/ai/v1/chat/completions`],
+    ['google:gemini-3.5-flash-lite', 'google/gemini-3.5-flash-lite', 'POST generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'],
+    ['mistral:ministral-8b-latest', 'mistral/ministral-8b-latest', 'POST api.mistral.ai/v1/chat/completions'],
+    ['openrouter:nvidia/nemotron-3.5-lightning:free', 'openrouter/nvidia/nemotron-3.5-lightning:free', 'POST openrouter.ai/api/v1/chat/completions'],
+  ]
+  for (const [model, via, destination] of cases) {
     fs.writeFileSync(path.join(service.dir, 'rede.txt'), '')
     const reply = await service.chat(model)
-    assert.equal(reply.status, 200)
-    assert.equal(reply.headers.get('x-routed-via'), via)
-    assert.equal((await reply.json()).usage.total_tokens, 18)
-    assert.deepEqual(service.network(), [destination])
+    assert.equal(reply.status, 200, model)
+    assert.equal(reply.headers.get('x-routed-via'), via, model)
+    assert.equal((await reply.json()).usage.total_tokens, 18, model)
+    assert.deepEqual(service.network(), [destination], model)
   }
   await service.stop()
 })

@@ -13,10 +13,11 @@ import { useRelease, type Release } from './useRelease'
 export type ReleaseFill = { title: string; description: string; tags: string }
 const heading = 'font-display text-lg font-semibold tracking-tight text-ivory'
 
-function Texts({ release, onUse }: { release: Release; onUse: (fill: ReleaseFill) => void }) {
+function Texts({ release, title, onUse }: { release: Release; title?: string; onUse: (fill: ReleaseFill) => void }) {
   const { api, view, run, busy, chosen, setPicked } = release
   const texts = view?.texts
   if (!view) return null
+  const activeTitle = title?.trim() || chosen?.title || ''
   return <div className="space-y-4">
     {!view.hasLyrics && <p className="text-sm text-warning">Esta música está sem letra. Cadastre a letra em Editar projeto para títulos e artes mais fiéis.</p>}
     {texts && <>
@@ -32,12 +33,17 @@ function Texts({ release, onUse }: { release: Release; onUse: (fill: ReleaseFill
     </>}
     {view.research && <details className="text-sm"><summary className="cursor-pointer text-muted hover:text-text">Pesquisa no YouTube: {view.research.examples.length} vídeos conferidos</summary>
       <ul className="mt-2 space-y-2">{view.research.examples.map(e => <li key={e.url}><button type="button" className="inline-flex max-w-full items-start gap-1.5 text-left font-medium text-text hover:text-accent" onClick={() => void api.system.openPath(e.url)}><span className="min-w-0">{e.title}</span><ExternalLink className="mt-1 h-3 w-3 shrink-0" aria-hidden /></button><span className="block text-xs text-muted">{e.channel}. {e.why}</span></li>)}</ul>
-      <p className="mt-3 text-xs font-medium text-text">O que funciona</p><ul className="mt-1 list-disc space-y-1 pl-4 text-xs text-muted">{view.research.patterns.map(p => <li key={p}>{p}</li>)}</ul>
+      <p className="mt-3 text-xs font-medium text-text">O que funciona nos títulos</p><ul className="mt-1 list-disc space-y-1 pl-4 text-xs text-muted">{view.research.patterns.map(p => <li key={p}>{p}</li>)}</ul>
+      {Boolean(view.research.descriptionPatterns?.length) && <>
+        <p className="mt-3 text-xs font-medium text-text">O que funciona nas descrições</p>
+        <ul className="mt-1 list-disc space-y-1 pl-4 text-xs text-muted">{view.research.descriptionPatterns!.map(p => <li key={p}>{p}</li>)}</ul>
+      </>}
     </details>}
-    <StageLine stage={view.stage === 'research' || view.stage === 'texts' ? view.stage : null} />
+    <StageLine stage={view.stage === 'research' || view.stage === 'texts' || view.stage === 'description' ? view.stage : null} />
     <div className="flex flex-wrap items-center gap-2">
       {texts && chosen && <Button disabled={busy} icon={<Check className="h-4 w-4" />} onClick={() => onUse({ title: chosen.title, description: texts.description, tags: texts.tags })}>Usar nos campos</Button>}
       <Button variant={texts ? 'secondary' : 'primary'} disabled={busy} icon={<Sparkles className="h-4 w-4" />} onClick={() => void run(() => api.projects.releaseTexts(view.projectId), 'Não foi possível gerar os textos.')}>{texts ? 'Buscar outros títulos' : 'Pesquisar e gerar títulos'}</Button>
+      {texts && <Button variant="secondary" disabled={busy} icon={<RefreshCw className="h-4 w-4" />} onClick={() => void run(() => api.projects.releaseTexts(view.projectId, { scope: 'description', title: activeTitle }), 'Não foi possível gerar outra descrição.')}>Gerar outra descrição</Button>}
       {texts && <span className="text-xs text-muted">{texts.provider}{texts.memoriesUsed ? ` · ${texts.memoriesUsed} memórias do Neural` : ''}</span>}
     </div>
   </div>
@@ -70,7 +76,7 @@ export function ReleasePackage({ release, title, onUse, onSnapshot }: { release:
   }
   return <Card className="space-y-6">
     <div><h2 className={heading}>Pacote de lançamento</h2><p className="mt-1 text-sm text-muted">Títulos pesquisados no YouTube, descrição com os links do cantor e artes próprias desta música.</p></div>
-    <Texts release={release} onUse={onUse} />
+    <Texts release={release} title={pairTitle} onUse={onUse} />
     <section aria-label="Thumbs" className="space-y-4 border-t border-border-soft pt-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div><h3 className="text-sm font-semibold text-text">Thumbs</h3><p className="mt-1 text-xs text-muted">{RELEASE_THUMBS} thumbs, cada uma com conceito, paleta e letreiro próprios. As capas são geradas em Capa SomVibe.</p>

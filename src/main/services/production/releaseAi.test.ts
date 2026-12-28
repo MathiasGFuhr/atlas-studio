@@ -6,7 +6,7 @@ vi.mock('../neural/NeuralIdentity', () => ({ resolveNeuralOwner: async () => nul
 vi.mock('../neural/NeuralRetrievalService', () => ({ retrieveChatNeuralContext: vi.fn() }))
 vi.mock('../security/ownerStationGate', () => ({ ownerStationGate: { assertAllowed: async () => { throw new Error('x') } } }))
 vi.mock('../aiStudio/visionDerivativeHelper', () => ({ prepareVisionImageBatch: vi.fn() }))
-import { neuralReleaseMemories, parseReleaseJson, runReleaseAi, verifyYoutubeExamples } from './releaseAi'
+import { assertReleaseAiReady, neuralReleaseMemories, parseReleaseJson, runReleaseAi, verifyYoutubeExamples } from './releaseAi'
 
 describe('IA do pacote de lançamento', () => {
   it('confere os vídeos no YouTube, usa o título real e descarta os inexistentes', async () => {
@@ -17,6 +17,20 @@ describe('IA do pacote de lançamento', () => {
     const step = vi.fn(async () => ({ ok: true })), deps = { ready: ['antigravity'], antigravityService: { runAiStudioStructuredStep: step } } as never
     await expect(runReleaseAi(deps, { name: 'n', schema: {}, prompt: 'p', webSearch: true })).rejects.toThrow(/Conecte o Codex/)
     expect((await runReleaseAi(deps, { name: 'n', schema: {}, prompt: 'p' })).data).toEqual({ ok: true })
+  })
+  it('respeita o provedor escolhido e recusa sem fallback silencioso quando ele está desconectado', async () => {
+    const codex = vi.fn(async () => '{"from":"codex"}')
+    const claude = vi.fn(async () => ({ text: '{"from":"claude"}' }))
+    const deps = {
+      ready: ['codex', 'claude'],
+      codexService: { runChatPrompt: codex },
+      claudeService: { runAuthorizedPrompt: claude },
+    } as never
+    expect(await runReleaseAi(deps, { name: 'n', schema: {}, prompt: 'p', provider: 'claude' })).toEqual({ data: { from: 'claude' }, provider: 'claude' })
+    expect(claude).toHaveBeenCalledTimes(1)
+    expect(codex).not.toHaveBeenCalled()
+    expect(() => assertReleaseAiReady(deps, 'antigravity')).toThrow(/antigravity não está conectado/i)
+    await expect(runReleaseAi(deps, { name: 'n', schema: {}, prompt: 'p', provider: 'antigravity' })).rejects.toThrow(/antigravity não está conectado/i)
   })
   it('lê JSON cercado de texto e segue sem memórias quando o Neural está indisponível', async () => {
     expect(parseReleaseJson('```json\n{"a":1}\n```')).toEqual({ a: 1 })

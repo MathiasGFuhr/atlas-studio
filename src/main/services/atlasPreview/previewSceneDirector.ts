@@ -103,7 +103,7 @@ function parse(raw: unknown): Map<number, WrittenScene> {
  */
 export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralChatRuntimeDeps = {}): Promise<SceneWriterResult> {
   const { project, scenes, config, layout } = input
-  assertReleaseAiReady(deps)
+  assertReleaseAiReady(deps, project.aiProvider)
   input.onStart?.()
   const context = await collectFullPreviewSystemContext({ project, previewDir: getPreviewProjectDir(project.id), selectedSceneId: null })
   const secondId = config.formation === 'duo' ? config.secondaryChannelId : null
@@ -114,7 +114,8 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
   const duo = singers.length > 1
   const musicians = layout.entities.filter((e) => e.kind === 'musician').map((e) => e.name)
   const bpm = getFlowMusicSnapshot(project.sourceProjectId, project.trackId).plan?.bpm
-  const { moments, ...idea } = config.concept ?? { moments: [] }
+  // Figurinos vêm exclusivamente das imagens de look (que podem mudar na etapa Visual), nunca do texto das cenas.
+  const { moments, wardrobeSinger: _wardrobeSinger, wardrobeSecond: _wardrobeSecond, wardrobeBand: _wardrobeBand, ...idea } = config.concept ?? { moments: [] }
 
   const elsewhere = shotsFromOtherPreviews(project.id)
   const openings = openingsFromOtherPreviews(project.id)
@@ -169,6 +170,7 @@ ${story ? '- Os lugares são os da história, na mesma região: o principal é o
     const recent = [...done.entries()].sort(([a], [b]) => a - b).map(([i, w]) => `${i + 1}. [${w.track}] ${w.shot.slice(0, 170)}`).join('\n')
     const { data, provider: used } = await runReleaseAi(deps, {
       name: 'preview-scenes', schema: SCHEMA,
+      ...(project.aiProvider ? { provider: project.aiProvider } : {}),
       prompt: [
         brief,
         `TODAS AS CENAS, EM ORDEM:\n${scenes.map((s, i) => describeScene(s, i + 1, singers, captions)).join('\n')}`,

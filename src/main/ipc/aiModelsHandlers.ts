@@ -14,6 +14,9 @@ const text = z.string().max(512)
 const saveKeySchema = z.discriminatedUnion('provider', [
   z.object({ provider: z.literal('groq'), apiKey: text, noBillingConfirmed: z.boolean() }),
   z.object({ provider: z.literal('cloudflare'), accountId: text, apiKey: text, noBillingConfirmed: z.boolean() }),
+  z.object({ provider: z.literal('google'), apiKey: text, noBillingConfirmed: z.boolean() }),
+  z.object({ provider: z.literal('mistral'), apiKey: text, noBillingConfirmed: z.boolean() }),
+  z.object({ provider: z.literal('openrouter'), apiKey: text, noBillingConfirmed: z.boolean() }),
 ])
 
 function serviceBundlePath(): string {
@@ -40,13 +43,18 @@ function safeError(error: unknown, secrets: string[]): Error {
 }
 
 let registered = false
+let sharedHub: AiModelsHub | undefined
+
+export function getSharedAiModelsHub(): AiModelsHub {
+  return (sharedHub ??= createHub())
+}
 
 /** A tela só escolhe o provedor: não existe canal para enviar texto a um modelo. */
-export function registerAiModelsHandlers(injected?: AiModelsHub): void {
-  if (registered) return
+export function registerAiModelsHandlers(injected?: AiModelsHub): AiModelsHub {
+  if (injected) sharedHub = injected
+  const hub = (): AiModelsHub => (sharedHub ??= createHub())
+  if (registered) return hub()
   registered = true
-  let created: AiModelsHub | undefined = injected
-  const hub = (): AiModelsHub => (created ??= createHub())
 
   ipcMain.handle(IPC.aiModels.getSnapshot, async () => hub().getSnapshot())
   ipcMain.handle(IPC.aiModels.listUsage, async () => hub().listUsage())
@@ -54,6 +62,10 @@ export function registerAiModelsHandlers(injected?: AiModelsHub): void {
   ipcMain.handle(IPC.aiModels.setEnabled, async (_event, value: unknown) => {
     if (typeof value !== 'boolean') throw new Error('Escolha ligado ou desligado.')
     return hub().setEnabled(value)
+  })
+  ipcMain.handle(IPC.aiModels.setAutoRotate, async (_event, value: unknown) => {
+    if (typeof value !== 'boolean') throw new Error('Escolha ligado ou desligado.')
+    return hub().setAutoRotate(value)
   })
   ipcMain.handle(IPC.aiModels.clearKey, async (_event, provider: unknown) => hub().clearKey(parseProvider(provider)))
   ipcMain.handle(IPC.aiModels.testProvider, async (_event, provider: unknown) => hub().testProvider(parseProvider(provider)))
@@ -66,4 +78,5 @@ export function registerAiModelsHandlers(injected?: AiModelsHub): void {
       throw safeError(error, [input.data.apiKey, input.data.provider === 'cloudflare' ? input.data.accountId : ''])
     }
   })
+  return hub()
 }

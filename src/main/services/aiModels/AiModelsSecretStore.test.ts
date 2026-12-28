@@ -101,4 +101,26 @@ describe('cofre dos modelos gratuitos', () => {
     store.patchState('groq', { pausedUntil: 5 })
     expect(store.getCatalog().version).toBe('2026.12.25')
   })
+
+  it('valida chaves do Google Gemini, Mistral e OpenRouter e persiste autoRotate ligado por padrão', () => {
+    expect(store.isAutoRotateEnabled()).toBe(true)
+    store.setAutoRotate(false)
+    expect(new AiModelsSecretStore(() => codec()).isAutoRotateEnabled()).toBe(false)
+    store.setAutoRotate(true)
+    expect(new AiModelsSecretStore(() => codec()).isAutoRotateEnabled()).toBe(true)
+
+    expect(() => store.saveKey({ provider: 'google', apiKey: 'errada', noBillingConfirmed: true })).toThrow('AIza')
+    expect(() => store.saveKey({ provider: 'openrouter', apiKey: 'errada', noBillingConfirmed: true })).toThrow('sk-or-v1-')
+    expect(() => store.saveKey({ provider: 'mistral', apiKey: 'curta', noBillingConfirmed: true })).toThrow('Mistral')
+
+    const googleKey = 'AIzaSy'.padEnd(36, 'A')
+    const mistralKey = 'mistralKey'.padEnd(28, 'M')
+    const openrouterKey = 'sk-or-v1-'.padEnd(36, 'R')
+    store.saveKey({ provider: 'google', apiKey: googleKey, noBillingConfirmed: true })
+    store.saveKey({ provider: 'mistral', apiKey: mistralKey, noBillingConfirmed: true })
+    store.saveKey({ provider: 'openrouter', apiKey: openrouterKey, noBillingConfirmed: true })
+    expect(store.readKeysForService().map((k) => k.provider)).toEqual(['google', 'mistral', 'openrouter'])
+    expect(settingsText()).not.toContain(googleKey)
+    expect(settingsText()).not.toContain(openrouterKey)
+  })
 })

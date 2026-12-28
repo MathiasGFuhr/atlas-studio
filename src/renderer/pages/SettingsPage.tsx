@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, ExternalLink, Compass, Clapperboard, Image as ImageIcon, FolderOpen, Film, Cpu, LibraryBig, Download, Activity, Video } from 'lucide-react'
+import type { AiModelsSnapshot } from '@shared/aiModels/contracts'
 import type { AntigravityStatus, AppSettings, ClaudeProviderStatus } from '@shared/types'
 import {
   EDITING_DIRECTOR_AUTONOMY_LABELS,
@@ -58,6 +59,7 @@ export function SettingsPage({
   const [testing, setTesting] = useState(false)
   const [antigravity, setAntigravity] = useState<AntigravityStatus | null>(null)
   const [claudeStatus, setClaudeStatus] = useState<ClaudeProviderStatus | null>(null)
+  const [aiModelsSnapshot, setAiModelsSnapshot] = useState<AiModelsSnapshot | null>(null)
   const [claudeLoading, setClaudeLoading] = useState(true)
   const [claudeLoadError, setClaudeLoadError] = useState<string | null>(null)
   const [testingAgy, setTestingAgy] = useState(false)
@@ -95,7 +97,7 @@ export function SettingsPage({
     let cancelled = false
     void (async () => {
       let claudeErr: string | null = null
-      const [s, agy, claude] = await Promise.all([
+      const [s, agy, claude, freeSnap] = await Promise.all([
         api.settings.get(),
         api.antigravity.status().catch(() => null),
         api.claude?.status
@@ -107,12 +109,14 @@ export function SettingsPage({
               return null
             })
           : Promise.resolve(null),
+        api.aiModels?.getSnapshot ? api.aiModels.getSnapshot().catch(() => null) : Promise.resolve(null),
       ])
       if (cancelled) return
       savedSettingsRef.current = { ...s }
       setSettings({ ...s })
       setAntigravity(agy)
       setClaudeStatus(claude)
+      setAiModelsSnapshot(freeSnap)
       setClaudeLoadError(claudeErr)
       setClaudeLoading(false)
 
@@ -145,6 +149,15 @@ export function SettingsPage({
       cancelled = true
     }
   }, [api, pushError])
+
+  useEffect(() => {
+    if (activeTab !== 'editor' || !api.aiModels?.getSnapshot) return
+    let cancelled = false
+    void api.aiModels.getSnapshot().then((snap) => {
+      if (!cancelled && snap) setAiModelsSnapshot(snap)
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [activeTab, api])
 
   async function refreshFlowImageModels() {
     try {
@@ -823,8 +836,9 @@ export function SettingsPage({
         >
           <p className="text-xs leading-relaxed text-muted">
             Funciona com <strong>Antigravity (Google)</strong>, <strong>Codex (OpenAI)</strong>,{' '}
-            <strong>Claude (Anthropic)</strong> ou <strong>Edição manual local</strong>. Escolha o padrão para novas
-            produções e para o Editor nativo (você também pode trocar individualmente em cada clipe).
+            <strong>Claude (Anthropic)</strong>, <strong>Modelos gratuitos (rodízio automático)</strong> ou{' '}
+            <strong>Edição manual local</strong>. Escolha o padrão para novas produções e para o Editor nativo (você
+            também pode trocar individualmente em cada clipe).
           </p>
           <div className="flex flex-wrap gap-2 text-xs">
             {(
@@ -832,7 +846,28 @@ export function SettingsPage({
                 { id: 'antigravity', label: 'Antigravity', ready: Boolean(antigravity?.connected) },
                 { id: 'codex', label: 'Codex', ready: Boolean(codexAuth?.isConnected) },
                 { id: 'claude', label: 'Claude', ready: Boolean(claudeStatus?.connected) },
-              ] as const
+                {
+                  id: 'free_auto',
+                  label: 'Grátis (Automático)',
+                  ready: Boolean(
+                    aiModelsSnapshot?.enabled &&
+                      aiModelsSnapshot.providers.some(
+                        (p) => p.keyHint !== null && (p.status === 'connected' || p.status === 'key_saved') && p.usedToday < p.dailyLimit,
+                      ),
+                  ),
+                },
+                ...(aiModelsSnapshot?.providers ?? [])
+                  .filter((p) => p.keyHint !== null)
+                  .map((p) => ({
+                    id: p.id,
+                    label: `${p.name} (Grátis)`,
+                    ready: Boolean(
+                      aiModelsSnapshot?.enabled &&
+                        (p.status === 'connected' || p.status === 'key_saved') &&
+                        p.usedToday < p.dailyLimit,
+                    ),
+                  })),
+              ]
             ).map((item) => (
               <span
                 key={item.id}
@@ -876,7 +911,7 @@ export function SettingsPage({
                     )
                 }}
                 options={(
-                  ['claude', 'codex', 'antigravity', 'manual'] as EditingDirectorProvider[]
+                  ['claude', 'codex', 'antigravity', 'free_auto', 'groq', 'cloudflare', 'google', 'mistral', 'openrouter', 'manual'] as EditingDirectorProvider[]
                 ).map((provider) => {
                   const ready =
                     provider === 'manual'
@@ -885,7 +920,27 @@ export function SettingsPage({
                         ? Boolean(antigravity?.connected)
                         : provider === 'codex'
                           ? Boolean(codexAuth?.isConnected)
-                          : Boolean(claudeStatus?.connected)
+                          : provider === 'free_auto'
+                            ? Boolean(
+                                aiModelsSnapshot?.enabled &&
+                                  aiModelsSnapshot.providers.some(
+                                    (p) =>
+                                      p.keyHint !== null &&
+                                      (p.status === 'connected' || p.status === 'key_saved') &&
+                                      p.usedToday < p.dailyLimit,
+                                  ),
+                              )
+                            : provider === 'groq' || provider === 'cloudflare' || provider === 'google' || provider === 'mistral' || provider === 'openrouter'
+                              ? Boolean(
+                                  aiModelsSnapshot?.enabled &&
+                                    aiModelsSnapshot.providers.some(
+                                      (p) =>
+                                        p.id === provider &&
+                                        (p.status === 'connected' || p.status === 'key_saved') &&
+                                        p.usedToday < p.dailyLimit,
+                                    ),
+                                )
+                              : Boolean(claudeStatus?.connected)
                   return {
                     value: provider,
                     label:

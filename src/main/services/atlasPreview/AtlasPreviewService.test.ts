@@ -1338,4 +1338,136 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    // Arquivo principal restaurado em disco
    expect(JSON.parse(fs.readFileSync(planPath,'utf8')).id).toBe(p.id)
  })
+
+ it('trocar a referência do cantor no início limpa o figurino antigo da ideia, invalida ângulos dependentes e nunca herda a referência antiga',async()=>{
+   vi.useFakeTimers();castFixture()
+   const concept={
+     title:'De Frente',story:'Show',mood:'Calma',
+     wardrobeSinger:'Pulôver verde-limão com broche branco',wardrobeSecond:'',wardrobeBand:'Moletom violeta',
+     scenery:'Velódromo coberto',props:'Microfone preto',lighting:'Luz branca',
+     palette:'Verde-limão vivo no cantor e violeta na pista',camera:'50mm',audience:'Público',moments:[],
+   }
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false,concept},true,true)
+   // Avança até concluir as referências (pausa antes de gerar frames)
+   for(let i=0;i<24&&p.automation?.phase!=='frames';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+     p=syncPreview(p.id)
+   }
+   p=pauseAutomaticPreview(p.id,p.revision)
+   await vi.advanceTimersByTimeAsync(3600)
+   p=syncPreview(p.id)
+   // Garante que nenhuma cena ainda teve imagem (ainda no início)
+   expect(p.scenes.every(s=>s.images.length===0)).toBe(true)
+   const oldSingerId=p.automation!.references.find(r=>r.key==='singer')!.referenceId!
+   const oldFrontId=p.automation!.references.find(r=>r.key==='front')!.referenceId!
+
+   // 1) Importa novo look do cantor do PC ainda antes dos frames: dependentes (front/left/right/rear) são invalidados!
+   const customLook=path.join(mocks.root,'jaqueta-roxa.png')
+   fs.writeFileSync(customLook,Buffer.from([137,80,78,71,1,2,3]))
+   p=importAutomaticReference(p.id,p.revision,'singer',customLook)
+   const singerAfterImport=p.automation!.references.find(r=>r.key==='singer')!
+   const frontAfterImport=p.automation!.references.find(r=>r.key==='front')!
+   expect(singerAfterImport.referenceId).not.toBe(oldSingerId)
+   expect(p.automation!.config.concept!.wardrobeSinger).toBe('')
+   expect(p.automation!.config.concept!.palette).toBe('')
+   // Dependentes gerados com o look antigo voltam para 'waiting' e a produção pausa na fase de referências
+   expect(frontAfterImport.status).toBe('waiting')
+   expect(frontAfterImport.referenceId).toBeUndefined()
+   expect(frontAfterImport.historyReferenceIds).toContain(oldFrontId)
+   expect(frontAfterImport.prompt).not.toContain('Verde-limão vivo no cantor')
+   expect(p.automation!.phase).toBe('references')
+   expect(p.automation!.status).toBe('paused')
+   // Cenas do cantor já escritas não mantêm a paleta antiga com a roupa descartada
+   for(const s of p.scenes.filter(x=>x.track==='singer')){
+     expect(s.imagePrompt).not.toContain('Verde-limão vivo no cantor')
+   }
+
+   // 1ª retomada: recria os ângulos dependentes com o novo look e pausa para revisão antes dos frames
+   mocks.addScene.mockClear()
+   p=resumeAutomaticPreview(p.id,p.revision,true,true)
+   for(let i=0;i<30&&p.automation?.status==='references';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.phase).toBe('frames')
+   expect(p.automation?.status).toBe('paused')
+   expect(p.scenes.every(s=>s.images.length===0)).toBe(true)
+
+   // 2ª retomada: gera todas as cenas usando APENAS o novo look e os novos ângulos, nunca os antigos
+   p=resumeAutomaticPreview(p.id,p.revision,true,true)
+   for(let i=0;i<60&&p.automation?.status!=='review';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let idx=0;idx<remoteScenes.length;idx++)if(remoteScenes[idx].status==='queued')finish(idx)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.status).toBe('review')
+   const oldSingerPath=p.references.find(r=>r.id===oldSingerId)!.path
+   const oldFrontPath=p.references.find(r=>r.id===oldFrontId)!.path
+   const newSingerPath=p.references.find(r=>r.id===singerAfterImport.referenceId)!.path
+   for(const [,payload] of mocks.addScene.mock.calls){
+     expect(payload.refOverrides.includeIds).not.toContain(oldSingerPath)
+     expect(payload.refOverrides.includeIds).not.toContain(oldFrontPath)
+   }
+   const singerCalls=mocks.addScene.mock.calls.filter(([,payload])=>payload.refOverrides.includeIds.includes(newSingerPath))
+   expect(singerCalls.length).toBeGreaterThan(0)
+
+   // 2) Depois de pronto (review), importar outro look sem refazer Palco completo: generatePreviewImages recusa anexar Palco completo desatualizado!
+   const secondLook=path.join(mocks.root,'jaqueta-preta.png')
+   fs.writeFileSync(secondLook,Buffer.from([137,80,78,71,4,5,6]))
+   const staleFrontBefore=p.automation!.references.find(r=>r.key==='front')!.referenceId!
+   const staleFrontPath=p.references.find(r=>r.id===staleFrontBefore)!.path
+   const stagePath=p.references.find(r=>r.id===p.automation!.references.find(r=>r.key==='stage')!.referenceId)!.path
+   p=importAutomaticReference(p.id,p.revision,'singer',secondLook)
+   const thirdSingerId=p.automation!.references.find(r=>r.key==='singer')!.referenceId!
+   const thirdSingerPath=p.references.find(r=>r.id===thirdSingerId)!.path
+   const singerScene=p.scenes.find(s=>s.track==='singer')!
+   mocks.addScene.mockClear()
+   await generatePreviewImages(p.id,p.revision,[singerScene.id],true,true)
+   const sent=mocks.addScene.mock.calls[0]![1]
+   expect(sent.refOverrides.includeIds).toContain(thirdSingerPath)
+   expect(sent.refOverrides.includeIds).toContain(stagePath)
+   expect(sent.refOverrides.includeIds).not.toContain(oldSingerPath)
+   expect(sent.refOverrides.includeIds).not.toContain(newSingerPath)
+   expect(sent.refOverrides.includeIds).not.toContain(staleFrontPath)
+   expect(sent.imagePrompt).toContain('WARDROBE LOCK:')
+ })
+ it('persists chosen aiProvider without losing revision or approval and passes the switched provider on resume',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   const rev0=p.revision
+   p=await patchPreview(p.id,p.revision,{kind:'aiProvider',provider:'claude'})
+   expect(p.aiProvider).toBe('claude')
+   expect(p.revision).toBe(rev0)
+   expect(syncPreview(p.id).aiProvider).toBe('claude')
+
+   const seenProviders:(string|null|undefined)[]=[]
+   let attempt=0
+   setPreviewSceneWriter(async input=>{
+     seenProviders.push(input.project.aiProvider)
+     attempt++
+     if(attempt===1)throw new Error('Claude usage limit reached')
+     return {scenes:input.scenes,provider:input.project.aiProvider??'codex',written:input.scenes.length,memories:0}
+   })
+   try{
+     p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+     await vi.advanceTimersByTimeAsync(200)
+     p=syncPreview(p.id)
+     expect(p.automation?.status).toBe('failed')
+     expect(seenProviders).toEqual(['claude'])
+
+     // Troca a IA enquanto a produção está falha e retoma com o novo provedor
+     p=await patchPreview(p.id,p.revision,{kind:'aiProvider',provider:'codex'})
+     expect(p.aiProvider).toBe('codex')
+     p=resumeAutomaticPreview(p.id,p.revision,true,true)
+     await vi.advanceTimersByTimeAsync(200)
+     p=syncPreview(p.id)
+     expect(seenProviders).toEqual(['claude','codex'])
+     expect(p.automation?.direction?.provider).toBe('codex')
+   }finally{
+     setPreviewSceneWriter(null)
+   }
+ })
 })

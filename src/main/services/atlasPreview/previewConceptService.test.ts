@@ -234,4 +234,11 @@ describe('IA escolhe o tipo de clipe', () => {
     const snap = await askPreviewConcept({ previewId: 'p', config: { ...auto, formation: 'duo', secondaryChannelId: 'c2' }, idea: null })
     expect(snap.config).toMatchObject({ presentation: 'show', formation: 'duo', secondaryChannelId: 'c2' })
   })
+  it('envia o provedor de IA escolhido no projeto ao pedir a ideia', async () => {
+    m.project.aiProvider = 'antigravity'
+    m.ai.mockResolvedValue({ ...answer(), provider: 'Antigravity' })
+    const snap = await askPreviewConcept({ previewId: 'p', config, idea: null })
+    expect(m.ai.mock.calls[0][1].provider).toBe('antigravity')
+    expect(snap.provider).toBe('Antigravity')
+  })
 })

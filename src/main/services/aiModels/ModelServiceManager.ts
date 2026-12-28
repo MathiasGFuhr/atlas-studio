@@ -22,6 +22,34 @@ export interface CatalogState {
   lastSyncMs: number | null
 }
 
+export interface FreeModelToolCall {
+  id: string
+  type: 'function'
+  function: {
+    name: string
+    arguments: string
+  }
+}
+
+export type FreeModelUserContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
+export type FreeModelChatMessage =
+  | { role: 'system'; content: string }
+  | { role: 'user'; content: string | FreeModelUserContentPart[] }
+  | { role: 'assistant'; content: string | null; tool_calls?: FreeModelToolCall[] }
+  | { role: 'tool'; tool_call_id: string; name?: string; content: string }
+
+export interface FreeModelToolSpec {
+  type: 'function'
+  function: {
+    name: string
+    description?: string
+    parameters: Record<string, unknown>
+  }
+}
+
 export interface ServiceReply {
   status: number
   servedBy: string | null
@@ -32,13 +60,20 @@ export interface ServiceReply {
   content: string | null
   inputTokens: number | null
   outputTokens: number | null
+  toolCalls?: FreeModelToolCall[]
+  finishReason?: string | null
 }
 
 export interface ChatInput {
   provider: AiProviderId
   model: string
-  messages: { role: 'system' | 'user'; content: string }[]
+  messages: FreeModelChatMessage[]
   maxTokens: number
+  tools?: FreeModelToolSpec[]
+  toolChoice?: 'auto' | 'none' | 'required'
+  temperature?: number
+  timeoutMs?: number
+  signal?: AbortSignal
 }
 
 export interface ModelService {
@@ -51,7 +86,7 @@ export interface ModelService {
 }
 
 export class ModelServiceError extends Error {
-  constructor(readonly code: 'service_unavailable' | 'timeout') {
+  constructor(readonly code: 'service_unavailable' | 'timeout' | 'aborted') {
     super(code)
     this.name = 'ModelServiceError'
   }
@@ -125,18 +160,34 @@ export class ModelServiceManager implements ModelService {
 
   async chat(input: ChatInput): Promise<ServiceReply> {
     return this.whileBusy(async () => {
+      if (input.signal?.aborted) throw new ModelServiceError('aborted')
       const session = await this.getSession()
-      const timeout = AbortSignal.timeout(this.deps.requestTimeoutMs ?? AI_LIMITS.requestTimeoutMs)
+      if (input.signal?.aborted) throw new ModelServiceError('aborted')
+      const timeout = AbortSignal.timeout(input.timeoutMs ?? this.deps.requestTimeoutMs ?? AI_LIMITS.requestTimeoutMs)
+      const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout
+      const payload: Record<string, unknown> = {
+        // Sempre provedor:modelo. Com barra, o serviço poderia tentar outro provedor.
+        model: `${input.provider}:${input.model}`,
+        messages: input.messages,
+        max_tokens: input.maxTokens,
+      }
+      if (input.tools && input.tools.length > 0) {
+        payload.tools = input.tools
+        if (input.toolChoice) payload.tool_choice = input.toolChoice
+      }
+      if (typeof input.temperature === 'number' && Number.isFinite(input.temperature)) {
+        payload.temperature = input.temperature
+      }
       try {
         const response = await (this.deps.fetchImpl ?? fetch)(`http://127.0.0.1:${session.port}/v1/chat/completions`, {
           method: 'POST',
           headers: { authorization: `Bearer ${session.token}`, 'content-type': 'application/json' },
-          // Sempre provedor:modelo. Com barra, o serviço poderia tentar outro provedor.
-          body: JSON.stringify({ model: `${input.provider}:${input.model}`, messages: input.messages, max_tokens: input.maxTokens }),
-          signal: timeout,
+          body: JSON.stringify(payload),
+          signal,
         })
         return translate(response, await response.json().catch(() => null))
       } catch {
+        if (input.signal?.aborted) throw new ModelServiceError('aborted')
         throw new ModelServiceError(timeout.aborted ? 'timeout' : 'service_unavailable')
       }
     })
@@ -298,16 +349,49 @@ function deliver(waiting: Map<string, Waiter>, text: string): void {
   waiting.delete(id)
 }
 
+interface RawToolCall {
+  id?: unknown
+  type?: unknown
+  function?: { name?: unknown; arguments?: unknown }
+}
+
 interface ServiceBody {
-  choices?: { message?: { content?: unknown } }[]
+  choices?: {
+    message?: { content?: unknown; tool_calls?: unknown }
+    finish_reason?: unknown
+  }[]
   usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; estimated?: unknown }
   error?: { code?: unknown }
+}
+
+function parseToolCalls(raw: unknown): FreeModelToolCall[] {
+  if (!Array.isArray(raw)) return []
+  const calls: FreeModelToolCall[] = []
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = raw[i] as RawToolCall | null
+    if (!entry || typeof entry !== 'object') continue
+    const name = typeof entry.function?.name === 'string' ? entry.function.name.trim() : ''
+    if (!name) continue
+    const id = typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `call_${i + 1}`
+    const rawArgs = entry.function?.arguments
+    const argsStr =
+      typeof rawArgs === 'string'
+        ? rawArgs
+        : rawArgs !== undefined && rawArgs !== null
+          ? JSON.stringify(rawArgs)
+          : '{}'
+    calls.push({ id, type: 'function', function: { name, arguments: argsStr } })
+  }
+  return calls
 }
 
 /** Só passa adiante o que o Atlas usa. O texto de erro do provedor fica para trás. */
 function translate(response: Response, raw: unknown): ServiceReply {
   const body = (raw && typeof raw === 'object' ? raw : {}) as ServiceBody
-  const content = body.choices?.[0]?.message?.content
+  const firstChoice = body.choices?.[0]
+  const content = firstChoice?.message?.content
+  const toolCalls = response.ok ? parseToolCalls(firstChoice?.message?.tool_calls) : []
+  const finishReason = typeof firstChoice?.finish_reason === 'string' ? firstChoice.finish_reason : null
   const retryAfter = Number(response.headers.get('retry-after'))
   const upstream = response.headers.get('x-atlas-upstream')
   // Sem número do provedor, o serviço estima. Estimativa não entra no registro.
@@ -321,5 +405,7 @@ function translate(response: Response, raw: unknown): ServiceReply {
     content: response.ok && typeof content === 'string' ? content : null,
     inputTokens: tokens(body.usage?.prompt_tokens),
     outputTokens: tokens(body.usage?.completion_tokens),
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
+    ...(finishReason ? { finishReason } : {}),
   }
 }

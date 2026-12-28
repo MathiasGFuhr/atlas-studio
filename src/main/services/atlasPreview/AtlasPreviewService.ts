@@ -35,6 +35,7 @@ import { extraImageLimit } from '../../../shared/atlasPreview/imageReview'
 import { REVIEW_BATCH, type PreviewImageReviewer } from './previewImageReview'
 import { acceptReference,prepareReferenceRedos,prepareSceneRedos,recordReferenceReview,recordSceneReview,referencesForPerson,referencesToReview,scenesToReview,settleSceneRedos } from './previewAutoReview'
 import { readJsonDurable, tryReadJsonDurable, writeJsonDurable, writeJsonFsync } from './durableJson'
+import { applyReferenceRevisionNote,backfillDependentParentsBeforeChange,clearSupersededConceptFields,findMatchingHistoricalDependentVersion,isReferenceDependentStale,replaceSupersededReferences,stripConceptClausesForReferenceChange,stripStaleConceptFromScenePrompt,WARDROBE_LOCK_PROMPT } from '../../../shared/atlasPreview/referenceConsistency'
 
 const root=()=>path.join(getUserDataPath(),'atlas-preview')
 const safeId=(id:string)=>{if(!/^[a-zA-Z0-9_-]{1,96}$/.test(id))throw new Error('ID de Preview inválido.');return id}
@@ -382,7 +383,14 @@ async function approveRemoteFrame(p:PreviewProject,image:PreviewScene['images'][
 }
 export async function patchPreview(id:string,expected:number,op:PreviewEdit):Promise<PreviewProject>{
   if(active.has(id))throw new Error('Aguarde a preparação da geração terminar.')
-  const p=syncPreview(id);checkRevision(p,expected)
+  const p=syncPreview(id)
+  if(op.kind==='aiProvider'){
+    const nextProvider=op.provider??null
+    if((p.aiProvider??null)===nextProvider)return p
+    p.aiProvider=nextProvider
+    return save(p,false)
+  }
+  checkRevision(p,expected)
   if(op.kind==='imageModel'){
     const nextModel=op.imageModel??null
     if((p.imageModel??null)===nextModel)return p
@@ -647,25 +655,41 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       // No clipe com história, cantor e B-roll saem do palco: sem banda ao fundo, sem guia do mapa e sem lugar único.
       const story=tellsStory(p.automation?.config.presentation)&&(broll||s.track==='singer')
       // B-roll nunca puxa sozinho o cantor, a banda ou a foto da câmera (que mostra os dois): só o que foi escolhido, ou o cenário.
-      const explicitRefs=new Set(s.exactReferences||broll&&s.referenceIds.length?s.referenceIds:broll?[...(layout.backdropRefId?[layout.backdropRefId]:[])]:[...s.referenceIds,...(camera.photoRefId?[camera.photoRefId]:[]),...(layout.backdropRefId?[layout.backdropRefId]:[]),...projectEntities(layout,camera).flatMap(e=>e.entity.referenceIds)])
+      const validIds=new Set(p.references.map(r=>r.id))
+      const rawRefs=s.exactReferences||broll&&s.referenceIds.length?s.referenceIds:broll?[...(layout.backdropRefId?[layout.backdropRefId]:[])]:[...s.referenceIds,...(camera.photoRefId?[camera.photoRefId]:[]),...(layout.backdropRefId?[layout.backdropRefId]:[]),...projectEntities(layout,camera).flatMap(e=>e.entity.referenceIds)]
+      // Nunca envia versão antiga (historyReferenceIds) nem a ficha oficial (sourceIds) depois que o figurino/referência ativa já existe.
+      const explicitRefs=new Set(replaceSupersededReferences(p.automation,rawRefs,validIds))
       // A foto do palco vazio só mostra um lado do lugar; na banda vista por trás, a vista da plateia mostra o outro. Com a câmera virada para o palco, ela punha o público atrás dos músicos.
-      const jobRef=(key:string)=>p.automation?.references.find(r=>r.key===key)?.referenceId
-      // De longe, a foto do palco completo diz quem está em cima dele.
-      const fullStage=jobRef('front')
+      const freshJobRef=(key:string)=>{
+        const j=p.automation?.references.find(r=>r.key===key)
+        return j?.referenceId&&!isReferenceDependentStale(p.automation!.references,j)?j.referenceId:undefined
+      }
+      // Se uma referência dependente (ex.: Palco completo) ficou desatualizada após trocar cantor/banda/palco, ela nunca entra na nova geração.
+      let removedStaleCamera=false
+      for(const job of p.automation?.references??[]){
+        if(job.referenceId&&explicitRefs.has(job.referenceId)&&isReferenceDependentStale(p.automation!.references,job)){
+          explicitRefs.delete(job.referenceId)
+          if(job.role==='camera')removedStaleCamera=true
+        }
+      }
+      const setRef=freshJobRef('stage'),houseRef=freshJobRef('audience')
+      if(removedStaleCamera&&setRef)explicitRefs.add(setRef)
+      // De longe, a foto do palco completo diz quem está em cima dele (somente se estiver em dia com as referências atuais).
+      const fullStage=freshJobRef('front')
       if(far&&fullStage)explicitRefs.add(fullStage)
-      const setRef=jobRef('stage'),houseRef=jobRef('audience')
       if(s.track==='band'&&cameraFacesHouse(camera)&&setRef&&houseRef&&explicitRefs.has(setRef)&&explicitRefs.size<3)explicitRefs.add(houseRef)
       // A banda aparece atrás do cantor: sem a prancha e a foto do palco completo, o gerador inventa outros músicos.
-      const bandRef=p.automation?.config.withBand===false?undefined:jobRef('band')??p.references.find(r=>r.role==='band')?.id
+      const bandRef=p.automation?.config.withBand===false?undefined:freshJobRef('band')??p.references.find(r=>r.role==='band')?.id
       const withBand=!!bandRef&&!story&&(s.track==='singer'||s.track==='band')&&layout.entities.some(e=>e.kind==='musician')
       if(withBand){
         explicitRefs.add(bandRef)
         const side=cameraFacesHouse(camera)?'rear':angle?SHOT_ANGLES[angle].photo:'front'
-        const cast=jobRef(side)??jobRef('front')
+        const cast=freshJobRef(side)??freshJobRef('front')
         // A foto de outro lado do palco puxaria a cena de volta para aquele ângulo.
-        if(angle&&s.track==='singer')for(const key of ['front','left','right','rear']){const other=jobRef(key);if(other&&other!==cast)explicitRefs.delete(other)}
+        if(angle&&s.track==='singer')for(const key of ['front','left','right','rear']){const other=p.automation?.references.find(r=>r.key===key)?.referenceId;if(other&&other!==cast)explicitRefs.delete(other)}
         if(s.track==='singer'&&cast&&!p.references.some(r=>r.role==='camera'&&explicitRefs.has(r.id)))explicitRefs.add(cast)
       }
+      const hasActiveLook=Boolean(p.automation?.references.some(j=>['singer','singer2','duo','band'].includes(j.key)&&j.referenceId&&explicitRefs.has(j.referenceId)))
       // A foto do palco vazio e o guia (câmera em cima do palco) punham o fã, gigante, no vão entre o palco e a grade.
       if(s.track==='audience'&&setRef&&houseRef&&explicitRefs.has(houseRef))explicitRefs.delete(setRef)
       const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
@@ -685,7 +709,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand)+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):'')+directorRulesPrompt(fixedRules,{track:s.track,story,wholeStage:far}),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(hasActiveLook?WARDROBE_LOCK_PROMPT:'')+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand)+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):'')+directorRulesPrompt(fixedRules,{track:s.track,story,wholeStage:far}),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}
@@ -801,6 +825,10 @@ function syncReferenceJobs(p:PreviewProject){
       try{
         const created=addReference(p,asset.filePath,job.title,job.role)
         recordReferenceHistory(job,created.id)
+        if(job.pendingParents&&Object.keys(job.pendingParents).length){
+          job.versionParents={...(job.versionParents??{}),[created.id]:{...job.pendingParents}}
+        }
+        job.pendingParents=undefined
         if(job.pendingRegenerate){
           job.pendingRegenerate=undefined
           job.referenceId=undefined
@@ -819,6 +847,7 @@ function syncReferenceJobs(p:PreviewProject){
     const status:PreviewReferenceJob['status']=mapped==='cancelled'?'failed':mapped
     if(job.pendingRegenerate&&status==='failed'){
       job.pendingRegenerate=undefined
+      job.pendingParents=undefined
       job.referenceId=undefined
       job.flowSceneId=undefined
       job.status='waiting'
@@ -826,7 +855,7 @@ function syncReferenceJobs(p:PreviewProject){
       changed=true
       continue
     }
-    if(status!==job.status){job.status=status;job.error=scene.errorMessage??undefined;changed=true}
+    if(status!==job.status){job.status=status;job.error=scene.errorMessage??undefined;if(status==='failed')job.pendingParents=undefined;changed=true}
   }
   if(changed)save(p)
 }
@@ -835,7 +864,12 @@ async function queueReferenceWave(p:PreviewProject,jobs:PreviewReferenceJob[],fi
   try{
     for(const job of jobs){
       let prompt=job.prompt
-      const ids=[...job.sourceIds,...job.dependencies.map(k=>p.automation!.references.find(j=>j.key===k)!.referenceId!)]
+      const parents:Record<string,string>={}
+      for(const k of job.dependencies){
+        const depId=p.automation!.references.find(j=>j.key===k)!.referenceId!
+        parents[k]=depId
+      }
+      const ids=[...job.sourceIds,...Object.values(parents)]
       const registered=ids.map(id=>{const r=p.references.find(r=>r.id===id);if(!r)throw new Error('Referência anterior ausente.');return registerAutomaticRef(p,r)})
       if(job.cameraId){
         const camera=layout.cameras.find(c=>c.id===job.cameraId)!
@@ -848,7 +882,7 @@ async function queueReferenceWave(p:PreviewProject,jobs:PreviewReferenceJob[],fi
       const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:prompt,videoPrompt:'',refOverrides:{selectionMode:'exact',includeIds:[...new Set(registered)],excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const scene=after?.scenes.find(s=>!before.has(s.id))
       if(!scene)throw new Error('Falha ao reservar referência no Flow.')
-      job.flowSceneId=scene.id;job.status='queued';created.push(scene.id);save(p)
+      job.flowSceneId=scene.id;job.pendingParents=Object.keys(parents).length?parents:undefined;job.status='queued';created.push(scene.id);save(p)
     }
     await flowVideoQueueService.startBatch(batch.id,{onlySceneIds:created,confirmedPaidRun:true,bulk:created.length>1})
   }catch(err){
@@ -861,9 +895,66 @@ async function queueReferenceWave(p:PreviewProject,jobs:PreviewReferenceJob[],fi
     save(latest);throw err
   }
 }
-/** Troca cada versão antiga de uma referência gerada pela versão em uso; as demais referências não mudam. */
+/** Troca cada versão antiga e ficha oficial já substituída pela referência ativa atual; referências manuais não mudam. */
 function currentReferenceVersions(a:PreviewAutomation,ids:string[]):string[]{
-  return [...new Set(ids.map(id=>a.references.find(j=>j.referenceId&&j.historyReferenceIds?.includes(id))?.referenceId??id))]
+  return replaceSupersededReferences(a,ids)
+}
+/** Remove cláusulas vencidas da ideia inicial somente nas cenas afetadas pela referência alterada. */
+function cleanScenesForChangedReferences(p:PreviewProject,changedKeys:readonly string[]){
+  const a=p.automation
+  if(!a||!changedKeys.length)return
+  const keySet=new Set(changedKeys)
+  for(const s of p.scenes){
+    if(s.locked)continue
+    const planned=a.sceneReferences[s.id]??[]
+    const touches=planned.some(k=>keySet.has(k))
+      ||(keySet.has('singer')||keySet.has('singer2')||keySet.has('duo'))&&s.track==='singer'
+      ||keySet.has('band')&&(s.track==='band'||s.track==='singer')
+      ||keySet.has('stage')
+    if(!touches)continue
+    const cleaned=stripStaleConceptFromScenePrompt(s.imagePrompt,changedKeys)
+    if(cleaned!==s.imagePrompt)s.imagePrompt=cleaned
+  }
+}
+/**
+ * Quando uma referência base muda antes dos frames começarem (etapa Visual), dependentes
+ * gerados com a versão antiga não podem permanecer prontos — ou restauram uma versão histórica
+ * compatível, ou voltam para a fila de regeneração antes de qualquer cena nascer.
+ */
+function reconcileDependentsBeforeFrames(p:PreviewProject,changedKey:string):boolean{
+  const a=p.automation!
+  const dependents=dependentReferenceJobs(a.references,changedKey)
+  if(!dependents.length)return false
+  const validIds=new Set(p.references.map(r=>r.id))
+  let invalidated=false
+  for(const dep of dependents){
+    dep.prompt=stripConceptClausesForReferenceChange(dep.prompt,changedKey)
+    const matching=findMatchingHistoricalDependentVersion(a.references,dep,validIds)
+    if(matching){
+      recordReferenceHistory(dep,dep.referenceId)
+      dep.referenceId=matching
+      dep.status='ready'
+      dep.error=undefined
+      dep.pendingRegenerate=undefined
+      continue
+    }
+    if(dep.status==='queued'||dep.status==='running'){
+      dep.pendingRegenerate=true
+      invalidated=true
+      continue
+    }
+    if(dep.referenceId||dep.flowSceneId||isReferenceDependentStale(a.references,dep)){
+      recordReferenceHistory(dep,dep.referenceId)
+      dep.pendingRegenerate=undefined
+      dep.pendingParents=undefined
+      dep.referenceId=undefined
+      dep.flowSceneId=undefined
+      dep.status='waiting'
+      dep.error=undefined
+      invalidated=true
+    }
+  }
+  return invalidated
 }
 function bindGeneratedReferences(p:PreviewProject,forceTarget?:PreviewAutomation['afterReferences']){
   const a=p.automation!,layout=structuredClone(stage(p,p.layoutId))
@@ -1128,17 +1219,25 @@ export async function regenerateAutomaticReference(id:string,expected:number,inp
   if(a.references.some(j=>j.status==='uncertain'))throw new Error('Há referência sem confirmação. Reconcilie-a no Flow antes de regenerar.')
   const failedUpstream=target.dependencies.map(k=>a.references.find(r=>r.key===k)).find(dep=>dep?.status==='failed')
   if(failedUpstream)throw new Error(`Regenere primeiro a referência base "${failedUpstream.title}" que falhou.`)
-  const dependents=input.includeDependents?dependentReferenceJobs(a.references,target.key):[]
+  const allDependents=dependentReferenceJobs(a.references,target.key)
+  const dependents=input.includeDependents?allDependents:[]
   const otherFailed=a.references.find(j=>j.key!==target.key&&!dependents.some(d=>d.key===j.key)&&j.status==='failed')
   if(otherFailed)throw new Error(`A referência "${otherFailed.title}" falhou anteriormente. Regenere-a ou clique em Retomar produção.`)
   const wasReview=a.status==='review'
+  backfillDependentParentsBeforeChange(a.references,target.key,target.referenceId)
   if(input.prompt?.trim()){
     target.prompt=input.prompt.trim().slice(0,8000)
+    target.customOverride=true
   }else if(input.adjustment?.trim()){
-    const note=input.adjustment.trim()
-    const marker='\nDirector revision note:'
-    const basePrompt=target.prompt.includes(marker)?target.prompt.slice(0,target.prompt.indexOf(marker)).trimEnd():target.prompt.trimEnd()
-    target.prompt=`${basePrompt}${marker} ${note}`.slice(0,8000)
+    target.prompt=applyReferenceRevisionNote(target.prompt,target.key,input.adjustment)
+    target.customOverride=true
+  }else if(target.referenceId){
+    target.customOverride=true
+  }
+  if(target.customOverride){
+    clearSupersededConceptFields(a.config.concept,target.key)
+    for(const dep of allDependents)dep.prompt=stripConceptClausesForReferenceChange(dep.prompt,target.key)
+    cleanScenesForChangedReferences(p,[target.key,...dependents.map(d=>d.key)])
   }
   const resetJob=(job:PreviewReferenceJob)=>{
     recordReferenceHistory(job,job.referenceId)
@@ -1147,6 +1246,7 @@ export async function regenerateAutomaticReference(id:string,expected:number,inp
       return
     }
     job.pendingRegenerate=undefined
+    job.pendingParents=undefined
     job.referenceId=undefined
     job.flowSceneId=undefined
     job.status='waiting'
@@ -1180,11 +1280,29 @@ export function selectAutomaticReferenceVersion(id:string,expected:number,key:st
   const allowed=new Set(job.historyReferenceIds??[])
   if(!allowed.has(referenceId)||!p.references.some(r=>r.id===referenceId))throw new Error('Versão de referência indisponível para este item.')
   if(job.referenceId===referenceId&&job.status==='ready')return p
+  const prevRefId=job.referenceId
+  backfillDependentParentsBeforeChange(a.references,job.key,prevRefId)
   job.referenceId=referenceId
   job.status='ready'
   job.error=undefined
   job.pendingRegenerate=undefined
+  job.pendingParents=undefined
+  job.customOverride=true
+  clearSupersededConceptFields(a.config.concept,job.key)
   acceptReference(p,job)
+  const preFrames=a.phase==='references'||(a.phase==='frames'&&p.scenes.every(s=>s.images.length===0))
+  const allDependents=dependentReferenceJobs(a.references,job.key)
+  for(const dep of allDependents)dep.prompt=stripConceptClausesForReferenceChange(dep.prompt,job.key)
+  cleanScenesForChangedReferences(p,[job.key])
+  if(preFrames){
+    const invalidated=reconcileDependentsBeforeFrames(p,job.key)
+    if(invalidated){
+      a.phase='references'
+      a.status='paused'
+      a.afterReferences='paused'
+      return save(p,true)
+    }
+  }
   if(a.phase==='frames'||a.status==='review'){
     bindGeneratedReferences(p,a.status==='review'?'review':'paused')
     return p
@@ -1202,15 +1320,43 @@ export function importAutomaticReference(id:string,expected:number,key:string,fi
   if(!job)throw new Error('Referência da produção não encontrada.')
   if(['queued','running','uncertain'].includes(job.status))throw new Error('Aguarde esta referência terminar ou reconcilie-a no Flow antes de substituí-la.')
   if(p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??'')))throw new Error('Pause novos envios e aguarde os frames em andamento terminarem antes de importar uma referência.')
-  recordReferenceHistory(job,job.referenceId)
+  const prevRefId=job.referenceId
+  backfillDependentParentsBeforeChange(a.references,job.key,prevRefId)
+  recordReferenceHistory(job,prevRefId)
   const imported=addReference(p,file,`${job.title} (PC)`,job.role)
   recordReferenceHistory(job,imported.id)
   job.referenceId=imported.id
+  if(job.dependencies.length){
+    const currentDeps:Record<string,string>={}
+    for(const k of job.dependencies){
+      const depId=a.references.find(r=>r.key===k)?.referenceId
+      if(depId)currentDeps[k]=depId
+    }
+    if(Object.keys(currentDeps).length){
+      job.versionParents={...(job.versionParents??{}),[imported.id]:currentDeps}
+    }
+  }
   job.flowSceneId=undefined
   job.status='ready'
   job.error=undefined
   job.pendingRegenerate=undefined
+  job.pendingParents=undefined
+  job.customOverride=true
+  clearSupersededConceptFields(a.config.concept,job.key)
   acceptReference(p,job)
+  const preFrames=a.phase==='references'||(a.phase==='frames'&&p.scenes.every(s=>s.images.length===0))
+  const allDependents=dependentReferenceJobs(a.references,job.key)
+  for(const dep of allDependents)dep.prompt=stripConceptClausesForReferenceChange(dep.prompt,job.key)
+  cleanScenesForChangedReferences(p,[job.key])
+  if(preFrames){
+    const invalidated=reconcileDependentsBeforeFrames(p,job.key)
+    if(invalidated){
+      a.phase='references'
+      a.status='paused'
+      a.afterReferences='paused'
+      return save(p,true)
+    }
+  }
   if(a.phase==='frames'||a.status==='review'){
     bindGeneratedReferences(p,a.status==='review'?'review':'paused')
     return p

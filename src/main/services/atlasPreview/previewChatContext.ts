@@ -2,6 +2,12 @@ import { brollMayShowPerformance } from '../../../shared/atlasPreview/sceneReali
 import { sceneAngle, SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { PRESENTATIONS } from '../../../shared/atlasPreview/presentations'
 import { openingRule, type OpeningShot } from './previewOpening'
+import {
+  conceptForAiContext,
+  isReferenceDependentStale,
+  isReferenceOverridden,
+  supersededReferenceIds,
+} from '../../../shared/atlasPreview/referenceConsistency'
 import { voiceLabel } from '../../../shared/atlasPreview/voices'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -354,18 +360,35 @@ export function buildFullPreviewDirectorPrompt(params: {
         .join('\n')
     : '(sem câmeras)'
 
-  const refsSummary = project.references.length
-    ? project.references
-        .map((r) => `- id="${r.id}" | role=${r.role} | "${r.name}" | arquivo=${r.path}`)
+  const validRefIds = new Set(project.references.map((r) => r.id))
+  const supersededRefs = supersededReferenceIds(project.automation, validRefIds)
+  const autoRefs = project.automation?.references ?? []
+  const staleRefs = new Set(
+    autoRefs
+      .filter((j) => j.referenceId && isReferenceDependentStale(autoRefs, j))
+      .map((j) => j.referenceId!),
+  )
+  const activeRefs = project.references.filter((r) => !supersededRefs.has(r.id) && !staleRefs.has(r.id))
+  const refsSummary = activeRefs.length
+    ? activeRefs
+        .map((r) => {
+          const autoKey = autoRefs.find((j) => j.referenceId === r.id)?.key
+          return `- id="${r.id}" | role=${r.role}${autoKey ? ` | key="${autoKey}" (ATIVA)` : ''} | "${r.name}" | arquivo=${r.path}`
+        })
         .join('\n')
     : '(sem referências cadastradas)'
 
-  const autoRefsSummary = project.automation?.references?.length
-    ? project.automation.references
-        .map(
-          (j) =>
-            `- key="${j.key}" | role=${j.role} | "${j.title}" | status=${j.status} | versões=${j.historyReferenceIds?.length ?? (j.referenceId ? 1 : 0)} | prompt="${j.prompt.replace(/\s+/g, ' ').slice(0, 260)}"`,
-        )
+  const autoRefsSummary = autoRefs.length
+    ? autoRefs
+        .map((j) => {
+          const stale = j.referenceId ? isReferenceDependentStale(autoRefs, j) : false
+          const hidePrompt =
+            ['singer', 'singer2', 'duo', 'band'].includes(j.key) || isReferenceOverridden(j)
+          const promptNote = hidePrompt
+            ? 'visual definido exclusivamente pela imagem ativa (não copiar texto antigo de figurino/ideia)'
+            : `prompt="${j.prompt.replace(/\s+/g, ' ').slice(0, 260)}"`
+          return `- key="${j.key}" | role=${j.role} | "${j.title}" | status=${stale ? 'desatualizada (regerar)' : j.status}${j.referenceId ? ` | refId="${j.referenceId}"` : ''} | versões=${j.historyReferenceIds?.length ?? (j.referenceId ? 1 : 0)} | ${promptNote}`
+        })
         .join('\n')
     : '(sem referências de produção automática)'
 
@@ -441,8 +464,9 @@ export function buildFullPreviewDirectorPrompt(params: {
     .map((m) => `${m.role === 'user' ? 'Diretor' : 'IA'}${m.scene ? ` [sobre a cena id="${m.scene.id}" "${m.scene.title}"]` : ''}: ${m.text.slice(0, 500)}`)
     .join('\n')
 
+  const sanitizedConcept = conceptForAiContext(project)
   const autoBrief = project.automation?.config
-    ? `Tipo de clipe: ${PRESENTATIONS[project.automation.config.presentation].direction} | Formação: ${project.automation.config.formation} | Com banda: ${project.automation.config.withBand ? 'sim' : 'não'} | Com plateia: ${project.automation.config.audience ? 'sim' : 'não'} | Brief: ${project.automation.config.brief || '(padrão)'}${project.automation.config.concept ? ` | Ideia aprovada pelo usuário: ${JSON.stringify(project.automation.config.concept)}` : ''}`
+    ? `Tipo de clipe: ${PRESENTATIONS[project.automation.config.presentation].direction} | Formação: ${project.automation.config.formation} | Com banda: ${project.automation.config.withBand ? 'sim' : 'não'} | Com plateia: ${project.automation.config.audience ? 'sim' : 'não'} | Brief: ${project.automation.config.brief || '(padrão)'}${sanitizedConcept ? ` | Ideia aprovada pelo usuário (referências visuais ativas prevalecem sobre qualquer detalhe antigo): ${JSON.stringify(sanitizedConcept)}` : ''}`
     : `Modo: ${project.mode}`
 
   const lyricsBlock = context.songLyrics.trim()

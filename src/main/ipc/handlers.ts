@@ -349,7 +349,7 @@ export function registerIpcHandlers(deps: {
   const release = () => import('../services/production/releasePackageService')
   const releaseDeps = { codexService, runtimeManager, claudeService, antigravityService }
   ipcMain.handle(IPC.projects.releaseGet, async (_e, id: string) => (await release()).getRelease(id))
-  ipcMain.handle(IPC.projects.releaseTexts, async (_e, id: string) => (await release()).generateReleaseTexts(id, releaseDeps))
+  ipcMain.handle(IPC.projects.releaseTexts, async (_e, id: string, request?: import('../../shared/releasePackage').ReleaseTextsRequest) => (await release()).generateReleaseTexts(id, releaseDeps, request))
   ipcMain.handle(IPC.projects.releaseReferences, async (_e, id: string, paths: string[]) => (await release()).setReleaseReferences(id, paths))
   ipcMain.handle(IPC.projects.releaseArt, async (_e, id: string, request: import('../../shared/releasePackage').ReleaseArtRequest) => (await release()).generateReleaseArt(id, request, releaseDeps))
   ipcMain.handle(IPC.projects.releaseUseArt, async (_e, id: string, artId: string) => (await release()).applyReleaseArt(id, artId))
@@ -2203,10 +2203,12 @@ export function registerIpcHandlers(deps: {
     codexService,
     antigravityService,
   })))
+  const aiModelsHub = registerAiModelsHandlers()
   registerEditorHandlers(getMainWindow, {
     claudeService,
     codexService,
     antigravityService,
+    aiModelsHub,
   }, releaseDeps)
   registerFlowStudioHandlers()
   registerAiStudioHandlers({
@@ -2216,7 +2218,6 @@ export function registerIpcHandlers(deps: {
   })
   registerCreativeRuntimeHandlers()
   registerLocalEnvironmentHandlers(getMainWindow)
-  registerAiModelsHandlers()
 
   ipcMain.handle(IPC.voice.status, async () => {
     // Só a conversa por voz consulta o status, ao abrir.

@@ -27,11 +27,11 @@ import { findThumbnailLibraryPrompt, findTitleLibraryPrompt } from '../../../sha
 import { contentLanguagePromptBlock, resolveContentLanguage } from '../../../shared/shortsLanguage'
 import type { ProductionArtworkKind } from '../../../shared/productionCenter'
 import type { Project } from '../../../shared/types'
-import { RELEASE_ART_SCHEMAS, RELEASE_ART_SIZE, RELEASE_RESEARCH_SCHEMA, RELEASE_TEXTS_SCHEMA, buildReleaseArtPrompt, buildReleaseResearchPrompt, buildReleaseTextsPrompt, checkReleasePair, composeReleaseDescription, isReleaseArtActive,
-  normalizeReleaseArt, normalizeReleaseResearch, normalizeReleaseTexts, releaseImagePrompt,
-  type ReleaseArt, type ReleaseArtRequest, type ReleaseContext, type ReleaseReference, type ReleaseResearch, type ReleaseStage, type ReleaseTexts, type ReleaseUseResult, type ReleaseView } from '../../../shared/releasePackage'
+import { RELEASE_ART_SCHEMAS, RELEASE_ART_SIZE, RELEASE_DESCRIPTION_SCHEMA, RELEASE_RESEARCH_SCHEMA, RELEASE_TITLES_SCHEMA, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, buildReleaseTitlesPrompt, checkReleasePair, composeReleaseDescription, extractDescriptionEditorialSnippet, isReleaseArtActive,
+  normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTitles, releaseImagePrompt,
+  type ReleaseArt, type ReleaseArtRequest, type ReleaseContext, type ReleaseReference, type ReleaseResearch, type ReleaseStage, type ReleaseTexts, type ReleaseTextsRequest, type ReleaseUseResult, type ReleaseView } from '../../../shared/releasePackage'
 
-type State = { texts: ReleaseTexts | null; research: ReleaseResearch | null; rejectedTitles: string[]; art: ReleaseArt[]; references: string[]; flowProjectId: string | null; flowBatchId: string | null }
+type State = { texts: ReleaseTexts | null; research: ReleaseResearch | null; rejectedTitles: string[]; rejectedDescriptions?: string[]; art: ReleaseArt[]; references: string[]; flowProjectId: string | null; flowBatchId: string | null }
 const RESEARCH_TTL = 3 * 86_400_000
 const KEY = 'release_package:v1:'
 const IMAGE = /\.(png|jpe?g|webp)$/i
@@ -50,7 +50,7 @@ function requireProject(id: string): Project {
 }
 function read(id: string): State {
   const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(KEY + id) as { value: string } | undefined
-  return { texts: null, research: null, rejectedTitles: [], art: [], references: [], flowProjectId: null, flowBatchId: null, ...(row ? JSON.parse(row.value) as Partial<State> : {}) }
+  return { texts: null, research: null, rejectedTitles: [], rejectedDescriptions: [], art: [], references: [], flowProjectId: null, flowBatchId: null, ...(row ? JSON.parse(row.value) as Partial<State> : {}) }
 }
 function save(id: string, state: State): void {
   getDb().prepare('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(KEY + id, JSON.stringify(state))
@@ -79,6 +79,33 @@ function names(project: Project) {
   return { cast, artistName, songName: project.name.trim() }
 }
 const recentTitlesOf = (project: Project) => project.channelId ? channelRepository.listRecentTitles(project.channelId, { limit: 15 }) : []
+/** Descrições recentes do mesmo canal (vídeos salvos + pacotes gerados em outras músicas) para evitar fórmulas repetidas. */
+function recentDescriptionsOf(project: Project): string[] {
+  if (!project.channelId) return []
+  const seen = new Set<string>(), list: string[] = []
+  const push = (raw: string | null | undefined) => {
+    const snippet = raw ? extractDescriptionEditorialSnippet(raw) : ''
+    const key = snippet.toLocaleLowerCase()
+    if (!snippet || seen.has(key)) return
+    seen.add(key); list.push(snippet)
+  }
+  const fromVideos = typeof channelRepository.listRecentDescriptions === 'function'
+    ? channelRepository.listRecentDescriptions(project.channelId, { excludeProjectId: project.id, limit: 8 })
+    : []
+  for (const desc of fromVideos) push(desc)
+  const rows = getDb().prepare('SELECT key, value FROM app_settings WHERE key LIKE ?').all(KEY + '%') as Array<{ key: string; value: string }>
+  const fromPackages = rows.flatMap(row => {
+    const otherId = row.key.slice(KEY.length)
+    if (!otherId || otherId === project.id) return []
+    try {
+      const other = projectRepository.get(otherId), state = JSON.parse(row.value) as Partial<State>
+      if (other?.channelId !== project.channelId || !state.texts) return []
+      return [{ at: state.texts.generatedAt ?? '', text: [state.texts.description, state.texts.about].filter(Boolean).join('\n\n') }]
+    } catch { return [] }
+  }).sort((a, b) => b.at.localeCompare(a.at))
+  for (const item of fromPackages) push(item.text)
+  return list.slice(0, 6)
+}
 function languageOf(project: Project, recentTitles: readonly string[]) {
   const { lyrics, captionsLanguage } = lyricsOf(project)
   return resolveContentLanguage({
@@ -89,10 +116,17 @@ function languageOf(project: Project, recentTitles: readonly string[]) {
 async function context(project: Project): Promise<ReleaseContext & { memoriesUsed: number; language: string }> {
   const { cast, artistName, songName } = names(project)
   if (!artistName) throw new Error('Vincule o cantor em Editar projeto antes de gerar.')
-  const { lyrics } = lyricsOf(project), recentTitles = recentTitlesOf(project), language = languageOf(project, recentTitles)
-  const memories = await neuralReleaseMemories(project.id, `títulos, thumbnails e capas para ${songName}, de ${artistName}`)
-  return { songName, artistName, lyrics, recentTitles, neuralBlock: memories.block, memoriesUsed: memories.count, languageBlock: contentLanguagePromptBlock(language), language: language.contentLanguage,
-    artistNotes: [cast?.immutableTraits, cast?.distinctiveMarks, cast?.wardrobeNotes].filter(Boolean).join('\n') }
+  const channel = project.channelId ? channelRepository.get(project.channelId) : null
+  const { lyrics } = lyricsOf(project), recentTitles = recentTitlesOf(project), recentDescriptions = recentDescriptionsOf(project), language = languageOf(project, recentTitles)
+  const memories = await neuralReleaseMemories(project.id, `títulos, descrições, thumbnails e capas para ${songName}, de ${artistName}`)
+  return {
+    songName, artistName, lyrics, recentTitles, recentDescriptions,
+    channelDescription: channel?.description?.trim() ?? '',
+    projectDescription: project.description?.trim() ?? '',
+    formationType: cast?.formationType,
+    neuralBlock: memories.block, memoriesUsed: memories.count, languageBlock: contentLanguagePromptBlock(language), language: language.contentLanguage,
+    artistNotes: [cast?.immutableTraits, cast?.distinctiveMarks, cast?.wardrobeNotes].filter(Boolean).join('\n'),
+  }
 }
 /** Sempre o prompt vivo da biblioteca. Sem ele a geração para, em vez de usar uma regra inventada. */
 async function masterPrompt(projectId: string, kind: 'title' | 'thumb'): Promise<string> {
@@ -149,25 +183,57 @@ function view(id: string, now: Busy | null): ReleaseView {
   }
 }
 
-/** Pesquisa real no YouTube antes de escrever: sem ela não há título, em vez de um palpite. */
+/** Pesquisa real no YouTube antes de escrever: cobre títulos e descrições reais do nicho. */
 async function research(id: string, input: ReleaseContext, deps: NeuralChatRuntimeDeps): Promise<ReleaseResearch> {
   const saved = read(id).research
-  if (saved && Date.now() - Date.parse(saved.checkedAt) < RESEARCH_TTL) return saved
+  // Pesquisas antigas sem padrões de descrição são refeitas para trazer referências reais de descrições do nicho.
+  if (saved && Date.now() - Date.parse(saved.checkedAt) < RESEARCH_TTL && (saved.descriptionPatterns?.length ?? 0) > 0) return saved
   const { data, provider } = await runReleaseAi(deps, { name: 'release-research', schema: RELEASE_RESEARCH_SCHEMA, prompt: buildReleaseResearchPrompt(input), webSearch: true })
   const found = normalizeReleaseResearch(data), examples = await verifyYoutubeExamples(found.candidates)
   if (examples.length < 3 || !found.patterns.length) throw new Error('A pesquisa não encontrou vídeos suficientes que existam no YouTube. Tente novamente.')
-  const result: ReleaseResearch = { examples, patterns: found.patterns, avoid: found.avoid, provider, checkedAt: new Date().toISOString() }
+  const result: ReleaseResearch = {
+    examples, patterns: found.patterns, avoid: found.avoid,
+    descriptionPatterns: found.descriptionPatterns, descriptionAvoid: found.descriptionAvoid,
+    provider, checkedAt: new Date().toISOString(),
+  }
   save(id, { ...read(id), research: result })
   return result
 }
-export function generateReleaseTexts(id: string, deps: NeuralChatRuntimeDeps): Promise<ReleaseView> {
+function collectRejectedDescriptions(before: State): string[] {
+  const current = before.texts ? extractDescriptionEditorialSnippet([before.texts.description, before.texts.about].filter(Boolean).join('\n\n')) : ''
+  return [...new Set([current, ...(before.rejectedDescriptions ?? [])].filter(Boolean))].slice(0, 6)
+}
+export function generateReleaseTexts(id: string, deps: NeuralChatRuntimeDeps, request?: ReleaseTextsRequest): Promise<ReleaseView> {
   return exclusive(id, { stage: 'research', kind: null }, async () => {
-    const master = await masterPrompt(id, 'title'), input = await context(requireProject(id)), found = await research(id, input, deps)
-    busy.set(id, { stage: 'texts', kind: null })
-    const before = read(id), rejectedTitles = [...new Set([...(before.texts?.titles.map(t => t.title) ?? []), ...before.rejectedTitles])].slice(0, 30)
-    const { data, provider } = await runReleaseAi(deps, { name: 'release-texts', schema: RELEASE_TEXTS_SCHEMA, prompt: buildReleaseTextsPrompt(input, master, found, rejectedTitles) })
-    const texts: ReleaseTexts = { ...normalizeReleaseTexts(data), language: input.language, provider, memoriesUsed: input.memoriesUsed, generatedAt: new Date().toISOString() }
-    save(id, { ...read(id), texts, rejectedTitles })
+    const project = requireProject(id), before = read(id)
+    const descriptionOnly = request?.scope === 'description' && Boolean(before.texts?.titles.length)
+    const master = descriptionOnly ? '' : await masterPrompt(id, 'title')
+    const input = await context(project), found = await research(id, input, deps)
+    const rejectedDescriptions = collectRejectedDescriptions(before)
+    let titles = before.texts?.titles ?? []
+    let rejectedTitles = before.rejectedTitles
+    let provider = before.texts?.provider ?? found.provider
+    if (!descriptionOnly) {
+      busy.set(id, { stage: 'texts', kind: null })
+      rejectedTitles = [...new Set([...(before.texts?.titles.map(t => t.title) ?? []), ...before.rejectedTitles])].slice(0, 30)
+      const titlesResult = await runReleaseAi(deps, { name: 'release-texts', schema: RELEASE_TITLES_SCHEMA, prompt: buildReleaseTitlesPrompt(input, master, found, rejectedTitles) })
+      titles = normalizeReleaseTitles(titlesResult.data)
+      provider = titlesResult.provider
+    }
+    busy.set(id, { stage: 'description', kind: null })
+    const activeTitle = (typeof request?.title === 'string' ? request.title.trim().slice(0, 250) : '')
+      || (descriptionOnly ? productionCenterRepository.snapshot(id).data.publication.title : '')
+      || titles[0]?.title || ''
+    const descResult = await runReleaseAi(deps, {
+      name: 'release-description', schema: RELEASE_DESCRIPTION_SCHEMA,
+      prompt: buildReleaseDescriptionPrompt(input, found, { title: activeTitle, rejectedDescriptions }),
+    })
+    const descriptionParts = normalizeReleaseDescription(descResult.data)
+    const texts: ReleaseTexts = {
+      titles, ...descriptionParts,
+      language: input.language, provider: descResult.provider || provider, memoriesUsed: input.memoriesUsed, generatedAt: new Date().toISOString(),
+    }
+    save(id, { ...read(id), texts, rejectedTitles, rejectedDescriptions })
     return view(id, null)
   })
 }

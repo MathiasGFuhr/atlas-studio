@@ -12,6 +12,7 @@ import { providerStatusView, shortDateTime, usageRow, type ProviderTone } from '
 /** Cada ação devolve se deu certo. */
 export interface FreeModelsActions {
   setEnabled: (enabled: boolean) => Promise<boolean>
+  setAutoRotate?: (autoRotate: boolean) => Promise<boolean>
   saveKey: (input: SaveKeyInput) => Promise<boolean>
   test: (provider: AiProviderId) => Promise<boolean>
   clearKey: (provider: AiProviderId) => Promise<boolean>
@@ -45,6 +46,7 @@ const LINK = 'inline-flex items-center gap-1.5 rounded text-xs font-medium text-
 
 export function FreeModelsPanel({ snapshot, usage, busy, notice, on }: FreeModelsPanelProps) {
   const { enabled, encryptionAvailable, providers, catalog } = snapshot
+  const autoRotate = snapshot.autoRotate !== false
   return (
     <Card>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-soft pb-3.5">
@@ -56,8 +58,22 @@ export function FreeModelsPanel({ snapshot, usage, busy, notice, on }: FreeModel
       </div>
 
       <p className="mt-4 max-w-[70ch] text-sm leading-relaxed text-muted">
-        Tarefas pequenas em provedores sem custo. Nenhuma função do Atlas usa estes modelos ainda.
+        Provedores sem custo para o Editor (um pedido por vez, com todas as ferramentas). Conecte quantos quiser para somar cotas diárias.
       </p>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-elevated/50 px-3.5 py-2.5">
+        <div className="min-w-0 space-y-0.5">
+          <p className="text-xs font-medium text-text">Trocar automaticamente ao acabar a cota</p>
+          <p className="text-xs text-muted">
+            Quando um provedor gratuito atingir o limite diário ou pausar, o Atlas continua sozinho no próximo conectado.
+          </p>
+        </div>
+        <Toggle
+          label="Trocar automaticamente"
+          checked={autoRotate}
+          disabled={!enabled || busy !== null || !on.setAutoRotate}
+          onChange={(next) => void on.setAutoRotate?.(next)}
+        />
+      </div>
       <Notice notice={notice} place="enabled" />
       {encryptionAvailable ? null : (
         <p role="alert" className="mt-3 max-w-[70ch] text-sm leading-relaxed text-danger">
@@ -138,6 +154,9 @@ function ProviderSection({ provider, canSave, busy, notice, on }: {
           <ExternalLink aria-hidden className="h-3.5 w-3.5" />
         </a>
       </p>
+      {provider.privacyNote ? (
+        <p className="mt-1 text-xs leading-relaxed text-muted">{provider.privacyNote}</p>
+      ) : null}
 
       {hasKey ? (
         <div className="mt-3 flex flex-wrap gap-2">
@@ -211,9 +230,11 @@ function KeyForm({ provider, canSave, busy, autoFocus, onSave, onCancel }: {
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (locked || !filled || !confirmed) return
-    const saved = await onSave(cloudflare
-      ? { provider: 'cloudflare', accountId, apiKey, noBillingConfirmed: confirmed }
-      : { provider: 'groq', apiKey, noBillingConfirmed: confirmed })
+    const payload: SaveKeyInput =
+      id === 'cloudflare'
+        ? { provider: 'cloudflare', accountId, apiKey, noBillingConfirmed: confirmed }
+        : { provider: id, apiKey, noBillingConfirmed: confirmed }
+    const saved = await onSave(payload)
     if (!saved) return
     setAccountId('')
     setApiKey('')
@@ -222,11 +243,13 @@ function KeyForm({ provider, canSave, busy, autoFocus, onSave, onCancel }: {
 
   return (
     <form onSubmit={(event) => void submit(event)} className="mt-4 max-w-xl space-y-3">
+      {provider.keyHelp ? (
+        <p className="text-xs leading-relaxed text-muted">{provider.keyHelp}</p>
+      ) : cloudflare ? (
+        <p className="text-xs leading-relaxed text-muted">No painel, abra Workers AI, Use REST API e crie o token. O ID da conta aparece no mesmo lugar.</p>
+      ) : null}
       {cloudflare ? (
-        <>
-          <p className="text-xs leading-relaxed text-muted">No painel, abra Workers AI, Use REST API e crie o token. O ID da conta aparece no mesmo lugar.</p>
-          <Input id="free-models-account" label="ID da conta" value={accountId} maxLength={512} autoComplete="off" spellCheck={false} autoFocus={autoFocus} disabled={locked} onChange={(event) => setAccountId(event.target.value)} />
-        </>
+        <Input id="free-models-account" label="ID da conta" value={accountId} maxLength={512} autoComplete="off" spellCheck={false} autoFocus={autoFocus} disabled={locked} onChange={(event) => setAccountId(event.target.value)} />
       ) : null}
       <Input id={`free-models-key-${id}`} label={cloudflare ? 'Token' : 'Chave'} type="password" value={apiKey} maxLength={512} autoComplete="off" spellCheck={false} autoFocus={autoFocus && !cloudflare} disabled={locked} onChange={(event) => setApiKey(event.target.value)} />
       <a href={provider.keyUrl} target="_blank" rel="noreferrer" className={LINK}>

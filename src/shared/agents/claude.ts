@@ -240,12 +240,47 @@ export interface ClaudeCliHelpFlags {
  * Responsável pela direção de edição/pós-produção de uma produção,
  * independente do provedor usado nas etapas anteriores (planejamento/prompts).
  */
-export type EditingDirectorProvider = 'claude' | 'codex' | 'antigravity' | 'manual'
+export type EditingDirectorProvider =
+  | 'claude'
+  | 'codex'
+  | 'antigravity'
+  | 'free_auto'
+  | 'groq'
+  | 'cloudflare'
+  | 'google'
+  | 'mistral'
+  | 'openrouter'
+  | 'manual'
+
+export type FreeEditingDirectorProvider = 'free_auto' | 'groq' | 'cloudflare' | 'google' | 'mistral' | 'openrouter'
+
+export function isFreeAutoEditingDirectorProvider(value: unknown): value is 'free_auto' {
+  return value === 'free_auto'
+}
+
+export function isFreeEditingDirectorProvider(
+  value: unknown,
+): value is FreeEditingDirectorProvider {
+  return (
+    value === 'free_auto' ||
+    value === 'groq' ||
+    value === 'cloudflare' ||
+    value === 'google' ||
+    value === 'mistral' ||
+    value === 'openrouter'
+  )
+}
 
 export const EDITING_DIRECTOR_PROVIDER_LABELS: Record<EditingDirectorProvider, string> = {
   claude: 'Claude (Anthropic)',
   codex: 'Codex (OpenAI)',
   antigravity: 'Antigravity (Google)',
+  free_auto: 'Grátis (Automático)',
+  groq: 'Groq (Grátis)',
+  cloudflare: 'Cloudflare (Grátis)',
+  google: 'Google Gemini (Grátis)',
+  mistral: 'Mistral (Grátis)',
+  openrouter: 'OpenRouter (Grátis)',
   manual: 'Edição manual (sem IA)',
 }
 
@@ -267,6 +302,12 @@ export interface EditingDirectorReadinessMap {
   claude: { ready: boolean; detail: string }
   codex: { ready: boolean; detail: string }
   antigravity: { ready: boolean; detail: string }
+  free_auto?: { ready: boolean; detail: string }
+  groq?: { ready: boolean; detail: string }
+  cloudflare?: { ready: boolean; detail: string }
+  google?: { ready: boolean; detail: string }
+  mistral?: { ready: boolean; detail: string }
+  openrouter?: { ready: boolean; detail: string }
 }
 
 export interface ResolvedEditingDirectorSelection {
@@ -285,7 +326,18 @@ export function normalizeEditingDirectorProvider(
   value: unknown,
   fallback: EditingDirectorProvider = 'manual',
 ): EditingDirectorProvider {
-  if (value === 'claude' || value === 'codex' || value === 'antigravity' || value === 'manual') {
+  if (
+    value === 'claude' ||
+    value === 'codex' ||
+    value === 'antigravity' ||
+    value === 'free_auto' ||
+    value === 'groq' ||
+    value === 'cloudflare' ||
+    value === 'google' ||
+    value === 'mistral' ||
+    value === 'openrouter' ||
+    value === 'manual'
+  ) {
     return value
   }
   return fallback

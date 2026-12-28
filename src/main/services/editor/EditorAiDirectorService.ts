@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   EDITING_DIRECTOR_PROVIDER_LABELS,
+  isFreeEditingDirectorProvider,
   normalizeEditingDirectorAutonomyMode,
   normalizeEditingDirectorProvider,
   resolveEditingDirectorSelection,
@@ -114,8 +115,10 @@ import {
 } from '../../../shared/creativeEngine/parametricComposition'
 import { OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA } from '../../../shared/creativeEngine/montageLabAndDirector'
 import type { AntigravityService } from '../antigravity/AntigravityService'
+import type { AiModelsHub } from '../aiModels/AiModelsHub'
 import type { ClaudeService } from '../claude/ClaudeService'
 import type { CodexService } from '../codex/CodexService'
+import { runFreeModelsEditorTurn } from './FreeModelsEditorAgent'
 import {
   resolveEffectiveStageDirector,
 } from '../../../shared/aiStudio/productionDirectorConfig'
@@ -162,6 +165,7 @@ export interface EditorAiDirectorDeps {
     runAiStudioStructuredStep?: AntigravityService['runAiStudioStructuredStep']
     runAgenticChatTurn?: AntigravityService['runAgenticChatTurn']
   }) | null
+  aiModelsHub?: Pick<AiModelsHub, 'getSnapshot' | 'getEditorReadiness' | 'completeChat' | 'completeChatWithFailover'> | null
 }
 
 /**
@@ -1498,12 +1502,13 @@ export class EditorAiDirectorService {
     const isConsultationTurn = prepareBroll || input.staged?.readOnly === true
     const claudeUsesHttpApi =
       providerUsed === 'claude' && this.deps.claudeService?.getStatus().activeModality === 'anthropic_api'
+    const isFreeProvider = isFreeEditingDirectorProvider(providerUsed)
     const maxToolCalls =
       typeof input.maxToolCalls === 'number' && input.maxToolCalls > 0
         ? Math.floor(input.maxToolCalls)
         : isConsultationTurn
-          ? 16
-          : 40
+          ? (isFreeProvider ? 12 : 16)
+          : (isFreeProvider ? 24 : 40)
 
     const mcpSession = claudeUsesHttpApi
       ? null
@@ -1516,6 +1521,7 @@ export class EditorAiDirectorService {
           interactiveChat: true,
           allowBrollPlanning: prepareBroll || (!input.staged && autonomyMode === 'assisted' && input.conversationMode === 'execute'),
           uniqueServerName: providerUsed === 'antigravity',
+          requireStdioBundle: !isFreeProvider,
           maxToolCalls,
           maxConsecutiveIdenticalCalls: 4,
           // Retomar uma sessão de expansão dispara gerações no Flow: fora do escopo da edição em etapas.
@@ -1771,6 +1777,28 @@ export class EditorAiDirectorService {
           })
           rawText = String((structured as { reply?: unknown }).reply ?? '')
         }
+      } else if (isFreeEditingDirectorProvider(providerUsed)) {
+        if (!this.deps.aiModelsHub) {
+          throw new Error('Serviço de modelos gratuitos indisponível no processo principal.')
+        }
+        const freeRes = await runFreeModelsEditorTurn({
+          aiModelsHub: this.deps.aiModelsHub,
+          provider: providerUsed,
+          model: request.model?.trim() || linkedRunDirectorModel || null,
+          prompt,
+          userText: input.userText,
+          mcpSession,
+          signal: ctx.signal,
+          onProviderReady: onReady,
+          onStepLabel: (label) => ctx.stage('executing_tools', label),
+          onTextDelta: onDelta,
+        })
+        rawText = freeRes.text
+        tokenUsage = freeRes.tokenUsage
+        modelUsed = freeRes.modelUsed || modelUsed
+        if (freeRes.providerUsed && freeRes.providerUsed !== providerUsed) {
+          ctx.setProvider(freeRes.providerUsed)
+        }
       }
 
       if(neuralContext&&!ctx.signal.aborted)void recordNeuralContextUsage(linkedOwnerUserId,neuralContext,providerUsed,prompt,tokenUsage)
@@ -1970,7 +1998,8 @@ export class EditorAiDirectorService {
     userText: string
     conversationMode: EditorConversationMode
   }): StagedEditRunInput | null {
-    if (input.provider === 'manual') return null
+    // Modo grátis (Groq/Cloudflare) opera em 1 pedido focado por vez, preservando a cota diária.
+    if (input.provider === 'manual' || isFreeEditingDirectorProvider(input.provider)) return null
     const job = this.stagedEditStore.get(input.ctx.projectId)
     if (job && job.status !== 'completed') {
       const lastAssistantTurnId =
@@ -2359,6 +2388,44 @@ export class EditorAiDirectorService {
           })
           text = String((structured as { reply?: unknown }).reply ?? '')
         }
+      } else if (isFreeEditingDirectorProvider(providerUsed) && this.deps.aiModelsHub) {
+        onReady()
+        const freeReply = await this.deps.aiModelsHub.completeChatWithFailover({
+          preferredProvider: providerUsed,
+          model: input.model?.trim() || null,
+          taskId: 'editor.chat',
+          dataClass: 'internal',
+          messages: [{ role: 'user', content: prompt }],
+          maxTokens: 1024,
+          temperature: 0.3,
+          signal: ctx.signal,
+        })
+        if (freeReply.aborted || ctx.signal.aborted) {
+          recordAnswer({ text: streamed, provider: providerUsed, cancelled: true, aiUsage: usageFor() })
+          return { status: 'cancelled', text: streamed || null }
+        }
+        if (!freeReply.ok) {
+          throw new Error(freeReply.message)
+        }
+        text = (freeReply.content ?? '').trim()
+        modelUsed = freeReply.modelUsed || modelUsed
+        if (freeReply.providerUsed && freeReply.providerUsed !== providerUsed) {
+          ctx.setProvider(freeReply.providerUsed)
+        }
+        if (freeReply.inputTokens !== null || freeReply.outputTokens !== null) {
+          tokenUsage = {
+            inputTokens: freeReply.inputTokens,
+            outputTokens: freeReply.outputTokens,
+            cachedInputTokens: null,
+            cacheWriteTokens: null,
+            reasoningTokens: null,
+            totalTokens:
+              freeReply.inputTokens !== null && freeReply.outputTokens !== null
+                ? freeReply.inputTokens + freeReply.outputTokens
+                : null,
+          }
+        }
+        if (text) onDelta(text)
       } else {
         throw new Error(`Provedor ${providerUsed} indisponível no processo principal.`)
       }
@@ -2450,6 +2517,14 @@ export class EditorAiDirectorService {
       }
     }
 
+    const freeReadiness = (
+      id: 'free_auto' | 'groq' | 'cloudflare' | 'google' | 'mistral' | 'openrouter',
+      fallbackLabel: string,
+    ) =>
+      this.deps.aiModelsHub
+        ? this.deps.aiModelsHub.getEditorReadiness(id)
+        : { ready: false, detail: `${fallbackLabel} não configurado. Ative em Configurações → Assistentes de IA.` }
+
     return {
       claude: {
         ready: Boolean(claudeStatus?.connected && claudeStatus?.authenticated !== false),
@@ -2466,6 +2541,12 @@ export class EditorAiDirectorService {
         ready: Boolean(agyStatus?.connected && agyStatus?.authenticated !== false),
         detail: agyStatus?.message || 'Antigravity não conectado. Configure em Configurações.',
       },
+      free_auto: freeReadiness('free_auto', 'Modo grátis automático'),
+      groq: freeReadiness('groq', 'Groq'),
+      cloudflare: freeReadiness('cloudflare', 'Cloudflare'),
+      google: freeReadiness('google', 'Google Gemini'),
+      mistral: freeReadiness('mistral', 'Mistral'),
+      openrouter: freeReadiness('openrouter', 'OpenRouter'),
     }
   }
 
@@ -2649,6 +2730,25 @@ export class EditorAiDirectorService {
           })
           costNote = 'Execução via Antigravity CLI (Google) autenticado.'
           plan = parseEditorAiDirectorPlan(structured)
+        } else if (isFreeEditingDirectorProvider(providerUsed)) {
+          if (!this.deps.aiModelsHub) {
+            throw new Error('Serviço de modelos gratuitos indisponível no processo principal.')
+          }
+          const freeRes = await this.deps.aiModelsHub.completeChatWithFailover({
+            preferredProvider: providerUsed,
+            model: request.model?.trim() || linkedProductionModel || null,
+            taskId: 'editor.chat',
+            dataClass: 'internal',
+            messages: [{ role: 'user', content: prompt }],
+            maxTokens: 4096,
+            temperature: 0.2,
+          })
+          if (!freeRes.ok) {
+            throw new Error(freeRes.message)
+          }
+          modelUsed = freeRes.modelUsed
+          costNote = `Execução via ${EDITING_DIRECTOR_PROVIDER_LABELS[freeRes.providerUsed]} (plano gratuito).`
+          plan = parseEditorAiDirectorPlan(freeRes.content ?? '')
         }
       }
 
@@ -3292,6 +3392,8 @@ export class EditorAiDirectorService {
             autonomyMode,
             consultationTurn: conversationMode === 'consult',
             uniqueServerName: providerUsed === 'antigravity',
+            requireStdioBundle: !isFreeEditingDirectorProvider(providerUsed),
+            ...(isFreeEditingDirectorProvider(providerUsed) ? { maxToolCalls: 24 } : {}),
             editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => activeAudiovisualFormat },
           })
 
@@ -3413,6 +3515,25 @@ export class EditorAiDirectorService {
                   rawText,
                   modelUsed: resolvedCodexModel || settings.defaultCodexModel || 'codex',
                   costNote: 'Codex CLI autenticado.',
+                  mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
+                }
+              }
+              if (isFreeEditingDirectorProvider(providerUsed) && this.deps.aiModelsHub) {
+                const freeRes = await runFreeModelsEditorTurn({
+                  aiModelsHub: this.deps.aiModelsHub,
+                  provider: providerUsed,
+                  model: request.model?.trim() || linkedRunDirectorModel || null,
+                  prompt,
+                  userText: request.instruction?.trim() || 'Execute o pedido no Editor.',
+                  mcpSession,
+                  signal: request.signal,
+                  onProviderReady: () => markLatency('provider_ready'),
+                  onStepLabel: (label) => request.onStageUpdate?.('editing_timeline', label),
+                })
+                return {
+                  rawText: freeRes.text,
+                  modelUsed: freeRes.modelUsed,
+                  costNote: `${EDITING_DIRECTOR_PROVIDER_LABELS[providerUsed]} (plano gratuito).`,
                   mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
                 }
               }

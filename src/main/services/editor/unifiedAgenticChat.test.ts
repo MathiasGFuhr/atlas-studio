@@ -92,6 +92,36 @@ vi.mock('./editorMcpSession', async () => {
         mcpServers: { atlas_editor: { command: 'node', args: ['fake.mjs'], env: {} } },
         exposedTools: policy.allowedTools ?? [],
         reason: null,
+        callBrokerRpc: async (rpcReq: { method: string; id?: string | number | null; params?: Record<string, unknown> }) => {
+          if (rpcReq.method === 'tools/list') {
+            return {
+              jsonrpc: '2.0' as const,
+              id: rpcReq.id ?? 1,
+              result: {
+                tools: (policy.allowedTools ?? []).map((name) => ({
+                  name,
+                  description: `Ferramenta ${name}`,
+                  inputSchema: { type: 'object', properties: {} },
+                })),
+              },
+            }
+          }
+          const called = String(rpcReq.params?.name ?? '')
+          state.simulatedToolExecs.push({
+            toolName: called,
+            status: 'ok',
+            durationMs: 12,
+            timestamp: new Date().toISOString(),
+          })
+          return {
+            jsonrpc: '2.0' as const,
+            id: rpcReq.id ?? 2,
+            result: {
+              isError: false,
+              content: [{ type: 'text', text: JSON.stringify({ status: 'ok', tool: called }) }],
+            },
+          }
+        },
         getToolExecutions: () => [...state.simulatedToolExecs],
         buildTelemetry: () => ({
           attached: true,
@@ -458,5 +488,65 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
       expect(resume).not.toHaveBeenCalled()
       expect(events.at(-1)?.text).toContain(`Gerar ${count} B-rolls`)
     }
+  })
+
+  it('executa pedido focado no modo grátis automático (free_auto) com todas as ferramentas MCP do Editor', async () => {
+    const project = seedProject()
+    let step = 0
+    const completeChatWithFailover = vi.fn(async () => {
+      step += 1
+      if (step === 1) {
+        return {
+          ok: true,
+          outcome: 'ok' as const,
+          reasonCode: null,
+          message: 'Groq respondeu.',
+          providerUsed: 'groq' as const,
+          modelUsed: 'qwen/qwen3.8-27b',
+          content: null,
+          toolCalls: [
+            { id: 'c1', type: 'function' as const, function: { name: 'execute_creative_code', arguments: '{}' } },
+            { id: 'c2', type: 'function' as const, function: { name: 'timeline_apply_patch', arguments: '{}' } },
+          ],
+          finishReason: 'tool_calls',
+          inputTokens: 80,
+          outputTokens: 30,
+          durationMs: 250,
+        }
+      }
+      return {
+        ok: true,
+        outcome: 'ok' as const,
+        reasonCode: null,
+        message: 'Google Gemini respondeu.',
+        providerUsed: 'google' as const,
+        modelUsed: 'gemini-3.8-flash',
+        switchedFrom: 'groq' as const,
+        content: 'Intro criada e inserida na abertura da timeline.',
+        toolCalls: [],
+        finishReason: 'stop',
+        inputTokens: 120,
+        outputTokens: 25,
+        durationMs: 180,
+      }
+    })
+    const aiModelsHub = {
+      getSnapshot: vi.fn(),
+      getEditorReadiness: vi.fn(() => ({ ready: true, detail: 'Modo grátis automático · 98/100 pedidos hoje (Groq → Google Gemini)' })),
+      completeChat: vi.fn(),
+      completeChatWithFailover,
+    }
+    const service = new EditorAiDirectorService({ aiModelsHub }, new EditorConversationStore(tempRoot))
+    const res = await service.sendChatMessage({
+      projectId: project.id,
+      userText: 'Faz a intro do vídeo',
+      provider: 'free_auto',
+      autonomyMode: 'autonomous_direction',
+    })
+    expect(res.ok).toBe(true)
+    expect(res.providerUsed).toBe('free_auto')
+    expect(res.replyText).toContain('Intro criada')
+    expect(res.toolsInvoked?.map((t) => t.toolName)).toEqual(['execute_creative_code', 'timeline_apply_patch'])
+    expect(completeChatWithFailover).toHaveBeenCalledTimes(2)
   })
 })

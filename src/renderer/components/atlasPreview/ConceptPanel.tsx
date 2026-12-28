@@ -107,7 +107,7 @@ function IdeaObjects({ concept, idea, locked }: { concept: PreviewConceptState; 
 
 const MAIN_TEXTS: readonly TextKey[] = ['wardrobeSinger', 'scenery', 'lighting', 'camera']
 
-export function ConceptPanel({ concept, singer, disabled }: { concept: PreviewConceptState; singer: string; disabled: boolean }) {
+export function ConceptPanel({ concept, singer, disabled, aiPicker }: { concept: PreviewConceptState; singer: string; disabled: boolean; aiPicker?: ReactNode }) {
   const { idea, stage } = concept
   const [showAll, setShowAll] = useState(false)
   const [renaming, setRenaming] = useState(false)
@@ -147,6 +147,7 @@ export function ConceptPanel({ concept, singer, disabled }: { concept: PreviewCo
       <ConceptChat
         concept={concept} disabled={disabled}
         tools={<>
+          {aiPicker}
           <Button secondary disabled={locked} onClick={() => askSafely()}><RefreshCw size={14} /> Outra ideia</Button>
           {concept.previous && <Button secondary disabled={locked} onClick={concept.undo}><Undo2 size={14} /> Voltar à anterior</Button>}
         </>}

@@ -21,7 +21,11 @@ type HostIn =
   | { t: 'sync'; id: string }
   | { t: 'models'; id: string; provider: FencedProvider }
 
-const MAX_BODY_BYTES = 256 * 1024
+const MAX_BODY_BYTES = 6 * 1024 * 1024
+const MAX_MESSAGES = 80
+const MAX_TOOLS = 64
+const MAX_IMAGES_PER_MESSAGE = 4
+const DATA_IMAGE_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/
 let active: FencedProvider | null = null
 let ready = false
 let upstream: Upstream | null = null
@@ -82,14 +86,123 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
   }
 }
 
-/** Corpo refeito só com o que a fase 1 permite: texto, sem anexos nem campos extras. */
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function cleanUserContent(content: unknown): string | Array<Record<string, unknown>> | null {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content) || content.length === 0 || content.length > 16) return null
+  const parts: Array<Record<string, unknown>> = []
+  let images = 0
+  for (const part of content) {
+    if (!isPlainRecord(part)) return null
+    if (part.type === 'text' && typeof part.text === 'string') {
+      parts.push({ type: 'text', text: part.text })
+    } else if (part.type === 'image_url' && isPlainRecord(part.image_url) && typeof part.image_url.url === 'string') {
+      const url = part.image_url.url.trim()
+      if (!DATA_IMAGE_RE.test(url)) return null
+      images += 1
+      if (images > MAX_IMAGES_PER_MESSAGE) return null
+      parts.push({ type: 'image_url', image_url: { url } })
+    } else {
+      return null
+    }
+  }
+  return parts
+}
+
+function cleanToolCalls(raw: unknown): Array<Record<string, unknown>> | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 32) return null
+  const out: Array<Record<string, unknown>> = []
+  for (const item of raw) {
+    if (!isPlainRecord(item) || typeof item.id !== 'string' || !item.id.trim() || item.type !== 'function') return null
+    if (!isPlainRecord(item.function) || typeof item.function.name !== 'string' || !item.function.name.trim()) return null
+    if (typeof item.function.arguments !== 'string') return null
+    out.push({
+      id: item.id,
+      type: 'function',
+      function: { name: item.function.name, arguments: item.function.arguments },
+    })
+  }
+  return out
+}
+
+function cleanMessages(raw: unknown): Array<Record<string, unknown>> | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_MESSAGES) return null
+  const clean: Array<Record<string, unknown>> = []
+  for (const item of raw) {
+    if (!isPlainRecord(item)) return null
+    const role = item.role
+    if (role === 'system') {
+      if (typeof item.content !== 'string') return null
+      clean.push({ role, content: item.content })
+    } else if (role === 'user') {
+      const content = cleanUserContent(item.content)
+      if (content === null) return null
+      clean.push({ role, content })
+    } else if (role === 'assistant') {
+      const content = item.content === null || item.content === undefined ? null : typeof item.content === 'string' ? item.content : undefined
+      if (content === undefined) return null
+      const toolCalls = item.tool_calls === undefined ? undefined : cleanToolCalls(item.tool_calls)
+      if (item.tool_calls !== undefined && !toolCalls) return null
+      if (content === null && !toolCalls) return null
+      clean.push({ role, content, ...(toolCalls ? { tool_calls: toolCalls } : {}) })
+    } else if (role === 'tool') {
+      if (typeof item.tool_call_id !== 'string' || !item.tool_call_id.trim() || typeof item.content !== 'string') return null
+      const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : undefined
+      clean.push({ role, tool_call_id: item.tool_call_id, content: item.content, ...(name ? { name } : {}) })
+    } else {
+      return null
+    }
+  }
+  return clean
+}
+
+function cleanTools(raw: unknown): Array<Record<string, unknown>> | null {
+  if (!Array.isArray(raw) || raw.length > MAX_TOOLS) return null
+  const out: Array<Record<string, unknown>> = []
+  for (const item of raw) {
+    if (!isPlainRecord(item) || item.type !== 'function' || !isPlainRecord(item.function)) return null
+    const fn = item.function
+    if (typeof fn.name !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(fn.name)) return null
+    const description = typeof fn.description === 'string' ? fn.description.slice(0, 1200) : undefined
+    const parameters = isPlainRecord(fn.parameters) ? fn.parameters : { type: 'object', properties: {} }
+    out.push({
+      type: 'function',
+      function: {
+        name: fn.name,
+        ...(description ? { description } : {}),
+        parameters,
+      },
+    })
+  }
+  return out
+}
+
+/** Corpo refeito só com campos OpenAI permitidos pelo Atlas: texto, imagens data-URI e ferramentas. */
 function cleanBody(raw: unknown): { provider: FencedProvider; body: object } | null {
-  const { model, messages, max_tokens: maxTokens } = (raw ?? {}) as { model?: unknown; messages?: unknown; max_tokens?: unknown }
-  const provider = typeof model === 'string' ? /^(groq|cloudflare):./.exec(model)?.[1] : undefined
-  if (!provider || !Array.isArray(messages) || messages.length === 0 || !Number.isInteger(maxTokens)) return null
-  const clean = messages.map((message: { role?: unknown; content?: unknown } | null) => ({ role: message?.role, content: message?.content }))
-  if (!clean.every(({ role, content }) => (role === 'system' || role === 'user') && typeof content === 'string')) return null
-  return { provider: provider as FencedProvider, body: { model, messages: clean, max_tokens: maxTokens, stream: false } }
+  if (!isPlainRecord(raw)) return null
+  const { model, messages, max_tokens: maxTokens, tools, tool_choice: toolChoice, temperature } = raw
+  const provider = typeof model === 'string' ? /^(groq|cloudflare|google|mistral|openrouter):./.exec(model)?.[1] : undefined
+  if (!provider || typeof maxTokens !== 'number' || !Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 32_768) return null
+  const clean = cleanMessages(messages)
+  if (!clean) return null
+  const body: Record<string, unknown> = { model, messages: clean, max_tokens: maxTokens, stream: false }
+  if (tools !== undefined) {
+    const cleanedTools = cleanTools(tools)
+    if (!cleanedTools) return null
+    if (cleanedTools.length > 0) body.tools = cleanedTools
+  }
+  if (toolChoice !== undefined) {
+    if (toolChoice !== 'auto' && toolChoice !== 'none' && toolChoice !== 'required') return null
+    if (body.tools) body.tool_choice = toolChoice
+  }
+  if (temperature !== undefined) {
+    if (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) return null
+    body.temperature = temperature
+  }
+  return { provider: provider as FencedProvider, body }
 }
 
 /** Segundos até liberar, vindos do provedor em número ou data. */

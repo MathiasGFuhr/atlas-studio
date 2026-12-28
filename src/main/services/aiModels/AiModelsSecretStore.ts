@@ -17,9 +17,13 @@ import type { StockSecretCodec } from '../creativeEngine/stockMediaSecretStore'
 const KEY_SETTING: Readonly<Record<AiProviderId, string>> = {
   groq: 'ai_models_groq_key_enc',
   cloudflare: 'ai_models_cloudflare_key_enc',
+  google: 'ai_models_google_key_enc',
+  mistral: 'ai_models_mistral_key_enc',
+  openrouter: 'ai_models_openrouter_key_enc',
 }
 const MASTER_SETTING = 'ai_models_service_master_enc'
 const ENABLED_SETTING = 'ai_models_enabled'
+const AUTO_ROTATE_SETTING = 'ai_models_auto_rotate'
 const STATE_SETTING = 'ai_models_state_v1'
 
 const EMPTY_STATE: AiProviderState = { noBillingConfirmed: false, keyRejected: false, pausedUntil: null, lastOkAt: null, lastFailure: null }
@@ -57,6 +61,18 @@ function validatedKey(input: SaveKeyInput): string {
     if (!/^gsk_[A-Za-z0-9_-]{16,}$/.test(apiKey)) throw new Error('A chave da Groq começa com "gsk_". Copie a chave inteira.')
     return apiKey
   }
+  if (input.provider === 'google') {
+    if (!/^AIza[A-Za-z0-9_-]{25,}$/.test(apiKey)) throw new Error('A chave do Google AI Studio começa com "AIza". Copie a chave inteira.')
+    return apiKey
+  }
+  if (input.provider === 'mistral') {
+    if (!/^[A-Za-z0-9_-]{20,}$/.test(apiKey)) throw new Error('A chave da Mistral está incompleta. Copie a chave inteira.')
+    return apiKey
+  }
+  if (input.provider === 'openrouter') {
+    if (!/^sk-or-v1-[A-Za-z0-9_-]{20,}$/.test(apiKey)) throw new Error('A chave do OpenRouter começa com "sk-or-v1-". Copie a chave inteira.')
+    return apiKey
+  }
   const accountId = input.accountId.trim().toLowerCase()
   if (!/^[a-f0-9]{32}$/.test(accountId)) throw new Error('O ID da conta da Cloudflare tem 32 letras e números.')
   if (!/^[A-Za-z0-9_-]{30,}$/.test(apiKey)) throw new Error('O token da Cloudflare está incompleto. Copie o token inteiro.')
@@ -80,6 +96,15 @@ export class AiModelsSecretStore {
 
   setEnabled(value: boolean): void {
     write(ENABLED_SETTING, value)
+  }
+
+  /** Rodízio automático entre provedores gratuitos conectados: ligado por padrão. */
+  isAutoRotateEnabled(): boolean {
+    return read<boolean>(AUTO_ROTATE_SETTING) !== false
+  }
+
+  setAutoRotate(value: boolean): void {
+    write(AUTO_ROTATE_SETTING, value)
   }
 
   saveKey(input: SaveKeyInput): void {

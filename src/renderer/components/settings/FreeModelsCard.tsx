@@ -58,6 +58,12 @@ export function FreeModelsCard() {
   const done = (next: AiModelsSnapshot, text: string) => ({ snapshot: next, ok: true, text })
   const on: FreeModelsActions = {
     setEnabled: (enabled) => run('enabled', 'enabled', async () => done(await api.aiModels.setEnabled(enabled), enabled ? 'Ligado. Nada é enviado até você testar.' : 'Desligado.')),
+    setAutoRotate: (autoRotate) => run('autoRotate', 'enabled', async () => done(
+      await api.aiModels.setAutoRotate(autoRotate),
+      autoRotate
+        ? 'Rodízio automático ligado: ao acabar a cota de uma IA gratuita, o Atlas continua na próxima conectada.'
+        : 'Rodízio automático desligado: cada pedido usa apenas a IA escolhida.',
+    )),
     saveKey: (input) => run(`save:${input.provider}`, input.provider, async () => done(await api.aiModels.saveKey(input), 'Chave salva. Use Testar para conferir.')),
     clearKey: (provider) => run(`clear:${provider}`, provider, async () => done(await api.aiModels.clearKey(provider), 'Chave removida deste computador.')),
     syncCatalog: () => run('catalog', 'catalog', async () => done(await api.aiModels.syncCatalog(), 'Catálogo atualizado.')),

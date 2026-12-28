@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { getUserDataPath } from '../../paths'
@@ -8,6 +9,7 @@ import {
   type BrokerSessionToolPolicy,
   type BrokerToolExecutionRecord,
 } from '../aiStudio/mcp/atlasCentralBroker'
+import type { JsonRpcRequest, JsonRpcResponse } from '../aiStudio/mcp/atlasMcpStdioServer'
 import { defaultResolveAtlasMcpBundlePath } from '../claude/ClaudeService'
 import type { EditingDirectorAutonomyMode } from '../../../shared/agents/claude'
 import { ATLAS_MCP_TOOL_DESCRIPTORS } from '../../../shared/aiStudio/contracts'
@@ -30,9 +32,70 @@ export interface ScopedEditorMcpSession {
   mcpServers: Record<string, ScopedEditorMcpServerSpec> | null
   exposedTools: string[]
   reason: string | null
+  /** Chamada JSON-RPC direta ao Broker Central (usada por modelos gratuitos no processo principal). */
+  callBrokerRpc?: (request: JsonRpcRequest, signal?: AbortSignal) => Promise<JsonRpcResponse>
   getToolExecutions: () => BrokerToolExecutionRecord[]
   buildTelemetry: () => DirectorSessionMcpTelemetry
   cleanup: () => void
+}
+
+function sendBrokerJsonRpc(
+  brokerUrl: string,
+  token: string,
+  rpcRequest: JsonRpcRequest,
+  signal?: AbortSignal,
+): Promise<JsonRpcResponse> {
+  return new Promise<JsonRpcResponse>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Execução cancelada pelo usuário.'))
+      return
+    }
+    const payload = Buffer.from(JSON.stringify(rpcRequest), 'utf8')
+    const headers = {
+      'Content-Type': 'application/json',
+      'Content-Length': String(payload.length),
+      Authorization: `Bearer ${token}`,
+    }
+    const options: http.RequestOptions = brokerUrl.startsWith('ipc:')
+      ? { socketPath: brokerUrl.slice(4), path: '/atlas-mcp-rpc', method: 'POST', headers }
+      : (() => {
+          const parsed = new URL(brokerUrl)
+          return {
+            hostname: parsed.hostname,
+            port: parsed.port ? Number(parsed.port) : 80,
+            path: '/atlas-mcp-rpc',
+            method: 'POST',
+            headers,
+          }
+        })()
+
+    const req = http.request(options, (res) => {
+      const chunks: Buffer[] = []
+      res.on('data', (chunk: Buffer) => chunks.push(chunk))
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8')
+        try {
+          const parsed = JSON.parse(raw) as JsonRpcResponse
+          resolve(parsed)
+        } catch {
+          reject(new Error(`Resposta inválida do Broker MCP (HTTP ${res.statusCode ?? 0}).`))
+        }
+      })
+    })
+    const onAbort = () => {
+      req.destroy(new Error('Execução cancelada pelo usuário.'))
+    }
+    if (signal) signal.addEventListener('abort', onAbort, { once: true })
+    req.on('error', (err) => {
+      if (signal) signal.removeEventListener('abort', onAbort)
+      reject(err)
+    })
+    req.on('close', () => {
+      if (signal) signal.removeEventListener('abort', onAbort)
+    })
+    req.write(payload)
+    req.end()
+  })
 }
 
 /**
@@ -337,12 +400,15 @@ export function createScopedEditorMcpSession(opts: {
   maxToolCalls?: number
   /** Limite de chamadas idênticas consecutivas (proteção contra loop repetitivo). */
   maxConsecutiveIdenticalCalls?: number
+  /** Quando false (ex.: modelos gratuitos no main process), dispensa o bundle CLI `--stdio`. */
+  requireStdioBundle?: boolean
 }): ScopedEditorMcpSession {
   const serverName = opts.uniqueServerName
     ? `ed_${crypto.randomBytes(3).toString('hex')}`
     : 'atlas_editor'
   const broker = getActiveElectronCentralBroker()
-  const bundlePath = opts.bundlePathOverride ?? defaultResolveAtlasMcpBundlePath()
+  const requireStdioBundle = opts.requireStdioBundle !== false
+  const bundlePath = requireStdioBundle ? (opts.bundlePathOverride ?? defaultResolveAtlasMcpBundlePath()) : null
 
   if (!broker) {
     return {
@@ -367,7 +433,7 @@ export function createScopedEditorMcpSession(opts: {
     }
   }
 
-  if (!bundlePath || !fs.existsSync(bundlePath)) {
+  if (requireStdioBundle && (!bundlePath || !fs.existsSync(bundlePath))) {
     return {
       attached: false,
       serverName,
@@ -415,42 +481,46 @@ export function createScopedEditorMcpSession(opts: {
   )
   const exposedTools = broker.getExposedToolNames(toolPolicy)
 
-  let userDataDir: string | null = null
-  try {
-    userDataDir = getUserDataPath()
-  } catch {
-    userDataDir = null
-  }
+  let mcpConfigPath: string | null = null
+  let mcpServers: Record<string, ScopedEditorMcpServerSpec> | null = null
+  if (requireStdioBundle && bundlePath) {
+    let userDataDir: string | null = null
+    try {
+      userDataDir = getUserDataPath()
+    } catch {
+      userDataDir = null
+    }
 
-  const isElectronBinary = Boolean((process.versions as Record<string, string | undefined>).electron)
-  const env: Record<string, string> = {
-    ATLAS_BROKER_URL: broker.url,
-    ATLAS_BROKER_TOKEN: grant.token,
-  }
-  if (userDataDir) {
-    env.ATLAS_USER_DATA_DIR = userDataDir
-  }
-  if (isElectronBinary) {
-    env.ELECTRON_RUN_AS_NODE = '1'
-  }
+    const isElectronBinary = Boolean((process.versions as Record<string, string | undefined>).electron)
+    const env: Record<string, string> = {
+      ATLAS_BROKER_URL: broker.url,
+      ATLAS_BROKER_TOKEN: grant.token,
+    }
+    if (userDataDir) {
+      env.ATLAS_USER_DATA_DIR = userDataDir
+    }
+    if (isElectronBinary) {
+      env.ELECTRON_RUN_AS_NODE = '1'
+    }
 
-  const serverSpec: ScopedEditorMcpServerSpec = {
-    command: process.execPath,
-    args: [path.resolve(bundlePath), '--stdio'],
-    env,
-  }
-  const mcpServers: Record<string, ScopedEditorMcpServerSpec> = {
-    [serverName]: serverSpec,
-  }
+    const serverSpec: ScopedEditorMcpServerSpec = {
+      command: process.execPath,
+      args: [path.resolve(bundlePath), '--stdio'],
+      env,
+    }
+    mcpServers = { [serverName]: serverSpec }
 
-  const tmpDir = path.join(os.tmpdir(), 'atlas-editor-mcp-sessions')
-  fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 })
-  const configFileName = `mcp-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}.json`
-  const mcpConfigPath = path.join(tmpDir, configFileName)
-  fs.writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }, null, 2), { encoding: 'utf8', mode: 0o600 })
+    const tmpDir = path.join(os.tmpdir(), 'atlas-editor-mcp-sessions')
+    fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 })
+    const configFileName = `mcp-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}.json`
+    mcpConfigPath = path.join(tmpDir, configFileName)
+    fs.writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }, null, 2), { encoding: 'utf8', mode: 0o600 })
+  }
 
   let cleaned = false
   const getToolExecutions = () => broker.getSessionToolEvents(grant.token)
+  const callBrokerRpc = (request: JsonRpcRequest, signal?: AbortSignal) =>
+    sendBrokerJsonRpc(broker.url, grant.token, request, signal)
 
   return {
     attached: true,
@@ -459,6 +529,7 @@ export function createScopedEditorMcpSession(opts: {
     mcpServers,
     exposedTools,
     reason: null,
+    callBrokerRpc,
     getToolExecutions,
     buildTelemetry: () => {
       const invoked = getToolExecutions()
@@ -499,7 +570,7 @@ export function createScopedEditorMcpSession(opts: {
         /* ignore */
       }
       try {
-        if (fs.existsSync(mcpConfigPath)) {
+        if (mcpConfigPath && fs.existsSync(mcpConfigPath)) {
           fs.unlinkSync(mcpConfigPath)
         }
       } catch {

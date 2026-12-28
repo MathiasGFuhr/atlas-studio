@@ -187,7 +187,13 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     const looks = looksFromOtherPreviews(getPreviewProjectDir(id), channels)
     const lookPhotos = looks.filter((l) => l.sameArtist).flatMap((l) => l.images).slice(0, MAX_LOOK_PHOTOS)
     const prompt = buildPreviewConceptPrompt({ project, context, second, config, idea: input.idea, messages: stored.messages, memories: memories.block, voices, openings: openingsFromOtherPreviews(id), otherIdeas: ideasFromOtherPreviews(id), looks, lookPhotos: lookPhotos.length, text: input.text })
-    const ask = (correction = '') => runReleaseAi(deps, { name: 'preview-concept', schema: PREVIEW_CONCEPT_AI_SCHEMA, images: [...images, ...lookPhotos], prompt: prompt + correction })
+    const ask = (correction = '') => runReleaseAi(deps, {
+      name: 'preview-concept',
+      schema: PREVIEW_CONCEPT_AI_SCHEMA,
+      images: [...images, ...lookPhotos],
+      ...(project.aiProvider ? { provider: project.aiProvider } : {}),
+      prompt: prompt + correction,
+    })
     let { data, provider } = await ask()
     let idea = normalizeConceptIdea(data.idea, project.duration, input.text ? input.idea : null)
     // Na conversa e no pedido escrito, a roupa que a pessoa quer prevalece, mesmo repetida.
