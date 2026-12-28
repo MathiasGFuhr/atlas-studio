@@ -21,7 +21,7 @@ import {
 } from '@shared/activeProjects'
 import { isComfyBatchInProgress } from '@shared/comfy'
 import { productionPath, productionOrigin, productionTab } from '@shared/productionCenter'
-import { MUSIC_FLOW_STUDIO_PATH, MUSIC_LIPSYNC_PATH } from '@shared/workspaceCapabilities'
+import { MUSIC_LIPSYNC_PATH } from '@shared/workspaceCapabilities'
 import type { Channel, Project } from '@shared/types'
 import { getAtlasApi } from '../lib/api'
 import { onChannelsChanged } from '../lib/channelEvents'
@@ -315,9 +315,6 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
       if (/^\/musica\/projetos\/[^/]+/.test(pathname)) {
         navigate(productionPath(projectId, productionTab(new URLSearchParams(searchRef.current).get('aba'))))
         return
-      }
-      if (pathname === MUSIC_FLOW_STUDIO_PATH) {
-        navigate(productionPath(projectId,'flow')); return
       }
       if (new URLSearchParams(searchRef.current).has('producao') && (pathname.startsWith('/shorts') || pathname.startsWith('/canais'))) navigate(productionPath(projectId,'publication'))
     },

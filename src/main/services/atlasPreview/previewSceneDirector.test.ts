@@ -3,9 +3,9 @@ import type { PreviewAutomaticConfig, PreviewProject } from '../../../shared/atl
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage } from '../../../shared/atlasPreview/stageGeometry'
 
-const m = vi.hoisted(() => ({ ai: vi.fn(), ready: vi.fn(), elsewhere: [] as { track: string; title: string; shot: string }[] }))
+const m = vi.hoisted(() => ({ ai: vi.fn(), ready: vi.fn(), elsewhere: [] as { track: string; title: string; shot: string }[], openings: [] as { track: string; title: string; shot: string }[] }))
 vi.mock('../production/releaseAi', () => ({ runReleaseAi: m.ai, assertReleaseAiReady: m.ready }))
-vi.mock('./AtlasPreviewService', () => ({ getPreviewProjectDir: () => '/tmp', shotsFromOtherPreviews: () => m.elsewhere }))
+vi.mock('./AtlasPreviewService', () => ({ getPreviewProjectDir: () => '/tmp', shotsFromOtherPreviews: () => m.elsewhere, openingsFromOtherPreviews: () => m.openings }))
 vi.mock('./previewChatContext', () => ({ collectFullPreviewSystemContext: async () => ({ songLyrics: 'a letra inteira', artistCast: null, audioIntelligence: null, audioCachePath: '' }) }))
 vi.mock('./previewAudioIntelligence', () => ({ formatAudioIntelligenceForPrompt: () => 'violino aos 40s' }))
 vi.mock('./previewNeuralMemories', () => ({ previewNeuralMemories: async () => ({ block: 'nunca usar luz verde', count: 2 }) }))
@@ -13,6 +13,7 @@ vi.mock('../flow/FlowMusicPlanService', () => ({ getFlowMusicSnapshot: () => ({ 
 vi.mock('../liveDirector/LiveDirectorService', () => ({ readArtistCastForChannel: () => null }))
 
 import { addDetailCameras, automaticScenes, type AutomaticScene, type WrittenScene } from './automaticDirection'
+import { openingProblem } from './previewOpening'
 import { rejectWrittenScene, writePreviewScenes } from './previewSceneDirector'
 
 const config: PreviewAutomaticConfig = { formation: 'solo', secondaryChannelId: null, withBand: true, presentation: 'show', audience: true, brief: '', engine: 'flow' }
@@ -32,11 +33,11 @@ const skeleton = () => automaticScenes(project, plan, config, layout)
 
 /** Palavras próprias de cada cena, para nenhuma parecer cópia. */
 const unique = (i: number) => Array.from({ length: 9 }, (_, k) => `detail${String.fromCharCode(97 + (i % 26), 97 + k, 97 + ((i * 7 + k) % 26))}`).join(' ')
-const good = (s: AutomaticScene, i: number) => ({ n: i + 1, track: s.spec.track, title: `Cena ${i + 1}`, shot: `Tight 85mm frame ${s.spec.opening ? 'of Marcos ' : ''}with ${unique(i)}`, motion: 'Slow push-in', musician: s.spec.track === 'band' ? musicians[i % musicians.length] : '' })
+const good = (s: AutomaticScene, i: number) => ({ n: i + 1, track: s.spec.track, title: `Cena ${i + 1}`, shot: `${s.spec.stageLights ? 'Extreme wide view of the distant stage' : 'Tight 85mm frame'} with ${unique(i)}`, motion: 'Slow push-in', musician: s.spec.track === 'band' ? musicians[i % musicians.length] : '' })
 const asked = (prompt: string) => (/somente as cenas ([\d, ]+),/.exec(prompt)![1].split(', ')).map((v) => Number(v) - 1)
 
 const answer = (reply: (r: { prompt: string }) => unknown) => m.ai.mockImplementation((_d: unknown, r: { prompt: string }) => Promise.resolve(reply(r)))
-beforeEach(() => { m.ai.mockReset(); m.ready.mockReset(); m.elsewhere = [] })
+beforeEach(() => { m.ai.mockReset(); m.ready.mockReset(); m.elsewhere = []; m.openings = [] })
 
 describe('a IA escreve cada cena', () => {
   it('troca o texto de todas e mantém tempo, faixa, canto e proteções do Atlas', async () => {
@@ -48,14 +49,27 @@ describe('a IA escreve cada cena', () => {
       expect([s.draft.start, s.draft.end, s.draft.track, s.draft.singing]).toEqual([scenes[i].draft.start, scenes[i].draft.end, scenes[i].draft.track, scenes[i].draft.singing])
       expect(s.draft.imagePrompt).toContain(unique(i))
       expect(s.draft.motion.at(-1)!.end).toBeCloseTo(s.draft.end - s.draft.start, 6)
-      if (s.draft.track === 'broll' && !s.spec.opening) expect(s.draft.imagePrompt).toContain('EMPTY FRAME: absolutely no people')
-      if (s.draft.track === 'singer') expect(s.draft.imagePrompt).toContain('Close-up LipSync framing')
+      if (s.draft.track === 'broll' && !s.draft.stageLights) expect(s.draft.imagePrompt).toContain('EMPTY FRAME: absolutely no people')
+      if (s.draft.track === 'singer') expect(s.draft.imagePrompt).toContain('LipSync framing (waist-up or closer')
     })
     const prompt = m.ai.mock.calls[0][1].prompt as string
     expect(prompt).toContain('nunca usar luz verde')
     expect(prompt).toContain('a letra inteira')
     expect(prompt).toContain('nunca ponha plateia atrás deles')
     expect(prompt).toContain('canta: "linha cantada número 1')
+  })
+
+  it('cada cena leva a imagem dos objetos que aparecem nela, mesmo quando a IA esquece de marcar', async () => {
+    const story: PreviewAutomaticConfig = { ...config, presentation: 'clip', withBand: false, audience: false, concept: { title: 't', story: 's', mood: '', wardrobeSinger: 'w', wardrobeSecond: '', wardrobeBand: '', scenery: 'garagem', props: '', lighting: '', palette: '', camera: '', audience: '', moments: [], objects: [{ name: 'Carro antigo', english: 'vintage car', look: 'bege fosco' }, { name: 'Celular', english: 'phone', look: 'preto' }] } }
+    const scenes = automaticScenes(project, plan, story, layout)
+    answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => {
+      const s = good(scenes[i], i)
+      return i === 1 ? { ...s, objects: ['object-1', 'object-9'] } : i === 2 ? { ...s, shot: `${s.shot} beside the parked car`, objects: [] } : { ...s, objects: [] }
+    }) } }))
+    const out = await writePreviewScenes({ project, scenes, config: story, layout })
+    expect(m.ai.mock.calls[0][1].prompt).toContain('object-1: Carro antigo (vintage car). bege fosco')
+    for (const i of [1, 2]) expect(out.scenes[i].keys).toEqual([...scenes[i].keys.filter((k) => !k.startsWith('object')), 'object-1'])
+    expect(out.scenes[3].keys.some((k) => k.startsWith('object'))).toBe(false)
   })
 
   it('só libera as imagens quando há IA conectada, antes de começar a escrever', async () => {
@@ -103,11 +117,12 @@ describe('a IA escreve cada cena', () => {
 
   it('pede de novo só as recusadas e usa o texto de proteção no que ainda não servir', async () => {
     const scenes = skeleton()
-    const broll = scenes.findIndex((s) => s.spec.track === 'broll' && !s.spec.opening)
+    const broll = scenes.findIndex((s) => s.spec.track === 'broll' && !s.spec.stageLights && s.spec.start > 0)
     answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => (i === broll ? { ...good(scenes[i], i), shot: `Hands of a musician tuning strings, ${unique(i)}` } : good(scenes[i], i))) } }))
     const out = await writePreviewScenes({ project, scenes, config, layout })
-    expect(m.ai).toHaveBeenCalledTimes(2)
+    expect(m.ai).toHaveBeenCalledTimes(3)
     expect(asked(m.ai.mock.calls[1][1].prompt)).toEqual([broll])
+    expect(asked(m.ai.mock.calls[2][1].prompt)).toEqual([broll])
     expect(m.ai.mock.calls[1][1].prompt).toContain('B-roll não pode citar pessoas')
     expect(out.written).toBe(scenes.length - 1)
     expect(out.scenes[broll]).toEqual(scenes[broll])
@@ -131,9 +146,50 @@ describe('a IA escreve cada cena', () => {
   })
 })
 
+describe('abertura do vídeo', () => {
+  const emptyStage = { title: 'Palco vazio', shot: 'Wide view of the empty stage, amber glow resting on the wooden boards before the show' }
+
+  it('começa podendo mostrar gente: banda e plateia entram como opção', () => {
+    expect(skeleton()[0].spec).toMatchObject({ start: 0, choices: ['broll', 'band', 'audience'] })
+    const alone = automaticScenes(project, plan, { ...config, withBand: false, audience: false }, layout)
+    expect(alone[0].spec.choices).toEqual(['broll'])
+  })
+
+  it('palco vazio na abertura volta para a IA, com as aberturas dos outros clipes no pedido', async () => {
+    const scenes = skeleton()
+    m.openings = [{ track: 'band', title: 'Corda estoura', shot: 'A guitar string snaps' }]
+    let round = 0
+    answer((r) => { round++; return { provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => ({ ...good(scenes[i], i), ...(i === 0 && round === 1 ? emptyStage : {}) })) } } })
+    const out = await writePreviewScenes({ project, scenes, config, layout })
+    expect(m.ai.mock.calls[0][1].prompt).toContain('Corda estoura')
+    expect(asked(m.ai.mock.calls[1][1].prompt)).toEqual([0])
+    expect(out.scenes[0].draft.imagePrompt).toContain(unique(0))
+    expect(out.scenes[0].draft.imagePrompt).toContain('OPENING FRAME OF THE VIDEO')
+    expect(out.scenes[1].draft.imagePrompt).not.toContain('OPENING FRAME OF THE VIDEO')
+  })
+
+  it('sem abertura própria, para antes das cenas em vez de usar o texto fixo', async () => {
+    const scenes = skeleton()
+    answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => ({ ...good(scenes[i], i), ...(i === 0 ? emptyStage : {}) })) } }))
+    await expect(writePreviewScenes({ project, scenes, config, layout })).rejects.toThrow(/abertura.*As imagens já criadas estão guardadas/)
+    expect(m.ai).toHaveBeenCalledTimes(4)
+  })
+
+  it('recusa lugar vazio e abertura parecida com a de outro clipe, em qualquer faixa', () => {
+    const w = (shot: string, title = 'Título') => ({ track: 'broll' as const, title, shot, motion: 'Slow drift', musician: '' })
+    for (const shot of ['Rows of seats fading into darkness', 'A lone microphone under a spotlight', 'Deserted wooden dance hall at dusk', 'Venue facade glowing at night']) expect(openingProblem(w(shot), [])).toMatch(/lugar vazio/)
+    const shot = 'Rain bursts on a rusted truck hood while a photograph slides across the wet metal'
+    expect(openingProblem(w(shot), [])).toBeNull()
+    expect(openingProblem(w('Rain bursts on a rusted truck hood while a letter slides over the wet metal'), [{ title: 'Outra', shot }])).toMatch(/outro clipe/)
+    expect(openingProblem(w('Something else entirely'), [{ title: 'título ', shot }])).toMatch(/outro clipe/)
+    expect(openingProblem({ ...w('Drummer strikes the snare on stage, sweat flying off the skin'), track: 'band' }, [])).toBeNull()
+    expect(openingProblem({ ...w('Drummer walks across the empty stage'), track: 'band' }, [])).toMatch(/lugar vazio/)
+  })
+})
+
 describe('proteções do texto da IA', () => {
   const scenes = skeleton()
-  const of = (track: string, singing = false) => scenes.find((s) => s.spec.track === track && s.spec.singing === singing && !s.spec.opening)!
+  const of = (track: string, singing = false) => scenes.find((s) => s.spec.track === track && s.spec.singing === singing)!
   const text = (track: WrittenScene['track'], shot: string, musician = ''): WrittenScene => ({ track, title: 'Título', shot, motion: 'Slow drift', musician })
   const check = (s: AutomaticScene, w: WrittenScene, used: string[] = []) => rejectWrittenScene(s, w, used, ['Marcos'], musicians)
 
@@ -146,6 +202,26 @@ describe('proteções do texto da IA', () => {
     expect(check(of('audience'), text('audience', 'A couple in the second row singing along under amber light'))).toMatch(/sem cantar/)
   })
 
+  it('B-roll nunca mostra banda, cantor ou palco, a não ser em clipe com história', () => {
+    for (const shot of ['Acoustic guitar resting against a wooden chair in warm window light', 'Close view of a vintage microphone glowing in amber light', 'Drum kit under slow drifting haze and warm light', 'Wooden stage boards catching a long evening shadow']) {
+      expect(check(of('broll'), text('broll', shot))).toMatch(/nada da banda/)
+      expect(rejectWrittenScene(of('broll'), text('broll', shot), [], ['Marcos'], musicians, true)).toBeNull()
+    }
+    expect(check(of('broll'), text('broll', 'Dirt road after rain, an old pickup parked by the fence as wind bends the tall grass'))).toBeNull()
+  })
+
+  it('a IA recebe a letra do trecho no B-roll e a regra de realismo', async () => {
+    const list = skeleton()
+    answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => good(list[i], i)) } }))
+    await writePreviewScenes({ project, scenes: list, config, layout })
+    const prompt = m.ai.mock.calls[0][1].prompt as string
+    expect(prompt).toMatch(/faixa sugerida: broll.*letra ouvida aqui e ao redor: "linha cantada número 1/)
+    expect(prompt).toContain('REALISMO em todas as faixas')
+    expect(prompt).toContain('PROIBIDO mostrar qualquer coisa da banda')
+    await writePreviewScenes({ project, scenes: list, config: { ...config, presentation: 'clip' }, layout })
+    expect(m.ai.mock.calls.at(-1)![1].prompt).not.toContain('PROIBIDO mostrar qualquer coisa da banda')
+  })
+
   it('aceita textos bons, nome do músico sem instrumento e recusa cópia', () => {
     const shot = 'Hand-painted wooden panel catching a narrow blade of amber light while haze drifts across'
     expect(check(of('broll'), text('broll', shot))).toBeNull()
@@ -154,33 +230,39 @@ describe('proteções do texto da IA', () => {
   })
 })
 
-describe('a abertura é a cena que prende o espectador', () => {
-  const scenes = skeleton(), opening = scenes[0]
-  const check = (shot: string, motion = 'Slow push-in') => rejectWrittenScene(opening, { track: 'broll', title: 'Título', shot, motion, musician: '' }, [], ['Marcos'], musicians)
-
-  it('leva o cantor e o palco completo, nunca só o cenário vazio', () => {
-    expect(opening.spec).toMatchObject({ opening: true, start: 0, track: 'broll', keys: ['singer', 'front', 'stage'] })
-    expect(opening.draft.imagePrompt).toContain('Marcos')
-    expect(opening.draft.imagePrompt).toContain('OPENING HOOK')
-    expect(opening.draft.imagePrompt).not.toMatch(/EMPTY FRAME|do not show the full stage|No audience in frame/)
-    expect(opening.draft.videoPrompt).not.toContain('Nobody enters the frame')
-    expect(scenes.filter((s) => s.spec.opening)).toHaveLength(1)
-  })
-
-  it('recusa palco vazio e canto na abertura e aceita o artista em cena', () => {
-    expect(check('Wide view of the empty stage with guitars resting on stands under a single amber light')).toMatch(/abertura/)
-    expect(check('Marcos walks onto the empty stage, guitars resting on stands under a single amber light')).toMatch(/vazias/)
-    expect(check('Marcos singing the first line at the microphone under a single hard amber backlight')).toMatch(/ninguém canta/)
-    expect(check('Low 35mm frame, Marcos lifts his eyes to the lens as the band ignites behind him in amber light')).toBeNull()
-  })
-
-  it('o texto da IA mantém as fotos do elenco e o pedido explica o gancho', async () => {
-    answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => ({ ...good(scenes[i], i), ...(i === 0 ? { shot: `Low 35mm frame of Marcos lifting his eyes, ${unique(0)}` } : {}) })) } }))
-    const out = await writePreviewScenes({ project, scenes, config, layout })
-    expect(out.scenes[0].keys).toEqual(['singer', 'front', 'stage'])
-    expect(out.scenes[0].draft.imagePrompt).toContain('OPENING HOOK')
+describe('clipe musical com história', () => {
+  it('a IA sabe onde o cantor vive a cena, e canto ou palco ali é recusado', async () => {
+    const clip: PreviewAutomaticConfig = { ...config, presentation: 'clip', withBand: false, audience: false }
+    const list = automaticScenes(project, plan, clip, layout)
+    answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => good(list[i], i)) } }))
+    const out = await writePreviewScenes({ project, scenes: list, config: clip, layout })
     const prompt = m.ai.mock.calls[0][1].prompt as string
-    expect(prompt).toMatch(/1\. 0\.00-.*CENA DE ABERTURA/)
-    expect(prompt).toContain('a cena mais forte do clipe')
+    expect(prompt).toContain('VIVENDO A HISTÓRIA: o cantor aparece, sem cantar')
+    expect(prompt).toContain('cantando dentro da história')
+    expect(prompt).not.toContain('O lugar é um só')
+    const at = list.findIndex((s) => s.spec.living), living = list[at]
+    expect(out.scenes[at].draft.imagePrompt).toContain('ACTING SHOT')
+    expect(out.scenes[at].keys).toEqual(['singer', 'stage'])
+    const check = (s: AutomaticScene, shot: string) => rejectWrittenScene(s, { track: s.spec.track, title: 'x', shot, motion: 'Slow push-in', musician: '' }, [], ['Marcos'], [], true)
+    expect(check(living, 'Medium 50mm shot of the singer folding an old letter at the kitchen table by the window')).toBeNull()
+    expect(check(living, 'Medium 50mm shot of the singer singing softly at the kitchen table by the window')).toMatch(/sem cantar/)
+    expect(check(list.find((s) => s.spec.track === 'singer')!, 'Tight 85mm portrait of the singer at the microphone, warm window light on the face')).toMatch(/dentro da história/)
+    expect(check(list.find((s) => s.spec.track === 'broll' && !s.spec.living)!, 'Medium 50mm shot of a man folding an old letter at the kitchen table')).toMatch(/B-roll/)
+  })
+})
+
+describe('palco de longe', () => {
+  it('a IA recebe a exceção e só plano bem aberto, sem estrobo, é aceito', async () => {
+    const list = skeleton(), far = list.find((s) => s.spec.stageLights)!
+    answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => good(list[i], i)) } }))
+    const out = await writePreviewScenes({ project, scenes: list, config, layout })
+    expect(m.ai.mock.calls[0][1].prompt).toContain('PALCO DE LONGE: o palco inteiro, com as luzes na batida')
+    const scene = out.scenes[list.indexOf(far)]
+    expect(scene.keys).toEqual(['front', 'stage'])
+    expect(scene.draft).toMatchObject({ stageLights: true, engine: 'comfy' })
+    const check = (shot: string) => rejectWrittenScene(far, { track: 'broll', title: 'x', shot, motion: 'Camera locked', musician: '' }, [], ['Marcos'], musicians)
+    expect(check('Extreme wide shot over the crowd, the band tiny on the glowing stage under amber beams')).toBeNull()
+    expect(check('Close-up of the singer at the microphone with a distant row of amber lights behind')).toMatch(/bem longe/)
+    expect(check('Extreme wide shot over the crowd, strobe lights exploding over the tiny stage')).toMatch(/estrobo/)
   })
 })

@@ -8,8 +8,8 @@ import {
 } from './musicCover'
 
 describe('musicCover', () => {
-  it('preenche 1400x1400 sem bordas vazias e limita o arraste ao tamanho excedente', () => {
-    // Imagem 16:9 (1920x1080): em zoom 100%, altura vira 1400 e largura excede para pan horizontal
+  it('preenche o quadrado sem bordas vazias e limita o arraste ao tamanho excedente', () => {
+    // Imagem 16:9 (1920x1080): em zoom 100%, a altura preenche o quadro e a largura excede para pan horizontal
     const layout = computeCoverDrawLayout({
       naturalWidth: 1920,
       naturalHeight: 1080,
@@ -27,16 +27,16 @@ describe('musicCover', () => {
 
   it('amplia proporcionalmente ao aumentar o zoom e permite pan nos dois eixos', () => {
     const layout = computeCoverDrawLayout({
-      naturalWidth: 1400,
-      naturalHeight: 1400,
+      naturalWidth: 3000,
+      naturalHeight: 3000,
       zoom: 2,
       offsetX: -300,
       offsetY: 250,
     })
-    expect(layout.drawWidth).toBe(2800)
-    expect(layout.drawHeight).toBe(2800)
-    expect(layout.maxOffsetX).toBe(700)
-    expect(layout.maxOffsetY).toBe(700)
+    expect(layout.drawWidth).toBe(6000)
+    expect(layout.drawHeight).toBe(6000)
+    expect(layout.maxOffsetX).toBe(1500)
+    expect(layout.maxOffsetY).toBe(1500)
     expect(layout.clampedOffsetX).toBe(-300)
     expect(layout.clampedOffsetY).toBe(250)
   })
@@ -45,15 +45,14 @@ describe('musicCover', () => {
     expect(clampCoverZoom(0.2)).toBe(1)
     expect(clampCoverZoom(10)).toBe(3)
     expect(isLowResolutionCover(1024, 1024)).toBe(true)
-    expect(isLowResolutionCover(1400, 1399)).toBe(true)
-    expect(isLowResolutionCover(1400, 1400)).toBe(false)
-    expect(isLowResolutionCover(2048, 2048)).toBe(false)
+    expect(isLowResolutionCover(3000, 2999)).toBe(true)
+    expect(isLowResolutionCover(3000, 3000)).toBe(false)
   })
 
-  it('gera nome limpo de saída em JPG 1400x1400', () => {
+  it('gera nome limpo de saída em JPG 3000x3000', () => {
     expect(buildCoverOutputFilename('Teu Nome é a Minha Vitória.png')).toBe(
-      'Teu Nome é a Minha Vitória-1400x1400.jpg',
+      'Teu Nome é a Minha Vitória-3000x3000.jpg',
     )
-    expect(buildCoverOutputFilename('')).toBe('capa-musica-1400x1400.jpg')
+    expect(buildCoverOutputFilename('')).toBe('capa-musica-3000x3000.jpg')
   })
 })

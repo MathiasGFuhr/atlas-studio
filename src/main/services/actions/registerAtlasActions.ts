@@ -1,6 +1,7 @@
 import { dialog, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import type { ChatActionResult } from '../../../shared/chat/types'
 import {
@@ -13,6 +14,7 @@ import { MUSIC_PROMPTS_CUSTOM_PATH } from '../../../shared/workspaceCapabilities
 import { isTaskCategory, isTaskPriority, isTaskRelatedType, todayYmd } from '../../../shared/tasks'
 import { channelRepository } from '../../repositories/channelRepository'
 import { projectRepository } from '../../repositories/projectRepository'
+import { unsafeProjectFolderReason } from './projectFolderSafety'
 import { quickPromptRepository } from '../../repositories/quickPromptRepository'
 import { taskRepository } from '../../repositories/taskRepository'
 import { removeProjectEverywhere } from '../production/projectRemoval'
@@ -416,11 +418,15 @@ export function createAtlasActionRegistry(deps: {
       throw new Error('Este projeto não tem pasta física para apagar.')
     }
     const target = path.resolve(project.projectFolderPath)
-    await fs.promises.rm(target, { recursive: true, force: true })
+    const other = projectRepository.getByFolderPath(target, { excludeId: project.id })
+    const refusal = unsafeProjectFolderReason(target, { home: os.homedir(), sharedWith: other?.name ?? null })
+    if (refusal) throw new Error(refusal)
+    // Lixeira do sistema: apagar uma pasta inteira precisa poder ser desfeito.
+    await shell.trashItem(target)
     projectRepository.update(project.id, { projectFolderPath: null })
     return ok({
       name: 'delete_project_files',
-      title: 'Pasta física apagada',
+      title: 'Pasta movida para a Lixeira',
       subtitle: target,
       entityType: 'project',
       entityId: project.id,

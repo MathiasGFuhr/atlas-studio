@@ -1,4 +1,4 @@
-import { PREVIEW_TRACKS, displayImage, resolvePreviewVideoEngine, toSceneDraft, type PreviewProject, type PreviewProductionManifest, type PreviewScene, type SceneDraft, selectedImage } from './contracts'
+import { PREVIEW_TRACKS, crowdSinging, displayImage, resolvePreviewVideoEngine, toSceneDraft, type PreviewProject, type PreviewProductionManifest, type PreviewScene, type SceneDraft, selectedImage } from './contracts'
 import type { PreviewVideoFile } from './videoProduction'
 import { EDITOR_DEFAULT_CLIP_ANIMATION, type EditorAsset, type EditorClip, type EditorTimeline } from '../editor/types'
 
@@ -154,7 +154,11 @@ export function projectTimeline(project:PreviewProject,videos:ReadonlyMap<string
     const image=displayImage(s);if(!image)continue
     const video=videos.get(s.id)
     const a:EditorAsset=video?{...asset(project,'video-'+s.id,'image',s.title,video.path,video.url),kind:'video',duration:video.duration,width:video.width,height:video.height,fps:video.fps,hasAudio:false,coverUrl:image.url}:asset(project,image.id,'image',s.title,image.path,image.url)
-    assets.set(a.id,a);clips.push(clip(s.id,a.id,s.track,s.start,s.end-s.start,video?.duration??null,s.locked))
+    assets.set(a.id,a)
+    const placed=clip(s.id,a.id,s.track,s.start,s.end-s.start,video?.duration??null,s.locked)
+    // A boca do cantor e do coro só bate com a música neste ponto.
+    if(video&&(s.track==='singer'||crowdSinging(s)))placed.syncAnchorSec=s.start
+    clips.push(placed)
   }
   return {assets,timeline:{aspect:'16:9',fps:30,tracks:[...PREVIEW_TRACKS.map(t=>({id:t.id,name:t.name,kind:'video' as const,muted:true,locked:false,hidden:false})),{id:'master',kind:'audio',name:'Música original',muted:false,locked:true,hidden:false}],clips,watermarks:[]}}
 }

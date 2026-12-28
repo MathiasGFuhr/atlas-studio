@@ -27,10 +27,12 @@ interface ProjectCatalogCardProps {
   step?: ClipStep
   /** O cantor tem outro projeto com o mesmo nome. */
   sameName?: boolean
+  /** Há show com conteúdo no Live Director. */
+  liveShow?: boolean
 }
 
 /** A compact catalogue entry; the complete publication remains in the project detail. */
-export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true, cover, activity, done = false, step, sameName = false }: ProjectCatalogCardProps) {
+export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true, cover, activity, done = false, step, sameName = false, liveShow = false }: ProjectCatalogCardProps) {
   const linked = Boolean(project.scheduledVideoId)
   // Publication images remain visible during the asynchronous initial lookup.
   const thumbnail = cover === undefined && linked ? project.scheduledVideoThumbnailDataUrl : cover?.url
@@ -47,7 +49,10 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
   const trackCount = project.trackCount ?? 0
   const folder = project.projectFolderPath
   const published = linked && project.scheduledVideoStatus === 'publicado'
-  const progress = done || published ? null : describeClipStep(step)
+  const scheduled = linked && project.scheduledVideoStatus === 'agendando'
+  const progress = done || published || (scheduled && !step && !liveShow) ? null
+    : !step && liveShow ? { text: 'Show começado no Live Director', alert: false }
+    : describeClipStep(step)
   const stageIndex = step ? CLIP_STAGES.findIndex(stage => stage.id === step.stage) : -1
   const publicationDate = linked && project.scheduledDate ? formatPublicationDate(project.scheduledDate) : null
   const shortPublicationDate = project.scheduledDate
@@ -152,7 +157,7 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
                   </li>
                 ))}
               </ol>
-            ) : sameName ? (
+            ) : sameName && !liveShow ? (
               <p className="text-xs text-muted-2">Criado em {new Date(project.createdAt).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} · há outro projeto com este nome</p>
             ) : null}
           </div>
@@ -188,7 +193,7 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
         {(onEdit || onDelete) && <div className="ml-auto flex shrink-0 items-center gap-1">
           {onDelete && <Button
             variant="ghost"
-            className="project-catalog-delete h-9 w-9 hover:text-danger"
+            className="project-catalog-delete -my-1.5 h-7 w-7 hover:text-danger"
             icon={<Trash2 className="h-4 w-4 shrink-0" />}
             title="Excluir projeto"
             aria-label={`Excluir projeto ${project.name}`}

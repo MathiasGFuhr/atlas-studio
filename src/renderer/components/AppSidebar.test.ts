@@ -20,7 +20,7 @@ describe('AppSidebar navigation', () => {
 
   it('mantém Projetos como entrada global de produção, com o Editor dentro do projeto e não redireciona pelo último projeto', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
-    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Canais','Atlas Neural'])
+    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Canais','Financeiro','Atlas Neural'])
     expect(items.find(item=>item.label==='Projetos')).toMatchObject({to:'/musica',end:true})
     expect(items.find(item=>item.to==='/editor')).toBeUndefined()
     const sidebar=readFileSync(new URL('./AppSidebar.tsx',import.meta.url),'utf8')
@@ -60,28 +60,26 @@ describe('AppSidebar navigation', () => {
     expect(page).not.toMatch(/\bfetch\s*\(|localStorage|window\.atlas/)
   })
 
-  it('integra a preparação no Atlas Flow e conserva o atalho antigo', () => {
+  it('mantém o Atlas Flow fora do alcance do usuário', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap((section) => section.items)
     expect(items.find((item) => item.to === MUSIC_FLOW_STUDIO_PATH)).toBeUndefined()
-    const contextual=readFileSync(new URL('./production/ProductionNavigation.tsx',import.meta.url),'utf8')
-    expect(contextual).toContain('productionFlowPath(id,snapshot.flow.id)')
     expect(items.find((item) => item.to === MUSIC_FLOW_PATH)).toBeUndefined()
-    // Regressão: o estúdio existia, mas não estava ligado ao roteador.
+    // Os endereços antigos voltam aos projetos; nenhuma rota monta o estúdio.
     const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
-    expect(app).toContain('<Route path={MUSIC_FLOW_STUDIO_PATH} element={<FlowWorkspacePage />} />')
-    expect(app).toContain('<Route path={MUSIC_FLOW_PATH} element={<FlowPromptsPage />} />')
-    const legacy = readFileSync(new URL('../pages/FlowPromptsPage.tsx', import.meta.url), 'utf8')
-    expect(legacy).toContain("aba: 'preparation'")
-    expect(app).toContain("flowWorkspace: () => import('./pages/FlowWorkspacePage')")
+    expect(app).toContain('<Route path={MUSIC_FLOW_STUDIO_PATH} element={<Navigate to="/musica" replace />} />')
+    expect(app).toContain('<Route path={MUSIC_FLOW_PATH} element={<Navigate to="/musica" replace />} />')
+    expect(app).not.toContain('FlowWorkspacePage')
   })
 
-  it('não tem mais a tela do Live Director e restringe itens à estação autorizada', () => {
+  it('mantém o Live Director fora do menu, lazy e restrito à estação autorizada', () => {
+    const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
+    expect(items.find(item => item.to === '/live-director')).toBeUndefined()
     const sidebar = readFileSync(new URL('./AppSidebar.tsx', import.meta.url), 'utf8')
     expect(sidebar).toContain('useOptionalOwnerStationAccess')
     expect(sidebar).toContain('!item.ownerOnly || ownerStationAllowed')
     const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
-    expect(app).not.toContain('LiveDirectorPage')
-    expect(app).not.toContain('/live-director')
+    expect(app).toContain("liveDirector: () => import('./pages/LiveDirectorPage')")
+    expect(app).toContain('<Route path="/live-director" element={<OwnerStationRouteGate><LiveDirectorPage /></OwnerStationRouteGate>} />')
   })
 
   it('mantém o Atlas Preview fora do menu, lazy e exclusivo da estação autorizada', () => {

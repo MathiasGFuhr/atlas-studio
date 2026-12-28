@@ -29,6 +29,18 @@ describe('card do projeto', () => {
     expect(html).toContain('Criado em 21/12 · há outro projeto com este nome')
   })
 
+  it('reconhece o show do Live Director sem montagem', () => {
+    const html = render({ liveShow: true })
+    expect(html).toContain('Show começado no Live Director')
+    expect(html).not.toContain('Sem clipe começado')
+  })
+
+  it('agendado sem clipe no Atlas não diz que nada começou', () => {
+    const scheduled = { ...project, scheduledVideoId: 'v1', scheduledVideoStatus: 'agendando', scheduledDate: '2027-01-14' } as Project
+    expect(render({ project: scheduled })).not.toContain('Sem clipe começado')
+    expect(render({ project: scheduled, step: { stage: 'images', done: 1, total: 2 } })).toContain('Criando imagens · 1 de 2')
+  })
+
   it('não mostra etapa em vídeo pronto', () => {
     expect(render({ done: true, step: { stage: 'editing' } })).not.toContain('project-catalog-step')
   })

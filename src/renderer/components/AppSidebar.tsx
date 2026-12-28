@@ -10,6 +10,7 @@ import {
   Loader2,
   Settings,
   Tv,
+  Wallet,
 } from 'lucide-react'
 import { AI_SETTINGS_HREF, deriveAtlasAiStatus } from '@shared/atlasAiStatus'
 import type { AtlasRuntimeBuildInfo, CodexStatus } from '@shared/types'
@@ -72,6 +73,7 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
     label: 'Operação',
     items: [
       { to: '/canais', label: 'Canais', icon: Tv },
+      { to: '/financeiro', label: 'Financeiro', icon: Wallet },
       { to: '/neural', label: 'Atlas Neural', icon: BrainCircuit, end: true, ownerOnly: true },
     ],
   },

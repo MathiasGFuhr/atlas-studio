@@ -19,12 +19,12 @@ interface ComfyRunpodBarProps {
   isGenerating?: boolean
   /** Embutido dentro de outro painel (ex.: Produção de vídeos do Atlas Preview): sem borda de card aninhado. */
   embedded?: boolean
-  /** Bloqueia troca de modelo, modo de GPU e URL enquanto um lote ComfyUI deste painel está ativo. */
+  /** Bloqueia a troca de modelo enquanto um lote ComfyUI deste painel está ativo. */
   locked?: boolean
+  /** Bloqueia modo de GPU e URL; com o lote pausado, a placa pode mudar mesmo com o modelo travado. */
+  gpuLocked?: boolean
   /** Notifica o painel pai quando a configuração ComfyUI é salva. */
   onConfigChange?: (next: ComfyConfig) => void
-  /** Endereço só deste projeto (Atlas Preview). Sem isto, vale o endereço geral das Configurações. */
-  projectUrl?: { value: string; save: (url: string) => Promise<string> }
   /** Ação opcional no lado direito quando `onGenerate` não é usado. */
   trailingAction?: ReactNode
 }
@@ -36,45 +36,30 @@ export function ComfyRunpodBar({
   isGenerating = false,
   embedded = false,
   locked = false,
+  gpuLocked = locked,
   onConfigChange,
   trailingAction,
-  projectUrl,
 }: ComfyRunpodBarProps) {
   const api = getAtlasApi()
   const { push, pushError } = useToast()
   const queue = useComfyQueue()
   const [config, setConfig] = useState<ComfyConfig>(queue.config ?? DEFAULT_COMFY_CONFIG)
-  const scoped = Boolean(projectUrl)
-  const [baseUrl, setBaseUrl] = useState(projectUrl ? projectUrl.value : queue.config?.baseUrl ?? '')
+  const [baseUrl, setBaseUrl] = useState(queue.config?.baseUrl ?? '')
   const [connection, setConnection] = useState<ComfyConnectionInfo | null>(null)
   const [comfyAuthToken, setComfyAuthToken] = useState('')
   const [showAuthInput, setShowAuthInput] = useState(false)
   const [busy, setBusy] = useState(false)
-  const savedUrl = projectUrl ? projectUrl.value : config.baseUrl
-  const dirty = baseUrl.trim() !== savedUrl
-  /** O endereço geral nunca entra no campo de um projeto que tem o seu. */
-  const showGlobalUrl = (url: string) => { if (!scoped) setBaseUrl(url) }
+  const dirty = baseUrl.trim() !== config.baseUrl
   const autoTried = useRef(false)
 
   useEffect(() => {
     if (!queue.config) return
     setConfig(queue.config)
-    if (!dirty) showGlobalUrl(queue.config.baseUrl)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!dirty) setBaseUrl(queue.config.baseUrl)
   }, [queue.config, dirty])
-
-  useEffect(() => {
-    if (projectUrl) setBaseUrl(projectUrl.value)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectUrl?.value])
 
   async function saveUrl(nextUrl = baseUrl): Promise<ComfyConfig | null> {
     try {
-      if (projectUrl) {
-        const url = await projectUrl.save(nextUrl)
-        setBaseUrl(url)
-        return { ...config, baseUrl: url }
-      }
       const next = await api.comfy.saveConfig({
         baseUrl: nextUrl,
         queueSize: config.queueSize,
@@ -99,7 +84,7 @@ export function ComfyRunpodBar({
       const result = await api.comfy.discoverUrl()
       const next = await api.comfy.getConfig()
       setConfig(next)
-      showGlobalUrl(next.baseUrl)
+      setBaseUrl(next.baseUrl)
       queue.setConfig(next)
       onConfigChange?.(next)
       setConnection(result.connection)
@@ -115,18 +100,18 @@ export function ComfyRunpodBar({
   }
 
   useEffect(() => {
-    if (scoped || locked || autoTried.current || dirty || queue.config?.lipsyncRunpodAutomatic || !queue.config?.hasRunpodApiKey) return
+    if (gpuLocked || autoTried.current || dirty || queue.config?.lipsyncRunpodAutomatic || !queue.config?.hasRunpodApiKey) return
     autoTried.current = true
     void discoverUrl(true)
     // Só na primeira carga da aba, quando a chave já está salva.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locked, queue.config?.hasRunpodApiKey, queue.config?.lipsyncRunpodAutomatic, dirty])
+  }, [gpuLocked, queue.config?.hasRunpodApiKey, queue.config?.lipsyncRunpodAutomatic, dirty])
 
   async function testConnection() {
     setBusy(true)
     setConnection(null)
     try {
-      const saved = dirty ? await saveUrl() : { ...config, baseUrl: savedUrl }
+      const saved = dirty ? await saveUrl() : config
       if (!saved) return
       const result = await api.comfy.testConnection(saved.baseUrl)
       setConnection(result)
@@ -141,9 +126,8 @@ export function ComfyRunpodBar({
     setBusy(true)
     setConnection(null)
     try {
-      if (scoped && dirty) await saveUrl()
       const next = await api.comfy.saveConfig({
-        ...(scoped ? {} : { baseUrl }),
+        baseUrl,
         queueSize: config.queueSize,
         durationPadding: config.durationPadding,
         trimToAudio: config.trimToAudio,
@@ -151,10 +135,10 @@ export function ComfyRunpodBar({
       })
       setComfyAuthToken('')
       setConfig(next)
-      showGlobalUrl(next.baseUrl)
+      setBaseUrl(next.baseUrl)
       queue.setConfig(next)
       onConfigChange?.(next)
-      const result = await api.comfy.testConnection(scoped ? baseUrl.trim() : next.baseUrl)
+      const result = await api.comfy.testConnection(next.baseUrl)
       setConnection(result)
       if (result.ok) {
         setShowAuthInput(false)
@@ -189,7 +173,7 @@ export function ComfyRunpodBar({
       const next = await api.comfy.importWorkflow()
       if (!next) return
       setConfig(next)
-      showGlobalUrl(next.baseUrl)
+      setBaseUrl(next.baseUrl)
       queue.setConfig(next)
       onConfigChange?.(next)
       push(`Workflow ${next.workflowName} importado.`, 'success')
@@ -206,7 +190,7 @@ export function ComfyRunpodBar({
     try {
       const next = await api.comfy.saveConfig({ workflowPreset: preset })
       setConfig(next)
-      if (!dirty) showGlobalUrl(next.baseUrl)
+      if (!dirty) setBaseUrl(next.baseUrl)
       queue.setConfig(next)
       onConfigChange?.(next)
       push(`Workflow ${COMFY_WORKFLOW_PRESET_LABELS[preset]} selecionado.`, 'success')
@@ -276,8 +260,6 @@ export function ComfyRunpodBar({
           .filter(Boolean)
           .join(' · ')
       : connection.message
-    : scoped
-      ? `Endereço só deste projeto. Modelo ativo: ${activeWorkflowLabel}${autoStopManual ? ' · Desliga e apaga o Pod ao concluir.' : ''}`
     : config.hasRunpodApiKey
       ? `A URL é puxada sozinha quando o pod liga. Modelo ativo: ${activeWorkflowLabel}${autoStopManual ? ' · Desliga e apaga o Pod ao concluir.' : ''}`
       : `Modelo ativo: ${activeWorkflowLabel} · Cole a chave da API do RunPod nas Configurações (uma vez) para puxar a URL e desligar o Pod sozinho.`
@@ -332,10 +314,10 @@ export function ComfyRunpodBar({
           <div className="min-w-0">
             <p className="mb-1.5 text-xs font-medium text-muted">Execução</p>
             <div role="group" aria-label="Modo de GPU" className="inline-flex min-h-9 flex-wrap items-center gap-0.5 rounded-lg border border-border-soft bg-topbar p-1">
-              <button type="button" aria-pressed={automatic} disabled={busy || locked} title={locked ? 'Encerre o lote ComfyUI atual para trocar o modo de GPU.' : undefined} onClick={() => void selectRunpodMode(true)} className={cn('flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold disabled:opacity-50', automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>
+              <button type="button" aria-pressed={automatic} disabled={busy || gpuLocked} title={gpuLocked ? 'Pause a geração para trocar de GPU.' : undefined} onClick={() => void selectRunpodMode(true)} className={cn('flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold disabled:opacity-50', automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>
                 <Zap className="h-3.5 w-3.5" /> GPU automática
               </button>
-              <button type="button" aria-pressed={!automatic} disabled={busy || locked} title={locked ? 'Encerre o lote ComfyUI atual para trocar o modo de GPU.' : undefined} onClick={() => void selectRunpodMode(false)} className={cn('h-7 rounded-md px-2.5 text-xs font-semibold disabled:opacity-50', !automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>URL manual</button>
+              <button type="button" aria-pressed={!automatic} disabled={busy || gpuLocked} title={gpuLocked ? 'Pause a geração para trocar de GPU.' : undefined} onClick={() => void selectRunpodMode(false)} className={cn('h-7 rounded-md px-2.5 text-xs font-semibold disabled:opacity-50', !automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>URL manual</button>
             </div>
           </div>
           {!config.workflowMapping ? (
@@ -373,7 +355,8 @@ export function ComfyRunpodBar({
             <span className="shrink-0 text-xs font-medium text-muted">RunPod</span>
             <input
               value={baseUrl}
-              disabled={busy || locked}
+              disabled={busy || gpuLocked}
+              title={gpuLocked ? 'Pause a geração para trocar de GPU.' : undefined}
               onChange={(event) => {
                 setBaseUrl(event.target.value)
                 setConnection(null)
@@ -384,7 +367,7 @@ export function ComfyRunpodBar({
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {
                   event.preventDefault()
-                  void (config.hasRunpodApiKey && !scoped ? discoverUrl() : testConnection())
+                  void (config.hasRunpodApiKey ? discoverUrl() : testConnection())
                 }
               }}
               placeholder="https://<id-do-pod>-8188.proxy.runpod.net"
@@ -392,12 +375,12 @@ export function ComfyRunpodBar({
               className="h-9 min-w-0 flex-1 rounded-lg border border-border-soft bg-input px-3 font-mono text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none disabled:opacity-50"
             />
           </label>
-          {config.hasRunpodApiKey && !scoped ? (
+          {config.hasRunpodApiKey ? (
             <Button
               variant="secondary"
               className="h-9 px-3 py-0 text-xs"
               icon={<RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} />}
-              disabled={busy || locked}
+              disabled={busy || gpuLocked}
               onClick={() => void discoverUrl()}
             >
               Atualizar

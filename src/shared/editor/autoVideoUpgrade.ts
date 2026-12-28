@@ -46,6 +46,9 @@ export interface AutoUpgradeImageToVideoResult {
 }
 
 const MAX_SCENE_NUM = 500
+const SYNC_TOLERANCE_SEC = 0.05
+/** Sobra que o clipe cantado pode perder no fim quando o take é um pouco mais curto. */
+const MAX_UNCOVERED_SEC = 0.5
 
 function roundTime(value: number): number {
   return Math.round(value * 1000) / 1000
@@ -274,16 +277,18 @@ export function pickBestVideoAssetForScene(
 /**
  * Substitui um único clipe de imagem provisória / placeholder pelo vídeo real,
  * preservando posição na timeline, duração do corte, efeitos, transições, animações e enquadramento.
+ * No canto, o ponto de entrada do take segue a posição do clipe na música (um quadro dividido ou aparado
+ * continua a frase). Devolve `null` quando o take não cobre o trecho sem sair do sincronismo.
  */
 export function buildUpgradedVideoClip(
   clip: EditorClip,
   videoAsset: EditorAsset,
   identity: SceneIdentity,
   hint?: SceneUpgradeHint | null,
-): EditorClip {
+): EditorClip | null {
   const currentDur = Math.max(MIN_CLIP_DURATION, clipDuration(clip))
   const videoDur = Math.max(MIN_CLIP_DURATION, videoAsset.duration)
-  const rawSyncOffset = Math.max(
+  const slotSyncOffset = Math.max(
     0,
     Number.isFinite(hint?.syncOffsetSec)
       ? Number(hint!.syncOffsetSec)
@@ -291,20 +296,27 @@ export function buildUpgradedVideoClip(
         ? Number(clip.aiSlot!.syncOffsetSec)
         : 0,
   )
+  const followsAudio = clip.aiSlot
+    ? clip.aiSlot.sceneKind !== 'broll'
+    : identity.prefix === 'V' || identity.prefix === 'I' || (identity.prefix === null && videoAsset.origin === 'lipsync')
+  // Quanto o clipe andou desde o início do slot. Sem slot, o `inPoint` da imagem guarda o corte/apara,
+  // a menos que ele já seja o próprio ponto de sincronismo.
+  const moved = !followsAudio
+    ? 0
+    : clip.aiSlot
+      ? clip.start - clip.aiSlot.plannedStartSec
+      : Math.abs(clip.inPoint - slotSyncOffset) <= SYNC_TOLERANCE_SEC ? 0 : clip.inPoint
 
   let inPoint = 0
   let outPoint = videoDur
-  if (videoDur >= currentDur) {
-    if (rawSyncOffset + currentDur <= videoDur + 0.02) {
-      inPoint = roundTime(Math.min(rawSyncOffset, Math.max(0, videoDur - currentDur)))
-      outPoint = roundTime(Math.min(videoDur, inPoint + currentDur))
-    } else {
-      inPoint = roundTime(Math.max(0, videoDur - currentDur))
-      outPoint = roundTime(videoDur)
-    }
-  } else {
-    inPoint = 0
-    outPoint = roundTime(videoDur)
+  if (followsAudio) {
+    const takeTime = slotSyncOffset + moved
+    if (takeTime < -SYNC_TOLERANCE_SEC || videoDur - takeTime < currentDur - MAX_UNCOVERED_SEC) return null
+    inPoint = roundTime(Math.max(0, takeTime))
+    outPoint = roundTime(Math.min(videoDur, inPoint + currentDur))
+  } else if (videoDur >= currentDur) {
+    inPoint = roundTime(Math.min(slotSyncOffset, videoDur - currentDur))
+    outPoint = roundTime(Math.min(videoDur, inPoint + currentDur))
   }
 
   const sceneKind: EditorClipAiSlotMeta['sceneKind'] =
@@ -354,7 +366,8 @@ export function buildUpgradedVideoClip(
       plannedEndSec:
         clip.aiSlot?.plannedEndSec ??
         roundTime(clip.start + (hint?.expectedDurationSec ?? nextDuration)),
-      syncOffsetSec: inPoint,
+      // Referente ao início do slot: `plannedStartSec - syncOffsetSec` continua sendo a âncora do canto.
+      syncOffsetSec: followsAudio ? roundTime(Math.max(0, inPoint - moved)) : inPoint,
       musicalSection: clip.aiSlot?.musicalSection ?? null,
       emotionalIntensity: clip.aiSlot?.emotionalIntensity ?? null,
       cameraMotion: clip.aiSlot?.cameraMotion ?? null,
@@ -412,14 +425,15 @@ export function autoUpgradeImageClipsToVideos(
     const identity = extractSceneIdentityFromClip(clip, currentAsset)
     if (!identity) return clip
 
-    const bestVideo = pickBestVideoAssetForScene(identity, videoPool, track.name)
-    if (!bestVideo || bestVideo.id === clip.assetId) return clip
-
     const hint =
       opts.sceneHints?.get(identity.canonicalKey) ??
       opts.sceneHints?.get(formatSceneKey(null, identity.sceneNumber)) ??
       null
-    const nextClip = buildUpgradedVideoClip(clip, bestVideo, identity, hint)
+    const compatible = videoPool.filter((video) => buildUpgradedVideoClip(clip, video, identity, hint))
+    const bestVideo = pickBestVideoAssetForScene(identity, compatible, track.name)
+    if (!bestVideo || bestVideo.id === clip.assetId) return clip
+
+    const nextClip = buildUpgradedVideoClip(clip, bestVideo, identity, hint)!
     changed = true
     upgraded.push({
       clipId: clip.id,

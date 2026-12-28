@@ -11,6 +11,8 @@ import { cn } from '../lib/utils'
 export type ProjectFormValues = {
   name: string
   description: string
+  /** Letra da música; só aparece ao editar um projeto que já existe. */
+  songLyrics: string
   channelId: string
   projectFolderPath: string
   /** Título da publicação no YouTube (quando há vídeo vinculado). */
@@ -24,6 +26,7 @@ export type ProjectFormValues = {
 export const EMPTY_PROJECT_FORM: ProjectFormValues = {
   name: '',
   description: '',
+  songLyrics: '',
   channelId: '',
   projectFolderPath: '',
   publicationTitle: '',
@@ -36,6 +39,7 @@ export function projectToFormValues(project: Project): ProjectFormValues {
   return {
     name: project.name,
     description: project.description,
+    songLyrics: project.songLyrics ?? '',
     channelId: project.channelId ?? '',
     projectFolderPath: project.projectFolderPath ?? '',
     publicationTitle: project.scheduledVideoTitle || project.name,
@@ -366,6 +370,16 @@ export function ProjectEditorModal({
                 onChange={(e) => onChange({ description: e.target.value })}
               />
             )}
+            {editing ? (
+              <Textarea
+                label="Letra da música"
+                value={form.songLyrics}
+                onChange={(e) => onChange({ songLyrics: e.target.value })}
+                placeholder="Cole aqui a letra completa, como está no Suno…"
+                spellCheck={false}
+                className="min-h-[200px]"
+              />
+            ) : null}
             {channelPicker}
           </>
         )}

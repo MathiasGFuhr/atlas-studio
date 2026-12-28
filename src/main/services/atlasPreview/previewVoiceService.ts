@@ -20,7 +20,7 @@ export interface PreviewVoiceDeps {
 const LISTEN_LIMIT_MS = 15 * 60_000
 const NOT_FOUND = 'A IA não devolveu quem canta. Tente de novo ou marque à mão.'
 
-interface ListenJob { controller: AbortController; secondaryChannelId: string; previous: PreviewVoiceSnapshot }
+interface ListenJob { controller: AbortController; secondaryChannelId: string | null; previous: PreviewVoiceSnapshot }
 const active = new Map<string, ListenJob>()
 
 const stored = (id: string) => readPreviewVoices(getPreviewProjectDir(id), id)
@@ -46,11 +46,14 @@ function editable(id: string): PreviewProject {
   return project
 }
 
-function duoNames(project: PreviewProject, secondaryChannelId: string): PreviewVoiceNames {
+/** `secondary` vazio é cantor solo: a escuta serve para achar onde a plateia canta. */
+function singerNames(project: PreviewProject, secondaryChannelId: string | null): PreviewVoiceNames {
+  const primary = readArtistCastForChannel(project.sourceChannelId ?? null)?.stageName ?? project.channelName ?? 'Cantor 1'
+  if (!secondaryChannelId) return { primary, secondary: '' }
   if (secondaryChannelId === project.sourceChannelId) throw new Error('Escolha um segundo cantor diferente do primeiro.')
   const second = readArtistCastForChannel(secondaryChannelId)
   if (!second) throw new Error('Cadastre o segundo cantor em Canais antes de criar a dupla.')
-  return { primary: readArtistCastForChannel(project.sourceChannelId ?? null)?.stageName ?? project.channelName ?? 'Cantor 1', secondary: second.stageName }
+  return { primary, secondary: second.stageName }
 }
 
 function stop(id: string): ListenJob | null {
@@ -67,11 +70,12 @@ export function cancelPreviewVoices(id: string): PreviewVoiceSnapshot {
 
 function listenPrompt(project: PreviewProject, names: PreviewVoiceNames, file: string): string {
   const lyrics = (project.captions ?? []).map((c) => `${c.start.toFixed(1)}-${c.end.toFixed(1)} ${c.text}`).join('\n').slice(0, 12_000)
-  return `Ouça de verdade o arquivo de áudio ${file} do início ao fim. É um dueto de ${names.primary} e ${names.secondary}.
-Diga quem se ouve em cada momento, pela voz, incluindo falas. Não deduza pela letra. Só abra esse arquivo; não crie nem altere arquivos, não use outros programas e não pesquise.
+  return `Ouça de verdade o arquivo de áudio ${file} do início ao fim. ${names.secondary ? `É um dueto de ${names.primary} e ${names.secondary}.` : `Quem canta é ${names.primary}.`}
+Diga quem se ouve em cada momento, pela voz, incluindo falas.
+Preste atenção no público: marque "Plateia" quando SÓ o público canta a letra (o cantor para e deixa o povo cantar, ou o público responde sozinho a um verso), mesmo que dure pouco. Quando o público canta por cima do cantor e dá para ouvir, marque o cantor e a plateia, como "${names.primary} e Plateia". Palmas, gritos e assobios não são canto. Backing vocal da banda e coro de estúdio não são plateia; na dúvida, baixe a "confianca". Não deduza pela letra. Só abra esse arquivo; não crie nem altere arquivos, não use outros programas e não pesquise.
 Letra com tempos aproximados em segundos (pode ter erros):
 ${lyrics || 'não disponível'}
-Responda SOMENTE com JSON: {"ouviu_audio":true,"trechos":[{"start":0,"end":0,"quem":"${names.primary}|${names.secondary}|Juntos","tipo":"canto|fala","texto":"primeiras palavras","confianca":0}]}
+Responda SOMENTE com JSON: {"ouviu_audio":true,"trechos":[{"start":0,"end":0,"quem":"${names.secondary ? `${names.primary}|${names.secondary}|Juntos` : names.primary}|Plateia|${names.primary} e Plateia","tipo":"canto|fala","texto":"primeiras palavras","confianca":0}]}
 "start" e "end" são segundos desde o começo da música. "confianca" vai de 0 a 1.
 Quebre o trecho sempre que mudar quem canta. Cubra a música inteira. Se não conseguir ouvir, responda ouviu_audio=false e trechos vazio.`
 }
@@ -114,9 +118,10 @@ async function checkByPitch(project: PreviewProject, turns: PreviewVoiceTurn[], 
 }
 
 /** Começa a ouvir e volta na hora; o resultado aparece em `getPreviewVoices`. */
-export function listenPreviewVoices(id: string, secondaryChannelId: string, deps: PreviewVoiceDeps): PreviewVoiceSnapshot {
-  const names = duoNames(editable(id), secondaryChannelId)
-  if (active.get(id)?.secondaryChannelId === secondaryChannelId) return stored(id)
+export function listenPreviewVoices(id: string, secondaryChannelId: string | null, deps: PreviewVoiceDeps): PreviewVoiceSnapshot {
+  const names = singerNames(editable(id), secondaryChannelId)
+  const running = active.get(id)
+  if (running && running.secondaryChannelId === secondaryChannelId) return stored(id)
   const interrupted = stop(id)
   const before = interrupted?.previous ?? getPreviewVoices(id)
   // Lista de outra dupla não serve para esta.
@@ -134,7 +139,9 @@ export function listenPreviewVoices(id: string, secondaryChannelId: string, deps
       await ensurePreviewMusicPlan(plan.sourceProjectId, plan.trackId, signal)
       signal.throwIfAborted()
       const project = syncPreview(id)
-      const checked = await checkByPitch(project, await hear(project, names, signal, antigravity), signal)
+      const turns = await hear(project, names, signal, antigravity)
+      // A altura da voz só serve para distinguir dois cantores.
+      const checked = secondaryChannelId ? await checkByPitch(project, turns, signal) : { turns, checked: false }
       if (active.get(id) !== job) return
       active.delete(id)
       store({ previewId: id, secondaryChannelId, status: 'review', source: 'antigravity', pitchChecked: checked.checked, turns: checked.turns, error: null })
@@ -154,26 +161,26 @@ export function savePreviewVoices(input: PreviewVoiceSaveInput): PreviewVoiceSna
   if (active.has(input.previewId)) throw new Error('O Antigravity ainda está ouvindo a música.')
   if (input.turns.some((t) => t.end > project.duration + 0.05)) throw new Error('Há um trecho fora da música.')
   const value = stored(input.previewId)
-  if (!value.secondaryChannelId) throw new Error('Escolha o segundo cantor antes de marcar quem canta.')
+  if (value.status === 'idle' && !value.turns.length) throw new Error('Ouça a música ou comece a marcar à mão antes de salvar.')
   const turns = [...input.turns].sort((a, b) => a.start - b.start).map((t) => (input.confirmed ? { ...t, doubt: null } : t))
   return store({ ...value, turns, status: input.confirmed ? 'confirmed' : 'review', source: value.source ?? 'manual', error: null })
 }
 
-export async function startManualVoices(id: string, secondaryChannelId: string): Promise<PreviewVoiceSnapshot> {
+export async function startManualVoices(id: string, secondaryChannelId: string | null): Promise<PreviewVoiceSnapshot> {
   const plan = editable(id)
-  duoNames(plan, secondaryChannelId)
+  singerNames(plan, secondaryChannelId)
   stop(id)
   if (!plan.captions?.length) await ensurePreviewMusicPlan(plan.sourceProjectId, plan.trackId)
   const project = syncPreview(id)
   editable(id)
-  const lines = turnsFromCaptions(project.captions ?? [])
-  const turns: PreviewVoiceTurn[] = lines.length ? lines : [{ id: 'c1', start: 0, end: project.duration, voice: 'both', spoken: false, text: '', doubt: null }]
+  const lines = turnsFromCaptions(project.captions ?? [], secondaryChannelId ? 'both' : 'primary')
+  const turns: PreviewVoiceTurn[] = lines.length ? lines : [{ id: 'c1', start: 0, end: project.duration, voice: secondaryChannelId ? 'both' : 'primary', spoken: false, text: '', doubt: null }]
   return store({ previewId: id, secondaryChannelId, status: 'review', source: 'manual', pitchChecked: false, turns, error: null })
 }
 
-/** Mantém os dois cantando em todas as cenas de LipSync. */
-export function allTogether(id: string, secondaryChannelId: string): PreviewVoiceSnapshot {
-  duoNames(editable(id), secondaryChannelId)
+/** Mantém o cantor, ou os dois da dupla, em todas as cenas de LipSync. */
+export function allTogether(id: string, secondaryChannelId: string | null): PreviewVoiceSnapshot {
+  singerNames(editable(id), secondaryChannelId)
   stop(id)
   return store({ previewId: id, secondaryChannelId, status: 'confirmed', source: 'manual', pitchChecked: false, turns: [], error: null })
 }

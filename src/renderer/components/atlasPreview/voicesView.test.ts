@@ -8,8 +8,10 @@ const duo: PreviewAutomaticConfig = { ...solo, formation: 'duo', secondaryChanne
 const v: PreviewVoiceSnapshot = { previewId: 'p', secondaryChannelId: 'c2', status: 'idle', source: null, pitchChecked: false, turns: [], error: null }
 
 describe('quem canta libera a criação das imagens', () => {
-  it('solo nunca espera; dupla espera a lista confirmada para os mesmos cantores', () => {
+  it('solo só espera a escuta em andamento; dupla espera a lista confirmada para os mesmos cantores', () => {
     expect(voicesBlock(solo, null)).toBeNull()
+    for (const status of ['idle', 'failed', 'review', 'confirmed'] as const) expect(voicesBlock(solo, { ...v, secondaryChannelId: null, status })).toBeNull()
+    expect(voicesBlock(solo, { ...v, secondaryChannelId: null, status: 'listening' })).toBe('O Atlas ainda está ouvindo onde a plateia canta.')
     expect(voicesBlock(duo, null)).toBe('Falta descobrir quem canta cada trecho.')
     expect(voicesBlock(duo, v)).toBe('Falta descobrir quem canta cada trecho.')
     expect(voicesBlock(duo, { ...v, status: 'failed' })).toBe('Falta descobrir quem canta cada trecho.')

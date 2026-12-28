@@ -17,7 +17,7 @@ const OwnerStationAccessContext = createContext<OwnerStationAccessContextValue |
 
 /**
  * Mantém o estado de autorização da estação para recursos restritos ao proprietário
- * (Atlas Preview e Atlas Neural). Começa sempre fechado (`allowed: false`).
+ * (Live Director e Atlas Neural). Começa sempre fechado (`allowed: false`).
  */
 export function OwnerStationAccessProvider({ children }: { children: ReactNode }) {
   const api = getAtlasApi()

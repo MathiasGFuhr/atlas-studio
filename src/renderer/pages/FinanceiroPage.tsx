@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Building2,
   CircleDollarSign,
@@ -13,9 +13,8 @@ import {
   sumInvestments,
   sumMonthlyExpenses,
   sumMonthlyRevenues,
-  type FinanceExpense,
-  type FinanceInvestment,
-  type FinanceRevenue,
+  DEFAULT_FINANCE_GOAL,
+  type FinanceLedgerState,
 } from '@shared/finance/ledger'
 import { formatBrl } from '@shared/finance/revenueGoal'
 import heroImage from '../assets/home-hero.jpg'
@@ -29,8 +28,12 @@ import {
   RevenueGoalPlanner,
   type RevenueGoalSnapshot,
 } from '../components/financeiro/RevenueGoalPlanner'
-import { loadFinanceLedger, saveFinanceLedger } from '../lib/financeStore'
+import { useToast } from '../components/Toast'
+import { getAtlasApi } from '../lib/api'
+import { loadFinanceLedger } from '../lib/financeStore'
 import { cn } from '../lib/utils'
+
+const EMPTY_LEDGER: FinanceLedgerState = { investments: [], revenues: [], expenses: [] }
 
 const PLANNED_AREAS = [
   {
@@ -53,10 +56,12 @@ const TONE_ICON: Record<(typeof PLANNED_AREAS)[number]['tone'], string> = {
 }
 
 export function FinanceiroPage() {
-  const initial = loadFinanceLedger()
-  const [investments, setInvestments] = useState<FinanceInvestment[]>(() => initial.investments)
-  const [revenues, setRevenues] = useState<FinanceRevenue[]>(() => initial.revenues)
-  const [expenses, setExpenses] = useState<FinanceExpense[]>(() => initial.expenses)
+  const api = getAtlasApi()
+  const { pushError } = useToast()
+  const [ledger, setLedger] = useState<FinanceLedgerState>(EMPTY_LEDGER)
+  const { investments, revenues, expenses } = ledger
+  // Só libera cadastro depois de ler o banco: salvar antes apagaria o que já existe.
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [snapshot, setSnapshot] = useState<RevenueGoalSnapshot | null>(null)
   const [createRequest, setCreateRequest] = useState<FinanceCreateKind | null>(null)
 
@@ -71,32 +76,40 @@ export function FinanceiroPage() {
 
   const clearCreateRequest = useCallback(() => setCreateRequest(null), [])
 
-  function handleInvestmentsChange(next: FinanceInvestment[]) {
-    const saved = saveFinanceLedger({ investments: next, revenues, expenses })
-    setInvestments(saved.investments)
-  }
+  const reload = useCallback(async () => {
+    try {
+      setLedger(await loadFinanceLedger(api.finance))
+      setStatus('ready')
+    } catch (error) {
+      setStatus('error')
+      pushError(error, 'Não foi possível abrir o Financeiro.')
+    }
+  }, [api, pushError])
 
-  function handleRevenuesChange(next: FinanceRevenue[]) {
-    const saved = saveFinanceLedger({ investments, revenues: next, expenses })
-    setRevenues(saved.revenues)
-  }
+  useEffect(() => {
+    void reload()
+  }, [reload])
 
-  function handleExpensesChange(next: FinanceExpense[]) {
-    const saved = saveFinanceLedger({ investments, revenues, expenses: next })
-    setExpenses(saved.expenses)
-  }
-
-  function handleExpenseWithCapitalChange(
-    nextExpenses: FinanceExpense[],
-    nextInvestments: FinanceInvestment[],
-  ) {
-    const saved = saveFinanceLedger({
-      investments: nextInvestments,
-      revenues,
-      expenses: nextExpenses,
+  function change(patch: Partial<FinanceLedgerState>) {
+    const next = { ...ledger, ...patch }
+    setLedger(next)
+    void api.finance.save(next).catch((error) => {
+      pushError(error, 'A alteração não foi salva.')
+      void reload()
     })
-    setInvestments(saved.investments)
-    setExpenses(saved.expenses)
+  }
+
+  if (status !== 'ready') {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-muted">
+        {status === 'loading' ? 'Abrindo o Financeiro…' : (
+          <>
+            <p>Não foi possível ler os lançamentos. Nada foi apagado.</p>
+            <Button variant="secondary" onClick={() => void reload()}>Tentar de novo</Button>
+          </>
+        )}
+      </div>
+    )
   }
 
   return (
@@ -176,6 +189,8 @@ export function FinanceiroPage() {
 
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,0.9fr)]">
           <RevenueGoalPlanner
+            settings={ledger.goal ?? DEFAULT_FINANCE_GOAL}
+            onSettingsChange={(goal) => change({ goal })}
             investedTotal={investedTotal}
             monthlyRevenueTotal={monthlyRevenue}
             monthlyProfitTotal={profit}
@@ -187,10 +202,10 @@ export function FinanceiroPage() {
           investments={investments}
           revenues={revenues}
           expenses={expenses}
-          onInvestmentsChange={handleInvestmentsChange}
-          onRevenuesChange={handleRevenuesChange}
-          onExpensesChange={handleExpensesChange}
-          onExpenseWithCapitalChange={handleExpenseWithCapitalChange}
+          onInvestmentsChange={(next) => change({ investments: next })}
+          onRevenuesChange={(next) => change({ revenues: next })}
+          onExpensesChange={(next) => change({ expenses: next })}
+          onExpenseWithCapitalChange={(nextExpenses, nextInvestments) => change({ expenses: nextExpenses, investments: nextInvestments })}
           createRequest={createRequest}
           onCreateRequestHandled={clearCreateRequest}
         />

@@ -164,6 +164,8 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
         name: form.name.trim(),
         description: form.description.trim(),
         channelId: form.channelId || null,
+        // Só vai se mudou aqui, para não desfazer uma letra salva em outra tela.
+        ...(form.songLyrics !== (project.songLyrics ?? '') ? { songLyrics: form.songLyrics } : {}),
       })
       if (!updated) throw new Error('Projeto não encontrado.')
       setProject(updated)

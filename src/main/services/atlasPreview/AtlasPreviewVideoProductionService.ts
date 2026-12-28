@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
-import { planPreviewVideos, type PreviewComfyProgress, type PreviewVideoAction, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
+import { formerComfyPrompt, planPreviewVideos, sameSceneInFormerPrompt, type PreviewComfyProgress, type PreviewVideoAction, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
 import { countComfyJobs, type ComfyBatchView } from '../../../shared/comfy'
 import { projectTimeline } from '../../../shared/atlasPreview/timeline'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
@@ -17,9 +17,6 @@ import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { editorRepository } from '../../repositories/editorRepository'
 import { importEditorMedia, probeEditorMedia } from '../editor/editorMedia'
 import { runFfmpeg } from '../audio/ffmpeg'
-import { uniqueExistingVideoPath } from '../comfy/outputDir'
-import { projectRepository } from '../../repositories/projectRepository'
-import { logger } from '../logging/logger'
 import { toAtlasMediaUrl } from '../media/localImageUrl'
 import { ownerStationGate } from '../security/ownerStationGate'
 import { getPreviewProjectDir, readPreviewPlan, ensurePreviewVideoFlow } from './AtlasPreviewService'
@@ -38,19 +35,14 @@ const exists=(f:string)=>{try{return fs.statSync(f).isFile()&&fs.statSync(f).siz
 function read(id:string):PreviewVideoProduction|null{
   const file=statePath(id)
   if(!fs.existsSync(file))return null
-  let value:PreviewVideoProduction
-  // Uma queda no meio da gravação deixa o arquivo zerado; `recover` refaz o estado.
-  try{value=JSON.parse(fs.readFileSync(file,'utf8')) as PreviewVideoProduction}catch{return null}
+  const value=JSON.parse(fs.readFileSync(file,'utf8')) as PreviewVideoProduction
   if(value.previewId!==id||!Array.isArray(value.scenes))throw new Error('Estado da produção de vídeos inválido.')
   return value
 }
 function write(state:PreviewVideoProduction){
   const file=statePath(state.previewId);fs.mkdirSync(path.dirname(file),{recursive:true})
   const temp=file+'.'+randomUUID()+'.tmp'
-  // Sem o fsync, uma queda logo após o rename deixa o arquivo cheio de zeros.
-  const handle=fs.openSync(temp,'w')
-  try{fs.writeFileSync(handle,JSON.stringify(state,null,2));fs.fsyncSync(handle)}finally{fs.closeSync(handle)}
-  fs.renameSync(temp,file)
+  fs.writeFileSync(temp,JSON.stringify(state,null,2));fs.renameSync(temp,file)
   return state
 }
 function archive(state:PreviewVideoProduction){
@@ -61,24 +53,6 @@ async function exclusive<T>(id:string,fn:()=>Promise<T>):Promise<T>{
   if(locks.has(id))throw new Error('Aguarde a sincronização da produção de vídeos.')
   const operation=Promise.resolve().then(fn);locks.set(id,operation)
   try{return await operation}finally{locks.delete(id)}
-}
-const gpuPath=(id:string)=>path.join(root(id),'gpu.json')
-/**
- * Endereço do ComfyUI deste Preview. Cada projeto tem a sua GPU e nunca herda o endereço geral.
- * Sem argumento consulta; com argumento grava.
- */
-export function previewGpuUrl(id:string,next?:string):string{
-  if(next===undefined){
-    if(fs.existsSync(gpuPath(id)))return String(JSON.parse(fs.readFileSync(gpuPath(id),'utf8')).baseUrl??'')
-    // Lote iniciado antes desta regra: a GPU dele está gravada no próprio lote.
-    const batch=read(id)?.batch
-    return batch?.engine==='comfy'&&batch.id?sqliteComfyStore.getBatchSetup?.(batch.id)?.baseUrl??'':''
-  }
-  const url=next.trim().replace(/\/+$/,'')
-  if(url&&!/^https?:\/\/[^\s/]+/i.test(url))throw new Error('Informe o endereço completo do ComfyUI, começando com http:// ou https://.')
-  fs.mkdirSync(root(id),{recursive:true})
-  fs.writeFileSync(gpuPath(id),JSON.stringify({baseUrl:url}))
-  return url
 }
 function currentApproved(id:string,revision:number){
   const p=readPreviewPlan(id)
@@ -116,7 +90,8 @@ function alignEngines(p:PreviewProject,state:PreviewVideoProduction,statuses:Pre
   let changed=false
   for(const s of pending){
     const next=planned.get(s.sceneId)
-    if(!next||next.engine===s.engine)continue
+    // O texto do ComfyUI foi reescrito: o que ainda não saiu já vai com o novo.
+    if(!next||next.engine===s.engine&&!(s.engine==='comfy'&&formerComfyPrompt(s.prompt)))continue
     s.engine=next.engine;s.prompt=next.prompt
     s.fingerprint=fingerprint(next,next.engine==='comfy'?state.comfySettingsKey:state.flowSettingsKey)
     changed=true
@@ -131,51 +106,9 @@ function validatePlan(p:PreviewProject,state:PreviewVideoProduction){
     if(s.engine==='flow'&&s.end-s.start>max+1e-6)throw new Error(`${s.title}: o modelo Flow selecionado admite até ${max}s. Divida a cena na timeline.`)
   }
 }
-/**
- * Estado ausente ou ilegível: o que já foi gerado continua valendo. Os vídeos salvos da revisão
- * voltam como prontos e o lote do ComfyUI é reatado, para nada pago ser enviado de novo.
- */
-async function recover(id:string):Promise<PreviewVideoProduction|null>{
-  const file=statePath(id),broken=fs.existsSync(file)
-  let p:PreviewProject
-  try{p=readPreviewPlan(id);currentApproved(id,p.revision)}catch{return null}
-  const revisionDir=path.join(root(id),'revision-'+p.revision)
-  const folder=path.join(revisionDir,'videos')
-  const files=fs.existsSync(folder)?fs.readdirSync(folder).map(name=>path.join(folder,name)).filter(exists).sort((a,b)=>fs.statSync(b).mtimeMs-fs.statSync(a).mtimeMs):[]
-  const views=comfyQueueService.listViews().filter(v=>v.batch.outputDir?.startsWith(revisionDir+path.sep))
-  if(!files.length&&!views.length)return null
-  const keys=settingsKeys(p),state=Object.assign(planPreviewVideos(p,keys.comfyPreset),keys)
-  for(const s of state.scenes){
-    s.fingerprint=fingerprint(s,s.engine==='comfy'?keys.comfySettingsKey:keys.flowSettingsKey)
-    if(s.status!=='waiting')continue
-    for(const video of files.filter(f=>path.basename(f).startsWith(s.number+'-'))){
-      const probe=await probeEditorMedia(video).catch(()=>null)
-      if(probe?.kind!=='video'||probe.duration+0.05<s.end-s.start)continue
-      s.video={path:video,url:toAtlasMediaUrl(video),duration:probe.duration,width:probe.width,height:probe.height,fps:probe.fps};s.status='ready'
-      break
-    }
-  }
-  // Entregues pelo ComfyUI e ainda não importados.
-  for(const view of views)for(const job of view.jobs){
-    const s=state.scenes.find(x=>x.sceneId===job.refId&&x.status==='waiting')
-    if(s&&job.status==='done'&&job.outputPath)await saveVideo(state,s,job.outputPath).catch(()=>undefined)
-  }
-  const open=[...views].reverse().find(v=>v.batch.status==='running'||v.batch.status==='paused')
-  if(open){
-    const sceneIds=state.scenes.filter(s=>open.jobs.some(j=>j.refId===s.sceneId)).map(s=>s.sceneId)
-    state.batch={engine:'comfy',token:randomUUID(),id:open.batch.id,sceneIds,location:open.batch.outputDir}
-    state.status='paused';pauseProvider(state)
-  }
-  if(broken){
-    const history=path.join(root(id),'history');fs.mkdirSync(history,{recursive:true})
-    fs.renameSync(file,path.join(history,`state-corrompido-${randomUUID()}.json`))
-  }
-  logger.warn('atlas_preview.video.state_recovered',{previewId:id,ready:readyScenes(state).length,batch:state.batch?.id??null})
-  return write(state)
-}
 export async function preparePreviewVideos(id:string,revision:number){
   return exclusive(id,async()=>{
-    const p=currentApproved(id,revision),old=read(id)??await recover(id),keys=settingsKeys(p)
+    const p=currentApproved(id,revision),old=read(id),keys=settingsKeys(p)
     if(old?.revision===revision&&old.comfySettingsKey===keys.comfySettingsKey&&old.flowSettingsKey===keys.flowSettingsKey){
       const changed=alignEngines(p,old)
       validatePlan(p,old)
@@ -184,11 +117,13 @@ export async function preparePreviewVideos(id:string,revision:number){
     if(old?.batch||old?.status==='running'||old?.status==='uncertain')throw new Error('Resolva ou encerre o lote anterior antes de preparar outra revisão.')
     const state=Object.assign(planPreviewVideos(p,keys.comfyPreset),keys)
     if(old?.revision===revision)state.deliveryNumber=old.deliveryNumber+1
+    // Texto reescrito pelo Atlas não é mudança do usuário: o vídeo pronto continua valendo, sem gerar de novo.
+    const sameAsBefore=(x:PreviewVideoScene,s:PreviewVideoScene)=>x.engine==='comfy'&&s.engine==='comfy'&&old?.comfySettingsKey===keys.comfySettingsKey&&x.track===s.track&&x.start===s.start&&x.end===s.end&&x.framePath===s.framePath&&sameSceneInFormerPrompt(x.prompt,p.scenes.find(v=>v.id===s.sceneId)!)
     // Reuse only exact unchanged generated inputs with verified files from the old revision.
     for(const s of state.scenes){
       s.fingerprint=fingerprint(s,s.engine==='comfy'?keys.comfySettingsKey:keys.flowSettingsKey)
-      const previous=old?.scenes.find(x=>x.sceneId===s.sceneId&&x.fingerprint===s.fingerprint&&x.status==='ready'&&x.video&&exists(x.video.path))
-      if(previous&&s.status==='waiting'){s.status='ready';s.video=previous.video}
+      const previous=old?.scenes.find(x=>x.sceneId===s.sceneId&&x.status==='ready'&&x.video&&exists(x.video.path)&&(x.fingerprint===s.fingerprint||sameAsBefore(x,s)))
+      if(previous&&s.status==='waiting'){s.status='ready';s.video=previous.video;s.prompt=previous.prompt}
       const otherEngine=old?.scenes.find(x=>x.sceneId===s.sceneId&&x.engine!==s.engine&&x.status==='ready'&&x.video&&exists(x.video.path)&&x.start===s.start&&x.end===s.end&&x.framePath===s.framePath&&(old.revision===revision||x.prompt===s.prompt))
       if(otherEngine&&s.status==='waiting')Object.assign(s,{status:'ready',video:otherEngine.video,engine:otherEngine.engine,fingerprint:otherEngine.fingerprint,prompt:otherEngine.prompt})
     }
@@ -196,18 +131,6 @@ export async function preparePreviewVideos(id:string,revision:number){
     if(old)archive(old)
     return write(state)
   })
-}
-/**
- * Cópia para o usuário em `{pasta do projeto de música}/previa`. Fica fora de `lipsync`, que o LipSync
- * do projeto reaproveita pelo número da cena. O original continua na Prévia; falhar aqui não para a produção.
- */
-function copyToProjectFolder(state:PreviewVideoProduction,s:PreviewVideoScene,source:string){
-  try{
-    const folder=projectRepository.get(readPreviewPlan(state.previewId).sourceProjectId)?.projectFolderPath?.trim()
-    if(!folder||!fs.existsSync(folder))return
-    const target=uniqueExistingVideoPath(path.join(folder,'previa',`${s.number}${path.extname(source)}`))
-    fs.copyFileSync(source,target,fs.constants.COPYFILE_EXCL)
-  }catch(e){logger.warn('atlas_preview.video.folder_copy_failed',{previewId:state.previewId,scene:s.number,message:message(e)})}
 }
 async function saveVideo(state:PreviewVideoProduction,s:PreviewVideoScene,source:string){
   if(!exists(source))throw new Error('O provedor não entregou um arquivo de vídeo válido.')
@@ -220,7 +143,6 @@ async function saveVideo(state:PreviewVideoProduction,s:PreviewVideoScene,source
   if(s.video)(s.previousVideos??=[]).push(s.video)
   s.video={path:target,url:toAtlasMediaUrl(target),duration:probe.duration,width:probe.width,height:probe.height,fps:probe.fps}
   s.status='ready';delete s.error
-  copyToProjectFolder(state,s,target)
 }
 function buildComfyProgress(view:ComfyBatchView):PreviewComfyProgress{
   return {
@@ -299,14 +221,15 @@ async function refresh(state:PreviewVideoProduction){
 }
 async function startComfy(p:PreviewProject,state:PreviewVideoProduction,targets:PreviewVideoScene[]){
   const dir=path.join(root(p.id),'revision-'+state.revision,'comfy-'+randomUUID(),'lipsync')
+  await comfyQueueService.refreshServer()
   const cfg=sqliteComfyStore.getConfig(),plans=[]
   if(!sqliteComfyStore.getWorkflow()||!cfg.workflowMapping)throw new Error('Selecione e configure o workflow do ComfyUI antes de gerar.')
   if(cfg.lipsyncRunpodAutomatic){
     if(!cfg.hasRunpodApiKey)throw new Error('Salve a chave RunPod nas Configurações para usar GPU automática.')
     if(cfg.workflowPreset==='custom')throw new Error('GPU automática é compatível com os presets LTX-2.3 oficiais. Use URL manual para workflow personalizado.')
+  }else if(!cfg.baseUrl){
+    throw new Error('Configure a URL do ComfyUI ou a GPU automática RunPod.')
   }
-  const gpu=cfg.lipsyncRunpodAutomatic?undefined:previewGpuUrl(p.id)
-  if(gpu==='')throw new Error('Informe o endereço da GPU deste projeto, ou use a GPU automática.')
   fs.mkdirSync(dir,{recursive:true})
   for(const s of targets){
     const audio=path.join(dir,`audio-${s.number}.wav`)
@@ -320,7 +243,7 @@ async function startComfy(p:PreviewProject,state:PreviewVideoProduction,targets:
   let view:ComfyBatchView
   try{
     // Null source ID keeps existing Live Director and editor ingestion untouched.
-    view=comfyQueueService.startBatch({projectId:null,outputDir:dir,scenes:plans,reuseExistingOutputs:false,queueSizeLimit:3,...(gpu?{baseUrl:gpu}:{})})
+    view=comfyQueueService.startBatch({projectId:null,outputDir:dir,scenes:plans,reuseExistingOutputs:false,queueSizeLimit:3})
   }catch(e){
     const created=comfyQueueService.listViews().find(v=>v.batch.outputDir===dir)
     if(!created)delete state.batch
@@ -530,7 +453,7 @@ export function withPreviewVideoActivity(catalog:PreviewCatalog):PreviewCatalog{
 export async function getPreviewVideos(id:string){
   if(locks.has(id))return read(id)
   return exclusive(id,async()=>{
-    const state=read(id)??await recover(id);if(!state)return null
+    const state=read(id);if(!state)return null
     await refresh(state)
     if(!sessions.has(id)&&!state.batch){
       // Montagem mudou ou perdeu a aprovação: o plano antigo fica só para consulta.
@@ -594,7 +517,11 @@ export async function controlPreviewVideos(id:string,revision:number,action:Prev
     alignEngines(p,state)
     validatePlan(p,state)
     if(state.batch?.id){
-      if(state.batch.engine==='comfy')comfyQueueService.resume(state.batch.id)
+      if(state.batch.engine==='comfy'){
+        // A placa mostrada na confirmação é a que gera, mesmo que o lote tenha começado em outra.
+        await comfyQueueService.useCurrentServer(state.batch.id)
+        comfyQueueService.resume(state.batch.id)
+      }
       else{
         const flow=flowVideoRepository.getBatch(state.batch.id)
         if(!flow||Object.keys(state.batch.flowSceneIds??{}).length!==state.batch.sceneIds.length)throw new Error('Lote Flow incompleto; encerre o lote antes de gerar novamente.')

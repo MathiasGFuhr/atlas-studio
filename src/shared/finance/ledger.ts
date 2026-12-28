@@ -1,3 +1,5 @@
+import type { RevenueGoalKind, RevenueGoalMode } from './revenueGoal'
+
 export type FinanceInvestmentKind = 'banco' | 'acoes' | 'fundo' | 'cripto' | 'outro'
 
 export type FinanceRevenueSource =
@@ -57,6 +59,30 @@ export type FinanceExpense = {
   notes: string
   createdAt: string
   updatedAt: string
+}
+
+/** Planejador de meta. Prazo e retorno guardam o texto digitado. */
+export type FinanceGoal = {
+  kind: RevenueGoalKind
+  mode: RevenueGoalMode
+  amount: number
+  months: string
+  returnPerReal: string
+}
+
+export const DEFAULT_FINANCE_GOAL: FinanceGoal = {
+  kind: 'accumulate',
+  mode: 'estimate_time',
+  amount: 150_000,
+  months: '12',
+  returnPerReal: '1,5',
+}
+
+export type FinanceLedgerState = {
+  investments: FinanceInvestment[]
+  revenues: FinanceRevenue[]
+  expenses: FinanceExpense[]
+  goal?: FinanceGoal
 }
 
 export type FinanceInvestmentInput = {

@@ -12,9 +12,16 @@ export function previewClipPath(project: ClipProject, previewId: string | null |
   return `/atlas-preview?${query(project)}&${target}&producao=${encodeURIComponent(project.id)}`
 }
 
+export function liveClipPath(project: ClipProject): string {
+  return `/live-director?${query(project)}&show=${encodeURIComponent(project.id)}`
+}
+
 /** Tela inicial do projeto. Sem acesso ao clipe (restrito ao dono da estação), começa pelos cortes. */
 export function projectHomePath(project: ClipProject, canMakeClip: boolean, states: ClipStates): string {
-  return canMakeClip ? previewClipPath(project, states[project.id]?.previewId) : productionPath(project.id, 'cuts')
+  if (!canMakeClip) return productionPath(project.id, 'cuts')
+  const state = states[project.id]
+  // Quem só tem um show no Live Director continua chegando nele.
+  return state?.liveShow && !state.previewId ? liveClipPath(project) : previewClipPath(project, state?.previewId)
 }
 
 /** Projeto Flow que só guarda os quadros de uma montagem: devolve a montagem dele. */

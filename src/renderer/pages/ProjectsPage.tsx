@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, FolderOpen, Music2, Plus, Search, UserRound } from 'lucide-react'
-import type { Channel, Project, ProjectType } from '@shared/types'
+import type { Channel, Project, ProjectRemovalItem, ProjectType } from '@shared/types'
 import type { ProjectCatalogCovers } from '@shared/projectCatalogCover'
 import type { ProjectCatalogActivities } from '@shared/projectCatalogActivity'
 import { PageShell } from '../components/PageShell'
@@ -15,11 +15,14 @@ import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
 import { onVideosChanged } from '../lib/videoEvents'
 import { useToast } from '../components/Toast'
 import { projectPath } from '../lib/environments'
+import { parseDateKey } from '@shared/channelVideos'
 import { splitSingerProjects, type ClipStates } from '@shared/projectClipState'
 import { clipStepRank } from '@shared/projectClipStep'
+import { useConfirm } from '../hooks/useConfirm'
 import { useMusicInbox } from '../hooks/useMusicInbox'
 import { NewSongs } from '../components/musicInbox/NewSongs'
-import { previewClipPath } from '../lib/clipPaths'
+import { ClipChoice } from '../components/ClipChoice'
+import { Modal } from '../components/Modal'
 import { useOptionalOwnerStationAccess } from '../hooks/useOwnerStationAccess'
 import { groupProjectCatalog, matchesCatalogSearch, projectCatalogPath } from '../lib/projectCatalogGroups'
 
@@ -29,6 +32,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const { push, pushError } = useToast()
+  const { ask, dialog: confirmDialog } = useConfirm()
   const selectedKey = params.get('cantor')
   const scope = selectedKey ?? ''
   const [projects, setProjects] = useState<Project[]>([])
@@ -43,6 +47,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
   const [activityResults, setActivityResults] = useState<{ scope: string; byId: ProjectCatalogActivities }>({ scope: '', byId: {} })
   const query = search.scope === scope ? search.value : ''
   const [clipStates, setClipStates] = useState<ClipStates>({})
+  const [clipFor, setClipFor] = useState<{ id: string; channelId: string; name: string } | null>(null)
   const [importing, setImporting] = useState(false)
   const { allowed: canMakeClip } = useOptionalOwnerStationAccess()
   const loadSeq = useRef(0)
@@ -83,6 +88,36 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
     }
   }, [load])
 
+  async function askRemove(project: Project) {
+    let details: ProjectRemovalItem[]
+    try {
+      details = await api.projects.removalItems(project.id)
+    } catch (error) {
+      pushError(error, 'Não foi possível conferir o que sai junto com o projeto.')
+      return
+    }
+    const published = Boolean(project.scheduledVideoId)
+    const day = project.scheduledDate ? parseDateKey(project.scheduledDate)?.toLocaleDateString('pt-BR') : null
+    ask({
+      title: 'Excluir projeto?',
+      message: published
+        ? `“${project.name}” sai do Atlas, junto com a publicação${day ? ` de ${day}` : ''} no calendário e tudo o que foi feito a partir dele. Os arquivos da pasta e o vídeo no YouTube não são apagados.`
+        : `“${project.name}” sai do Atlas com tudo o que foi feito a partir dele. Os arquivos da pasta não são apagados.`,
+      details,
+      confirmLabel: published ? 'Excluir projeto e publicação' : 'Excluir projeto',
+      tone: 'danger',
+      onConfirm: async () => {
+        try {
+          await api.projects.remove(project.id, { alsoRemovePublication: published })
+          push(published ? 'Projeto e publicação removidos.' : 'Projeto removido.', 'success')
+          notifyProjectsChanged()
+        } catch (error) {
+          pushError(error, 'Não foi possível excluir o projeto.')
+        }
+      },
+    })
+  }
+
   const { snapshot: inbox, loading: inboxLoading, apply: applyInbox } = useMusicInbox()
   const groups = useMemo(() => groupProjectCatalog(projects, channels), [projects, channels])
   const selected = selectedKey !== null ? groups.find(group => group.key === selectedKey) : undefined
@@ -103,6 +138,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
     for (const project of selectedProjects ?? []) seen.set(key(project.name), (seen.get(key(project.name)) ?? 0) + 1)
     return new Set((selectedProjects ?? []).filter(project => seen.get(key(project.name))! > 1).map(project => project.id))
   }, [selectedProjects])
+  lists.scheduled.sort((a, b) => (a.scheduledDate ?? '').localeCompare(b.scheduledDate ?? ''))
   const newSongs = lists.fresh.flatMap(project => inbox.items.filter(item => item.projectId === project.id))
   const inboxFolder = inbox.folders.find(folder => folder.channelId === selected?.channelId)?.inboxPath
   const newByGroup = useMemo(() => {
@@ -204,7 +240,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
       const track = await api.music.import(null, channelId)
       if (!track?.projectId) return
       notifyProjectsChanged()
-      if (canMakeClip) navigate(previewClipPath({ id: track.projectId, channelId }, null))
+      if (canMakeClip) setClipFor({ id: track.projectId, channelId, name: track.name })
       else navigate(projectPath(projectType, track.projectId))
     } catch (error) {
       pushError(error, 'Não foi possível importar a música.')
@@ -320,11 +356,11 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
                     <NewSongs items={newSongs} canMakeClip={canMakeClip} onChange={applyInbox} />
                   </section>
                 )}
-                {([['em-andamento', 'Em andamento', lists.inProgress], ['prontos', 'Prontos', lists.done]] as const).map(([id, title, list]) => list.length > 0 && (
+                {([['em-andamento', 'Em andamento', lists.inProgress], ['agendados', 'Agendados', lists.scheduled], ['prontos', 'Prontos', lists.done]] as const).map(([id, title, list]) => list.length > 0 && (
                   <section key={id} aria-labelledby={id} className="mb-6">
                     <h2 id={id} className="mb-2 font-display text-base font-semibold text-text">{title} <span className="tabular-nums text-muted">{list.length}</span></h2>
                     <div className="project-catalog-grid" aria-label={`${title} de ${selected.name}`}>
-                      {list.map(project => <ProjectCatalogCard key={project.id} project={project} done={id === 'prontos'} showChannel={false} step={clipStates[project.id]?.step} sameName={sameNames.has(project.id)} cover={coverResults.scope === scope ? coverResults.byId[project.id] : undefined} activity={activityResults.scope === scope ? activityResults.byId[project.id] : undefined} />)}
+                      {list.map(project => <ProjectCatalogCard key={project.id} project={project} onDelete={askRemove} done={id === 'prontos'} showChannel={false} step={clipStates[project.id]?.step} liveShow={clipStates[project.id]?.liveShow} sameName={sameNames.has(project.id)} cover={coverResults.scope === scope ? coverResults.byId[project.id] : undefined} activity={activityResults.scope === scope ? activityResults.byId[project.id] : undefined} />)}
                     </div>
                   </section>
                 ))}
@@ -358,6 +394,15 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
           </>
         )}
       </div>
+
+      {confirmDialog}
+
+      <Modal open={Boolean(clipFor)} onClose={() => setClipFor(null)} title="Como fazer o clipe?">
+        {clipFor && <div className="space-y-4">
+          <p className="text-sm text-muted">{clipFor.name}</p>
+          <ClipChoice project={clipFor} onChoose={() => setClipFor(null)} />
+        </div>}
+      </Modal>
 
       <ProjectEditorModal
         open={createScope === scope}

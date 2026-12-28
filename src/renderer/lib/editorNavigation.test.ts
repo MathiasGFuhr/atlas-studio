@@ -7,6 +7,11 @@ describe('navegação do Editor', () => {
     expect(editorGalleryPath('canal 1')).toBe('/editor?cantor=canal+1')
   })
 
+  it('leva junto o projeto de onde a galeria foi aberta', () => {
+    expect(editorGalleryPath('c1', 'p1')).toBe('/editor?cantor=c1&producao=p1')
+    expect(editorGalleryPath(null, 'p1')).toBe('/editor?producao=p1')
+  })
+
   it('volta para a tela de onde a montagem foi aberta, mesmo com projeto de música', () => {
     expect(editorBackTarget({ returnState: { voltar: '/editor?cantor=c1' }, productionId: 'p1', channelId: 'c1' }))
       .toBe('/editor?cantor=c1')

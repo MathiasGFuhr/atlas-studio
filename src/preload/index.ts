@@ -1,3 +1,4 @@
+import type { FinanceLedgerState } from '../shared/finance/ledger'
 import type { DirectShortsResult } from '../shared/editor/shortDirection'
 import type { MusicInboxSnapshot } from '../shared/musicInbox'
 import type { NeuralProductionProject, NeuralProductionProjectQuery, NeuralProductionWorkspace, NeuralProductionStatusLine, NeuralProductionProposeInput, NeuralProductionConfirmInput, NeuralProductionReconcileInput, NeuralProductionPlanView } from '../shared/neural/productionActions'
@@ -7,7 +8,9 @@ import type { PreviewCatalog, PreviewProject, PreviewEdit, PreviewReference, Pre
 import type { PreviewAiChatSnapshot, PreviewAiSendInput, PreviewAiSendResult } from '../shared/atlasPreview/chat'
 import type { NeuralChatQuery, NeuralChatSaveMemoryInput, NeuralChatSaveMemoryResult, NeuralChatSendInput, NeuralChatSendResult, NeuralChatSnapshot, NeuralCinematographyMetricsSnapshot, NeuralCinematographyPlanInput, NeuralCinematographyPlanResult, NeuralDecisionFeedbackInput, NeuralDecisionFeedbackResult, NeuralObsidianExportInput, NeuralObsidianExportResult, NeuralObsidianImportInput, NeuralObsidianImportResult, NeuralSaveCinematographyInput, NeuralVisualStudyInput, NeuralVisualStudyResult, NeuralWebResearchQuery, NeuralWebResearchRequest, NeuralWebResearchSnapshot, NeuralWebBudgetInput, NeuralWebCandidateInput, NeuralSetEnabledInput, NeuralSetContinuityInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralVisionInspectionInput, NeuralVisionInspection, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
 import type { NeuralActionAccessQuery, NeuralActionAccess, NeuralSetActionAccessInput, NeuralActionProject, NeuralActionProjectQuery, NeuralActionClips, NeuralProposeLockActionInput, NeuralProposeEditorPackageInput, NeuralUndoEditorActionInput, NeuralProposeEditorActionInput, NeuralConfirmLockActionInput, NeuralReconcileLockActionInput, NeuralLockActionView } from '../shared/neural/contracts'
-import type { LiveDirectorAnalyzeMusicInput, LiveDirectorAssembleEditorResult, LiveDirectorBackgroundTask, LiveDirectorDeleteShowResult, LiveDirectorExportDualAudioInput, LiveDirectorExportDualAudioResult, LiveDirectorGenerateDirectionInput, LiveDirectorImportTrackInput, LiveDirectorImportTrackResult, LiveDirectorNeuralPanelSnapshot, LiveDirectorPrepareInstrumentalInput, LiveDirectorPrepareLipSyncInput, LiveDirectorPrepareLipSyncResult, LiveDirectorProjectPlan, LiveDirectorProposeConceptsInput, LiveDirectorRefineSceneInput, LiveDirectorReviewNeuralRuleInput, LiveDirectorSaveNeuralRuleInput, LiveDirectorSendToFlowInput, LiveDirectorSendToFlowResult, LiveDirectorSyncFlowResult, LiveDirectorWorkspaceSnapshot } from '../shared/liveDirector/contracts'
+import type { LiveDirectorAnalyzeMusicInput, LiveDirectorAssembleEditorResult,
+  LiveDirectorSceneTakes,
+  LiveDirectorSelectTakeResult, LiveDirectorBackgroundTask, LiveDirectorDeleteShowResult, LiveDirectorExportDualAudioInput, LiveDirectorExportDualAudioResult, LiveDirectorGenerateDirectionInput, LiveDirectorImportTrackInput, LiveDirectorImportTrackResult, LiveDirectorNeuralPanelSnapshot, LiveDirectorPrepareInstrumentalInput, LiveDirectorPrepareLipSyncInput, LiveDirectorPrepareLipSyncResult, LiveDirectorProjectPlan, LiveDirectorProposeConceptsInput, LiveDirectorRefineSceneInput, LiveDirectorReviewNeuralRuleInput, LiveDirectorSaveNeuralRuleInput, LiveDirectorSendToFlowInput, LiveDirectorSendToFlowResult, LiveDirectorSyncFlowResult, LiveDirectorWorkspaceSnapshot } from '../shared/liveDirector/contracts'
 import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
 import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult, FlowQueuedDownloadRequest, FlowDownloadTask, FlowDownloadEnqueueResult } from '../shared/flowAssetDownload'
@@ -250,7 +253,7 @@ const api = {
     releaseTexts: (id: string) => ipcRenderer.invoke(IPC.projects.releaseTexts, id) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseReferences: (id: string, paths: string[]) => ipcRenderer.invoke(IPC.projects.releaseReferences, id, paths) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseArt: (id: string, request: import('../shared/releasePackage').ReleaseArtRequest) => ipcRenderer.invoke(IPC.projects.releaseArt, id, request) as Promise<import('../shared/releasePackage').ReleaseView>,
-    releaseUseArt: (id: string, artId: string) => ipcRenderer.invoke(IPC.projects.releaseUseArt, id, artId) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
+    releaseUseArt: (id: string, artId: string) => ipcRenderer.invoke(IPC.projects.releaseUseArt, id, artId) as Promise<import('../shared/releasePackage').ReleaseUseResult>,
     productionCreateFlow: (id: string) => ipcRenderer.invoke(IPC.projects.productionCreateFlow, id) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
     list: (filters?: {
       projectType?: ProjectType
@@ -617,6 +620,10 @@ const api = {
       }
     },
   },
+  finance: {
+    get: () => ipcRenderer.invoke(IPC.finance.get) as Promise<FinanceLedgerState | null>,
+    save: (ledger: FinanceLedgerState) => ipcRenderer.invoke(IPC.finance.save, ledger) as Promise<FinanceLedgerState>,
+  },
   settings: {
     get: () => ipcRenderer.invoke(IPC.settings.get) as Promise<AppSettings>,
     update: (patch: Partial<AppSettings>) =>
@@ -734,6 +741,7 @@ const api = {
     patch: (id: string, revision: number, edit: PreviewEdit) => ipcRenderer.invoke(IPC.atlasPreview.patch, id, revision, edit) as Promise<PreviewProject>,
     importReference: (id: string, revision: number, role: PreviewReference['role']) => ipcRenderer.invoke(IPC.atlasPreview.importReference, id, revision, role) as Promise<PreviewProject | null>,
     seedCuts: (id: string, revision: number, analyze: boolean) => ipcRenderer.invoke(IPC.atlasPreview.seedCuts, id, revision, analyze) as Promise<PreviewProject>,
+    reviewImages: (id: string, withAi: boolean) => ipcRenderer.invoke(IPC.atlasPreview.reviewImages, id, withAi) as Promise<import('../shared/atlasPreview/imageReview').PreviewImageReview>,
     waveform: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.waveform, id) as Promise<import('../shared/editor/types').EditorWaveform>,
     guide: (id: string, layoutId: string, cameraId: string) => ipcRenderer.invoke(IPC.atlasPreview.guide, id, layoutId, cameraId) as Promise<string>,
     generate: (id: string, revision: number, scenes: string[], confirmedPaidRun: boolean, uploadConsent: boolean) => ipcRenderer.invoke(IPC.atlasPreview.generate, id, revision, scenes, confirmedPaidRun, uploadConsent) as Promise<PreviewProject>,
@@ -748,7 +756,6 @@ const api = {
     videoGet: (id:string) => ipcRenderer.invoke(IPC.atlasPreview.videoGet,id) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction|null>,
     videoPrepare: (id:string,revision:number) => ipcRenderer.invoke(IPC.atlasPreview.videoPrepare,id,revision) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction>,
     videoControl: (id:string,revision:number,action:import('../shared/atlasPreview/videoProduction').PreviewVideoAction,confirmed:boolean,sceneId?:string) => ipcRenderer.invoke(IPC.atlasPreview.videoControl,id,revision,action,confirmed,sceneId) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction>,
-    gpuUrl: (id:string,next?:string) => ipcRenderer.invoke(IPC.atlasPreview.gpuUrl,id,next) as Promise<string>,
     chatGet: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.chatGet, id) as Promise<PreviewAiChatSnapshot>,
     chatSend: (input: PreviewAiSendInput) => ipcRenderer.invoke(IPC.atlasPreview.chatSend, input) as Promise<PreviewAiSendResult>,
     chatClear: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.chatClear, id) as Promise<PreviewAiChatSnapshot>,
@@ -756,11 +763,11 @@ const api = {
     conceptSave: (input: import('../shared/atlasPreview/concept').PreviewConceptSaveInput) => ipcRenderer.invoke(IPC.atlasPreview.conceptSave, input) as Promise<void>,
     conceptAsk: (input: import('../shared/atlasPreview/concept').PreviewConceptAskInput) => ipcRenderer.invoke(IPC.atlasPreview.conceptAsk, input) as Promise<import('../shared/atlasPreview/concept').PreviewConceptSnapshot>,
     voicesGet: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.voicesGet, id) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
-    voicesListen: (id: string, secondaryChannelId: string) => ipcRenderer.invoke(IPC.atlasPreview.voicesListen, id, secondaryChannelId) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
+    voicesListen: (id: string, secondaryChannelId: string | null) => ipcRenderer.invoke(IPC.atlasPreview.voicesListen, id, secondaryChannelId) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
     voicesCancel: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.voicesCancel, id) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
     voicesSave: (input: import('../shared/atlasPreview/voices').PreviewVoiceSaveInput) => ipcRenderer.invoke(IPC.atlasPreview.voicesSave, input) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
-    voicesManual: (id: string, secondaryChannelId: string) => ipcRenderer.invoke(IPC.atlasPreview.voicesManual, id, secondaryChannelId) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
-    voicesTogether: (id: string, secondaryChannelId: string) => ipcRenderer.invoke(IPC.atlasPreview.voicesTogether, id, secondaryChannelId) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
+    voicesManual: (id: string, secondaryChannelId: string | null) => ipcRenderer.invoke(IPC.atlasPreview.voicesManual, id, secondaryChannelId) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
+    voicesTogether: (id: string, secondaryChannelId: string | null) => ipcRenderer.invoke(IPC.atlasPreview.voicesTogether, id, secondaryChannelId) as Promise<import('../shared/atlasPreview/voices').PreviewVoiceSnapshot>,
   },
   liveDirector: {
     getWorkspace: (projectId: string) =>
@@ -795,6 +802,12 @@ const api = {
       ipcRenderer.invoke(IPC.liveDirector.reviewNeuralRule, input) as Promise<LiveDirectorNeuralPanelSnapshot>,
     deleteShow: (projectId: string) =>
       ipcRenderer.invoke(IPC.liveDirector.deleteShow, projectId) as Promise<LiveDirectorDeleteShowResult>,
+    listSceneTakes: (projectId: string) =>
+      ipcRenderer.invoke(IPC.liveDirector.listSceneTakes, projectId) as Promise<LiveDirectorSceneTakes[]>,
+    selectSceneTake: (projectId: string, sceneId: string, takePath: string) =>
+      ipcRenderer.invoke(IPC.liveDirector.selectSceneTake, projectId, sceneId, takePath) as Promise<LiveDirectorSelectTakeResult>,
+    generateSceneTakes: (projectId: string, sceneId: string) =>
+      ipcRenderer.invoke(IPC.liveDirector.generateSceneTakes, projectId, sceneId) as Promise<void>,
     assembleEditor: (projectId: string) =>
       ipcRenderer.invoke(IPC.liveDirector.assembleEditor, projectId) as Promise<LiveDirectorAssembleEditorResult>,
     listTasks: (projectId?: string) =>

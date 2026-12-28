@@ -88,7 +88,7 @@ function confirmationCopy(actions: ChatActionCall[]): ChatPendingConfirmation {
           ? 'Excluir tarefa?'
           : 'Confirmar ação destrutiva?'
   const message = hasFiles
-    ? 'Isso apaga a pasta do projeto no disco e não pode ser desfeito. O cadastro no Atlas não é o mesmo que apagar arquivos.'
+    ? 'A pasta do projeto, com tudo o que há dentro, vai para a Lixeira do computador. O cadastro continua no Atlas.'
     : hasProject
       ? 'O cadastro será removido do Atlas. A pasta física NÃO será apagada.'
       : 'Esta ação não pode ser desfeita facilmente. Confirme para continuar.'

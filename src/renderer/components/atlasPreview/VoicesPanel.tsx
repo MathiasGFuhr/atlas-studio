@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Loader2, Pause, Play, Scissors } from 'lucide-react'
-import { splitVoiceTurn, voiceLabel, type PreviewVoice, type PreviewVoiceTurn } from '../../../shared/atlasPreview/voices'
+import { splitVoiceTurn, voiceLabel, type PreviewTurnVoice, type PreviewVoiceTurn } from '../../../shared/atlasPreview/voices'
 import { Button } from './controls'
 import { buttonNames } from './voicesView'
 import type { PreviewVoicesState } from './usePreviewVoices'
 
 const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`
-const VOICES: PreviewVoice[] = ['primary', 'secondary', 'both']
 
 interface VoicesPanelProps {
   state: PreviewVoicesState
-  secondaryChannelId: string
+  /** Nulo no cantor solo: a lista serve para achar onde a plateia canta. */
+  secondaryChannelId: string | null
+  audience: boolean
   primary: string
   secondary: string
   masterUrl: string
@@ -19,8 +20,8 @@ interface VoicesPanelProps {
   disabled?: boolean
 }
 
-/** Lista de versos da dupla: ouvir, corrigir e confirmar quem canta. */
-export function VoicesPanel({ state, secondaryChannelId, primary, secondary, masterUrl, readOnly = false, disabled = false }: VoicesPanelProps) {
+/** Lista de versos: ouvir, corrigir e confirmar quem canta. */
+export function VoicesPanel({ state, secondaryChannelId, audience, primary, secondary, masterUrl, readOnly = false, disabled = false }: VoicesPanelProps) {
   const { voices, busy, error } = state
   const audio = useRef<HTMLAudioElement>(null)
   const stopAt = useRef(Infinity)
@@ -29,6 +30,9 @@ export function VoicesPanel({ state, secondaryChannelId, primary, secondary, mas
   const [open, setOpen] = useState(false)
   const names = { primary, secondary }, short = buttonNames(primary, secondary)
   const locked = disabled || busy
+  const solo = secondaryChannelId === null
+  const choices: PreviewTurnVoice[] = [...(solo ? ['primary' as const] : ['primary' as const, 'secondary' as const, 'both' as const]), ...(audience ? ['crowd' as const] : [])]
+  const everyone = solo ? 'Só o cantor na música toda' : 'Os dois juntos na música toda'
 
   // O aviso do navegador chega de 4 em 4 por segundo; a cada quadro o trecho para no ponto certo.
   useEffect(() => {
@@ -63,7 +67,8 @@ export function VoicesPanel({ state, secondaryChannelId, primary, secondary, mas
     setPlaying(turn.id)
     void el.play().catch(() => setPlaying(null))
   }
-  const choose = (id: string, voice: PreviewVoice) => state.save(turns.map((t) => (t.id === id ? { ...t, voice, doubt: null } : t)), false)
+  const joinCrowd = (id: string) => state.save(turns.map((t) => (t.id === id ? { ...t, withCrowd: !t.withCrowd, doubt: null } : t)), false)
+  const choose = (id: string, voice: PreviewTurnVoice) => state.save(turns.map((t) => (t.id === id ? { ...t, voice, ...(voice === 'crowd' ? { withCrowd: false } : {}), doubt: null } : t)), false)
   const split = (turn: PreviewVoiceTurn) => {
     audio.current?.pause()
     setPlaying(null)
@@ -73,7 +78,7 @@ export function VoicesPanel({ state, secondaryChannelId, primary, secondary, mas
   const showList = turns.length > 0 && status !== 'listening' && (status === 'review' || open)
   const listen = <Button secondary={turns.length > 0} disabled={locked} onClick={() => state.listen(secondaryChannelId)}>{turns.length ? 'Ouvir de novo' : status === 'failed' ? 'Tentar de novo' : 'Ouvir a música'}</Button>
   const manual = <Button secondary disabled={locked} onClick={() => state.manual(secondaryChannelId)}>{busy ? 'Aguarde…' : 'Marcar à mão'}</Button>
-  const together = <Button secondary disabled={locked} onClick={() => state.together(secondaryChannelId)}>Os dois juntos na música toda</Button>
+  const together = <Button secondary disabled={locked} onClick={() => state.together(secondaryChannelId)}>{everyone}</Button>
 
   return (
     <section className="ap-voices" aria-labelledby="ap-voices-title">
@@ -81,7 +86,7 @@ export function VoicesPanel({ state, secondaryChannelId, primary, secondary, mas
       <div className="ap-voices-head">
         <h2 id="ap-voices-title">Quem canta</h2>
         {status === 'review' && <p>{doubts ? `${doubts} ${doubts === 1 ? 'trecho para conferir' : 'trechos para conferir'}.` : 'Ouça alguns trechos e confirme.'}</p>}
-        {(status === 'confirmed' || readOnly) && <p><Check size={14} aria-hidden="true" /> {turns.length ? 'Confirmado.' : 'Os dois cantam juntos na música toda.'}</p>}
+        {(status === 'confirmed' || readOnly) && <p><Check size={14} aria-hidden="true" /> {turns.length ? 'Confirmado.' : solo ? 'O cantor canta a música toda.' : 'Os dois cantam juntos na música toda.'}</p>}
         {(status === 'confirmed' || readOnly) && turns.length > 0 && <button type="button" className="ap-link" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{open ? 'Esconder a lista' : 'Ver a lista'}</button>}
       </div>
       {(error || (current && voices.error)) && <div role="alert" className="ap-error">{error || voices.error}</div>}
@@ -92,11 +97,11 @@ export function VoicesPanel({ state, secondaryChannelId, primary, secondary, mas
       </div>}
 
       {!readOnly && (status === 'idle' || status === 'failed') && <>
-        <p className="ap-hint">O Antigravity ouve a música e marca quem canta cada verso. O áudio é enviado ao Google.</p>
+        <p className="ap-hint">{solo ? 'O Antigravity ouve a música e marca onde só a plateia canta. Nesses trechos o vídeo mostra o público cantando. O áudio é enviado ao Google.' : 'O Antigravity ouve a música e marca quem canta cada verso. O áudio é enviado ao Google.'}</p>
         <div className="ap-stage-toolbar">{listen}{manual}{together}</div>
       </>}
 
-      {showList && status === 'review' && !readOnly && voices.source === 'antigravity' && !voices.pitchChecked && <p className="ap-hint">O Atlas não conseguiu conferir pela voz. Ouça os trechos antes de confirmar.</p>}
+      {showList && status === 'review' && !readOnly && !solo && voices.source === 'antigravity' && !voices.pitchChecked && <p className="ap-hint">O Atlas não conseguiu conferir pela voz. Ouça os trechos antes de confirmar.</p>}
       {showList && <ol className="ap-voices-list">
         {turns.map((turn) => {
           const here = time >= turn.start && time < turn.end
@@ -109,9 +114,10 @@ export function VoicesPanel({ state, secondaryChannelId, primary, secondary, mas
               {turn.doubt && <p className="ap-voice-doubt"><strong>Conferir.</strong> {turn.doubt}</p>}
               {!readOnly && here && canSplit(turn) && <button type="button" className="ap-link" disabled={locked} onClick={() => split(turn)}><Scissors size={13} /> Dividir aqui, em {clock(time)}</button>}
             </div>
-            {readOnly ? <span className="ap-voice-who">{voiceLabel(turn.voice, short)}</span>
+            {readOnly ? <span className="ap-voice-who">{voiceLabel(turn.voice, short)}{turn.withCrowd ? ' e plateia' : ''}</span>
               : <div className="ap-voice-pick" role="group" aria-label={`Quem canta em ${clock(turn.start)}`}>
-                {VOICES.map((voice) => <button key={voice} type="button" aria-pressed={turn.voice === voice} title={voiceLabel(voice, names)} disabled={locked} onClick={() => choose(turn.id, voice)}>{voiceLabel(voice, short)}</button>)}
+                {choices.map((voice) => <button key={voice} type="button" aria-pressed={turn.voice === voice} title={voiceLabel(voice, names)} disabled={locked} onClick={() => choose(turn.id, voice)}>{voiceLabel(voice, short)}</button>)}
+                {audience && turn.voice !== 'crowd' && <button type="button" aria-pressed={!!turn.withCrowd} title="A plateia canta junto neste trecho" disabled={locked} onClick={() => joinCrowd(turn.id)}>+ Plateia</button>}
               </div>}
           </li>
         })}

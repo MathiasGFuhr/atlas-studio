@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { defaultStage, projectEntities, projectPoint, spatialPrompt } from './stageGeometry'
-import { PREVIEW_LANES, sceneLane, STAGE_NAME_MAX_LENGTH, StageLayoutSchema, dependentReferenceJobs, displayImage, formatPreviewError, selectedImage, toSceneDraft, type PreviewProject, type PreviewReferenceJob, type PreviewScene } from './contracts'
+import { beatLightsPrompt } from './sceneRealism'
+import { PREVIEW_LANES, resolvePreviewVideoEngine, sceneLane, STAGE_NAME_MAX_LENGTH, StageLayoutSchema, dependentReferenceJobs, displayImage, formatPreviewError, selectedImage, toSceneDraft, type PreviewProject, type PreviewReferenceJob, type PreviewScene } from './contracts'
 import { planGapClose, visibleSpan, ensureSceneTiming, inspectPreviewMontage, planShortGapRepairs, previewMontageGaps, montageReady, projectTimeline, sceneAt, productionManifest } from './timeline'
 let i=0
 const stage=defaultStage(()=>String(++i),['Lívia','Daniel'],[{name:'Músico',instrument:'Bateria'}])
@@ -134,7 +135,20 @@ describe('Atlas Preview: montagem sem geração de vídeo',()=>{
   expect(sceneLane(scene({track:'audience',singing:false})).id).toBe('audience-flow')
   expect(sceneLane(scene({track:'audience',imagePrompt:'Fans singing along'})).id).toBe('audience-lipsync')
   expect(sceneLane(scene({track:'band'})).id).toBe('band')
-  for(const lane of PREVIEW_LANES)expect(sceneLane({track:lane.track,singing:lane.singing}).id).toBe(lane.id)
+  for(const lane of PREVIEW_LANES)expect(sceneLane({track:lane.track,singing:lane.singing,stageLights:lane.stageLights}).id).toBe(lane.id)
+ })
+ it('palco + luzes vai para o ComfyUI ouvindo a música; o B-roll comum segue no Flow',()=>{
+  const far=scene({track:'broll',stageLights:true,videoPrompt:'Camera locked on a tripod.'})
+  expect(resolvePreviewVideoEngine(far)).toBe('comfy')
+  expect(resolvePreviewVideoEngine(scene({track:'broll'}))).toBe('flow')
+  expect(resolvePreviewVideoEngine(scene({track:'audience',singing:false,stageLights:true}))).toBe('flow')
+  expect(toSceneDraft(far).stageLights).toBe(true)
+  const prompt=buildPreviewVideoPrompt(project([far]),far)
+  expect(prompt).toContain('in time with the music in the provided audio')
+  expect(prompt).not.toMatch(/lip[- ]?sync|sings/i)
+  expect(beatLightsPrompt(120)).toContain('one every 0.50 seconds')
+  // Música rápida pulsa a cada duas batidas, para não virar estrobo.
+  expect(beatLightsPrompt(180)).toContain('about 90 pulses')
  })
  it('distinguishes visible but unapproved frames from missing frames and outstanding jobs',()=>{
   const a=scene({id:'a',chosenImageId:null,start:0,end:5}),b=scene({id:'b',start:5,end:10})
@@ -221,6 +235,14 @@ describe('Produção de vídeo do Atlas Preview',()=>{
     expect(clip).toMatchObject({start:1.25,inPoint:0,outPoint:5.5,sourceDuration:8,muted:true,volume:0})
     expect(data.assets.get(clip.assetId)).toMatchObject({kind:'video',sourcePath:'/render.mp4'})
     expect(data.timeline.clips.filter(c=>!c.muted)).toHaveLength(1)
+  })
+  it('marks where each sung take sits in the music, and leaves silent pictures free to move',()=>{
+    const video={path:'/render.mp4',url:'atlas-media://render',duration:8,width:1600,height:896,fps:30}
+    const singer=scene({id:'singer',start:1.25,end:6.75}),broll=scene({id:'broll',track:'broll',engine:'flow',start:6.75,end:10})
+    const {timeline}=projectTimeline(project([singer,broll]),new Map([['singer',video],['broll',{...video,path:'/b.mp4'}]]))
+    expect(timeline.clips.find(c=>c.id==='singer')!.syncAnchorSec).toBe(1.25)
+    expect(timeline.clips.find(c=>c.id==='broll')!.syncAnchorSec).toBeUndefined()
+    expect(projectTimeline(project([singer])).timeline.clips.find(c=>c.id==='singer')!.syncAnchorSec).toBeUndefined()
   })
   it('displays granular LipSync/ComfyUI job stages while keeping standard labels for Flow and terminal scenes',()=>{
     const p={...project([scene()]),approvedRevision:1}

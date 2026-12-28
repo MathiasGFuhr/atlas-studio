@@ -15,7 +15,10 @@ const UPLOAD_TIMEOUT_MS = 180_000
 const DOWNLOAD_TIMEOUT_MS = 300_000
 
 /** Falha de rede (pod desligado, URL errada): não conta como erro da cena. */
-export class ComfyUnreachableError extends Error {}
+export class ComfyUnreachableError extends Error {
+  /** `status` só existe quando o endereço respondeu: há internet, mas o ComfyUI não está lá. */
+  constructor(message?: string, readonly status?: number) { super(message) }
+}
 
 export type ComfyClientOptions = {
   authToken?: string | null
@@ -357,7 +360,7 @@ export class ComfyClient implements ComfyApi {
     const response = await this.request(route, init, timeoutMs)
     this.throwIfAuthFailed(response, route)
     if (response.status >= 500 || response.status === 404) {
-      throw new ComfyUnreachableError(`O ComfyUI respondeu ${response.status} em ${route}.`)
+      throw new ComfyUnreachableError(`O ComfyUI respondeu ${response.status} em ${route}.`, response.status)
     }
     if (!response.ok) throw new Error(`O ComfyUI respondeu ${response.status} em ${route}.`)
     return (await response.json()) as T

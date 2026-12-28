@@ -332,6 +332,30 @@ describe('ComfyQueueService', () => {
     )
   })
 
+  it('três takes da mesma cena que baixam juntos viram três arquivos, sem sobrescrever', async () => {
+    fs.writeFileSync(path.join(outputDir, '4.mp4'), 'primeiro take')
+    comfy.download = async (file, destPath) => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      fs.writeFileSync(destPath, file.subfolder + file.filename)
+      return destPath
+    }
+    const take = scenes(1)[0]!
+    const { batch } = service.startBatch({
+      projectId: 'p1', outputDir, reuseExistingOutputs: false,
+      scenes: ['a', 'b', 'c'].map((prompt) => ({ ...take, sceneNumber: 4, prompt })),
+    })
+    await cycle()
+    comfy.finishRunning()
+    comfy.finishRunning()
+    comfy.finishRunning()
+    await cycle()
+    await cycle()
+    expect(statuses(batch.id)).toEqual(['done', 'done', 'done'])
+    expect(new Set(store.listJobs(batch.id).map((job) => job.outputPath)).size).toBe(3)
+    expect(fs.readFileSync(path.join(outputDir, '4.mp4'), 'utf8')).toBe('primeiro take')
+    expect(fs.readdirSync(outputDir)).toHaveLength(4)
+  })
+
   it('cena com erro libera a vaga e pode ser reenviada', async () => {
     const { batch } = service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(6) })
     await cycle()
@@ -455,26 +479,6 @@ describe('ComfyQueueService', () => {
     await cycle()
     expect(statuses(batch.id)).toEqual(['done'])
     expect(fs.existsSync(path.join(outputDir, '1.mp4'))).toBe(true)
-  })
-
-  it('dois Previews usam cada um a sua GPU; o mesmo Preview não entra duas vezes', async () => {
-    const preview = (id: string, run: string) => path.join(outputDir, id, 'video-production', 'revision-1', run, 'lipsync')
-    const a = new FakeComfy()
-    const b = new FakeComfy()
-    const urlA = store.config.baseUrl
-    const urlB = 'https://otherpod-8188.proxy.runpod.net'
-    service.stop()
-    service = new ComfyQueueService({ store, createClient: (url) => url === urlA ? a : b })
-    const input = { projectId: null, scenes: scenes(3), reuseExistingOutputs: false, queueSizeLimit: 3 }
-    const first = service.startBatch({ ...input, outputDir: preview('a', 'comfy-1') })
-    await cycle()
-    store.config = { ...store.config, baseUrl: '' }
-    service.startBatch({ ...input, outputDir: preview('b', 'comfy-1'), baseUrl: urlB })
-    await cycle()
-    expect(a.submitted).toHaveLength(3)
-    expect(b.submitted).toHaveLength(3)
-    service.pause(first.batch.id)
-    expect(() => service.startBatch({ ...input, outputDir: preview('a', 'comfy-2') })).toThrow('já está gerando')
   })
 
   it('o mesmo projeto não entra duas vezes; outro projeto entra na mesma fila de 5', async () => {
@@ -770,6 +774,144 @@ describe('ComfyQueueService', () => {
     } finally {
       svc.stop()
     }
+  })
+
+  describe('trocar a GPU de um lote pausado', () => {
+    const OLD = 'https://velha-8188.proxy.runpod.net', NEW = 'https://nova-8188.proxy.runpod.net'
+    class PinnedStore extends MemoryStore {
+      private setups = new Map<string, ComfyBatchSetup>()
+      createBatch(batch: ComfyBatch, jobs: ComfyJob[], setup?: ComfyBatchSetup) {
+        super.createBatch(batch, jobs)
+        if (setup) this.setups.set(batch.id, setup)
+      }
+      getBatchSetup(id: string) { return this.setups.get(id) ?? null }
+      updateBatchSetup(id: string, setup: ComfyBatchSetup, _auth: string) { this.setups.set(id, setup) }
+    }
+    let pinned: PinnedStore, old: FakeComfy, fresh: FakeComfy, id: string, now = 0
+    const prepare = vi.fn(async () => ({ baseUrl: 'https://auto-8188.proxy.runpod.net', auth: 'x' }))
+
+    beforeEach(async () => {
+      prepare.mockClear(); recover.mockReset().mockResolvedValue(null); now = 0
+      pinned = new PinnedStore()
+      pinned.config = { ...pinned.config, baseUrl: OLD }
+      old = new FakeComfy(); fresh = new FakeComfy()
+      service.stop()
+      service = new ComfyQueueService({
+        store: pinned, createClient: (url) => url === OLD ? old : fresh, recoverConnection: () => recover(), now: () => now,
+        managedRunpod: { validateStart: () => {}, prepare, release: async () => true, recoverOrphans: async () => {}, maintain: async () => {} },
+      })
+      id = service.startBatch({ projectId: null, outputDir, scenes: scenes(3), queueSizeLimit: 2 }).batch.id
+      await cycle()
+      old.finishRunning()
+      await cycle(); await cycle()
+      service.pause(id)
+      pinned.config = { ...pinned.config, baseUrl: NEW }
+    })
+    const recover = vi.fn(async (): Promise<string | null> => null)
+    /** O endereço responde que não há ComfyUI ali: a placa foi desligada. */
+    const turnOff = (gpu: FakeComfy) => { gpu.queue = gpu.history = async () => { throw new ComfyUnreachableError('O ComfyUI respondeu 404', 404) } }
+    const states = () => pinned.listJobs(id).map((job) => job.status)
+
+    it('placa caída: só as cenas sem vídeo vão para a placa nova', async () => {
+      expect(states()).toEqual(['done', 'queued', 'queued'])
+      old.online = false
+      await service.useCurrentServer(id)
+      expect(states()).toEqual(['done', 'pending', 'pending'])
+      service.resume(id)
+      await cycle()
+      expect(pinned.getBatchSetup(id)?.baseUrl).toBe(NEW)
+      expect(fresh.submitted).toHaveLength(2)
+    })
+
+    it('placa antiga ainda gerando: recusa, para não pagar a mesma cena duas vezes', async () => {
+      await expect(service.useCurrentServer(id)).rejects.toThrow(/antiga ainda está/)
+      expect(states()).toEqual(['done', 'queued', 'queued'])
+      expect(pinned.getBatchSetup(id)?.baseUrl).toBe(OLD)
+    })
+
+    it('sem internet para confirmar: mantém o lote como estava', async () => {
+      old.online = false; fresh.online = false
+      await expect(service.useCurrentServer(id)).rejects.toThrow(/confirmar/)
+      expect(states()).toEqual(['done', 'queued', 'queued'])
+      expect(pinned.getBatchSetup(id)?.baseUrl).toBe(OLD)
+    })
+
+    it('placa nova ainda ligando: o lote já passa para ela e espera, sem erro', async () => {
+      turnOff(old); turnOff(fresh)
+      await service.useCurrentServer(id)
+      expect(pinned.getBatchSetup(id)?.baseUrl).toBe(NEW)
+      expect(states()).toEqual(['done', 'pending', 'pending'])
+    })
+
+    it('endereço ainda é o da placa caída: Continuar procura outra já ligada', async () => {
+      turnOff(old)
+      pinned.config = { ...pinned.config, baseUrl: OLD }
+      recover.mockImplementation(async () => { pinned.config = { ...pinned.config, baseUrl: NEW }; return NEW })
+      await service.useCurrentServer(id)
+      expect(pinned.getBatchSetup(id)?.baseUrl).toBe(NEW)
+    })
+
+    it('placa cai no meio da geração: depois de 3 minutos continua sozinho em outra já ligada', async () => {
+      service.resume(id)
+      await cycle()
+      turnOff(old)
+      recover.mockResolvedValue(NEW)
+      await cycle()
+      now += 60_000
+      await cycle()
+      expect(recover).not.toHaveBeenCalled()
+      now += 3 * 60_000
+      await cycle(); await cycle()
+      expect(pinned.getBatch(id)?.status).toBe('running')
+      expect(pinned.getBatchSetup(id)?.baseUrl).toBe(NEW)
+      expect(fresh.submitted).toHaveLength(2)
+    })
+
+    it('internet do computador caiu: espera, sem reenviar as cenas a outra placa', async () => {
+      service.resume(id)
+      await cycle()
+      old.online = false
+      recover.mockResolvedValue(NEW)
+      await cycle(); now += 10 * 60_000; await cycle()
+      expect(recover).not.toHaveBeenCalled()
+      expect(pinned.getBatchSetup(id)?.baseUrl).toBe(OLD)
+    })
+
+    it('clipe pausado não impede outro clipe sem projeto de gerar; a mesma pasta continua protegida', async () => {
+      const other = service.startBatch({ projectId: null, outputDir: path.join(outputDir, 'outro'), scenes: scenes(2) }).batch.id
+      await cycle()
+      expect(fresh.submitted).toHaveLength(2)
+      expect(pinned.getBatch(other)?.status).toBe('running')
+      expect(pinned.getBatch(id)?.status).toBe('paused')
+      expect(() => service.startBatch({ projectId: null, outputDir, scenes: scenes(1) })).toThrow(/já está gerando/)
+    })
+
+    it('na retomada comum, só troca quando a placa do lote caiu', async () => {
+      await service.useCurrentServer(id, { onlyIfGone: true })
+      expect(pinned.getBatchSetup(id)?.baseUrl).toBe(OLD)
+      old.online = false
+      await service.useCurrentServer(id, { onlyIfGone: true })
+      expect(pinned.getBatchSetup(id)?.baseUrl).toBe(NEW)
+    })
+
+    it('passa para a GPU automática, que só é contratada ao retomar', async () => {
+      pinned.config = { ...pinned.config, lipsyncRunpodAutomatic: true, workflowPreset: 'ltx-2.3-hq-a' as never }
+      old.queue = async () => { throw new ComfyUnreachableError('sem internet') }
+      await expect(service.useCurrentServer(id)).rejects.toThrow(/confirmar/)
+      turnOff(old)
+      await service.useCurrentServer(id)
+      expect(prepare).not.toHaveBeenCalled()
+      service.resume(id)
+      for (let i = 0; i < 3; i += 1) await cycle()
+      expect(prepare).toHaveBeenCalledTimes(1)
+      expect(fresh.submitted).toHaveLength(2)
+    })
+
+    it('GPU automática já apagada volta para a placa informada', async () => {
+      pinned.updateBatchSetup(id, { ...pinned.getBatchSetup(id)!, baseUrl: '', managedRunpod: { preset: 'x' as never } }, '')
+      await service.useCurrentServer(id)
+      expect(pinned.getBatchSetup(id)).toMatchObject({ baseUrl: NEW, managedRunpod: undefined })
+    })
   })
 
   describe('GPU automática que para de responder', () => {

@@ -12,10 +12,13 @@ import {
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { buildFfmpegExportArgs } from '../../../shared/audio/audioExport'
 import { COMFY_DOWNLOAD_SUBDIR, isComfyBatchInProgress } from '../../../shared/comfy'
+import { toAtlasMediaUrl } from '../media/localImageUrl'
 import type {
   LiveDirectorAnalyzeMusicInput,
   LiveDirectorArtistCast,
   LiveDirectorAssembleEditorResult,
+  LiveDirectorSceneTakes,
+  LiveDirectorSelectTakeResult,
   LiveDirectorAudioSource,
   LiveDirectorBrollEngine,
   LiveDirectorBrollKind,
@@ -106,11 +109,15 @@ import {
   ensureLiveDirectorEditorTracks,
   upsertLiveDirectorEditorClip,
 } from './liveDirectorEditorTracks'
+import { activeSceneTake, listSceneTakeFiles } from './liveDirectorTakes'
+import { swapSceneTake } from '../../../shared/editor/swapSceneTake'
+import { LIVE_TAKE_OPTIONS, applyLiveTakeOption, liveTakeOptionId, offersLiveTakeOptions } from '../../../shared/liveDirector/takeOptions'
+import { listComfyOutputs } from '../comfy/comfyStore'
 import {
   listLiveDirectorActiveTasks,
   runLiveDirectorTrackedTask,
 } from './liveDirectorTaskRegistry'
-import { getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
+import { classifiedMusicPlan, getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
 import { flowVideoQueueService } from '../flow/video/FlowVideoQueueService'
 import { diagnoseMusicEnvironment, separateAudioSources } from '../musicIntelligence/SourceSeparationService'
 import { isNeuralEnabled } from '../neural/NeuralAccessPolicy'
@@ -143,6 +150,8 @@ export interface LiveDirectorRuntimeDeps extends NeuralChatRuntimeDeps {
     filePath: string
     origin: 'file' | 'lipsync'
   }) => Promise<EditorAsset | null>
+  /** Envia os takes à fila do ComfyUI (substituído nos testes). */
+  startSceneTakes?: (projectId: string, refId: string, prompts: string[]) => void | Promise<void>
 }
 
 const VALID_ROLES = new Set<LiveDirectorReferenceRole>([
@@ -509,7 +518,7 @@ function readLiveMusicPlan(projectId: string, trackId: string, deps: LiveDirecto
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as FlowMusicPlan
     const src = sourceFingerprintOf(projectId, trackId)
     if (src && parsed.sourceFingerprint !== src.fingerprint) return null
-    return parsed.projectId === projectId && parsed.trackId === trackId ? parsed : null
+    return parsed.projectId === projectId && parsed.trackId === trackId ? classifiedMusicPlan(parsed, trackId) : null
   } catch {
     return null
   }
@@ -2296,11 +2305,12 @@ async function analyzeLiveDirectorMusicImpl(
   fs.renameSync(tmp, targetFile)
 
   const ws = await getLiveDirectorWorkspace(input.projectId, deps)
+  const plan = classifiedMusicPlan(flowPlan, input.trackId)
   const autoVocalAssignments =
     ws.secondaryArtistCast && src.lyrics.trim()
       ? inferLiveDirectorCutVocalists({
           lyrics: src.lyrics,
-          cuts: flowPlan.cuts,
+          cuts: plan.cuts,
           primarySingerName: ws.artistCast?.stageName,
           secondarySingerName: ws.secondaryArtistCast.stageName,
           existingAssignments: ws.plan.cutVocalAssignments,
@@ -2324,7 +2334,7 @@ async function analyzeLiveDirectorMusicImpl(
       () => undefined,
     )
   }
-  return { ...ws, plan: updated, musicPlan: flowPlan, activeTasks: listLiveDirectorActiveTasks(input.projectId) }
+  return { ...ws, plan: updated, musicPlan: plan, activeTasks: listLiveDirectorActiveTasks(input.projectId) }
 }
 
 export function saveLiveDirectorPlan(
@@ -6077,6 +6087,120 @@ function findNumberedVideoInDir(dirPath: string, sceneNumber: number): string | 
   }
 }
 
+/** Arquivos gerados para uma cena da Camada A: pelo número do lote ou, sem ele, pelo do corte. */
+function layerATakes(lipsyncDir: string, cut: { runpodSceneNumber?: number | null; cutNumber: number }) {
+  const byBatch = cut.runpodSceneNumber ? listSceneTakeFiles(lipsyncDir, cut.runpodSceneNumber) : []
+  return byBatch.length ? byBatch : listSceneTakeFiles(lipsyncDir, cut.cutNumber)
+}
+
+function sameFileContent(a: string, b: string): boolean | null {
+  if (!fs.existsSync(a) || !fs.existsSync(b)) return null
+  return fs.statSync(a).size === fs.statSync(b).size && fs.readFileSync(a).equals(fs.readFileSync(b))
+}
+
+/** Takes já gerados de cada cena da Camada A, para comparar lado a lado. */
+export async function listLiveDirectorSceneTakes(
+  projectId: string,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorSceneTakes[]> {
+  const { plan } = await getLiveDirectorWorkspace(projectId, deps)
+  const folder = resolveExistingLiveDirectorProjectFolder(projectId)
+  if (!plan.direction || !folder) return []
+  const jobs = new Map(listComfyOutputs(projectId).map((job) => [path.resolve(job.outputPath), job]))
+  return plan.direction.layerA.map((cut) => {
+    const takes = layerATakes(path.join(folder, COMFY_DOWNLOAD_SUBDIR), cut)
+    const active = activeSceneTake(takes, cut.videoPath)
+    return {
+      sceneId: cut.id,
+      cutNumber: cut.cutNumber,
+      section: cut.section,
+      sceneNumber: cut.runpodSceneNumber ?? null,
+      canGenerate: Boolean(cut.runpodSceneNumber) && offersLiveTakeOptions(cut),
+      takes: takes.map((take) => {
+        const job = jobs.get(path.resolve(take.path))
+        return {
+          path: take.path,
+          url: toAtlasMediaUrl(take.path),
+          createdAt: new Date(take.createdAtMs).toISOString(),
+          optionId: job ? liveTakeOptionId(job.prompt) : null,
+          sameBaseImage: job && cut.frameImagePath ? sameFileContent(job.imagePath, cut.frameImagePath) : null,
+          inUse: take.path === active,
+        }
+      }),
+    }
+  })
+}
+
+/** Três takes da mesma cena: mesma imagem e mesmo áudio, uma direção de câmera para cada. São 3 gerações na GPU. */
+export async function generateLiveDirectorSceneTakes(
+  projectId: string,
+  sceneId: string,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<void> {
+  const { plan } = await getLiveDirectorWorkspace(projectId, deps)
+  const cut = plan.direction?.layerA.find((scene) => scene.id === sceneId)
+  if (!cut) throw new Error('Cena não encontrada neste show.')
+  if (!offersLiveTakeOptions(cut)) throw new Error('Três takes valem para cenas cantadas a partir de 15 segundos.')
+  const ref = cut.runpodSceneNumber
+    ? lipSyncRefRepository.list({ projectId, status: 'active' })[cut.runpodSceneNumber - 1]
+    : undefined
+  if (!ref || !ref.label.startsWith(`A${String(cut.cutNumber).padStart(2, '0')} ·`)) {
+    throw new Error('A fila ativa não contém esta cena. Prepare a Camada A antes de gerar os takes.')
+  }
+  const prompts = LIVE_TAKE_OPTIONS.map((option) => applyLiveTakeOption(ref.prompt, option.id))
+  const start =
+    deps.startSceneTakes ??
+    (async (project: string, refId: string, list: string[]) => {
+      const { startComfySceneTakes } = await import('../comfy')
+      startComfySceneTakes(project, refId, list)
+    })
+  await start(projectId, ref.id, prompts)
+}
+
+/** Guarda o take escolhido e já o coloca na timeline do Editor, quando ela existe. */
+export async function selectLiveDirectorSceneTake(
+  projectId: string,
+  sceneId: string,
+  takePath: string,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorSelectTakeResult> {
+  const { plan } = await getLiveDirectorWorkspace(projectId, deps)
+  const folder = resolveExistingLiveDirectorProjectFolder(projectId)
+  const direction = plan.direction
+  const cut = direction?.layerA.find((scene) => scene.id === sceneId)
+  if (!direction || !cut || !folder) throw new Error('Cena não encontrada neste show.')
+  const takes = layerATakes(path.join(folder, COMFY_DOWNLOAD_SUBDIR), cut)
+  const chosen = takes.find((take) => path.resolve(take.path) === path.resolve(takePath))?.path
+  if (!chosen) throw new Error('Esse vídeo não pertence a esta cena.')
+  saveLiveDirectorPlan(
+    projectId,
+    { ...plan, direction: { ...direction, layerA: direction.layerA.map((scene) => (scene.id === sceneId ? { ...scene, videoPath: chosen } : scene)) } },
+    deps,
+  )
+
+  const editorProject = editorRepository.findByMusicProjectId(projectId)
+  if (!editorProject) return { timelineUpdated: 0, timelineBlocked: 0 }
+  const files = new Set(takes.map((take) => path.resolve(take.path).toLowerCase()))
+  const takeAssets = editorRepository
+    .listAssets(editorProject.id)
+    .filter((asset) => asset.sourcePath && files.has(path.resolve(asset.sourcePath).toLowerCase()))
+  if (!editorProject.timeline.clips.some((clip) => takeAssets.some((asset) => asset.id === clip.assetId))) {
+    return { timelineUpdated: 0, timelineBlocked: 0 }
+  }
+  let asset = takeAssets.find((item) => path.resolve(item.sourcePath!) === path.resolve(chosen)) ?? null
+  if (!asset) {
+    asset = deps.importEditorVideo
+      ? await deps.importEditorVideo({ editorProjectId: editorProject.id, filePath: chosen, origin: 'lipsync' })
+      : (await importEditorMedia({ projectId: editorProject.id, paths: [chosen], origin: 'lipsync' })).assets[0] ?? null
+  }
+  if (!asset) throw new Error('Não foi possível importar o take escolhido para o Editor.')
+  // Relê depois do import assíncrono para não sobrescrever edições feitas nesse intervalo.
+  const current = editorRepository.getProject(editorProject.id) ?? editorProject
+  const swapped = swapSceneTake(current.timeline, { takeAssetIds: takeAssets.map((item) => item.id), assetId: asset.id })
+  editorRepository.updateProject(current.id, { timeline: swapped.timeline })
+  return { timelineUpdated: swapped.swapped, timelineBlocked: swapped.blocked }
+}
+
 /**
  * Monta ou atualiza a timeline do Editor em 4 faixas de vídeo organizadas + trilha master:
  *   - Faixa 1 (topo): B-Roll · Palco e Luzes
@@ -6164,12 +6288,26 @@ async function assembleLiveDirectorEditorTimelineImpl(
   let missingLayerACount = 0
   let missingLayerBCount = 0
 
+  // Outros takes da mesma cena saem de cena antes de o escolhido entrar (mesmo lugar, mesmos cortes).
+  const placeTake = (assetId: string, takes: ReadonlyArray<{ path: string }>) => {
+    if (takes.length < 2) return
+    const files = new Set(takes.map((take) => path.resolve(take.path).toLowerCase()))
+    const takeAssetIds = editorRepository
+      .listAssets(editorProject.id)
+      .filter((item) => item.sourcePath && files.has(path.resolve(item.sourcePath).toLowerCase()))
+      .map((item) => item.id)
+    timeline = swapSceneTake(timeline, { takeAssetIds, assetId }).timeline
+  }
+
   // 3) Camada A (lipsync/): vocais -> `LipSync · Cantor`; instrumentais -> `Banda · Instrumentos`
   for (const cut of direction.layerA) {
-    const videoFile = lipsyncDir
-      ? (cut.runpodSceneNumber ? findNumberedVideoInDir(lipsyncDir, cut.runpodSceneNumber) : null) ??
-        findNumberedVideoInDir(lipsyncDir, cut.cutNumber)
-      : null
+    const takes = lipsyncDir ? layerATakes(lipsyncDir, cut) : []
+    const videoFile =
+      activeSceneTake(takes, cut.videoPath) ??
+      (lipsyncDir
+        ? (cut.runpodSceneNumber ? findNumberedVideoInDir(lipsyncDir, cut.runpodSceneNumber) : null) ??
+          findNumberedVideoInDir(lipsyncDir, cut.cutNumber)
+        : null)
     if (!videoFile) {
       missingLayerACount++
       continue
@@ -6180,6 +6318,7 @@ async function assembleLiveDirectorEditorTimelineImpl(
       continue
     }
     const slot = classifyLiveDirectorLayerATrack(cut)
+    placeTake(asset.id, takes)
     const alreadyOnTimeline = timeline.clips.some((c) => c.assetId === asset.id)
     const placed = upsertLiveDirectorEditorClip(timeline, {
       asset,
@@ -6212,6 +6351,9 @@ async function assembleLiveDirectorEditorTimelineImpl(
         : null
       videoFile = combinedFile ?? separateFile
     }
+    // Uma cena da Camada B regerada vira `N 1.mp4`: usa o take mais novo.
+    const bTakes = videoFile && !scene.videoPath ? listSceneTakeFiles(path.dirname(videoFile), Number.parseInt(path.basename(videoFile), 10)) : []
+    videoFile = activeSceneTake(bTakes, null) ?? videoFile
     if (!videoFile) {
       missingLayerBCount++
       continue
@@ -6222,6 +6364,7 @@ async function assembleLiveDirectorEditorTimelineImpl(
       continue
     }
     const slot = classifyLiveDirectorLayerBTrack(scene.kind)
+    placeTake(asset.id, bTakes)
     const placed = upsertLiveDirectorEditorClip(timeline, {
       asset,
       trackId: trackIds[slot],

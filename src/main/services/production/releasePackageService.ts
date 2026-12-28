@@ -15,7 +15,9 @@ import { flowVideoRepository } from '../../repositories/flowVideoRepository'
 import { flowVideoQueueService } from '../flow/video/FlowVideoQueueService'
 import { resolveRemoteImageStatus } from '../atlasPreview/AtlasPreviewService'
 import { readArtistCastForChannel } from '../liveDirector/LiveDirectorService'
+import { logger } from '../logging/logger'
 import { runFfmpeg } from '../audio/ffmpeg'
+import { extractBinaryImageDimensions } from '../aiStudio/referenceTransportOptimizer'
 import { localImageThumbUrl } from '../media/localImageUrl'
 import { sharedPromptService } from '../quickPrompts/sharedPromptService'
 import { sanitizeWindowsFolderName } from '../storage/projectFolders'
@@ -23,17 +25,18 @@ import { neuralReleaseMemories, runReleaseAi, verifyYoutubeExamples } from './re
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
 import { findThumbnailLibraryPrompt, findTitleLibraryPrompt } from '../../../shared/libraryPromptLookup'
 import { contentLanguagePromptBlock, resolveContentLanguage } from '../../../shared/shortsLanguage'
-import type { ProductionCenterSnapshot } from '../../../shared/productionCenter'
+import type { ProductionArtworkKind } from '../../../shared/productionCenter'
 import type { Project } from '../../../shared/types'
-import { RELEASE_ART_SCHEMA, RELEASE_ART_SIZE, RELEASE_RESEARCH_SCHEMA, RELEASE_TEXTS_SCHEMA, buildReleaseArtPrompt, buildReleaseResearchPrompt, buildReleaseTextsPrompt, checkReleasePair, composeReleaseDescription, isReleaseArtActive,
+import { RELEASE_ART_SCHEMAS, RELEASE_ART_SIZE, RELEASE_RESEARCH_SCHEMA, RELEASE_TEXTS_SCHEMA, buildReleaseArtPrompt, buildReleaseResearchPrompt, buildReleaseTextsPrompt, checkReleasePair, composeReleaseDescription, isReleaseArtActive,
   normalizeReleaseArt, normalizeReleaseResearch, normalizeReleaseTexts, releaseImagePrompt,
-  type ReleaseArt, type ReleaseArtRequest, type ReleaseContext, type ReleaseReference, type ReleaseResearch, type ReleaseStage, type ReleaseTexts, type ReleaseView } from '../../../shared/releasePackage'
+  type ReleaseArt, type ReleaseArtRequest, type ReleaseContext, type ReleaseReference, type ReleaseResearch, type ReleaseStage, type ReleaseTexts, type ReleaseUseResult, type ReleaseView } from '../../../shared/releasePackage'
 
 type State = { texts: ReleaseTexts | null; research: ReleaseResearch | null; rejectedTitles: string[]; art: ReleaseArt[]; references: string[]; flowProjectId: string | null; flowBatchId: string | null }
 const RESEARCH_TTL = 3 * 86_400_000
 const KEY = 'release_package:v1:'
 const IMAGE = /\.(png|jpe?g|webp)$/i
-const busy = new Map<string, ReleaseStage>()
+type Busy = { stage: ReleaseStage; kind: ProductionArtworkKind | null }
+const busy = new Map<string, Busy>()
 const dispatching = new Set<string>()
 const isFile = (file: string | null | undefined): file is string => {
   try { return Boolean(file) && fs.statSync(file!).isFile() && fs.statSync(file!).size > 0 } catch { return false }
@@ -55,9 +58,9 @@ function save(id: string, state: State): void {
 }
 /** Projeto Flow das artes de lançamento desta música, se já foi criado. */
 export const releaseFlowProjectId = (id: string): string | null => read(id).flowProjectId
-async function exclusive<T>(id: string, stage: ReleaseStage, task: () => Promise<T>): Promise<T> {
+async function exclusive<T>(id: string, now: Busy, task: () => Promise<T>): Promise<T> {
   if (busy.has(id)) throw new Error('Já existe uma geração em andamento para esta música.')
-  busy.set(id, stage)
+  busy.set(id, now)
   try { return await task() } finally { busy.delete(id) }
 }
 
@@ -75,17 +78,20 @@ function names(project: Project) {
   const artistName = cast?.stageName || (project.channelId ? channelRepository.get(project.channelId)?.name : null) || project.channelName || ''
   return { cast, artistName, songName: project.name.trim() }
 }
-async function context(project: Project): Promise<ReleaseContext & { memoriesUsed: number }> {
+const recentTitlesOf = (project: Project) => project.channelId ? channelRepository.listRecentTitles(project.channelId, { limit: 15 }) : []
+function languageOf(project: Project, recentTitles: readonly string[]) {
+  const { lyrics, captionsLanguage } = lyricsOf(project)
+  return resolveContentLanguage({
+    transcriptLanguage: captionsLanguage, transcriptText: project.songLyrics?.trim() ? '' : lyrics, lyricsText: project.songLyrics?.trim() ?? '',
+    title: project.name.trim(), channelLanguage: channelLanguageOf(project.channelId), channelHistoryText: recentTitles.join(' '),
+  })
+}
+async function context(project: Project): Promise<ReleaseContext & { memoriesUsed: number; language: string }> {
   const { cast, artistName, songName } = names(project)
   if (!artistName) throw new Error('Vincule o cantor em Editar projeto antes de gerar.')
-  const { lyrics, captionsLanguage } = lyricsOf(project)
-  const recentTitles = project.channelId ? channelRepository.listRecentTitles(project.channelId, { limit: 15 }) : []
-  const language = resolveContentLanguage({
-    transcriptLanguage: captionsLanguage, transcriptText: project.songLyrics?.trim() ? '' : lyrics, lyricsText: project.songLyrics?.trim() ?? '',
-    title: songName, channelLanguage: channelLanguageOf(project.channelId), channelHistoryText: recentTitles.join(' '),
-  })
+  const { lyrics } = lyricsOf(project), recentTitles = recentTitlesOf(project), language = languageOf(project, recentTitles)
   const memories = await neuralReleaseMemories(project.id, `títulos, thumbnails e capas para ${songName}, de ${artistName}`)
-  return { songName, artistName, lyrics, recentTitles, neuralBlock: memories.block, memoriesUsed: memories.count, languageBlock: contentLanguagePromptBlock(language),
+  return { songName, artistName, lyrics, recentTitles, neuralBlock: memories.block, memoriesUsed: memories.count, languageBlock: contentLanguagePromptBlock(language), language: language.contentLanguage,
     artistNotes: [cast?.immutableTraits, cast?.distinctiveMarks, cast?.wardrobeNotes].filter(Boolean).join('\n') }
 }
 /** Sempre o prompt vivo da biblioteca. Sem ele a geração para, em vez de usar uma regra inventada. */
@@ -133,11 +139,12 @@ function sync(id: string): State {
   return state
 }
 export const getRelease = (id: string): ReleaseView => view(id, busy.get(id) ?? null)
-function view(id: string, stage: ReleaseStage | null): ReleaseView {
+function view(id: string, now: Busy | null): ReleaseView {
   const project = requireProject(id), state = sync(id), { artistName, songName } = names(project), links = channelLinksRepository.get(project.channelId)
   return {
-    projectId: id, stage, research: state.research, songName, artistName, links, hasLyrics: Boolean(lyricsOf(project).lyrics), references: references(project, state),
-    texts: state.texts ? { ...state.texts, description: composeReleaseDescription(state.texts.description, artistName, links) } : null,
+    projectId: id, stage: now?.stage ?? null, stageKind: now?.kind ?? null, research: state.research, songName, artistName, links, hasLyrics: Boolean(lyricsOf(project).lyrics), references: references(project, state),
+    // A letra publicada é só a cadastrada; a transcrição automática pode ter erros.
+    texts: state.texts ? { ...state.texts, description: composeReleaseDescription(state.texts, { artistName, links, lyrics: project.songLyrics?.trim() ?? '', language: state.texts.language ?? languageOf(project, recentTitlesOf(project)).contentLanguage }) } : null,
     art: state.art.map(({ filePath, prompt: _prompt, ...art }) => ({ ...art, previewUrl: isFile(filePath) ? localImageThumbUrl(filePath, 640) : null })),
   }
 }
@@ -154,12 +161,12 @@ async function research(id: string, input: ReleaseContext, deps: NeuralChatRunti
   return result
 }
 export function generateReleaseTexts(id: string, deps: NeuralChatRuntimeDeps): Promise<ReleaseView> {
-  return exclusive(id, 'research', async () => {
+  return exclusive(id, { stage: 'research', kind: null }, async () => {
     const master = await masterPrompt(id, 'title'), input = await context(requireProject(id)), found = await research(id, input, deps)
-    busy.set(id, 'texts')
+    busy.set(id, { stage: 'texts', kind: null })
     const before = read(id), rejectedTitles = [...new Set([...(before.texts?.titles.map(t => t.title) ?? []), ...before.rejectedTitles])].slice(0, 30)
     const { data, provider } = await runReleaseAi(deps, { name: 'release-texts', schema: RELEASE_TEXTS_SCHEMA, prompt: buildReleaseTextsPrompt(input, master, found, rejectedTitles) })
-    const texts: ReleaseTexts = { ...normalizeReleaseTexts(data), provider, memoriesUsed: input.memoriesUsed, generatedAt: new Date().toISOString() }
+    const texts: ReleaseTexts = { ...normalizeReleaseTexts(data), language: input.language, provider, memoriesUsed: input.memoriesUsed, generatedAt: new Date().toISOString() }
     save(id, { ...read(id), texts, rejectedTitles })
     return view(id, null)
   })
@@ -198,7 +205,7 @@ async function dispatch(project: Project, targets: string[]): Promise<void> {
       for (const art of state.art.filter(a => targets.includes(a.id))) {
         const before = new Set(flowVideoRepository.getBatch(batchId)?.scenes.map(s => s.id))
         const scene = flowVideoQueueService.addScene(batchId, { mode: 'image_only', surface: 'images', imagePrompt: releaseImagePrompt(art, artistName), videoPrompt: '',
-          refOverrides: { selectionMode: 'exact', includeIds: [...new Set(refIds)], excludeIds: [] }, settings: { aspectRatio: art.kind === 'cover' ? '1:1' : '16:9', imageVariants: 1 } })?.scenes.find(s => !before.has(s.id))
+          refOverrides: { selectionMode: 'exact', includeIds: art.model === 'symbol' ? [] : [...new Set(refIds)], excludeIds: [] }, settings: { aspectRatio: art.kind === 'cover' ? '1:1' : '16:9', imageVariants: 1 } })?.scenes.find(s => !before.has(s.id))
         if (!scene) throw new Error('Falha ao reservar a imagem no Flow.')
         art.flowSceneId = scene.id; art.status = 'queued'; delete art.error; delete art.filePath
         created.push(scene.id); save(id, state)
@@ -232,7 +239,8 @@ function recentThumbs(project: Project): string[] {
   return rows.map(r => r.thumbnail_path).filter(isFile).slice(0, 6)
 }
 export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps: NeuralChatRuntimeDeps): Promise<ReleaseView> {
-  return exclusive(id, request?.retryId ? 'sending' : 'direction', async () => {
+  const retried = request?.retryId ? read(id).art.find(a => a.id === request.retryId) : undefined
+  return exclusive(id, { stage: request?.retryId ? 'sending' : 'direction', kind: retried?.kind ?? request?.scope ?? null }, async () => {
     if (request?.confirmedPaidRun !== true) throw new Error('Confirme a geração no Google Flow antes de continuar.')
     if (request.uploadConsent !== true) throw new Error('Confirme o direito de uso das referências do artista.')
     const project = requireProject(id), state = sync(id)
@@ -242,38 +250,64 @@ export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps:
       if (!art) throw new Error('Arte não encontrada.')
       if (isReleaseArtActive(art.status) || art.status === 'uncertain') throw new Error('Esta imagem ainda pode estar em geração no Flow. Confira antes de gerar outra.')
       // Uma imagem pronta é mantida; a nova tentativa entra ao lado.
-      const target: ReleaseArt = art.status === 'ready' ? { ...art, id: randomUUID(), flowSceneId: null, status: 'queued', filePath: undefined, createdAt: new Date().toISOString() } : art
+      const target: ReleaseArt = art.status === 'ready' ? { ...art, id: randomUUID(), flowSceneId: null, status: 'queued', filePath: undefined, artworkId: undefined, createdAt: new Date().toISOString() } : art
       if (target !== art) { state.art.splice(state.art.indexOf(art) + 1, 0, { ...target, status: 'failed' }); save(id, state) }
       await dispatch(project, [target.id])
       return view(id, null)
     }
-    if (state.art.some(a => isReleaseArtActive(a.status) || a.status === 'uncertain')) throw new Error('Há imagens deste pacote ainda em geração. Aguarde ou confira no Atlas Flow.')
+    const scope = request.scope
+    if (scope !== 'thumbnail' && scope !== 'cover') throw new Error('Escolha gerar thumbs ou capas.')
+    if (state.art.some(a => a.kind === scope && (isReleaseArtActive(a.status) || a.status === 'uncertain'))) throw new Error(`Há ${scope === 'cover' ? 'capas' : 'thumbs'} ainda em geração. Aguarde ou gere de novo a que ficou sem confirmação.`)
     const master = await masterPrompt(id, 'thumb'), input = await context(project), thumbs = recentThumbs(project)
     const title = (typeof request.title === 'string' ? request.title.trim().slice(0, 250) : '') || productionCenterRepository.snapshot(id).data.publication.title || state.texts?.titles[0]?.title || ''
-    const { data } = await runReleaseAi(deps, { name: 'release-art', schema: RELEASE_ART_SCHEMA, images: thumbs,
-      prompt: buildReleaseArtPrompt(input, master, { title, used: usedDirections(project), hasRecentThumbs: thumbs.length > 0 }) })
-    busy.set(id, 'sending')
+    const { data } = await runReleaseAi(deps, { name: scope === 'cover' ? 'release-covers' : 'release-thumbs', schema: RELEASE_ART_SCHEMAS[scope], images: thumbs,
+      prompt: buildReleaseArtPrompt(input, master, { title, used: usedDirections(project), hasRecentThumbs: thumbs.length > 0, scope }) })
+    busy.set(id, { stage: 'sending', kind: scope })
     const createdAt = new Date().toISOString()
-    const fresh: ReleaseArt[] = normalizeReleaseArt(data, input.songName).map(a => ({ ...a, id: randomUUID(), flowSceneId: null, status: a.kind === 'thumbnail' && checkReleasePair(title, a.lettering).warnings.length ? 'held' : 'failed', createdAt }))
+    const fresh: ReleaseArt[] = normalizeReleaseArt(data, input.songName, scope).map(a => ({ ...a, id: randomUUID(), group: createdAt, flowSceneId: null, status: a.kind === 'thumbnail' && checkReleasePair(title, a.lettering).warnings.length ? 'held' : 'failed', createdAt }))
     const latest = read(id)
-    save(id, { ...latest, art: [...fresh, ...latest.art.filter(a => a.status === 'ready')].slice(0, 60) })
+    save(id, { ...latest, art: [...fresh, ...latest.art.filter(a => a.status === 'ready' || a.kind !== scope)].slice(0, 60) })
     // A thumb com aviso espera a decisão do usuário antes de gastar crédito.
     await dispatch(project, fresh.filter(a => a.status !== 'held').map(a => a.id))
     return view(id, null)
   })
 }
 
+/** Menor lado da imagem, ou null quando o arquivo não informa a medida. */
+function shortEdge(file: string): number | null {
+  try { const { width, height } = extractBinaryImageDimensions(fs.readFileSync(file)); return width && height ? Math.min(width, height) : null } catch { return null }
+}
+/** O Flow entrega a prévia em cerca de 1K. Para a capa, busca a versão ampliada sem custo; se ela não vier, segue com a cópia salva. */
+async function sharpestCover(art: ReleaseArt): Promise<string> {
+  const saved = art.filePath!
+  if ((shortEdge(saved) ?? 0) >= RELEASE_ART_SIZE.cover.width) return saved
+  try {
+    const asset = art.flowSceneId ? flowVideoRepository.getScene(art.flowSceneId)?.assets.find(a => a.kind === 'generated_image' && a.approvalStatus !== 'rejected' && isFile(a.filePath)) : null
+    if (!asset) return saved
+    const choices = (await flowVideoQueueService.getAssetDownloadOptions([asset.id])).items[0]?.choices ?? []
+    const quality = (['4k', '2k'] as const).find(q => choices.some(c => c.quality === q && !c.requiresCreditConfirmation))
+    if (!quality) return saved
+    await flowVideoQueueService.approveSceneImage(art.flowSceneId!, asset.id)
+    const file = (await flowVideoQueueService.downloadProjectAssets({ assetIds: [asset.id], imageQuality: quality, videoQuality: 'saved', replaceExisting: true })).exportedFiles[0]
+    return isFile(file) ? file : saved
+  } catch (error) {
+    logger.warn('release.cover_upscale_failed', { artId: art.id, error: errorText(error) })
+    return saved
+  }
+}
+
 /** Finaliza na medida de publicação, grava na biblioteca do projeto (Materiais/Thumbnails ou SomVibe) e define como principal. */
-export async function applyReleaseArt(id: string, artId: string): Promise<ProductionCenterSnapshot> {
+export async function applyReleaseArt(id: string, artId: string): Promise<ReleaseUseResult> {
   const project = requireProject(id), art = sync(id).art.find(a => a.id === artId)
   if (!art || !isFile(art.filePath)) throw new Error('A imagem desta arte não está disponível.')
   const { width, height, maxBytes } = RELEASE_ART_SIZE[art.kind]
+  const source = art.kind === 'cover' ? await sharpestCover(art) : art.filePath
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-release-'))
   try {
     const file = path.join(folder, `${sanitizeWindowsFolderName(project.name)} - ${art.kind === 'thumbnail' ? 'thumb' : 'capa'}.jpg`)
     // FFmpeg e não nativeImage: o Flow também entrega WebP. Corte central mínimo, só para a proporção exata.
     for (const quality of ['2', '4', '7', '12']) {
-      await runFfmpeg(['-y', '-i', art.filePath, '-frames:v', '1', '-vf', `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${width}:${height}`, '-q:v', quality, file])
+      await runFfmpeg(['-y', '-i', source, '-frames:v', '1', '-vf', `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${width}:${height}`, '-q:v', quality, file])
       if (fs.statSync(file).size <= maxBytes) break
     }
     const data = fs.readFileSync(file)
@@ -281,6 +315,8 @@ export async function applyReleaseArt(id: string, artId: string): Promise<Produc
     const imported = await productionCenterRepository.importArtworks(id, art.kind, [file]), sha256 = createHash('sha256').update(data).digest('hex')
     const saved = imported.data.artworks.find(a => a.kind === art.kind && a.sha256 === sha256 && a.exists)
     if (!saved) throw new Error('A arte não entrou na biblioteca do projeto.')
-    return productionCenterRepository.mutate(id, { kind: 'select_artwork', id: saved.id })
+    const snapshot = productionCenterRepository.mutate(id, { kind: 'select_artwork', id: saved.id }), latest = read(id)
+    save(id, { ...latest, art: latest.art.map(a => a.id === artId ? { ...a, artworkId: saved.id } : a) })
+    return { snapshot, sourceEdge: shortEdge(source) }
   } finally { fs.rmSync(folder, { recursive: true, force: true }) }
 }

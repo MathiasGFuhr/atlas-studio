@@ -384,11 +384,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const [assetToRemove, setAssetToRemove] = useState<EditorAsset | null>(null)
   const [searchParams] = useSearchParams()
-  const productionOriginId = searchParams.get('producao')
-  const backToProduction = productionOriginId && productionOriginId === project.musicProjectId ? productionOriginId : null
   const backTarget = editorBackTarget({
     returnState: useLocation().state,
-    productionId: backToProduction,
+    // Montagens do Atlas Preview pertencem ao projeto sem ter `musicProjectId`: vale a rota.
+    productionId: searchParams.get('producao'),
     channelId: project.channelId,
   })
   const [libraryTool, setLibraryTool] = useState<EditorLibraryTool>(() =>
@@ -706,6 +705,15 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   }, [flush, timeline])
 
   useEffect(() => () => void flush(), [flush])
+
+  // Fechar a janela não desmonta a tela: o que ainda esperava o salvamento automático é enviado agora.
+  useEffect(() => {
+    const saveOnClose = () => {
+      if (pendingRef.current) void api.editor.update(project.id, { timeline: pendingRef.current })
+    }
+    window.addEventListener('beforeunload', saveOnClose)
+    return () => window.removeEventListener('beforeunload', saveOnClose)
+  }, [api, project.id])
 
   // --- mídia ---
   const mergeAssets = useCallback((incoming: EditorAsset[]): EditorAsset[] => {
@@ -3316,6 +3324,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         duration={duration}
         fps={timeline.fps}
         videoClipCount={timelineVideoClipCount}
+        timeline={timeline}
         selectedVideoClipIds={selectedVideoClipIds}
         selectedRange={shortRange}
         defaultScope={exportModalDefaultScope}

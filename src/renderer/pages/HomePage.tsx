@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { Activity, ChevronDown, Plus } from 'lucide-react'
 import type { AtlasTask, Channel, ChannelVideo, Project, ProjectType } from '@shared/types'
-import type { FlowProjectCardSummary } from '@shared/flowVideo'
-import type { ClipStates } from '@shared/projectClipState'
 import type { MusicTrack } from '@shared/musicAnalysis'
 import { dueDateState, pendingDueTodayCount, pendingTasksForHome } from '@shared/tasks'
 import { buildHomeActivity } from '@shared/homeActivity'
@@ -14,7 +12,6 @@ import {
   channelVideoPath,
   todayDateKey,
 } from '@shared/channelVideos'
-import { MUSIC_FLOW_STUDIO_PATH } from '@shared/workspaceCapabilities'
 import { HomeRecentProjects } from '../components/home/HomeRecentProjects'
 import { HomeUpcoming } from '../components/home/HomeUpcoming'
 import { buildHomeRecentProjects } from '../lib/homeRecentProjects'
@@ -62,8 +59,6 @@ export function HomePage() {
   const { push, pushError } = useToast()
 
   const [projects, setProjects] = useState<Project[]>([])
-  const [flowProjects, setFlowProjects] = useState<FlowProjectCardSummary[]>([])
-  const [clipStates, setClipStates] = useState<ClipStates>({})
   const [homeLoading, setHomeLoading] = useState(true)
   const [loadErrors, setLoadErrors] = useState<string[]>([])
   const [activityOpen, setActivityOpen] = useState(false)
@@ -80,10 +75,9 @@ export function HomePage() {
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
-    const [music, flow, taskList, channelList, trackList, videoList, publishedTotal, settings, clips] =
+    const [music, taskList, channelList, trackList, videoList, publishedTotal, settings] =
       await Promise.allSettled([
         api.projects.list({ projectType: 'music' }),
-        api.flowVideo.listProjectSummaries(),
         getCachedTasks(api),
         getCachedChannels(api),
         api.music.list(),
@@ -94,15 +88,11 @@ export function HomePage() {
         }),
         api.videos.count({ status: 'publicado' }),
         getCachedSettings(api),
-        Promise.resolve(api.projects.clipStates?.()),
       ])
     if (seq !== loadSeq.current) return
     const errors: string[] = []
     if (music.status === 'fulfilled') setProjects(music.value)
     else errors.push('Música')
-    if (flow.status === 'fulfilled') setFlowProjects(flow.value)
-    else errors.push('Atlas Flow')
-    if (clips.status === 'fulfilled') setClipStates(clips.value ?? {})
     if (taskList.status === 'fulfilled') setTasks(taskList.value)
     else errors.push('Tarefas')
     if (channelList.status === 'fulfilled') setChannels(channelList.value)
@@ -161,7 +151,7 @@ export function HomePage() {
   const pendingHome = pendingTasksForHome(tasks, 4)
   const todayCount = pendingDueTodayCount(tasks)
   const overdueCount = pending.filter((task) => dueDateState(task.dueDate) === 'overdue').length
-  const recentProjects = useMemo(() => buildHomeRecentProjects(projects, flowProjects, clipStates), [projects, flowProjects, clipStates])
+  const recentProjects = useMemo(() => buildHomeRecentProjects(projects), [projects])
   const moduleStats = useMemo(
     () => buildHomeModuleStats({ projects, tracks, upcomingVideos }),
     [projects, tracks, upcomingVideos],
@@ -242,22 +232,21 @@ export function HomePage() {
             <p className="mt-1 text-sm text-muted">{homeDateLabel()}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Link to={MUSIC_FLOW_STUDIO_PATH} className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-elevated px-3 text-sm font-semibold hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">Atlas Flow</Link>
             <AtlasButton variant="primary" icon={<Plus aria-hidden className="h-4 w-4" />} onClick={() => openCreate('music')}>Novo projeto musical</AtlasButton>
           </div>
         </header>
 
         <LocalEnvironmentBanner />
 
-        {loadErrors.some((name) => name !== 'Música' && name !== 'Atlas Flow') ? (
+        {loadErrors.some((name) => name !== 'Música') ? (
           <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-card px-4 py-3 text-sm text-muted">
-            <span>Algumas informações estão indisponíveis: {loadErrors.filter((name) => name !== 'Música' && name !== 'Atlas Flow').join(', ')}.</span>
+            <span>Algumas informações estão indisponíveis: {loadErrors.filter((name) => name !== 'Música').join(', ')}.</span>
             <AtlasButton size="sm" onClick={() => void load()}>Tentar novamente</AtlasButton>
           </div>
         ) : null}
 
         <div className="grid grid-cols-1 items-start gap-7 @min-[900px]/home:grid-cols-[minmax(0,1fr)_minmax(18rem,20rem)] @min-[1120px]/home:grid-cols-[minmax(0,1fr)_minmax(19rem,22rem)]">
-          <HomeRecentProjects projects={recentProjects} loading={homeLoading} failed={loadErrors.includes('Música') || loadErrors.includes('Atlas Flow')} onRetry={() => void load()} onNewMusic={() => openCreate('music')} />
+          <HomeRecentProjects projects={recentProjects} loading={homeLoading} failed={loadErrors.includes('Música')} onRetry={() => void load()} onNewMusic={() => openCreate('music')} />
 
           <HomeCalendarCard
             channels={channels}

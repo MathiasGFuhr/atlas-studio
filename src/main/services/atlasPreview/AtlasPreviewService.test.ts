@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
+import { SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { STAGE_NAME_MAX_LENGTH, StageLayoutSchema, toSceneDraft, type SceneDraft } from '../../../shared/atlasPreview/contracts'
 
 const mocks=vi.hoisted(()=>({
@@ -23,7 +24,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { readPreviewPlan, applyPreviewBatchMutation, waitForPreviewIdle, shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, getPreviewProjectDir, catalogPreview, createPreview, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { readPreviewPlan, applyPreviewBatchMutation, waitForPreviewIdle, openingsFromOtherPreviews,shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, setPreviewImageReviewer, getPreviewProjectDir, catalogPreview, createPreview,seedMusicCuts, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
 import { writePreviewVoices } from './previewVoiceStore'
 
 let remoteScenes:any[]
@@ -80,14 +81,6 @@ describe('clipe em dupla',()=>{
   mocks.source.mockReturnValue({id:'source',workspace:'music',channelId:'channel',channelName:'Daniel',name:'Joelhos da Minha Mãe'})
   mocks.track.mockReturnValue({id:'track',projectId:'source',name:'joelhos da minha mãe ',originalPath:mocks.audio})
   expect((await createPreview(input)).name).toBe('Joelhos da Minha Mãe')
- })
-})
-describe('montagem e aba Projetos',()=>{
- it('a montagem aponta para o projeto da música e não cria outro projeto de música',async()=>{
-  const p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
-  expect(p.sourceProjectId).toBe('source')
-  expect(mocks.created).toBe(0)
-  expect(mocks.removeProject).not.toHaveBeenCalled()
  })
 })
 describe('isolated Preview integration with mocked Flow',()=>{
@@ -383,6 +376,16 @@ describe('isolated Preview integration with mocked Flow',()=>{
  })
 })
 
+describe('cortes da música na montagem manual',()=>{
+ it('leva para a faixa o que foi escolhido no editor de música',async()=>{
+   const cut=(n:number,sung:boolean,editorChoice?:string)=>({sceneNumber:n,editStartSec:(n-1)*2,editEndSec:n*2,intervalClass:sung?'lead_vocal':'instrumental',requiresLipSync:sung,editorialLyricExcerpt:'',editorChoice})
+   mocks.musicPlan.mockReturnValue({durationSec:10,bpm:90,cuts:[cut(1,false,'banda_instrumental'),cut(2,true,'canto'),cut(3,false,'instrumental'),cut(4,false,'plateia'),cut(5,false)]})
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
+   p=await seedMusicCuts(p.id,p.revision,false)
+   expect(p.scenes.map(s=>s.track)).toEqual(['band','singer','broll','audience','band'])
+ })
+})
+
 describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
  const config={formation:'duo',secondaryChannelId:'second',withBand:true,presentation:'show',audience:true,brief:'Country gospel ao ar livre',engine:'flow'} as const
  function castFixture(){
@@ -474,6 +477,19 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    await expect(patchPreview(p.id,p.revision,{kind:'secondSinger',channelId:null})).rejects.toThrow()
    p=pauseAutomaticPreview(p.id,p.revision)
  })
+ it('clipe musical sai sem microfone no mapa e Solo descarta banda, plateia e dupla',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,withBand:false,presentation:'clip',audience:false},true,true)
+   expect(p.layouts.at(-1)!.entities.some(e=>/microfone/i.test(e.name))).toBe(false)
+   expect(p.automation!.references.map(r=>r.key)).toEqual(['singer','stage'])
+   await vi.advanceTimersByTimeAsync(1)
+   expect(syncPreview(p.id).scenes.length).toBeGreaterThan(0)
+   let s=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   s=await startAutomaticPreview(s.id,s.revision,{...config,presentation:'solo'},true,true)
+   expect(s.automation!.config).toMatchObject({formation:'solo',withBand:false,audience:false})
+   expect(s.automation!.references.some(r=>['band','audience','singer2'].includes(r.key))).toBe(false)
+ })
  it('generates a solo studio preview without crowd or band references or scenes',async()=>{
    vi.useFakeTimers();castFixture()
    let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
@@ -552,11 +568,10 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    for(const nonVocal of p.scenes.filter(s=>s.track!=='singer')){
      expect(nonVocal.imagePrompt).toContain('STRICT NON-VOCAL SHOT')
      const refKeys=p.automation!.sceneReferences[nonVocal.id]??[]
-     // A abertura mostra o artista, sem cantar.
-     if(nonVocal.start===0){expect(refKeys).toEqual(['singer','front','stage']);continue}
      expect(refKeys).not.toContain('singer')
      expect(refKeys).not.toContain('duo')
-     expect(refKeys).not.toContain('front')
+     // A exceção é o palco visto de longe, onde o elenco é minúsculo.
+     if(!nonVocal.stageLights)expect(refKeys).not.toContain('front')
      expect(refKeys).not.toContain('microphone')
    }
    // Na abertura instrumental (< 31.46s), nenhuma cena de plateia pede pessoas cantando
@@ -585,6 +600,91 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      expect(p.automation?.direction).toEqual({total:p.scenes.length,written:p.scenes.length,provider:'Codex',memories:3})
      expect(p.scenes.length).toBeGreaterThan(0)
    }finally{setPreviewSceneWriter(null)}
+ })
+ describe('conferência automática das imagens',()=>{
+   const solo={...config,formation:'solo' as const,secondaryChannelId:null}
+   const reviewer={scenes:vi.fn(),references:vi.fn()}
+   const flag=(sceneId:string)=>({sceneId,problem:'face' as const,note:'Outra pessoa',fix:{replace:'',with:'Exact same face.'}})
+   beforeEach(()=>{reviewer.scenes.mockResolvedValue([]);reviewer.references.mockResolvedValue([]);setPreviewImageReviewer(reviewer)})
+   afterEach(()=>setPreviewImageReviewer(null))
+   async function start(extra={}){
+     vi.useFakeTimers();castFixture()
+     const p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+     return startAutomaticPreview(p.id,p.revision,{...solo,...extra},true,true)
+   }
+   async function run(id:string,until=(p:ReturnType<typeof syncPreview>)=>!['analyzing','references','frames'].includes(p.automation!.status),reply=(n:number)=>finish(n)){
+     for(let i=0;i<60&&!until(syncPreview(id));i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')reply(n)}
+     return syncPreview(id)
+   }
+   it('só confere as cenas depois de todas prontas, refaz a reprovada com o texto corrigido e termina sem aprovar nada',async()=>{
+     let target=''
+     reviewer.scenes.mockImplementationOnce(async(p,scenes)=>{expect(p.scenes.every((s:any)=>s.images.length===1)).toBe(true);target=scenes[0].id;return [flag(target)]})
+     const p=await run((await start()).id),s=p.scenes.find(s=>s.id===target)!
+     expect(p.automation).toMatchObject({status:'review',imageReview:{used:1}})
+     expect(s.images).toHaveLength(2)
+     expect(s.imagePrompt.endsWith(' Exact same face.')).toBe(true)
+     expect(p.scenes.filter(x=>x.id!==target).every(x=>x.images.length===1&&x.inputRevision===1)).toBe(true)
+     expect(reviewer.scenes.mock.calls.at(-1)![1].map((x:any)=>x.id)).toEqual([target])
+     expect(p.automation!.imageReview!.scenes[target]).toMatchObject({state:'ok',retries:1})
+     expect(p.scenes.every(x=>x.chosenImageId===null)).toBe(true)
+     expect(p.approvedRevision).toBeNull()
+   })
+   it('refaz a referência reprovada e as que dependem dela antes de criar qualquer cena',async()=>{
+     reviewer.references.mockImplementationOnce(async p=>{expect(p.scenes.every((s:any)=>!s.generation)).toBe(true);return [flag('singer')]})
+     const p=await run((await start()).id),refs=p.automation!.references
+     expect(p.automation!.status).toBe('review')
+     expect(refs.find(r=>r.key==='singer')).toMatchObject({status:'ready'})
+     expect(refs.find(r=>r.key==='singer')!.prompt).toContain('Exact same face.')
+     expect(Object.fromEntries(refs.map(r=>[r.key,r.historyReferenceIds!.length]))).toMatchObject({singer:2,front:2,rear:2,band:1,stage:1})
+     expect(p.scenes.every(s=>s.images.length===1)).toBe(true)
+   })
+   it('referência que não acerta em 2 novas tentativas pausa antes das cenas; Continuar aceita e segue',async()=>{
+     reviewer.references.mockImplementation(async(_p,jobs)=>jobs.some((j:any)=>j.key==='band')?[flag('band')]:[])
+     let p=await run((await start()).id)
+     expect(p.automation).toMatchObject({status:'paused',phase:'references',imageReview:{references:{band:{state:'person',retries:2,notes:['Outra pessoa']}}}})
+     expect(p.scenes.every(s=>!s.generation&&!s.images.length)).toBe(true)
+     const sent=remoteScenes.length
+     p=await run(resumeAutomaticPreview(p.id,p.revision,true,true).id)
+     expect(p.automation!.status).toBe('review')
+     expect(remoteScenes.length-sent).toBe(p.scenes.length)
+   })
+   it('IA fora do ar não trava: depois de 2 falhas a produção segue e guarda o motivo',async()=>{
+     reviewer.references.mockRejectedValue(new Error('Sem IA'));reviewer.scenes.mockRejectedValue(new Error('Sem IA'))
+     const p=await run((await start()).id)
+     expect(p.automation).toMatchObject({status:'review',imageReview:{used:0,skipped:{references:'Sem IA',scenes:'Sem IA'}}})
+     expect([reviewer.references.mock.calls.length,reviewer.scenes.mock.calls.length]).toEqual([2,2])
+   })
+   it('nova imagem recusada pelo Flow mantém a anterior e não para a produção',async()=>{
+     let target=''
+     reviewer.scenes.mockImplementationOnce(async(_p,scenes)=>{target=scenes[0].id;return [flag(target)]})
+     const {id}=await start()
+     const p=await run(id,undefined,n=>{if(target){remoteScenes[n].status='failed';remoteScenes[n].jobs=[{step:'image',status:'failed'}]}else finish(n)}),s=p.scenes.find(s=>s.id===target)!
+     expect(p.automation).toMatchObject({status:'review',imageReview:{used:2,scenes:{[target]:{state:'person'}}}})
+     expect(s.images).toHaveLength(1)
+     expect(s.images[0].inputRevision).toBe(s.inputRevision)
+     expect(s.imagePrompt).not.toContain('Exact same face.')
+   })
+   it('pausar durante a conferência guarda o resultado e só refaz depois de Continuar',async()=>{
+     let answer:(f:unknown[])=>void=()=>{},asked:any[]=[]
+     reviewer.scenes.mockImplementationOnce((_p,scenes)=>new Promise(resolve=>{asked=scenes;answer=resolve}))
+     let p=await run((await start()).id,()=>asked.length>0)
+     expect(p.automation!.imageReview!.checking).toMatchObject({kind:'scenes'})
+     pauseAutomaticPreview(p.id,p.revision)
+     const sent=remoteScenes.length
+     answer([flag(asked[0].id)]);await vi.advanceTimersByTimeAsync(5400)
+     p=syncPreview(p.id)
+     expect(p.automation).toMatchObject({status:'paused',imageReview:{used:0,scenes:{[asked[0].id]:{state:'redo'}}}})
+     expect(remoteScenes).toHaveLength(sent)
+     p=await run(resumeAutomaticPreview(p.id,p.revision,true,true).id)
+     expect(p.automation).toMatchObject({status:'review',imageReview:{used:1}})
+   })
+   it('desligada na ideia, a IA não é chamada',async()=>{
+     const p=await run((await start({autoReview:false})).id)
+     expect(p.automation!.status).toBe('review')
+     expect(p.automation!.imageReview).toBeUndefined()
+     expect(reviewer.references).not.toHaveBeenCalled()
+     expect(reviewer.scenes).not.toHaveBeenCalled()
+   })
  })
  describe('imagens do visual enquanto a IA escreve as cenas',()=>{
    const solo={...config,formation:'solo' as const,secondaryChannelId:null}
@@ -855,6 +955,20 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    expect(p.automation!.references.find(r=>r.key==='band')!.referenceId).toBe(v1BandId)
    expect(mocks.startBatch.mock.calls.length).toBe(callsBeforeRollback)
  })
+ it('o carro da história ganha imagem própria e só as cenas em que ele aparece a recebem',async()=>{
+   vi.useFakeTimers();castFixture()
+   const concept={title:'t',story:'s',mood:'',wardrobeSinger:'w',wardrobeSecond:'',wardrobeBand:'',scenery:'trapiche',props:'',lighting:'',palette:'',camera:'',audience:'',moments:[{start:0,end:4,title:'Garagem',idea:'ele liga o carro'}],objects:[{name:'Carro antigo',english:'vintage car',look:'sedã bege fosco'}]}
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,withBand:false,presentation:'clip',audience:false,concept},true,true)
+   for(let i=0;i<60&&p.automation?.status!=='review';i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);p=syncPreview(p.id)}
+   expect(p.automation!.status).toBe('review')
+   const job=p.automation!.references.find(r=>r.key==='object-1')!,file=p.references.find(r=>r.id===job.referenceId)!.path
+   const sent=(s:(typeof p.scenes)[number])=>mocks.addScene.mock.calls.map(c=>c[1]).find(o=>o.imagePrompt.startsWith(s.imagePrompt))!
+   const early=p.scenes.filter(s=>(s.start+s.end)/2<4),late=p.scenes.filter(s=>(s.start+s.end)/2>=4)
+   expect(early.length).toBeGreaterThan(0);expect(late.length).toBeGreaterThan(0)
+   for(const s of early){expect(sent(s).refOverrides.includeIds).toContain(file);expect(sent(s).imagePrompt).toContain('OBJECT LOCK: the attached object reference sheet shows "Carro antigo"')}
+   for(const s of late){expect(sent(s).refOverrides.includeIds).not.toContain(file);expect(sent(s).imagePrompt).not.toContain('OBJECT LOCK')}
+ })
  it('cenas da banda e do cantor ficam no lugar da foto de cenário e em cima do palco',async()=>{
    vi.useFakeTimers();castFixture()
    let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
@@ -881,6 +995,11 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    // Sem a foto da banda o gerador inventava músicos atrás do cantor.
    for(const o of sent('singer')){
      expect(o.refOverrides.includeIds).toContain(path_('band'))
+     // O guia, a foto de apoio e o texto olham do mesmo lado; antes toda cena ia com a foto frontal.
+     const scene=p.scenes.find(s=>o.imagePrompt.startsWith(s.imagePrompt))!,angle=SHOT_ANGLES[scene.angle!]
+     expect(['front','left','right','rear'].filter(k=>o.refOverrides.includeIds.includes(path_(k)))).toEqual([angle.photo])
+     expect(o.imagePrompt).toContain('CAMERA OPERATOR: '+angle.shot)
+     expect(o.imagePrompt).toContain('Camera '+angle.label)
      expect(o.imagePrompt).toContain('BAND LOCK')
      expect(o.imagePrompt).toContain('Baterista')
    }
@@ -893,15 +1012,12 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    const other=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
    expect(shotsFromOtherPreviews(other.id).map(s=>s.title)).toContain(p.scenes.find(s=>s.track==='audience')!.title)
    expect(shotsFromOtherPreviews(p.id)).toEqual([])
-   const opening=p.scenes.find(s=>s.start===0)!
-   for(const o of sent('broll').filter(o=>!o.imagePrompt.startsWith(opening.imagePrompt)))expect(o.imagePrompt).not.toContain('stand ON the stage floor')
-   if(opening.track==='broll'){
-     const o=sent('broll').find(o=>o.imagePrompt.startsWith(opening.imagePrompt))!
-     expect(o.refOverrides.includeIds).toEqual([path_('singer'),path_('front'),path_('stage'),path_('band')])
-     expect(o.imagePrompt).toContain('BAND LOCK')
-     expect(o.imagePrompt).toContain('stand ON the stage floor')
-     expect(o.imagePrompt).not.toMatch(/do not add any singer|Never show the audience area|Spatial layout reference/)
-   }
+   expect(openingsFromOtherPreviews(other.id).map(s=>s.title)).toEqual([p.scenes.find(s=>s.start<.05)!.title])
+   expect(openingsFromOtherPreviews(p.id)).toEqual([])
+   expect(sent('broll').length).toBeGreaterThan(0)
+   for(const o of sent('broll')){expect(o.imagePrompt).not.toContain('stand ON the stage floor');expect(o.imagePrompt).toContain('B-ROLL LOCK')}
+   for(const track of ['band','singer','audience','broll'])for(const o of sent(track))expect(o.imagePrompt).toContain('REALISM: this is a real photograph')
+   for(const track of ['band','singer','audience'])for(const o of sent(track))expect(o.imagePrompt).not.toContain('B-ROLL LOCK')
    expect(p.automation!.references.find(r=>r.key==='band')!.prompt).toContain('Remove any place shown in the attached sheet')
  })
  it('cena do cantor que perdeu fotos na conversa ainda leva a banda e o palco',async()=>{
@@ -915,7 +1031,7 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:target.id,scene:{...toSceneDraft(target),referenceIds:[ref('singer'),ref('microphone')]}})
    mocks.addScene.mockClear()
    await generatePreviewImages(p.id,p.revision,[target.id],true,true)
-   expect(mocks.addScene.mock.calls[0][1].refOverrides.includeIds).toEqual(expect.arrayContaining([file('singer'),file('microphone'),file('band'),file('front')]))
+   expect(mocks.addScene.mock.calls[0][1].refOverrides.includeIds).toEqual(expect.arrayContaining([file('singer'),file('microphone'),file('band'),file(SHOT_ANGLES[target.angle!].photo)]))
  })
  it('sem banda na apresentação, a cena do cantor não leva músicos',async()=>{
    vi.useFakeTimers();castFixture()

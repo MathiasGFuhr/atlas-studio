@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { productionOrigin } from '@shared/productionCenter'
+import { productionOrigin, productionPath } from '@shared/productionCenter'
 import {
   ArrowLeft,
   Check,
@@ -33,6 +33,7 @@ import { Card } from '../components/Card'
 import { Input } from '../components/Input'
 import { ConfirmDialog, Modal } from '../components/Modal'
 import { useToast } from '../components/Toast'
+import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import { getAtlasApi } from '../lib/api'
 import { cn, formatRelativeDate } from '../lib/utils'
 import { EDITOR_OTHER_GROUP_ID, editorGalleryPath } from '../lib/editorNavigation'
@@ -148,6 +149,9 @@ export function EditorProjectsPage() {
   const [busy, setBusy] = useState(false)
   const [searchParams, setSearchParams] = useSearchParams()
   const groupId = searchParams.get('cantor')
+  // Projeto de onde a galeria foi aberta: mantém as abas dele no topo e o caminho de volta.
+  const originId = searchParams.get('producao')
+  const originName = useOptionalActiveProject()?.projects.find((item) => item.id === originId)?.name
 
   const [creating, setCreating] = useState(false)
   const [createName, setCreateName] = useState('')
@@ -243,15 +247,15 @@ export function EditorProjectsPage() {
   useEffect(() => {
     // Confere contra todos os projetos: uma busca sem resultado não pode tirar você do cantor.
     if (groupId && projects && !projects.some((item) => (item.channelId?.trim() || OTHER_GROUP_ID) === groupId)) {
-      setSearchParams({}, { replace: true })
+      setSearchParams(originId ? { producao: originId } : {}, { replace: true })
     }
     setSelectedIds([])
-  }, [groupId, groups, projects, setSearchParams])
+  }, [groupId, groups, originId, projects, setSearchParams])
 
   function openProject(project: EditorProject) {
     const path = `/editor/${project.id}`
     navigate(project.musicProjectId ? productionOrigin(path, project.musicProjectId) : path, {
-      state: { voltar: editorGalleryPath(project.channelId?.trim() || OTHER_GROUP_ID) },
+      state: { voltar: editorGalleryPath(project.channelId?.trim() || OTHER_GROUP_ID, originId) },
     })
   }
 
@@ -407,6 +411,14 @@ export function EditorProjectsPage() {
   const showingProjects = Boolean(activeGroup)
   return (
     <PageShell>
+      <button
+        type="button"
+        onClick={() => navigate(originId ? productionPath(originId, 'editor') : '/musica')}
+        className="mb-3 inline-flex max-w-full items-center gap-2 text-xs text-muted hover:text-text"
+      >
+        <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden />
+        <span className="truncate">{originId ? `Voltar para ${originName ?? 'o projeto'}` : 'Projetos'}</span>
+      </button>
       <PageHeader
         breadcrumb={
           activeGroup ? `Atlas / Editor / ${activeGroup.name}` : 'Atlas / Editor'
@@ -424,7 +436,7 @@ export function EditorProjectsPage() {
           <Button
             variant="secondary"
             icon={<ArrowLeft className="h-4 w-4" />}
-            onClick={() => navigate('/editor')}
+            onClick={() => navigate(editorGalleryPath(null, originId))}
           >
             Cantores
           </Button>
@@ -480,7 +492,7 @@ export function EditorProjectsPage() {
               >
                 <button
                   type="button"
-                  onClick={() => navigate(editorGalleryPath(group.id))}
+                  onClick={() => navigate(editorGalleryPath(group.id, originId))}
                   className="block w-full text-left"
                 >
                   <div className="relative aspect-[16/10] overflow-hidden bg-cinema-stage">

@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { filledChannelLinks } from '@shared/releasePackage'
 import type { Channel, Project, ProjectType } from '@shared/types'
 import {
   EMPTY_PROJECT_FORM,
@@ -155,6 +156,7 @@ export function CreateActionsProvider({ children }: { children: ReactNode }) {
     }
     setChannelSaving(true)
     try {
+      const links = filledChannelLinks(channelForm.links ?? [])
       const saved = await api.channels.create({
         name: channelForm.name.trim(),
         description: channelForm.description,
@@ -167,6 +169,7 @@ export function CreateActionsProvider({ children }: { children: ReactNode }) {
         active: channelForm.active,
         folderPath: channelForm.folderPath?.trim() || null,
       })
+      if (links.length) await api.channels.linksSave(saved.id, links)
       if (pendingAvatar) {
         await api.channels.setAvatar(saved.id, pendingAvatar)
       }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { namedProjectArtworkKind, emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, productionFlowPath, productionPath, productionTab, productionNavigationContext, projectCalendarPath, type ProductionArtwork } from './productionCenter'
+import { namedProjectArtworkKind, emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, productionPath, productionTab, productionNavigationContext, projectCalendarPath, type ProductionArtwork } from './productionCenter'
 const art = (id:string,kind:ProductionArtwork['kind']):ProductionArtwork=>({id,kind,name:id,filePath:id,width:100,height:100,bytes:100,sha256:id,previewPath:id,createdAt:''})
 describe('Central de produção — contratos',()=>{
   it('reconhece somente os nomes de publicação exatos e extensões aceitas',()=>{
@@ -9,16 +9,18 @@ describe('Central de produção — contratos',()=>{
   })
   it('mantém rotas inequívocas por projeto',()=>{
     expect(productionPath('x/y','publication')).toBe('/musica/projetos/x%2Fy?aba=publication')
-    expect(productionFlowPath('music','flow','references')).toBe('/musica/flow/estudio?projeto=flow&aba=references&producao=music')
     expect(productionPath('p1','files')).toBe('/musica/projetos/p1?aba=files')
     expect(productionNavigationContext('/musica/projetos/p1','?aba=files')).toEqual({projectId:'p1',tab:'files'})
     expect(productionTab('bad')).toBe('overview')
   })
   it('mantém a navegação global independente de qualquer projeto lembrado',()=>{
-    for(const route of ['/','/musica','/musica/faixas','/editor','/musica/flow/estudio','/canais','/configuracoes']){
+    for(const route of ['/','/musica','/musica/faixas','/musica/flow/estudio','/canais','/configuracoes']){
       expect(productionNavigationContext(route,'?producao=last')).toBeNull()
     }
     expect(productionNavigationContext('/editor/e1','')).toBeNull()
+    // A galeria só tem projeto quando foi aberta de dentro dele.
+    expect(productionNavigationContext('/editor','')).toBeNull()
+    expect(productionNavigationContext('/editor','?cantor=c1&producao=p1')).toEqual({projectId:'p1',tab:'editor'})
     expect(productionNavigationContext('/musica/faixas/t1','')).toBeNull()
   })
   it('mostra as ferramentas apenas no contexto explícito e identifica a etapa correta',()=>{
@@ -27,7 +29,9 @@ describe('Central de produção — contratos',()=>{
     expect(productionNavigationContext('/musica/projetos/p%2F2','')).toEqual({projectId:'p/2',tab:'overview'})
     expect(productionNavigationContext('/editor/edit1','?producao=p2')).toEqual({projectId:'p2',tab:'editor'})
     expect(productionNavigationContext('/musica/faixas/track1','?producao=p2')).toEqual({projectId:'p2',tab:'cuts'})
-    expect(productionNavigationContext('/musica/flow/estudio','?projeto=f1&aba=images&producao=p3')).toEqual({projectId:'p3',tab:'flow'})
+    // O Atlas Flow é interno: links antigos não abrem uma aba dele.
+    expect(productionTab('flow')).toBe('overview')
+    expect(productionNavigationContext('/musica/flow/estudio','?projeto=f1&aba=images&producao=p3')).toBeNull()
     expect(productionNavigationContext('/musica/lipsync','?producao=p3')).toEqual({projectId:'p3',tab:'lipsync'})
     expect(productionNavigationContext('/shorts/job','?projectId=p4')).toEqual({projectId:'p4',tab:'shorts'})
   })
@@ -65,8 +69,9 @@ describe('Central de produção — contratos',()=>{
 })
 
 describe('aba Clipe', () => {
-  it('mantém o projeto ao abrir o Atlas Preview', () => {
+  it('mantém o projeto ao abrir o Atlas Preview ou o Live Director', () => {
     expect(productionNavigationContext('/atlas-preview', '?preview=p1&producao=a')).toEqual({ projectId: 'a', tab: 'clip' })
+    expect(productionNavigationContext('/live-director', '?cantor=channel%3Ac&show=a')).toEqual({ projectId: 'a', tab: 'clip' })
     expect(productionNavigationContext('/atlas-preview', '?cantor=channel%3Ac')).toBeNull()
   })
 })

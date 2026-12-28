@@ -9,6 +9,7 @@ import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
 import { isMusicQcBlocking } from '../../../shared/aiStudio/musicQualityControl'
 import { runRobustMusicTranscriptionAndAlignment } from '../aiStudio/MusicAnalysisPipelineService'
 import { probeAudioDuration } from '../audio/audioProbe'
+import { applyEditorClassification } from '../../../shared/aiStudio/editorClassification'
 import { filterHallucinatedPreviewCaptions } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../../../shared/flowMusic'
 
@@ -26,10 +27,15 @@ function context(projectId: string, trackId: string) {
   const root = path.join(getUserDataPath(), 'flow-music', key)
   return { project, track, key, root, sourceFingerprint }
 }
+/** O arquivo guarda a análise do áudio; a escolha do editor é aplicada a cada leitura, sem analisar de novo. */
+export function classifiedMusicPlan(plan: FlowMusicPlan, trackId: string): FlowMusicPlan {
+  const cuts = applyEditorClassification(plan.cuts, musicRepository.get(trackId)?.cuts ?? [])
+  return cuts === plan.cuts ? plan : { ...plan, cuts }
+}
 function stored(ctx: ReturnType<typeof context>): FlowMusicPlan | null {
   try {
     const plan = JSON.parse(fs.readFileSync(path.join(ctx.root, 'plan.json'), 'utf8')) as FlowMusicPlan
-    return plan.sourceFingerprint === ctx.sourceFingerprint && plan.projectId === ctx.project.id && plan.trackId === ctx.track.id ? plan : null
+    return plan.sourceFingerprint === ctx.sourceFingerprint && plan.projectId === ctx.project.id && plan.trackId === ctx.track.id ? classifiedMusicPlan(plan, ctx.track.id) : null
   } catch { return null }
 }
 export function getFlowMusicSnapshot(projectId: string, trackId: string): FlowMusicSnapshot {
@@ -87,7 +93,7 @@ export async function analyzeFlowMusic(input: FlowMusicRequest): Promise<FlowMus
     fs.writeFileSync(temp, JSON.stringify(plan, null, 2))
     fs.renameSync(temp, path.join(ctx.root, 'plan.json'))
     jobs.delete(ctx.key)
-    return plan
+    return classifiedMusicPlan(plan, ctx.track.id)
   } catch (err) {
     jobs.set(ctx.key, { plan: null, running: false, progress: null, percent: null, error: err instanceof Error ? err.message : 'Falha na análise.' })
     throw err

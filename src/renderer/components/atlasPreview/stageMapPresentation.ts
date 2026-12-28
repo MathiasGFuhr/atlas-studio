@@ -1,4 +1,5 @@
 import type { StageEntity, StageLayout, Vec3 } from '../../../shared/atlasPreview/contracts'
+import { lensMm } from '../../../shared/atlasPreview/cameraRig'
 import { stageColor } from '../../../shared/atlasPreview/stageGeometry'
 
 export type StageMapItem = {
@@ -26,7 +27,7 @@ export function stageMapItems(layout: StageLayout): StageMapItem[] {
   })
   return [...entities,...layout.cameras.map((c,i) => ({
     id:c.id, code:'C'+(i+1), name:c.name, label:c.name.replace(/^CAM\s*\d+\s*·\s*/i,'').trim() || 'Câmera',
-    detail:`Campo de visão ${c.fov}°`, kind:'camera' as const, color:'#9de0e3', position:c.position, locked:c.locked,
+    detail:`Lente de ${lensMm(c.fov)} mm`, kind:'camera' as const, color:'#9de0e3', position:c.position, locked:c.locked,
   }))]
 }
 

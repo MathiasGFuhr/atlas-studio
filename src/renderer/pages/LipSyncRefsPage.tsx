@@ -1575,8 +1575,8 @@ export function LipSyncRefsPage() {
       if (flowPrompts > 0) {
         parts.push(
           flowPrompts === 1
-            ? '1 prompt no preparo de cenas do Atlas Flow'
-            : `${flowPrompts} prompts no preparo de cenas do Atlas Flow`,
+            ? '1 prompt de cena guardado no projeto'
+            : `${flowPrompts} prompts de cena guardados no projeto`,
         )
       }
       if (created > 0) parts.push(created === 1 ? '1 cena criada' : `${created} cenas criadas`)

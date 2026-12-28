@@ -38,6 +38,7 @@ const channels = [
   { id: 'long', name: 'Um canal com um nome muito extenso para validar a responsividade dos seletores '.repeat(5), avatarDataUrl: 'data:image/png;base64,broken', color:'#ff5a36' }
 ]
 window.testCreated = []
+window.testRemoved = []
 window.catalogRequests = []
 window.catalogThumbnailReady = false
 window.catalogActivityRequests = 0
@@ -54,10 +55,10 @@ window.atlas = {
   projects: {
     list: async () => [...projects],
     clipStates: async () => ({
-      p0: {previewId:'a',exported:false,step:{stage:'images',done:11,total:59}},
-      p2: {previewId:'b',exported:false,step:{stage:'references',done:1,total:4}},
-      p4: {previewId:'c',exported:false,step:{stage:'images',done:37,total:37,halt:'review'}},
-      p6: {previewId:'d',exported:false,step:{stage:'videos',done:59,total:60,halt:'paused'}},
+      p0: {previewId:'a',liveShow:false,exported:false,step:{stage:'images',done:11,total:59}},
+      p2: {previewId:'b',liveShow:false,exported:false,step:{stage:'references',done:1,total:4}},
+      p4: {previewId:'c',liveShow:false,exported:false,step:{stage:'images',done:37,total:37,halt:'review'}},
+      p6: {previewId:'d',liveShow:false,exported:false,step:{stage:'videos',done:59,total:60,halt:'paused'}},
     }),
     catalogActivity: async () => { window.catalogActivityRequests++; return window.catalogActivityState },
     catalogCovers: async ids => {
@@ -72,6 +73,13 @@ window.atlas = {
       }))
     },
 
+    removalItems: async id => id === 'p10' ? [{label:'Atlas Preview',value:'Montagem do lançamento'}] : [],
+    remove: async (id, options) => {
+      if (window.removeError) throw new Error(window.removeError)
+      window.testRemoved.push({ id, ...options })
+      projects.splice(projects.findIndex(p => p.id === id), 1)
+      return true
+    },
     create: async input => {
       window.testCreated.push(input)
       const project = {...input,id:'new-project',songLyrics:'',createdAt:now,updatedAt:now,projectFolderPath:null,channelName:channels.find(c=>c.id===input.channelId)?.name}

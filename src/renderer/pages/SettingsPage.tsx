@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { MUSIC_FLOW_CONFIG_PATH } from '@shared/workspaceCapabilities'
 import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, ExternalLink, Compass, Clapperboard, Image as ImageIcon, FolderOpen, Film, Cpu, LibraryBig, Download, Activity, Video } from 'lucide-react'
 import type { AntigravityStatus, AppSettings, ClaudeProviderStatus } from '@shared/types'
 import {
@@ -29,6 +28,7 @@ import { ClaudeSettingsCard } from '../components/settings/ClaudeSettingsCard'
 import { ComfySettingsCard } from '../components/settings/ComfySettingsCard'
 import { CreativeToolkitCard } from '../components/settings/CreativeToolkitCard'
 import { DatabaseBackupCard } from '../components/settings/DatabaseBackupCard'
+import { FlowConnectionSettings } from '../components/settings/FlowConnectionSettings'
 import { FreeModelsCard } from '../components/settings/FreeModelsCard'
 import { LocalEnvironmentCard } from '../components/settings/LocalEnvironmentCard'
 import { StockMediaSettingsCard } from '../components/settings/StockMediaSettingsCard'
@@ -944,14 +944,11 @@ export function SettingsPage({
             <SettingsTabPanel group="settings" id="flow" active={activeTab === 'flow'}>
               <div className="space-y-4">
         <SettingsCard title="Atlas Flow — Conexão local" icon={LinkIcon}>
-          <p className="text-xs leading-relaxed text-muted">Configure o conector do estúdio Atlas Flow para gerar imagens e vídeos.</p>
-          <Button type="button" variant="secondary" icon={<LinkIcon className="h-3.5 w-3.5" />} onClick={() => navigate(MUSIC_FLOW_CONFIG_PATH)}>
-            Configurar conexão Atlas Flow
-          </Button>
+          <FlowConnectionSettings />
         </SettingsCard>
         <SettingsCard title="Modelo de imagens para produções do estúdio" icon={ImageIcon}>
           <p className="text-xs leading-relaxed text-muted">
-            Modelo padrão de referências e frames iniciais das produções que usam o AI Studio. Não altera os modelos já escolhidos no Atlas Flow.
+            Modelo padrão de referências e frames iniciais das produções que usam o AI Studio.
           </p>
           {(() => {
             const currentDefault =

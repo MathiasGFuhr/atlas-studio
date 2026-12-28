@@ -29,6 +29,9 @@ import { createNeuralMemory, reviewNeuralMemory } from '../neural/NeuralMemoryLi
 import {
   applyLiveDirectorContinuityLock,
   assembleLiveDirectorEditorTimeline,
+  listLiveDirectorSceneTakes,
+  generateLiveDirectorSceneTakes,
+  selectLiveDirectorSceneTake,
   classifyLiveDirectorCrowdGeometry,
   deleteLiveDirectorShow,
   exportLiveDirectorDualAudios,
@@ -2809,6 +2812,31 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     const after2 = editorRepository.getProject(res.editorProjectId)!
     expect(after2.timeline.clips).toHaveLength(5)
     expect(after2.timeline.clips.find((c) => c.id === singerClip.id)?.start).toBe(6.12)
+
+    // Regerar a cena cria `2 1.mp4`: a montagem passa a usá-lo no mesmo lugar, sem empilhar.
+    const secondTake = path.join(lipsyncDir, '2 1.mp4')
+    fs.writeFileSync(secondTake, Buffer.from('mp4-take-2'))
+    fs.utimesSync(secondTake, Date.now() / 1000 + 60, Date.now() / 1000 + 60)
+    const singerSource = () => {
+      const current = editorRepository.getProject(res.editorProjectId)!
+      expect(current.timeline.clips).toHaveLength(5)
+      const clip = current.timeline.clips.find((c) => c.id === singerClip.id)!
+      expect(clip.start).toBe(6.12)
+      return editorRepository.listAssets(current.id).find((asset) => asset.id === clip.assetId)!.sourcePath
+    }
+    await assembleLiveDirectorEditorTimeline(project.id, deps)
+    expect(singerSource()).toBe(secondTake)
+
+    const listed = await listLiveDirectorSceneTakes(project.id, deps)
+    const scene = listed.find((item) => item.sceneId === 'layerA-2')!
+    expect(scene.takes.map((take) => [path.basename(take.path), take.inUse])).toEqual([['2.mp4', false], ['2 1.mp4', true]])
+
+    // Escolher o primeiro take troca o clipe na hora e a montagem seguinte respeita a escolha.
+    await selectLiveDirectorSceneTake(project.id, 'layerA-2', clipA2Vocal, deps)
+    expect(singerSource()).toBe(clipA2Vocal)
+    await assembleLiveDirectorEditorTimeline(project.id, deps)
+    expect(singerSource()).toBe(clipA2Vocal)
+    await expect(selectLiveDirectorSceneTake(project.id, 'layerA-2', clipA1Inst, deps)).rejects.toThrow('não pertence')
   })
 
   it('integração ponta a ponta: ideias extraídas de fotos no Atlas Neural chegam ao prompt de direção do Live Director junto das regras de plateia, baterista, guitarrista e show de luzes', async () => {
@@ -2985,6 +3013,60 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     expect(capturedDirectionPrompt).toContain('BATERISTA')
     expect(capturedDirectionPrompt).toContain('SHOW DE LUZES NO RITMO')
     expect(capturedDirectionPrompt).toContain('ZERO PLATEIA GENÉRICA')
+  })
+
+  it('gera três takes da cena com a mesma imagem e o mesmo áudio, só quando a fila ainda corresponde', async () => {
+    const projectDir = path.join(tempDir, 'show três takes')
+    fs.mkdirSync(projectDir, { recursive: true })
+    const master = path.join(projectDir, 'master.wav')
+    const frame = path.join(projectDir, 'base.jpg')
+    fs.writeFileSync(master, 'stub')
+    fs.writeFileSync(frame, 'imagem-base')
+    const project = projectRepository.create({ name: 'Takes', projectType: 'music', projectFolderPath: projectDir })
+    const now = new Date().toISOString()
+    activeDb
+      .prepare(`INSERT INTO music_tracks (id, project_id, channel_id, name, original_path, preview_path, duration, cut_mode, cuts_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run('trk-takes', project.id, null, 'Master', master, master, 30, 'manual', '[]', now, now)
+    const sent: Array<{ projectId: string; refId: string; prompts: string[] }> = []
+    const deps: LiveDirectorRuntimeDeps = {
+      getUserDataDir: () => tempDir,
+      readMusicPlan: (pid, tid) => sampleMusicPlan(pid, tid),
+      checkDemucsAvailable: async () => false,
+      // WAV mono 8 kHz de 2 s: a fila lê a duração do arquivo.
+      exportWavSlice: async ({ targetPath }) => {
+        const data = Buffer.alloc(32000)
+        const head = Buffer.alloc(44)
+        head.write('RIFF', 0); head.writeUInt32LE(36 + data.length, 4); head.write('WAVEfmt ', 8); head.writeUInt32LE(16, 16)
+        head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(8000, 24); head.writeUInt32LE(16000, 28)
+        head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(data.length, 40)
+        fs.writeFileSync(targetPath, Buffer.concat([head, data]))
+      },
+      startSceneTakes: (projectId, refId, prompts) => { sent.push({ projectId, refId, prompts }) },
+    }
+    const base = await getLiveDirectorWorkspace(project.id, deps)
+    const scene = {
+      id: 'verso', cutNumber: 1, startSec: 0, endSec: 20, durationSec: 20, section: 'Verso', intervalClass: 'lead_vocal' as const,
+      requiresLipSync: true, lyricExcerpt: 'A noite acende', framing: 'MCU', cameraAngle: 'Front', cameraMotion: 'Steady', performerAction: 'Canta',
+      stageState: 'Centro', lightingCue: 'Âmbar', referenceIds: [], imagePrompt: 'Singer', videoPrompt: 'Singer sings into the microphone',
+      audioSource: 'original_master' as const, frameStatus: 'approved' as const, frameImagePath: frame, approved: true,
+    }
+    saveLiveDirectorPlan(project.id, {
+      ...base.plan, trackId: 'trk-takes', durationSec: 20,
+      direction: {
+        generatedAt: now, provider: 'codex', showArcSummary: '', neuralMemoriesUsed: 0, antiRepetitionNote: '', approved: true,
+        layerA: [scene], layerB: [],
+        validation: { valid: true, layerACount: 1, layerALipSyncCount: 1, layerACoveragePct: 100, layerBCount: 0, layerBCoveragePct: 0, framesApprovedCount: 1, framesTotalCount: 1, warnings: [] },
+      },
+    }, deps)
+
+    await expect(generateLiveDirectorSceneTakes(project.id, 'verso', deps)).rejects.toThrow('Prepare a Camada A')
+    await prepareLiveDirectorLipSyncQueue({ projectId: project.id, trackId: 'trk-takes', layer: 'A' }, deps)
+    await generateLiveDirectorSceneTakes(project.id, 'verso', deps)
+
+    expect(sent).toHaveLength(1)
+    expect(new Set(sent[0]!.prompts).size).toBe(3)
+    for (const prompt of sent[0]!.prompts) expect(prompt).toContain('Take direction:')
+    expect(lipSyncRefRepository.list({ projectId: project.id, status: 'active' }).map((ref) => ref.id)).toEqual([sent[0]!.refId])
   })
 
   it('prepareLiveDirectorLipSyncQueue aceita frames Flow > 12 MB na Camada A e faz rollback atômico se uma cena falhar no meio', async () => {

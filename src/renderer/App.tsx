@@ -1,9 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { ProductionNavigation } from './components/production/ProductionNavigation'
 import { HashRouter, Navigate, Route, Routes, useParams, useSearchParams } from 'react-router-dom'
 import type { AtlasSession } from '@shared/account'
 import type { AppSettings } from '@shared/types'
 import { AppSidebar } from './components/AppSidebar'
-import { ProductionNavigation } from './components/production/ProductionNavigation'
 import { ActiveProjectsBar } from './components/ActiveProjectsBar'
 import { TopBar } from './components/TopBar'
 import { ToastProvider } from './components/Toast'
@@ -70,13 +70,12 @@ const pageLoaders = {
   channels: () => import('./pages/ChannelsPage'),
   neural: () => import('./pages/AtlasNeuralPage'),
   atlasPreview: () => import('./pages/AtlasPreviewPage'),
+  liveDirector: () => import('./pages/LiveDirectorPage'),
   artistIdentity: () => import('./pages/ArtistIdentityPage'),
   channelCalendar: () => import('./pages/ChannelCalendarPage'),
   channelAgenda: () => import('./pages/ChannelAgendaPage'),
   channelPublished: () => import('./pages/ChannelPublishedVideosPage'),
   prompts: () => import('./pages/PromptsPage'),
-  flowPrompts: () => import('./pages/FlowPromptsPage'),
-  flowWorkspace: () => import('./pages/FlowWorkspacePage'),
   lipSync: () => import('./pages/LipSyncRefsPage'),
   aiStudio: () => import('./pages/AiStudioPage'),
   settings: () => import('./pages/SettingsPage'),
@@ -148,6 +147,7 @@ const ProjectDetailPage = lazy(() =>
 const ChannelsPage = lazy(() => pageLoaders.channels().then((m) => ({ default: m.ChannelsPage })))
 const AtlasNeuralPage = lazy(() => pageLoaders.neural().then((m) => ({ default: m.AtlasNeuralPage })))
 const AtlasPreviewPage = lazy(() => pageLoaders.atlasPreview().then((m) => ({ default: m.AtlasPreviewPage })))
+const LiveDirectorPage = lazy(() => pageLoaders.liveDirector().then((m) => ({ default: m.LiveDirectorPage })))
 const ArtistIdentityPage = lazy(() =>
   pageLoaders.artistIdentity().then((m) => ({ default: m.ArtistIdentityPage })),
 )
@@ -161,12 +161,6 @@ const ChannelPublishedVideosPage = lazy(() =>
   pageLoaders.channelPublished().then((m) => ({ default: m.ChannelPublishedVideosPage })),
 )
 const PromptsPage = lazy(() => pageLoaders.prompts().then((m) => ({ default: m.PromptsPage })))
-const FlowWorkspacePage = lazy(() =>
-  pageLoaders.flowWorkspace().then((m) => ({ default: m.FlowWorkspacePage })),
-)
-const FlowPromptsPage = lazy(() =>
-  pageLoaders.flowPrompts().then((m) => ({ default: m.FlowPromptsPage })),
-)
 const LipSyncRefsPage = lazy(() => pageLoaders.lipSync().then((m) => ({ default: m.LipSyncRefsPage })))
 const AiStudioPage = lazy(() => pageLoaders.aiStudio().then((m) => ({ default: m.AiStudioPage })))
 const SettingsPage = lazy(() => pageLoaders.settings().then((m) => ({ default: m.SettingsPage })))
@@ -446,15 +440,17 @@ export default function App() {
                 <Route path="/musica/faixas/:id" element={<MusicEditorPage />} />
                 <Route path={MUSIC_COVERS_PATH} element={<MusicCoversPage />} />
                 <Route path={MUSIC_PROMPTS_PATH} element={<PromptsPage />} />
-                <Route path={MUSIC_FLOW_PATH} element={<FlowPromptsPage />} />
-                <Route path={MUSIC_FLOW_STUDIO_PATH} element={<FlowWorkspacePage />} />
+                {/* O Atlas Flow trabalha por trás das outras telas: endereços antigos voltam aos projetos. */}
+                <Route path={MUSIC_FLOW_PATH} element={<Navigate to="/musica" replace />} />
+                <Route path={MUSIC_FLOW_STUDIO_PATH} element={<Navigate to="/musica" replace />} />
                 <Route path={MUSIC_LIPSYNC_PATH} element={<LipSyncRefsPage />} />
                 <Route path={MUSIC_AI_STUDIO_PATH} element={<AiClipRouteGate />} />
                 <Route path={`${MUSIC_AI_STUDIO_PATH}/:runId`} element={<AiClipRouteGate />} />
-                <Route path="/flow" element={<Navigate to={MUSIC_FLOW_PATH} replace />} />
+                <Route path="/flow" element={<Navigate to="/musica" replace />} />
 
                 <Route path="/neural" element={<OwnerStationRouteGate><AtlasNeuralPage /></OwnerStationRouteGate>} />
                 <Route path="/atlas-preview" element={<OwnerStationRouteGate><AtlasPreviewPage /></OwnerStationRouteGate>} />
+                <Route path="/live-director" element={<OwnerStationRouteGate><LiveDirectorPage /></OwnerStationRouteGate>} />
                 <Route path="/canais" element={<ChannelsPage />} />
                 <Route path="/canais/agenda" element={<ChannelAgendaPage />} />
                 <Route path="/canais/publicados" element={<ChannelPublishedVideosPage />} />

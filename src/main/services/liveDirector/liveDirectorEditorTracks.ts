@@ -225,6 +225,8 @@ export interface LiveDirectorComfyIngestTarget {
   durationSec: number
   /** Na Camada B (Áudio 2 sem vocal), usa diretamente o timestamp do roteiro sem exigir match PCM vocal. */
   usePlanTimingDirectly: boolean
+  /** Take escolhido pela pessoa para a cena; um take novo não o substitui. */
+  chosenTakePath?: string | null
 }
 
 function readLiveDirectorPlanFast(musicProjectId: string, userDataDir?: string): LiveDirectorProjectPlan | null {
@@ -275,6 +277,7 @@ export function resolveLiveDirectorComfyIngestTarget(input: {
       startSec: matched.startSec,
       durationSec: Math.max(0.1, matched.durationSec || matched.endSec - matched.startSec),
       usePlanTimingDirectly: true,
+      chosenTakePath: matched.videoPath ?? null,
     }
   }
 
@@ -303,5 +306,6 @@ export function resolveLiveDirectorComfyIngestTarget(input: {
     startSec: matchedA.startSec,
     durationSec: Math.max(0.1, matchedA.durationSec || matchedA.endSec - matchedA.startSec),
     usePlanTimingDirectly: false,
+    chosenTakePath: matchedA.videoPath ?? null,
   }
 }

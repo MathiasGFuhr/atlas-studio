@@ -402,13 +402,13 @@ const CURATED_TEXT_MOTION_IDS = [
 
 export function detectMotionGenreFromContext(corpus: string): AtlasMotionGenre {
   const text = corpus.toLowerCase()
-  if (/gospel|worship|louvor|crist[aã]|igreja|deus|jesus|aleluia|f[eé]|salmo|hino|adorac/.test(text)) {
+  if (/(?<![a-zà-ú])(?:gospel|worship|louvor|crist[aã]|igreja|deus(?![a-zà-ú])|jesus|aleluia|f[eé](?![a-zà-ú])|salmo|hino(?![a-zà-ú])|adora[cç])/.test(text)) {
     return 'Gospel'
   }
-  if (/country|sertanej|folk|americana|rodeo|viol[aã]o|estrada|cowboy|nashville/.test(text)) {
+  if (/(?<![a-zà-ú])(?:country|sertanej|folk|americana|rodeo|viol[aã]o|estrada|cowboy|nashville)/.test(text)) {
     return 'Country'
   }
-  if (/rock|metal|punk|grunge|guitar|riff|banda|heavy|indie rock|alt rock|hardcore/.test(text)) {
+  if (/(?<![a-zà-ú])(?:rock|metal|punk|grunge|guitar|riff|banda(?![a-zà-ú])|heavy|indie rock|alt rock|hardcore)/.test(text)) {
     return 'Rock'
   }
   return 'Geral'
@@ -717,6 +717,7 @@ export function buildEditorAiDirectorPrompt(input: {
     `   - textOverlay templateId: ${CURATED_TEXT_TEMPLATE_IDS.join(',')}`,
     `   - textOverlay motionId: ${CURATED_TEXT_MOTION_IDS.join(',')}`,
     ...userDirectives,
+    'CRITÉRIO EDITORIAL: monte o clipe inteiro, da abertura ao encerramento. Mude de plano pela frase musical e pela intenção da cena (use `cuts`), não a cada batida. Versos costumam sustentar o plano; refrões, solos e clímax aceitam mais troca. B-roll entra com motivo, e o canto visível permanece em sincronia.',
     ...buildTransitionVocabularyLines(),
     '6. Escreva `summary`, `editorialNotes` (4 a 8 notas ricas de direção) e cada `reason` em português do Brasil.',
     '',
@@ -1043,6 +1044,20 @@ export function parseEditorAiDirectorPlan(raw: string | Record<string, unknown>)
 }
 
 /** Plano determinístico completo 100% local (quando o usuário escolhe "Edição local (sem IA)"). */
+/**
+ * Onde o take longo muda de plano: na marcação musical mais próxima do meio.
+ * Sem marcação por perto, o ponto varia de um take ao outro para não virar um padrão.
+ */
+function punchInPoint(clip: EditorClip, cuts: readonly { timeSec: number }[], index: number): number {
+  const length = clipDuration(clip)
+  const middle = clip.start + length / 2
+  const phrase = cuts
+    .map((cut) => cut.timeSec)
+    .filter((time) => time >= clip.start + length * 0.35 && time <= clip.start + length * 0.65)
+    .sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle))[0]
+  return round2(phrase ?? clip.start + length * [0.52, 0.4, 0.61][index % 3]!)
+}
+
 export function buildLocalDeterministicAiPlan(input: {
   projectName: string
   timeline: EditorTimeline
@@ -1088,7 +1103,8 @@ export function buildLocalDeterministicAiPlan(input: {
   ].join(' ')
   const curatedMotion = pickCuratedAtlasMotionIds(genreCorpus)
   const songTitle = input.musicContext?.musicName?.trim() || input.projectName
-  const artistName = input.musicContext?.artistName?.trim() || 'Atlas Studio'
+  // Sem artista conhecido o vídeo sai sem a linha do artista, nunca com um nome inventado.
+  const artistName = input.musicContext?.artistName?.trim() || undefined
 
   const hasEffectGlobal = (id: string) =>
     input.timeline.clips.some((c) => isEffectClip(c) && c.effectId === id)
@@ -1229,8 +1245,9 @@ export function buildLocalDeterministicAiPlan(input: {
 
     // 3. Abertura e encerramento com fade visual real em clipes multi-cena (e respiro 0.3s nos B-rolls)
     if (videoClips.length >= 2) {
-      const firstClip = videoClips[0]!
-      const lastClip = videoClips[videoClips.length - 1]!
+      // Abre e encerra o vídeo quem começa primeiro e quem termina por último, em qualquer faixa.
+      const firstClip = videoClips.reduce((best, c) => (c.start < best.start ? c : best))
+      const lastClip = videoClips.reduce((best, c) => (c.start + clipDuration(c) > best.start + clipDuration(best) ? c : best))
       operations.push({
         type: 'set_fades',
         clipId: firstClip.id,
@@ -1315,7 +1332,7 @@ export function buildLocalDeterministicAiPlan(input: {
     // 5. Cortes multicâmera com punch-in em takes longos (>= 5.2s), preservando 100% do LipSync
     const longClips = videoClips.filter((c) => clipDuration(c) >= 5.2).slice(0, 8)
     longClips.forEach((clip, idx) => {
-      const splitAtSec = round2(clip.start + clipDuration(clip) * 0.52)
+      const splitAtSec = punchInPoint(clip, input.timeline.musicalCuts ?? [], idx)
       const isBroll = brollClips.includes(clip)
       operations.push({
         type: 'split_and_punch_clip',
@@ -1339,7 +1356,7 @@ export function buildLocalDeterministicAiPlan(input: {
         duration: Math.min(4.5, totalDur * 0.3),
         reason: `Abertura cinematográfica AtlasMotion (${curatedMotion.genre}) apresentando a música.`,
       })
-      if (totalDur >= 18) {
+      if (artistName && totalDur >= 18) {
         const firstVocalStart = vocalClips[0]?.start ?? 7.5
         operations.push({
           type: 'add_text_overlay',

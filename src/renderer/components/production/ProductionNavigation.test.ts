@@ -30,6 +30,6 @@ describe('barra do projeto', () => {
 
   it('mantém o passo a passo manual para quem não tem acesso ao Clipe', () => {
     station.canMakeClip = false
-    expect(barButtons()).toEqual(['Cortes', 'LipSync', 'Atlas Flow', 'Editor', 'Publicação', 'Calendário', 'Mais'])
+    expect(barButtons()).toEqual(['Cortes', 'LipSync', 'Editor', 'Publicação', 'Calendário', 'Mais'])
   })
 })

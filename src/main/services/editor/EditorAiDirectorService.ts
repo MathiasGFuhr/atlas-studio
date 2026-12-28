@@ -79,6 +79,7 @@ import { isSpokenApproval } from '../../../shared/voice/voiceConversation'
 import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 import type { EditorClip, EditorProject } from '../../../shared/editor/types'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import { channelRepository } from '../../repositories/channelRepository'
 import { editorRepository } from '../../repositories/editorRepository'
 import { musicRepository } from '../../repositories/musicRepository'
 import { CinematicMemoryStore } from '../creativeEngine/CinematicMemoryStore'
@@ -201,7 +202,8 @@ export function buildSceneHintsForEditorProject(project: EditorProject): Map<str
 export function buildMusicContextForEditorProject(project: EditorProject): EditorAiDirectorMusicContext {
   const context: EditorAiDirectorMusicContext = {
     musicName: project.musicName ?? project.name,
-    artistName: project.channelName ?? null,
+    // O nome do canal só é preenchido na resposta IPC; o projeto lido do banco traz apenas o id.
+    artistName: project.channelName ?? (project.channelId ? channelRepository.get(project.channelId)?.name?.trim() || null : null),
     sceneByKey: {},
   }
   try {

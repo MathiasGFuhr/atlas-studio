@@ -94,14 +94,14 @@ export function stageForScene(layout:StageLayout,scene:Pick<PreviewScene,'track'
   if(entities.length===layout.entities.length)return{layout,note:''}
   return{layout:{...layout,entities},note:'\nThe singer and band members without an attached photo are NOT in this shot: do not add any singer, musician, stand-in, silhouette or back view of them.'}
 }
-/** B-roll com a foto do cantor escolhida (a abertura do clipe) é cena de elenco, não do lugar vazio. */
-export const brollShowsCast=(track:PreviewScene['track'],attached:Pick<PreviewReference,'role'>[])=>track==='broll'&&attached.some(r=>r.role==='singer')
 /** A frente do palco é o Y menor: a câmera que aponta para lá vê o público; as outras veem o fundo do palco. */
 export const cameraFacesHouse=(camera:Pick<StageCamera,'position'|'target'>)=>camera.target.y<camera.position.y
 /** As fotos da banda e do cantor podem ter outro lugar ao fundo, que o gerador copia para a cena. Diz qual foto manda no lugar e mantém o elenco no palco. */
-export function locationPrompt(track:PreviewScene['track'],houseView:boolean,hasAudience:boolean,facesHouse:boolean):string{
+export function locationPrompt(track:PreviewScene['track'],houseView:boolean,hasAudience:boolean,facesHouse:boolean,story=false):string{
+  // No clipe com história o cantor sai do cenário principal: a trava de lugar único o prenderia lá.
+  if(story&&(track==='singer'||track==='broll'))return '\nSTORY LOCATION: this is a narrative music video, not a concert. The scene happens in the place the shot describes. If that is the place in the attached set photo, match it exactly: same architecture, materials and landscape. If it is another place, it is a real location of the same story and region, with a matching color treatment. Never a concert stage, stage lighting, an audience or a microphone stand. Reference photos of the singer give ONLY face, body and clothing: completely ignore the place, objects and light behind them.'
   const lock='\nLOCATION LOCK: the attached set photo is the one and only location of this whole video. Same building or landscape, floor, backdrop, structure, time of day and light.'
-  if(track==='broll')return lock+' Any detail or exterior must belong to that same place.'+(hasAudience&&!houseView?' Never show the audience area or empty seats: frame another part of the place.':'')
+  if(track==='broll')return '\nLOCATION LOCK: this shot happens in the same region, time of day, weather and light as the attached set photo, in that place or in its real surroundings. Do not copy the framing of the photo.'+(hasAudience&&!houseView?' Never show the audience area or empty seats: frame another part of the place.':'')
   // A foto de cenário é do lugar vazio; sem isto as cadeiras saem vazias quando a câmera olha para o público.
   const crowd=hasAudience?' FULL HOUSE: this is a live show with its audience present. Whenever any part of the audience area, seats, floor or balconies is visible, even dark or out of focus, it is packed with people facing the stage: never empty seats, empty rows or an empty floor. The set photo without people shows only the place, not the attendance.':''
   const identity=' Reference photos of the singer, the band and the microphone give ONLY faces, bodies, clothing and instruments: completely ignore the place, landscape, buildings, vehicles, people and light behind them, even when they show a different stage.'

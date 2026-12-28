@@ -46,7 +46,7 @@ window.atlas={
   antigravity:{status:async()=>null,onAuthStateChanged:()=>()=>{}},
   account:{onChanged:()=>()=>{}},
   neural:{getSnapshot:async()=>({accountId:null,enabled:false,personalMemoryCounts:null})},
-  workspace:{getOwnerStationAccess:async()=>({allowed:true})},
+  workspace:{getOwnerStationAccess:async()=>({allowed:!window.location.search.includes('manual')})},
   updates:{status:async()=>({state:'idle',currentVersion:'2.0.74'}),check:async()=>({state:'idle',currentVersion:'2.0.74'}),onChanged:()=>()=>{}}
 }
 window.testTour=setProductTourActive
@@ -99,9 +99,13 @@ async function main(){
       await wait('document.querySelector("nav[aria-label^=Ferramentas]")?.getAttribute("aria-label")==='+JSON.stringify('Ferramentas de '+name))
       await wait('document.querySelector("[role=tab][aria-selected=true]")?.textContent.trim()==='+JSON.stringify(name))
       assert.equal(await evalJs('document.querySelector("select[aria-label=Projeto]").value'),id)
-      assert.equal(await evalJs('document.querySelector("nav[aria-label^=Ferramentas] [aria-current=page]").textContent'),'LipSync')
+      assert.deepEqual(await barLabels(),['Clipe','Editor','Publicação','Calendário'])
     }
-    const sidebar=async label=>{if(label!=='Editor')await evalJs('Array.from(document.querySelectorAll("nav[aria-label^=Ferramentas] button")).find(b=>b.textContent.trim()==="Mais"||b.getAttribute("aria-expanded")!==null).click();true');await new Promise(r=>setTimeout(r,50));return evalJs('Array.from(document.querySelectorAll("nav[aria-label^=Ferramentas] button")).find(b=>b.textContent.trim()==='+JSON.stringify(label)+').click();true')}
+    const barLabels=()=>evalJs('Array.from(document.querySelectorAll("nav[aria-label^=Ferramentas] button")).map(b=>b.textContent.trim())')
+    const sidebar=async label=>{
+      if(label==='LipSync')return click('#lipsync')
+      return evalJs('Array.from(document.querySelectorAll("nav[aria-label^=Ferramentas] button")).find(b=>b.textContent.trim()==='+JSON.stringify(label)+').click();true')
+    }
     const choose=id=>evalJs('(()=>{const s=document.querySelector("select[aria-label=Projeto]");s.value='+JSON.stringify(id)+';s.dispatchEvent(new Event("change",{bubbles:true}));return true})()')
     const expanded=async expected=>{
       await wait('document.querySelector(\'aside[data-tour="sidebar"] button[aria-expanded]\')?.getAttribute("aria-expanded")==='+JSON.stringify(String(expected)))
@@ -147,8 +151,8 @@ async function main(){
     await evalJs('window.resolveLink();true')
     await new Promise(r=>setTimeout(r,150))
     await route('/musica/lipsync?producao=b')
-    await sidebar('Cortes')
-    await route('/musica/faixas/track-b?producao=b')
+    await sidebar('Clipe')
+    await route('/atlas-preview?cantor=channel%3Adaniel&musica=b&producao=b')
     await sidebar('LipSync')
     await selected('b','O Deus de Milagres')
     const neuralSelector='nav[aria-label="Navegação principal"] a[href="/neural"]'
@@ -228,7 +232,13 @@ async function main(){
     // Arquivo removido ou nova cena: volta a ficar elegível.
     await evalJs('window.completedProjectIds=[];window.dispatchEvent(new Event("focus"));true')
     await selected('a','O Céu Não Atrasou')
-    console.log('[project-sidebar-report] '+JSON.stringify({ok:true,scenarios:['remembered LipSync','top tabs','editor link','project selector','stale asynchronous navigation','cuts link','global home','Atlas Neural expandido e recolhido','explicit route','close active','close last','editor preserves expanded and collapsed menu','manual choice in editor persists on exit','viewport resize keeps manual choice','tour temporarily expands and restores preference','reload preserves both saved choices','completed projects excluded from tabs and picker, direct review retained, pending restored']}))
+    // Estação sem acesso ao Clipe: o passo a passo manual continua na barra.
+    await win.loadFile(html,{query:{manual:'1'}})
+    await wait('Boolean(document.querySelector("nav[aria-label^=Ferramentas]"))')
+    assert.deepEqual(await barLabels(),['Cortes','LipSync','Editor','Publicação','Calendário','Mais'])
+    await sidebar('Cortes')
+    await route('/musica/faixas/track-a?producao=a')
+    console.log('[project-sidebar-report] '+JSON.stringify({ok:true,scenarios:['remembered LipSync','top tabs','editor link','project selector','stale asynchronous navigation','clip link','global home','Atlas Neural expandido e recolhido','explicit route','close active','close last','editor preserves expanded and collapsed menu','manual choice in editor persists on exit','viewport resize keeps manual choice','tour temporarily expands and restores preference','reload preserves both saved choices','completed projects excluded from tabs and picker, direct review retained, pending restored','manual station keeps the step by step']}))
   }catch(error){console.error(error);process.exitCode=1}
   finally{win?.destroy();try{fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3,retryDelay:100})}catch{};app.exit(process.exitCode||0)}
 }

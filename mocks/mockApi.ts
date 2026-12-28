@@ -1,4 +1,4 @@
-import { normalizeChannelLinks, type ChannelLink, type ReleaseArtRequest, type ReleaseView } from '../src/shared/releasePackage'
+import { normalizeChannelLinks, type ChannelLink, type ReleaseArtRequest, type ReleaseUseResult, type ReleaseView } from '../src/shared/releasePackage'
 import { emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionCenterData, type ProductionArtworkKind } from '../src/shared/productionCenter'
 import { AI_PROVIDERS, type AiModelsSnapshot, type AiProviderId, type AiTestResult, type AiUsageEntry } from '../src/shared/aiModels/contracts'
 import type {
@@ -342,7 +342,6 @@ export const mockApi = {
     videoGet: async () => null,
     videoPrepare: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
     videoControl: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
-    gpuUrl: async () => '',
     chatGet: async () => ({ previewId: '', providers: [], messages: [] }),
     chatSend: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
     chatClear: async () => ({ previewId: '', providers: [], messages: [] }),
@@ -363,12 +362,12 @@ export const mockApi = {
     productionImportArt:async(_id:string,_kind:ProductionArtworkKind,_paths:string[]):Promise<ProductionCenterSnapshot>=>{throw new Error('Importação de arquivos disponível no aplicativo desktop.')},
     releaseGet:async(id:string):Promise<ReleaseView>=>{
       const project=projects.find(p=>p.id===id)
-      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),stage:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
+      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
     },
     releaseTexts:async(_id:string):Promise<ReleaseView>=>{throw new Error('Geração de textos disponível no aplicativo desktop.')},
     releaseReferences:async(_id:string,_paths:string[]):Promise<ReleaseView>=>{throw new Error('Referências disponíveis no aplicativo desktop.')},
     releaseArt:async(_id:string,_request:ReleaseArtRequest):Promise<ReleaseView>=>{throw new Error('Geração de imagens disponível no aplicativo desktop.')},
-    releaseUseArt:async(_id:string,_artId:string):Promise<ProductionCenterSnapshot>=>{throw new Error('Arte disponível no aplicativo desktop.')},
+    releaseUseArt:async(_id:string,_artId:string):Promise<ReleaseUseResult>=>{throw new Error('Arte disponível no aplicativo desktop.')},
     productionCreateFlow:async(_id:string):Promise<ProductionCenterSnapshot>=>{throw new Error('Criação do Flow disponível no aplicativo desktop.')},
 
     list: async (filters?: {
@@ -1394,6 +1393,10 @@ export const mockApi = {
     }),
     export: async () => null,
   },
+  finance: {
+    get: async () => null,
+    save: async <T,>(ledger: T) => ledger,
+  },
   settings: {
     get: async () => settings,
     update: async (patch: Partial<AppSettings>) => Object.assign(settings, patch),
@@ -1483,6 +1486,9 @@ export const mockApi = {
     reviewNeuralRule: async () => { throw new Error('Live Director disponível apenas no aplicativo.') },
     deleteShow: async () => { throw new Error('Live Director disponível apenas no aplicativo.') },
     assembleEditor: async () => { throw new Error('Live Director disponível apenas no aplicativo.') },
+    listSceneTakes: async () => [],
+    selectSceneTake: async () => { throw new Error('Live Director disponível apenas no aplicativo.') },
+    generateSceneTakes: async () => { throw new Error('Live Director disponível apenas no aplicativo.') },
     listTasks: async () => [],
     onTaskEvent: () => () => undefined,
   },

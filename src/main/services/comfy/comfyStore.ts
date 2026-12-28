@@ -603,3 +603,14 @@ export function listDownloadedLipSyncSources(projectId: string): Map<string, { s
   }
   return result
 }
+
+/** Prompt e imagem de cada vídeo que o projeto já gerou, para identificar os takes na tela. */
+export function listComfyOutputs(projectId: string): Array<{ outputPath: string; prompt: string; imagePath: string }> {
+  return getDb()
+    .prepare(
+      `SELECT j.output_path AS outputPath, j.prompt AS prompt, j.image_path AS imagePath
+         FROM comfy_jobs j JOIN comfy_batches b ON b.id = j.batch_id
+        WHERE b.project_id = ? AND j.output_path IS NOT NULL ORDER BY j.created_at`,
+    )
+    .all(projectId) as Array<{ outputPath: string; prompt: string; imagePath: string }>
+}

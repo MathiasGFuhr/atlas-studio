@@ -159,12 +159,6 @@ const SCENES = [
     waitMs: 1200,
   },
   {
-    name: '13-flow-studio',
-    hash: '#/musica/flow',
-    waitText: 'Flow',
-    waitMs: 1200,
-  },
-  {
     name: '14-lipsync-comfy',
     hash: '#/musica/lipsync',
     waitText: 'LipSync',

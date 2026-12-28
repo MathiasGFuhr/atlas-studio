@@ -86,17 +86,13 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/**
- * De quem é o lote. Sem projeto (Atlas Preview), o dono é a pasta de vídeos daquele Preview:
- * Previews diferentes geram ao mesmo tempo, cada um na sua GPU.
- */
-function batchOwner(batch: { projectId: string | null; outputDir: string }): string {
-  if (batch.projectId !== null) return batch.projectId
-  const dir = path.resolve(batch.outputDir)
-  const marker = `${path.sep}video-production${path.sep}`
-  const at = dir.indexOf(marker)
-  return at < 0 ? dir : dir.slice(0, at)
-}
+/** Placa manual que responde sem ComfyUI por este tempo foi desligada, não está só reiniciando. */
+const MANUAL_GONE_LIMIT_MS = 3 * 60_000
+const RECOVER_RETRY_MS = 60_000
+const ON_SERVER: ComfyJob['status'][] = ['uploading', 'queued', 'downloading']
+
+/** Lotes sem projeto (Atlas Preview) são separados pela pasta de saída: um clipe não bloqueia o outro. */
+const batchOwner = (batch: { projectId: string | null; outputDir: string }) => batch.projectId ?? `pasta:${path.resolve(batch.outputDir)}`
 
 /**
  * Janela deslizante sobre a fila do ComfyUI: mantém até `queueSize` cenas enviadas, baixa cada
@@ -124,7 +120,9 @@ export class ComfyQueueService {
   private readonly verifiedLtx25Pods = new Set<string>()
   private readonly clientId = randomUUID()
   private readonly downloads = new Map<string, Promise<void>>()
+  private readonly pendingDownloadPaths = new Set<string>()
   private readonly downloadingProjects = new Map<string, string>()
+  private readonly goneSince = new Map<string, { since: number; triedAt: number }>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private ticking: Promise<void> | null = null
   private unreachableStreak = 0
@@ -174,14 +172,13 @@ export class ComfyQueueService {
     this.timer = null
   }
 
-  startBatch(input: { projectId: string | null; outputDir: string; scenes: ComfyScenePlan[]; reuseExistingOutputs?: boolean; queueSizeLimit?: number; baseUrl?: string }): ComfyBatchView {
+  startBatch(input: { projectId: string | null; outputDir: string; scenes: ComfyScenePlan[]; reuseExistingOutputs?: boolean; queueSizeLimit?: number }): ComfyBatchView {
     if (input.scenes.length === 0) throw new Error('Nenhuma cena pronta para enviar.')
     const active = this.store.activeBatches()
-    const owner = batchOwner(input)
-    if (active.some((batch) => batchOwner(batch) === owner)) {
+    if (active.some((batch) => batchOwner(batch) === batchOwner(input))) {
       throw new Error('Este projeto já está gerando. Minimize o painel e abra outro projeto para o próximo vídeo.')
     }
-    if ([...this.downloadingProjects.values()].includes(owner)) {
+    if ([...this.downloadingProjects.values()].includes(batchOwner(input))) {
       throw new Error('Aguarde o download da sessão anterior deste projeto terminar antes de iniciar outro lote.')
     }
     const reuseExistingOutputs = input.reuseExistingOutputs !== false
@@ -197,7 +194,7 @@ export class ComfyQueueService {
         const workflow = this.store.getWorkflow()
         if (!workflow || !config.workflowMapping || config.workflowPreset === 'custom') throw new Error('Selecione um workflow LTX oficial para GPU automática.')
         setup = { workflow, mapping: config.workflowMapping, baseUrl: '', queueSize: config.queueSize, trimToAudio: config.trimToAudio, cropTo1080p: Boolean(config.cropTo1080p), managedRunpod: { preset: config.workflowPreset } }
-      } else setup = this.requireSetup(undefined, input.baseUrl)
+      } else setup = this.requireSetup()
       setup = { ...setup, reuseExistingOutputs, ...(input.queueSizeLimit ? { queueSize: Math.min(setup.queueSize, Math.max(1, Math.floor(input.queueSizeLimit))) } : {}) }
     }
 
@@ -289,6 +286,121 @@ export class ComfyQueueService {
     return this.view(batchId)
   }
 
+  /** Pergunta ao endereço se o ComfyUI atende. `gone`: respondeu que não há ComfyUI ali, então não é falta de internet. */
+  private async probe(client: ComfyApi): Promise<{ ok: boolean; gone: boolean; message: string }> {
+    try {
+      await client.queue()
+      return { ok: true, gone: false, message: '' }
+    } catch (error) {
+      return { ok: false, gone: error instanceof ComfyUnreachableError && error.status !== undefined, message: errorMessage(error) }
+    }
+  }
+
+  /** Antes de um lote novo: se a placa informada não atende, procura outra do usuário já ligada. Nunca contrata GPU. */
+  async refreshServer(): Promise<void> {
+    const config = this.store.getConfig()
+    if (config.lipsyncRunpodAutomatic || !this.recoverConnection) return
+    if (config.baseUrl && (await this.probe(this.createClient(config.baseUrl))).ok) return
+    await this.recoverConnection().catch(() => null)
+  }
+
+  /**
+   * Passa um lote pausado para a GPU escolhida agora; as cenas prontas ficam e só as que faltam voltam à fila.
+   * Recusa enquanto a GPU antiga ainda tiver cena deste lote, para não pagar a mesma cena duas vezes.
+   * `onlyIfGone`: retomada comum, que só troca de endereço quando a GPU do lote não existe mais.
+   */
+  async useCurrentServer(batchId: string, options: { onlyIfGone?: boolean } = {}): Promise<void> {
+    const { onlyIfGone = false } = options
+    const eligible = () => this.store.getBatch(batchId)?.status === 'paused'
+    const setup = this.store.getBatchSetup?.(batchId)
+    if (!setup || !this.store.updateBatchSetup || !eligible()) return
+    const automatic = Boolean(this.store.getConfig().lipsyncRunpodAutomatic)
+    if (onlyIfGone && (automatic || setup.managedRunpod)) return
+    if (automatic && setup.managedRunpod) return
+    if (setup.managedRunpod && (setup.baseUrl || this.preparations.has(batchId))) {
+      throw new Error('A GPU automática deste lote ainda está ligada. Aguarde as cenas em andamento terminarem para trocar de placa.')
+    }
+
+    const old = setup.baseUrl && !setup.podReleased
+      ? await this.probe(this.createClient(setup.baseUrl, batchId))
+      : { ok: false, gone: true, message: '' }
+    if (old.ok && onlyIfGone) return
+    let gone = old.gone
+    if (!automatic) {
+      const chosen = this.store.getConfig().baseUrl
+      if (old.ok && (!chosen || chosen === setup.baseUrl)) return
+      const answers = Boolean(chosen) && chosen !== setup.baseUrl && (await this.probe(this.createClient(chosen))).ok
+      // A placa nova atendeu: há internet, então a antiga caiu mesmo.
+      if (answers) gone ||= !old.ok
+      else if (gone) await this.recoverConnection?.().catch(() => null)
+      const target = this.store.getConfig().baseUrl
+      // Sem outra placa: o lote continua esperando a mesma voltar.
+      if (!target || target === setup.baseUrl) return
+    }
+    if (!old.ok && !gone) {
+      if (onlyIfGone) return
+      throw new Error(`Não foi possível confirmar que a placa antiga foi desligada. (${old.message})`)
+    }
+    await this.ticking
+    // Outra ação pode ter mexido no lote durante as conferências.
+    if (!eligible()) return
+    const jobs = this.store.listJobs(batchId)
+    if (jobs.some((job) => this.downloads.has(job.id))) {
+      if (onlyIfGone) return
+      throw new Error('Um vídeo pronto ainda está sendo baixado da placa antiga. Aguarde alguns instantes e tente de novo.')
+    }
+    if (old.ok && jobs.some((job) => ON_SERVER.includes(job.status))) {
+      throw new Error('A placa antiga ainda está gerando cenas deste lote. Aguarde terminarem ou desligue-a na RunPod antes de trocar.')
+    }
+
+    let managedRunpod: ComfyBatchSetup['managedRunpod']
+    if (automatic) {
+      const config = this.store.getConfig()
+      if (!this.managedRunpod) throw new Error('GPU automática indisponível.')
+      this.managedRunpod.validateStart()
+      if (config.workflowPreset === 'custom' || JSON.stringify(this.store.getWorkflow()) !== JSON.stringify(setup.workflow)) {
+        throw new Error('O modelo escolhido não é mais o deste lote. Volte ao modelo anterior ou encerre a geração antes de usar a GPU automática.')
+      }
+      managedRunpod = { preset: config.workflowPreset }
+    }
+    this.moveBatch(batchId, setup, managedRunpod)
+  }
+
+  /** Aponta o lote para outra placa e devolve à fila o que estava na antiga e não virou vídeo. */
+  private moveBatch(batchId: string, setup: ComfyBatchSetup, managedRunpod?: ComfyBatchSetup['managedRunpod']) {
+    this.store.updateBatchSetup!(
+      batchId,
+      { ...setup, baseUrl: managedRunpod ? '' : this.store.getConfig().baseUrl, managedRunpod, podReleased: undefined },
+      managedRunpod ? '' : this.currentComfyAuth(),
+    )
+    for (const job of this.store.listJobs(batchId)) {
+      if (!ON_SERVER.includes(job.status)) continue
+      this.downloadFailures.delete(job.id)
+      this.store.updateJob(job.id, { status: 'pending', promptId: null, output: null, error: null })
+    }
+    this.goneSince.delete(batchId)
+    this.unreachableStreak = 0
+    this.store.updateBatch(batchId, { lastError: null })
+    this.log('comfy.batch.server_changed', { batchId, automatic: Boolean(managedRunpod) })
+  }
+
+  /**
+   * Placa manual que caiu com o lote gerando: passados alguns minutos, continua em outra do usuário já ligada.
+   * Falta de internet não conta, porque a placa pode seguir gerando. Nunca contrata GPU.
+   */
+  private async followToNewServer(batchId: string, setup: ComfyBatchSetup, client: ComfyApi): Promise<void> {
+    if (setup.managedRunpod || !this.recoverConnection || !this.store.updateBatchSetup || !this.store.getBatchSetup?.(batchId)) return
+    if (!(await this.probe(client)).gone) { this.goneSince.delete(batchId); return }
+    const now = this.now(), state = this.goneSince.get(batchId) ?? { since: now, triedAt: now }
+    this.goneSince.set(batchId, state)
+    if (now - state.since < MANUAL_GONE_LIMIT_MS || (state.triedAt > state.since && now - state.triedAt < RECOVER_RETRY_MS)) return
+    state.triedAt = now
+    const url = await this.recoverConnection().catch(() => null)
+    if (!url || url === setup.baseUrl || this.store.getBatch(batchId)?.status !== 'running') return
+    if (this.store.listJobs(batchId).some((job) => this.downloads.has(job.id))) return
+    this.moveBatch(batchId, setup)
+  }
+
   /** Recupera downloads antigos ou finalizados antes do checkpoint SQLite.
    * Não altera uploads, prompts remotos ativos ou downloads em andamento.
    */
@@ -323,8 +435,6 @@ export class ComfyQueueService {
     const setup = this.store.getBatchSetup?.(batchId)
     const missing = this.store.listJobs(batchId).some(job => job.status !== 'done')
     if (setup?.podReleased && missing) {
-      // Sem projeto é Atlas Preview: o endereço geral pode ser a GPU de outro trabalho.
-      if (batch.projectId === null) throw new Error('A GPU deste clipe já foi apagada. Na tela do Preview, informe a nova GPU e gere as cenas que faltam.')
       // A GPU deste lote já foi apagada: as cenas que faltam vão para o ComfyUI conectado agora.
       const baseUrl = this.store.getConfig().baseUrl
       if (!baseUrl || baseUrl === setup.baseUrl) throw new Error('A GPU deste clipe já foi apagada. Conecte outra GPU na aba LipSync e retome as cenas que faltam.')
@@ -421,16 +531,14 @@ export class ComfyQueueService {
     this.timer.unref?.()
   }
 
-  /** `ownUrl`: endereço do próprio projeto, usado no lugar do endereço geral. */
-  private requireSetup(batchId?: string, ownUrl?: string): ComfyBatchSetup {
+  private requireSetup(batchId?: string): ComfyBatchSetup {
     const pinned = batchId ? this.store.getBatchSetup?.(batchId) : null
     if (pinned) return pinned
     const config = this.store.getConfig()
     const workflow = this.store.getWorkflow()
-    const baseUrl = ownUrl || config.baseUrl
-    if (!baseUrl) throw new Error('Informe a URL do ComfyUI em Configurações.')
+    if (!config.baseUrl) throw new Error('Informe a URL do ComfyUI em Configurações.')
     if (!workflow || !config.workflowMapping) throw new Error('Importe o workflow (formato API) em Configurações.')
-    return { workflow, mapping: config.workflowMapping, baseUrl, queueSize: config.queueSize, trimToAudio: config.trimToAudio, cropTo1080p: Boolean(config.cropTo1080p) }
+    return { workflow, mapping: config.workflowMapping, baseUrl: config.baseUrl, queueSize: config.queueSize, trimToAudio: config.trimToAudio, cropTo1080p: Boolean(config.cropTo1080p) }
   }
 
   private async runTick() {
@@ -549,6 +657,7 @@ export class ComfyQueueService {
       }
       this.store.updateBatch(batch.id, { lastError: error.message })
       await this.noteUnreachable(batch.id, setup)
+      if (batch.status === 'running') await this.followToNewServer(batch.id, setup, client)
       return
     }
 
@@ -609,6 +718,10 @@ export class ComfyQueueService {
       } else {
         await this.noteUnreachable(batch.id, setup)
       }
+      // Só downloads com falha restando também indicam placa desligada.
+      if (!reachable || this.store.listJobs(batch.id).some((job) => job.status === 'downloading' && job.error && !this.downloads.has(job.id))) {
+        await this.followToNewServer(batch.id, setup, client)
+      } else this.goneSince.delete(batch.id)
     } else if (current?.status === 'paused') {
       this.unreachableStreak = 0
       this.unreachableSince.delete(batch.id)
@@ -809,7 +922,10 @@ export class ComfyQueueService {
     if (path.resolve(outputDir) !== path.resolve(batch.outputDir)) {
       this.store.updateBatch(batch.id, { outputDir })
     }
-    const dest = uniqueLipsyncVideoPath(outputDir, job.sceneNumber, ext)
+    // Downloads simultâneos da mesma cena (takes) ainda não criaram o arquivo: o nome fica reservado.
+    const dest = uniqueLipsyncVideoPath(outputDir, job.sceneNumber, ext, [...this.pendingDownloadPaths]
+      .filter((file) => path.dirname(file) === path.resolve(outputDir)).map((file) => path.basename(file)))
+    this.pendingDownloadPaths.add(path.resolve(dest))
     const task = client
       .download(output, dest)
       .then(async (saved) => {
@@ -869,6 +985,7 @@ export class ComfyQueueService {
       .finally(() => {
         this.downloads.delete(job.id)
         this.downloadingProjects.delete(job.id)
+        this.pendingDownloadPaths.delete(path.resolve(dest))
       })
     this.downloads.set(job.id, task)
     this.downloadingProjects.set(job.id, batchOwner(batch))

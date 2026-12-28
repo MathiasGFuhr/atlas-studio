@@ -191,6 +191,8 @@ export type CutVocalCandidate = {
   requiresLipSync: boolean
   intervalClass: string
   editorialLyricExcerpt?: string | null
+  /** Escolhido no editor de música: dispensa a confirmação por legenda. */
+  editorChoice?: string
 }
 
 /**
@@ -204,6 +206,7 @@ export function isCutActivelySung(
   cleanCaptions: ReadonlyArray<PreviewCaption>,
 ): boolean {
   if (!cut.requiresLipSync) return false
+  if (cut.editorChoice === 'canto') return true
   if (NON_SINGING_INTERVAL_CLASSES.has(cut.intervalClass)) return false
 
   if (cleanCaptions.length > 0) {

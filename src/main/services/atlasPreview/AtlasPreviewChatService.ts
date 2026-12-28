@@ -11,12 +11,16 @@ import type {
   PreviewAiSendInput,
   PreviewAiSendResult,
 } from '../../../shared/atlasPreview/chat'
+import { isObjectReferenceKey, MAX_SCENE_OBJECTS } from '../../../shared/atlasPreview/storyObjects'
 import { PreviewAiActionSchema } from '../../../shared/atlasPreview/chat'
-import { voiceFromText, type PreviewVoice } from '../../../shared/atlasPreview/voices'
+import { usableVoiceTurns, voiceFromText, voiceTakes, type PreviewVoice } from '../../../shared/atlasPreview/voices'
+import { readPreviewVoices } from './previewVoiceStore'
 import {
   StageLayoutSchema,
   normalizeStageLayout,
   normalizeStageName,
+  beatStage,
+  automationRunning,
   crowdSinging,
   resolvePreviewVideoEngine,
   stageDetailCameraName,
@@ -32,6 +36,8 @@ import {
   type StageEntity,
   type StageLayout,
 } from '../../../shared/atlasPreview/contracts'
+import { fitPresentation, PRESENTATIONS } from '../../../shared/atlasPreview/presentations'
+import { freshAngle, sceneAngle, SHOT_ANGLES, spreadAngles, type ShotAngle } from '../../../shared/atlasPreview/shotAngles'
 import { retimeMotion, splitMotion } from '../../../shared/atlasPreview/timeline'
 import { captionsInRange, filterHallucinatedPreviewCaptions } from '../../../shared/atlasPreview/captions'
 import { projectRepository } from '../../repositories/projectRepository'
@@ -43,7 +49,10 @@ import { saveComfyConfig } from '../comfy'
 import { analyzeFlowMusic } from '../flow/FlowMusicPlanService'
 import {
   applyPreviewBatchMutation,
+  assertVideosIdle,
+  generatePreviewImages,
   waitForPreviewIdle,
+  openingsFromOtherPreviews,
   shotsFromOtherPreviews,
   getPreviewProjectDir,
   patchPreview,
@@ -405,6 +414,14 @@ function resolveCameraId(
   return layout.cameras[0]!.id
 }
 
+/** Ângulo depois da ação. Câmera do mapa escolhida pelo nome manda, a não ser que a ação também traga um ângulo. */
+function nextSceneAngle(track: PreviewTrack, action: { angle?: ShotAngle; cameraId?: string; cameraName?: string }, current: ShotAngle | undefined): ShotAngle | undefined {
+  if (track !== 'singer' && track !== 'band') return undefined
+  const usable = (angle: ShotAngle | undefined) => (track === 'singer' && angle === 'detail' ? undefined : angle)
+  if (usable(action.angle)) return action.angle
+  return action.cameraId || action.cameraName ? undefined : usable(current)
+}
+
 const CAMERA_REFERENCE_KEYS = ['front', 'left', 'right', 'rear'] as const
 
 /** Referências de um papel. Dupla e foto de câmera têm chaves próprias na produção automática. */
@@ -440,6 +457,11 @@ function findReferences(
   return present([findReferenceByRoleOrName(project, want)])
 }
 
+/** Imagens (de qualquer versão) dos objetos que voltam no clipe: valem em toda faixa, ao contrário do microfone. */
+function storyObjectIds(project: PreviewProject): Set<string> {
+  return new Set((project.automation?.references ?? []).filter((j) => isObjectReferenceKey(j.key)).flatMap((j) => [j.referenceId, ...(j.historyReferenceIds ?? [])]).filter((id): id is string => Boolean(id)))
+}
+
 function findReferenceByRoleOrName(
   project: PreviewProject,
   want: 'singer' | 'band' | 'stage' | 'object' | 'camera' | 'audience',
@@ -459,7 +481,8 @@ function findReferenceByRoleOrName(
   }
   const byAuto = project.automation?.references.find((r) => r.key === want)?.referenceId
   if (byAuto) return project.references.find((r) => r.id === byAuto)
-  return project.references.find((r) => r.role === want)
+  const story = storyObjectIds(project)
+  return project.references.find((r) => r.role === want && !story.has(r.id))
 }
 
 function resolveReferenceIds(
@@ -469,16 +492,13 @@ function resolveReferenceIds(
   roles?: Array<'singer' | 'band' | 'stage' | 'object' | 'camera' | 'audience'>,
   fallbackIds?: string[],
   cameraId?: string,
-  start?: number,
 ): string[] {
-  // A cena que abre o clipe é o único B-roll que mostra o artista.
-  const opening = track === 'broll' && start !== undefined && start < 0.05
   const validSet = new Set(project.references.map((r) => r.id))
+  const story = storyObjectIds(project)
   const isForbiddenForNonVocal = (refId: string) => {
-    if (track === 'singer') return false
+    if (track === 'singer' || story.has(refId)) return false
     const ref = project.references.find((r) => r.id === refId)
     if (!ref) return true
-    if (opening && ref.role !== 'object') return false
     if (ref.role === 'singer' || ref.role === 'object' || ref.role === 'camera') return true
     return /character\s*sheet|cantor|dupla|microfone|palco completo/i.test(ref.name)
   }
@@ -508,7 +528,8 @@ function resolveReferenceIds(
       .filter((id) => !isForbiddenForNonVocal(id))
   }
 
-  return [...new Set(picked)].slice(0, 3)
+  const all = [...new Set(picked)]
+  return [...all.filter((id) => !story.has(id)).slice(0, 3), ...all.filter((id) => story.has(id)).slice(0, MAX_SCENE_OBJECTS)]
 }
 
 const CROWD_SINGING_RULE = 'AUDIENCE SINGING SHOT: the crowd sings along with open mouths; DO NOT depict the lead singer at a vocal microphone and no oversized floating props.'
@@ -618,9 +639,8 @@ function allowedCoverTracks(project: PreviewProject, tracks: readonly PreviewTra
   return allowed.length ? allowed : ['broll']
 }
 
-const COVER_SETTING = { show: 'live concert', studio: 'studio session', acoustic: 'intimate acoustic session', clip: 'music video set' } as const
-const coverSetting = (project: PreviewProject) => COVER_SETTING[project.automation?.config.presentation ?? 'show']
-const EMPTY_COVER = 'Photorealistic atmospheric detail of the light beams, haze and set architecture of this same location, matching its light and materials. No people, no silhouettes.'
+const coverSetting = (project: PreviewProject) => PRESENTATIONS[project.automation?.config.presentation ?? 'show'].cover
+const EMPTY_COVER = 'Real photographic cutaway of the surroundings of this same location, at the same time of day and in the same natural light: architecture, vegetation, street or sky, whichever truly belongs there, with gentle natural movement. No people, no silhouettes, no musical instruments, no microphones, no stage equipment.'
 
 const sameDraft = (a: SceneDraft, b: SceneDraft) => JSON.stringify(a) === JSON.stringify(b)
 
@@ -755,6 +775,10 @@ export function executePreviewAiActions(params: {
   for (const action of actions) {
     const layout = helpers.stage(project.layoutId)
     try {
+      if (!project.aiCameras && (action.kind === 'add_camera' || action.kind === 'update_camera' || action.kind === 'delete_camera')) {
+        applied.push({ kind: action.kind, status: 'skipped', summary: 'As câmeras não mudaram: ligue "A IA pode mexer nas câmeras" em Palco e câmeras.', error: 'Sem permissão para mexer nas câmeras.' })
+        continue
+      }
       if (action.kind === 'add_scene') {
         const fitted = fitNonOverlappingInterval(
           project.scenes,
@@ -776,7 +800,7 @@ export function executePreviewAiActions(params: {
         }
         const singing = action.track === 'audience' && action.singing === true
         const cameraId = resolveCameraId(layout, action.track, action.cameraId, action.cameraName)
-        const referenceIds = resolveReferenceIds(project, action.track, action.referenceIds, action.referenceRoles, undefined, cameraId, fitted.start)
+        const referenceIds = resolveReferenceIds(project, action.track, action.referenceIds, action.referenceRoles, undefined, cameraId)
         const imagePrompt = enforceVocalPromptSafety(action.track, action.imagePrompt, singing)
         const videoPrompt =
           action.videoPrompt?.trim() ||
@@ -792,9 +816,11 @@ export function executePreviewAiActions(params: {
           end: fitted.end,
           imagePrompt,
           videoPrompt: videoPrompt.slice(0, 8000),
-          engine: resolvePreviewVideoEngine({ track: action.track, singing }),
+          engine: resolvePreviewVideoEngine({ track: action.track, singing, stageLights: action.stageLights }),
           ...(action.track === 'audience' ? { singing } : {}),
+          ...(action.track === 'broll' && action.stageLights ? { stageLights: true } : {}),
           voice: nextSceneVoice(layout, action.track, action.voice, undefined, null),
+          angle: nextSceneAngle(action.track, action, action.track === 'singer' || action.track === 'band' ? freshAngle(project.scenes, action.track, fitted.start) : undefined),
           layoutId: layout.id,
           cameraId,
           referenceIds,
@@ -861,7 +887,7 @@ export function executePreviewAiActions(params: {
             : target.cameraId
         const nextRefIds =
           action.referenceIds || action.referenceRoles || nextTrack !== target.track
-            ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId, fitted.start)
+            ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId)
             : target.referenceIds
         const wasSinging = crowdSinging(target)
         const singing = nextTrack === 'audience' && (action.singing ?? wasSinging)
@@ -880,9 +906,11 @@ export function executePreviewAiActions(params: {
           end: fitted.end,
           imagePrompt: nextImagePrompt,
           videoPrompt: (action.videoPrompt ?? target.videoPrompt).slice(0, 8000),
-          engine: resolvePreviewVideoEngine({ track: nextTrack, singing }),
+          engine: resolvePreviewVideoEngine({ track: nextTrack, singing, stageLights: action.stageLights ?? target.stageLights }),
+          stageLights: nextTrack === 'broll' ? action.stageLights ?? target.stageLights : undefined,
           singing: nextTrack === 'audience' ? singing : undefined,
           voice,
+          angle: nextSceneAngle(nextTrack, action, target.angle),
           cameraId: nextCameraId,
           referenceIds: voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds,
           motion: action.motion
@@ -899,14 +927,16 @@ export function executePreviewAiActions(params: {
             kind: action.kind,
             status: wantsImage ? 'applied' : 'skipped',
             sceneId: target.id,
-            summary: wantsImage ? `"${target.title}" pronta para gerar uma nova imagem` : `"${target.title}" já estava assim; nada mudou.`,
+            summary: wantsImage ? `"${target.title}" vai ganhar uma nova imagem` : `"${target.title}" já estava assim; nada mudou.`,
           })
           continue
         }
         const visualChanged =
           nextDraft.track !== target.track ||
           nextDraft.imagePrompt !== target.imagePrompt ||
+          Boolean(nextDraft.stageLights) !== beatStage(target) ||
           nextDraft.cameraId !== target.cameraId ||
+          nextDraft.angle !== target.angle ||
           JSON.stringify(nextDraft.referenceIds) !== JSON.stringify(target.referenceIds)
         Object.assign(target, nextDraft)
         if (visualChanged) {
@@ -945,6 +975,12 @@ export function executePreviewAiActions(params: {
           if (typeof action.toSec === 'number' && s.start >= action.toSec - 0.001) return false
           return true
         })
+        const varied = new Map((['singer', 'band'] as const).flatMap((track) => {
+          const list = candidates.filter((s) => (action.track ?? s.track) === track).sort((a, b) => a.start - b.start)
+          // Começa por outro ponto quando a primeira cena já usa o primeiro ângulo: pedir de novo muda todas.
+          const angles = spreadAngles(track, list.length, spreadAngles(track, 1)[0] === list[0]?.angle ? 1 : 0)
+          return list.map((s, i): [string, ShotAngle] => [s.id, angles[i]])
+        }))
         let updatedCount = 0
         for (const target of candidates) try {
           if (isSceneBusy(target)) continue
@@ -962,7 +998,7 @@ export function executePreviewAiActions(params: {
               : target.cameraId
           const nextRefIds =
             action.referenceIds || action.referenceRoles || nextTrack !== target.track
-              ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId, target.start)
+              ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId)
               : target.referenceIds
           const rawImgPrompt =
             action.imagePrompt != null
@@ -994,9 +1030,11 @@ export function executePreviewAiActions(params: {
             end: fitted.end,
             imagePrompt: nextImagePrompt,
             videoPrompt: nextVideoPrompt,
-            engine: resolvePreviewVideoEngine({ track: nextTrack, singing }),
+            engine: resolvePreviewVideoEngine({ track: nextTrack, singing, stageLights: action.stageLights ?? target.stageLights }),
+            stageLights: nextTrack === 'broll' ? action.stageLights ?? target.stageLights : undefined,
             singing: nextTrack === 'audience' ? singing : undefined,
             voice,
+            angle: nextSceneAngle(nextTrack, { ...action, angle: action.angle === 'vary' ? varied.get(target.id) : action.angle }, target.angle),
             cameraId: nextCameraId,
             referenceIds: voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds,
             motion: retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start),
@@ -1013,7 +1051,9 @@ export function executePreviewAiActions(params: {
           const visualChanged =
             nextDraft.track !== target.track ||
             nextDraft.imagePrompt !== target.imagePrompt ||
+            Boolean(nextDraft.stageLights) !== beatStage(target) ||
             nextDraft.cameraId !== target.cameraId ||
+            nextDraft.angle !== target.angle ||
             JSON.stringify(nextDraft.referenceIds) !== JSON.stringify(target.referenceIds)
           Object.assign(target, nextDraft)
           if (visualChanged) {
@@ -1076,7 +1116,7 @@ export function executePreviewAiActions(params: {
         const nextDraft: SceneDraft = {
           ...toSceneDraft(target),
           track: nextTrack,
-          engine: resolvePreviewVideoEngine({ track: nextTrack, singing: crowdSinging(target) }),
+          engine: resolvePreviewVideoEngine({ track: nextTrack, singing: crowdSinging(target), stageLights: target.stageLights }),
           singing: nextTrack === 'audience' ? crowdSinging(target) : undefined,
           start: fitted.start,
           end: fitted.end,
@@ -1242,7 +1282,7 @@ export function executePreviewAiActions(params: {
           if (!fitted) continue
           const cameraId = resolveCameraId(layout, track)
           const referenceIds = resolveReferenceIds(project, track)
-          const title = track === 'audience' ? 'Plateia · transição' : track === 'band' ? 'Banda · transição' : 'Detalhe de palco · transição'
+          const title = track === 'audience' ? 'Plateia · transição' : track === 'band' ? 'Banda · transição' : 'Arredores · transição'
           const imagePrompt = enforceVocalPromptSafety(
             track,
             track === 'audience'
@@ -1261,6 +1301,7 @@ export function executePreviewAiActions(params: {
             engine: resolvePreviewVideoEngine({ track }),
             layoutId: layout.id,
             cameraId,
+            ...(track === 'band' ? { angle: freshAngle(project.scenes, track, fitted.start) } : {}),
             referenceIds,
             motion: [],
             locked: false,
@@ -1385,7 +1426,7 @@ export function executePreviewAiActions(params: {
               referenceIds: [...new Set(refIds)],
             }
             draft.entities.push(entity)
-            if (action.createDetailCamera && draft.cameras.length < 32) {
+            if (action.createDetailCamera && project.aiCameras && draft.cameras.length < 32) {
               const camName = normalizeStageName(
                 action.detailCameraName ?? stageDetailCameraName(entityName),
                 'Close',
@@ -1524,8 +1565,9 @@ export function executePreviewAiActions(params: {
           applied.push({ kind: action.kind, status: 'skipped', summary: `Câmera "${action.cameraName ?? action.cameraId ?? '?'}" não encontrada.`, error: 'Câmera inexistente.' })
           continue
         }
-        if (existing.locked && action.locked !== false) {
-          applied.push({ kind: action.kind, status: 'skipped', summary: `Câmera "${existing.name}" está travada.`, error: 'Câmera travada.' })
+        // O cadeado é a garantia do usuário: só ele destrava.
+        if (existing.locked) {
+          applied.push({ kind: action.kind, status: 'skipped', summary: `Câmera "${existing.name}" está travada. Destrave em Palco e câmeras.`, error: 'Câmera travada.' })
           continue
         }
         let nextName = existing.name
@@ -1673,6 +1715,7 @@ export function executePreviewAiActions(params: {
         if (action.formation !== undefined) project.automation.config.formation = action.formation
         if (action.withBand !== undefined) project.automation.config.withBand = action.withBand
         if (action.audience !== undefined) project.automation.config.audience = action.audience
+        project.automation.config = fitPresentation(project.automation.config)
         detailsChanged = true
         applied.push({
           kind: action.kind,
@@ -1812,6 +1855,8 @@ export async function sendPreviewChat(
     context,
     memories: memories.block,
     usedElsewhere: shotsFromOtherPreviews(input.previewId, 50),
+    openings: openingsFromOtherPreviews(input.previewId),
+    crowdTakes: currentProject.automation?.config.audience === false ? [] : voiceTakes(usableVoiceTurns(readPreviewVoices(getPreviewProjectDir(input.previewId), input.previewId))).filter((t) => t.voice === 'crowd'),
     history,
     userText: userMessage.text,
     playheadSec: input.playheadSec ?? null,
@@ -1829,6 +1874,29 @@ function inApplyOrder<T>(previewId: string, apply: () => Promise<T>): Promise<T>
   applyTails.set(previewId, turn)
   void turn.catch(() => undefined).then(() => { if (applyTails.get(previewId) === turn) applyTails.delete(previewId) })
   return turn
+}
+
+/**
+ * Pedir a mudança numa cena já é o pedido da imagem: ela é enviada sem outro clique (imagens não têm custo).
+ * Devolve null quando não há o que enviar daqui, porque a criação automática ainda vai fazer esta cena com o texto novo.
+ */
+async function generateAskedScene(previewId: string, sceneId: string): Promise<{ project: PreviewProject; action: PreviewAiAppliedAction } | null> {
+  await waitForPreviewIdle(previewId)
+  const current = syncPreview(previewId)
+  const scene = current.scenes.find((s) => s.id === sceneId)
+  if (!scene) return null
+  if (!scene.images.length && automationRunning(current.automation) && current.automation?.sceneReferences[sceneId]) return null
+  const base = { kind: 'mark_regenerate' as const, sceneId, start: scene.start }
+  try {
+    assertVideosIdle(previewId)
+    const project = await generatePreviewImages(previewId, current.revision, [sceneId], true, true)
+    return { project, action: { ...base, status: 'applied', summary: `Criando a nova imagem de "${scene.title}"` } }
+  } catch (err) {
+    return {
+      project: syncPreview(previewId),
+      action: { ...base, status: 'skipped', summary: 'O texto novo está salvo, mas a imagem não começou.', error: err instanceof Error ? err.message : String(err) },
+    }
+  }
 }
 
 async function applyPreviewReply(
@@ -2086,6 +2154,17 @@ async function applyPreviewReply(
         error: err instanceof Error ? err.message : String(err),
       })
     }
+  }
+
+  const askedSceneId = input.selectedSceneId
+  if (askedSceneId && regenSceneIds.has(askedSceneId)) {
+    const sent = await generateAskedScene(input.previewId, askedSceneId)
+    if (sent) {
+      updatedProject = sent.project
+      appliedActions.push(sent.action)
+    }
+    // Se o envio falhou, o botão de gerar continua disponível para tentar de novo.
+    if (sent?.action.status !== 'skipped') regenSceneIds.delete(askedSceneId)
   }
 
   const recommendedGenerateSceneIds = [...regenSceneIds]

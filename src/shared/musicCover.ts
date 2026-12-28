@@ -1,4 +1,5 @@
-export const MUSIC_COVER_SIZE = 1400
+/** Tamanho sugerido pela SomVibe para a capa das plataformas. */
+export const MUSIC_COVER_SIZE = 3000
 export const MUSIC_COVER_MIN_ZOOM = 1
 export const MUSIC_COVER_MAX_ZOOM = 3
 export const MUSIC_COVER_JPEG_QUALITY = 0.95
@@ -34,7 +35,7 @@ export function clampCoverZoom(zoom: number): number {
 }
 
 /**
- * Calcula posição e tamanho exatos para preencher o quadrado 1400×1400 (estilo cover)
+ * Calcula posição e tamanho exatos para preencher o quadrado da capa (estilo cover)
  * sem deixar faixas vazias nas bordas ao arrastar ou aplicar zoom.
  */
 export function computeCoverDrawLayout(input: CoverLayoutInput): CoverDrawLayout {
@@ -80,5 +81,5 @@ export function buildCoverOutputFilename(sourceName?: string | null): string {
     .replace(/\s+/g, ' ')
     .trim()
   const base = stem || 'capa-musica'
-  return `${base}-1400x1400.jpg`
+  return `${base}-${MUSIC_COVER_SIZE}x${MUSIC_COVER_SIZE}.jpg`
 }

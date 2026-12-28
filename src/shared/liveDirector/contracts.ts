@@ -1582,3 +1582,29 @@ export function validateLiveDirectionPlan(
     warnings,
   }
 }
+
+export interface LiveDirectorSceneTake {
+  path: string
+  url: string
+  createdAt: string
+  /** Direção de take usada no prompt, quando o vídeo saiu de uma fila do Atlas. */
+  optionId: 'sustain' | 'approach' | 'stage' | null
+  /** false: o vídeo foi gerado a partir de outra imagem, não da aprovada hoje. */
+  sameBaseImage: boolean | null
+  inUse: boolean
+}
+
+export interface LiveDirectorSceneTakes {
+  sceneId: string
+  cutNumber: number
+  section: string
+  sceneNumber: number | null
+  canGenerate: boolean
+  takes: LiveDirectorSceneTake[]
+}
+
+export interface LiveDirectorSelectTakeResult {
+  timelineUpdated: number
+  /** Clipes de faixa ou versão travada, que continuam com o take antigo. */
+  timelineBlocked: number
+}

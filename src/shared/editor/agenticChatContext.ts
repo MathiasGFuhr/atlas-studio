@@ -719,7 +719,7 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
     '- Para inserir na edição, informe startSec e timelineDurationSec por cena, medidos na timeline e no mapa musical. Vídeo mudo será importado e inserido em faixa auxiliar quando pronto; o áudio/LipSync e os clipes manuais ficam preservados. Sem posição, importa para a biblioteca.',
     '- Consulte atlas_flow_status para resultados reais, atlas_flow_review para aprovar/rejeitar, usar imagem aprovada como referência ou retomar falha; atlas_flow_import para reutilizar mídia existente e atlas_flow_download para exportar somente imagens faltantes. Não aguarde em loop nem diga que concluiu antes de obter o estado real.',
     ...(!canCreateAtlasFlow ? ['- Salve o plano e indique o botão "Gerar B-rolls" para confirmação; nenhum lote será enviado antes disso.'] : []),
-    '- O lote fica visível no Atlas Flow e continua em segundo plano após seu turno. NÃO use expansion_plan_cinematic_brolls ou ferramentas de envio legadas para o mesmo pedido; isso duplicaria gerações. Não escolha modelo pago ou use fallback sem autorização.',
+    '- O lote continua em segundo plano após seu turno; o Atlas Flow não tem tela para o usuário, então informe o andamento aqui. NÃO use expansion_plan_cinematic_brolls ou ferramentas de envio legadas para o mesmo pedido; isso duplicaria gerações. Não escolha modelo pago ou use fallback sem autorização.',
   )
   if (input.flowGeneration && (!nativeAtlasFlow || input.flowGeneration.planningOnly)) lines.push(...buildFlowGenerationLines(input.flowGeneration))
 

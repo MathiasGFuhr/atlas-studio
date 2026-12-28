@@ -1,6 +1,7 @@
 import { FolderOpen, FolderSearch, ImagePlus } from 'lucide-react'
 import type { Channel, ChannelType, Niche } from '@shared/types'
 import { PROJECT_TYPE_LABEL } from '@shared/types'
+import type { ChannelLink } from '@shared/releasePackage'
 import { SHORTS_CONTENT_LANGUAGE_OPTIONS } from '@shared/shortsLanguage'
 import { getAtlasApi } from '../lib/api'
 import { Button } from './Button'
@@ -8,6 +9,7 @@ import { Input } from './Input'
 import { Modal } from './Modal'
 import { Select } from './Select'
 import { Textarea } from './Textarea'
+import { ChannelLinksFields } from './channels/ChannelLinksFields'
 import { useToast } from './Toast'
 
 export const CHANNEL_COLORS = ['#35e58b', '#5b8cff', '#f0b429', '#f07178', '#c084fc', '#38bdf8']
@@ -22,6 +24,8 @@ export type ChannelFormValues = {
   channelType: ChannelType
   active: boolean
   folderPath: string | null
+  /** null = não carregados: salvar o canal não mexe neles. */
+  links: ChannelLink[] | null
 }
 
 export const EMPTY_CHANNEL_FORM: ChannelFormValues = {
@@ -34,6 +38,7 @@ export const EMPTY_CHANNEL_FORM: ChannelFormValues = {
   channelType: 'music',
   active: true,
   folderPath: null,
+  links: [],
 }
 
 export function ChannelEditorModal({
@@ -149,6 +154,9 @@ export function ChannelEditorModal({
           onChange={(e) => onChange({ youtubeUrl: e.target.value })}
           placeholder="https://youtube.com/@canal"
         />
+        {form.channelType === 'music' ? (
+          <ChannelLinksFields links={form.links} onChange={(links) => onChange({ links })} />
+        ) : null}
         <div>
           <p className="mb-1.5 text-xs font-medium text-muted">Cor do calendário</p>
           <div className="flex flex-wrap gap-2">

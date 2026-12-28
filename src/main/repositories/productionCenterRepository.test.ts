@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getDb, initDatabase } from '../db/database'
+import { getUserDataPath } from '../paths'
 import { projectRepository } from './projectRepository'
 import { channelRepository } from './channelRepository'
 import { editorRepository } from './editorRepository'
@@ -51,6 +52,33 @@ describe('Central de produção — SQLite isolado',()=>{
     center.mutate(b.id,{kind:'link_flow',flowProjectId:other.id})
     expect(readProductionFlowLink(b.id)).toBe(other.id)
   })
+  it('mostra no projeto a montagem do Atlas Preview e a do mesmo nome, sem gravar vínculo nem misturar cantores',()=>{
+    const singer=channelRepository.create({name:'Cantor das montagens',channelType:'music'}),other=channelRepository.create({name:'Outro cantor',channelType:'music'})
+    const music=projectRepository.create({name:'Joelhos',workspace:'music',projectType:'music',channelId:singer.id})
+    const neighbour=projectRepository.create({name:'Vizinha',workspace:'music',projectType:'music',channelId:singer.id})
+    const montage=editorRepository.createProject({name:'Atlas Preview · Joelhos · 54b3886d R32 V1',aspect:'16:9',channelId:singer.id})
+    const older=editorRepository.createProject({name:'Montagem antiga',aspect:'16:9',channelId:singer.id})
+    const foreign=editorRepository.createProject({name:'De outro cantor',aspect:'16:9',channelId:other.id})
+    const named=editorRepository.createProject({name:' joelhos ',aspect:'16:9',channelId:singer.id})
+    const namedForeign=editorRepository.createProject({name:'Joelhos',aspect:'16:9',channelId:other.id})
+    const production=path.join(getUserDataPath(),'atlas-preview','previa-joelhos','video-production')
+    fs.mkdirSync(path.join(production,'history'),{recursive:true})
+    fs.writeFileSync(path.join(production,'..','plan.json'),JSON.stringify({sourceProjectId:music.id}))
+    fs.writeFileSync(path.join(production,'state.json'),JSON.stringify({editorProjectId:montage.id}))
+    fs.writeFileSync(path.join(production,'history','1.json'),JSON.stringify({editorProjectId:older.id}))
+    fs.writeFileSync(path.join(production,'history','2.json'),JSON.stringify({editorProjectId:foreign.id}))
+    fs.writeFileSync(path.join(production,'history','3.json'),JSON.stringify({editorProjectId:'apagado'}))
+    const ids=center.snapshot(music.id).editors.map(e=>e.id)
+    expect(ids.sort()).toEqual([montage.id,older.id,named.id].sort())
+    expect(ids).not.toContain(namedForeign.id)
+    expect(center.snapshot(neighbour.id).editors).toEqual([])
+    expect(center.mutate(music.id,{kind:'choose_editor',editorProjectId:montage.id}).data.editorProjectId).toBe(montage.id)
+    expect(()=>center.mutate(neighbour.id,{kind:'choose_editor',editorProjectId:montage.id})).toThrow()
+    expect(editorRepository.getProject(montage.id)?.musicProjectId).toBeNull()
+    // Dois projetos com o mesmo nome: não dá para saber de qual é a montagem.
+    projectRepository.create({name:'Joelhos',workspace:'music',projectType:'music',channelId:singer.id})
+    expect(center.snapshot(music.id).editors.map(e=>e.id)).not.toContain(named.id)
+  })
   it('lista somente conversas internas vinculadas à música',()=>{
     const a=create('Conversa A'), b=create('Conversa B')
     const conv=chatRepository.createConversation({title:'Direção',projectId:a.id,useProjectContext:true})
@@ -94,6 +122,46 @@ describe('Central de produção — SQLite isolado',()=>{
     expect(snap.data.artworks).toHaveLength(3)
     expect(snap.data.primaryCoverId).not.toBe(cover.id)
     expect((await center.syncNamedArtworks(b.id)).data.artworks.map(v=>v.name)).toEqual(['thumb.png'])
+  })
+  it('salva a thumb e a capa escolhidas na pasta da música, troca a própria cópia e preserva arquivos do usuário',async()=>{
+    const folder=fs.mkdtempSync(path.join(process.env.ATLAS_WORKSPACE_ROOT!,'chosen-')), source=fs.mkdtempSync(path.join(process.env.ATLAS_WORKSPACE_ROOT!,'chosen-src-'))
+    const p=projectRepository.create({name:'Estrada: Emaús',workspace:'music',projectType:'music',projectFolderPath:folder})
+    const files=['um.png','dois.jpg'].map(n=>{const f=path.join(source,n);fs.writeFileSync(f,'image '+n);return f})
+    const root=()=>fs.readdirSync(folder,{withFileTypes:true}).filter(e=>e.isFile()).map(e=>e.name).sort()
+    const text=(n:string)=>fs.readFileSync(path.join(folder,n),'utf8')
+    fs.writeFileSync(path.join(folder,'Estrada Emaús - capa.png'),'do usuário')
+    let snap=await center.importArtworks(p.id,'cover',files)
+    expect(root()).toEqual(['Estrada Emaús - capa (2).png','Estrada Emaús - capa.png'])
+    expect(snap.data.folderChoices?.cover).toMatchObject({artworkId:snap.data.primaryCoverId})
+    const second=snap.data.artworks.find(a=>a.name==='dois.jpg')!
+    snap=center.mutate(p.id,{kind:'select_artwork',id:second.id})
+    expect(root()).toEqual(['Estrada Emaús - capa.jpg','Estrada Emaús - capa.png'])
+    expect(text('Estrada Emaús - capa.jpg')).toBe('image dois.jpg')
+    expect(text('Estrada Emaús - capa.png')).toBe('do usuário')
+    expect(snap.data.artworks.every(a=>a.exists)).toBe(true)
+    // Cópia editada pelo usuário deixa de ser do Atlas e não é apagada nem substituída.
+    fs.writeFileSync(path.join(folder,'Estrada Emaús - capa.jpg'),'editada')
+    center.mutate(p.id,{kind:'select_artwork',id:snap.data.artworks.find(a=>a.name==='um.png')!.id})
+    expect(text('Estrada Emaús - capa.jpg')).toBe('editada')
+    // Thumb que já está na pasta não é duplicada.
+    fs.writeFileSync(path.join(folder,'thumb.png'),'thumb da pasta')
+    snap=await center.syncNamedArtworks(p.id)
+    expect(root().filter(n=>n.includes('thumb'))).toEqual(['thumb.png'])
+    expect(path.basename(snap.data.folderChoices!.thumbnail!.filePath)).toBe('thumb.png')
+  })
+  it('sem pasta acessível, a escolha vale e nada é marcado como salvo',async()=>{
+    const p=create('Sem pasta para artes'), file=path.join(fs.mkdtempSync(path.join(process.env.ATLAS_WORKSPACE_ROOT!,'no-folder-')),'capa.png')
+    fs.writeFileSync(file,'cover without folder')
+    const snap=await center.importArtworks(p.id,'cover',[file])
+    expect(snap.data.primaryCoverId).toBeTruthy()
+    expect(snap.data.folderChoices?.cover).toBeUndefined()
+  })
+  it('avisa quando a mesma capa já é usada em outra música, sem acusar thumbs nem a própria música',async()=>{
+    const [a,b]=[create('Capa original'),create('Capa repetida')], file=path.join(fs.mkdtempSync(path.join(process.env.ATLAS_WORKSPACE_ROOT!,'reused-')),'capa.png')
+    fs.writeFileSync(file,'same cover')
+    expect((await center.importArtworks(a.id,'cover',[file])).data.artworks[0]!.reusedIn).toBeUndefined()
+    expect((await center.importArtworks(b.id,'cover',[file])).data.artworks[0]!.reusedIn).toBe('Capa original')
+    expect((await center.importArtworks(b.id,'thumbnail',[file])).data.artworks.find(v=>v.kind==='thumbnail')!.reusedIn).toBeUndefined()
   })
   it('não exige pasta vinculada ou disponível, e importa os arquivos que chegam depois',async()=>{
     const a=create('Sem pasta para as artes')

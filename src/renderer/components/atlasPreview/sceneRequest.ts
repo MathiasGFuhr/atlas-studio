@@ -1,9 +1,27 @@
-import { displayImage, type PreviewScene } from '../../../shared/atlasPreview/contracts'
+import { displayImage, type PreviewProject, type PreviewScene } from '../../../shared/atlasPreview/contracts'
 import type { PreviewAiChatMessage } from '../../../shared/atlasPreview/chat'
 
 /** Texto, câmera ou referências mudaram depois da última imagem: a cena pede uma nova. */
 export function hasNewSceneText(scene: PreviewScene): boolean {
   return scene.images.length > 0 && displayImage(scene)?.inputRevision !== scene.inputRevision
+}
+
+/** A imagem está a caminho e termina sozinha. Sem confirmação do Flow (`uncertain`) depende da pessoa. */
+export const sceneCreating = (scene: PreviewScene): boolean => scene.generation?.status === 'queued' || scene.generation?.status === 'running'
+
+const MAX_IMAGE_WAIT_MS = 5 * 60_000
+/**
+ * O pedido cria a imagem sozinho, então o pedido seguinte da mesma cena espera ela terminar em vez de ser recusado.
+ * Devolve a revisão de agora. Com o Flow parado, desiste de esperar e deixa o Atlas explicar o motivo.
+ */
+export async function revisionWhenSceneFree(load: () => Promise<PreviewProject>, sceneId: string | null, pollMs = 2000, maxMs = MAX_IMAGE_WAIT_MS): Promise<number> {
+  const limit = Date.now() + maxMs
+  for (;;) {
+    const project = await load()
+    const scene = project.scenes.find((s) => s.id === sceneId)
+    if (!scene || !sceneCreating(scene) || Date.now() >= limit) return project.revision
+    await new Promise((resolve) => setTimeout(resolve, pollMs))
+  }
 }
 
 /** Resposta da IA ao último pedido feito para esta cena, se veio depois da última imagem. */
@@ -25,7 +43,7 @@ export function lastSceneAsk(messages: readonly PreviewAiChatMessage[], jobs: re
 export type SceneRequestPhase = 'first' | 'ask' | 'writing' | 'ready' | 'unchanged'
 
 /**
- * Pedir, esperar o texto novo e só então gerar. `ready` e `first` liberam o botão de gerar.
+ * Pedir já cria a imagem. `ready` (texto escrito à mão ou envio que falhou) e `first` liberam o botão de gerar.
  * `typed`: o usuário escreveu o texto da cena à mão.
  */
 export function sceneRequestPhase(scene: PreviewScene, state: { writing: boolean; typed: boolean; replied: boolean }): SceneRequestPhase {

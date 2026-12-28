@@ -927,6 +927,26 @@ export function remapActiveComfyOutputDirs() {
 }
 
 /**
+ * Vários takes de uma única cena: mesmo número, mesma imagem e áudio, um prompt cada.
+ * Sempre gera de novo; os arquivos saem como `N 1.mp4`, `N 2.mp4`… sem sobrescrever.
+ */
+export function startComfySceneTakes(projectId: string, refId: string, prompts: string[]): ComfyBatchView {
+  const project = projectRepository.get(projectId)
+  if (!project) throw new Error('Projeto não encontrado.')
+  const folder = project.projectFolderPath?.trim() ?? ''
+  const outputDir = folder && folderExists(folder) ? ensureComfyDownloadDir(folder) : null
+  if (!outputDir) throw new Error('Vincule a pasta do show antes de gerar os takes.')
+  const refs = lipSyncRefRepository.list({ status: 'active', projectId })
+  const { scenes, problems } = planComfyScenes(refs, sqliteComfyStore.getConfig().durationPadding, { refIds: [refId] })
+  const scene = scenes[0]
+  if (!scene) throw new Error(problems[0] ?? 'A cena não está mais na fila.')
+  return withProjectName(comfyQueueService.startBatch({
+    projectId, outputDir, reuseExistingOutputs: false,
+    scenes: prompts.map((prompt) => ({ ...scene, prompt })),
+  }))!
+}
+
+/**
  * Envia as cenas ativas do projeto. Os vídeos vão para `{pasta vinculada}/lipsync`
  * (`1.mp4`, `2.mp4`…). Nunca para outro lugar.
  */

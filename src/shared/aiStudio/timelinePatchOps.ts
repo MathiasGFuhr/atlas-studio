@@ -1,3 +1,4 @@
+import { LIPSYNC_TOLERANCE_SEC } from '../editor/lipSyncAnchor'
 import { applyCinematicBookends, type CinematicTitleIdentity } from '../creativeEngine/cinematicBookends'
 import {
   EDITOR_DEFAULT_CLIP_ANIMATION,
@@ -98,10 +99,7 @@ function assertClipEditableByAgent(timeline: EditorTimeline, target: EditorClip,
 }
 
 function isProtectedVocalLipsyncClip(clip: EditorClip): boolean {
-  return (
-    clip.aiSlot?.sceneKind === 'vocal' ||
-    clip.aiSlot?.mediaOrigin === 'lipsync_vocal'
-  )
+  return Number.isFinite(clip.syncAnchorSec) || clip.aiSlot?.sceneKind === 'vocal' || clip.aiSlot?.mediaOrigin === 'lipsync_vocal'
 }
 
 function assertVocalLipsyncAnchorPreserved(
@@ -110,12 +108,15 @@ function assertVocalLipsyncAnchorPreserved(
   nextInPoint: number,
   opName: string,
 ): void {
-  if (!isProtectedVocalLipsyncClip(target) || !target.aiSlot) return
-  const expectedAnchor = roundTime(target.aiSlot.plannedStartSec - target.aiSlot.syncOffsetSec, 3)
+  // O clipe vocal ancorado continua protegido mesmo sem `sourceDuration` (slots antigos).
+  if (!isProtectedVocalLipsyncClip(target)) return
+  const expectedAnchor = Number.isFinite(target.syncAnchorSec)
+    ? target.syncAnchorSec!
+    : target.aiSlot!.plannedStartSec - target.aiSlot!.syncOffsetSec
   const nextAnchor = roundTime(nextStart - nextInPoint, 3)
-  if (Math.abs(nextAnchor - expectedAnchor) > 0.045) {
+  if (Math.abs(nextAnchor - expectedAnchor) > LIPSYNC_TOLERANCE_SEC) {
     throw new Error(
-      `LIPSYNC_SYNC_DRIFT_BLOCKED: Operação "${opName}" no clipe vocal "${target.id}" (${target.aiSlot.sceneId}) deslocaria o sincronismo labial em ${Math.abs(nextAnchor - expectedAnchor).toFixed(3)}s (âncora esperada start-inPoint=${expectedAnchor.toFixed(3)}s, proposta=${nextAnchor.toFixed(3)}s). Para aparar a entrada, ajuste start e inPoint na mesma quantidade.`,
+      `LIPSYNC_SYNC_DRIFT_BLOCKED: Operação "${opName}" no clipe vocal "${target.id}" (${target.aiSlot?.sceneId ?? 'take sincronizado'}) deslocaria o sincronismo labial em ${Math.abs(nextAnchor - expectedAnchor).toFixed(3)}s (âncora esperada start-inPoint=${expectedAnchor.toFixed(3)}s, proposta=${nextAnchor.toFixed(3)}s). Para aparar a entrada, ajuste start e inPoint na mesma quantidade.`,
     )
   }
 }
@@ -214,6 +215,7 @@ export function applyTimelinePatchOperations(input: {
         role: 'media',
         effectId: null,
         text: null,
+        syncAnchorSec: roundTime(op.editStart - inPoint, 3),
         locked: op.lockClip ? true : undefined,
       }
 

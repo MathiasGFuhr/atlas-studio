@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, type ReactNode } from 'react'
 import { ArrowRight, CalendarClock, PiggyBank, Target, TrendingUp } from 'lucide-react'
 import {
   estimateRevenueGoal,
@@ -6,9 +6,8 @@ import {
   formatGoalHitDate,
   formatMonthsLabel,
   type RevenueGoalKind,
-  type RevenueGoalMode,
 } from '@shared/finance/revenueGoal'
-import { goalProgressPercent } from '@shared/finance/ledger'
+import { goalProgressPercent, type FinanceGoal } from '@shared/finance/ledger'
 import { Card } from '../Card'
 import { Input } from '../Input'
 import { MoneyField } from './MoneyField'
@@ -54,11 +53,15 @@ function Segmented<T extends string>({
 }
 
 export function RevenueGoalPlanner({
+  settings,
+  onSettingsChange,
   investedTotal,
   monthlyRevenueTotal,
   monthlyProfitTotal = 0,
   onSnapshot,
 }: {
+  settings: FinanceGoal
+  onSettingsChange: (next: FinanceGoal) => void
   /** Soma dos investimentos cadastrados (banco, ações etc.). */
   investedTotal: number
   /** Soma das receitas mensais cadastradas. */
@@ -67,11 +70,8 @@ export function RevenueGoalPlanner({
   monthlyProfitTotal?: number
   onSnapshot?: (snapshot: RevenueGoalSnapshot) => void
 }) {
-  const [kind, setKind] = useState<RevenueGoalKind>('accumulate')
-  const [mode, setMode] = useState<RevenueGoalMode>('estimate_time')
-  const [goal, setGoal] = useState(150_000)
-  const [months, setMonths] = useState('12')
-  const [returnPerReal, setReturnPerReal] = useState('1,5')
+  const { kind, mode, amount: goal, months, returnPerReal } = settings
+  const update = (patch: Partial<FinanceGoal>) => onSettingsChange({ ...settings, ...patch })
 
   const targetMonths = Number(months.replace(/\D/g, '')) || 0
   const returnRate = Number(returnPerReal.replace(',', '.').replace(/[^\d.]/g, '')) || 1
@@ -201,7 +201,7 @@ export function RevenueGoalPlanner({
           <p className="mb-2 text-xs font-medium text-muted">Tipo de meta</p>
           <Segmented
             value={kind}
-            onChange={setKind}
+            onChange={(next) => update({ kind: next })}
             options={[
               {
                 id: 'accumulate',
@@ -221,7 +221,7 @@ export function RevenueGoalPlanner({
           <p className="mb-2 text-xs font-medium text-muted">O que calcular</p>
           <Segmented
             value={mode}
-            onChange={setMode}
+            onChange={(next) => update({ mode: next })}
             options={[
               { id: 'estimate_time', label: 'Estimar prazo' },
               { id: 'estimate_investment', label: 'Estimar investimento' },
@@ -234,7 +234,7 @@ export function RevenueGoalPlanner({
             id="finance-goal"
             label={kind === 'accumulate' ? 'Meta total' : 'Meta mensal'}
             value={goal}
-            onChange={setGoal}
+            onChange={(next) => update({ amount: next })}
             hint={kind === 'accumulate' ? 'Quanto você quer juntar' : 'Receita mensal desejada'}
           />
           <div className="rounded-xl border border-border-soft bg-surface px-3.5 py-3">
@@ -267,7 +267,7 @@ export function RevenueGoalPlanner({
                 label="Prazo desejado (meses)"
                 inputMode="numeric"
                 value={months}
-                onChange={(event) => setMonths(event.target.value.replace(/\D/g, ''))}
+                onChange={(event) => update({ months: event.target.value.replace(/\D/g, '') })}
                 placeholder="12"
               />
               <Input
@@ -275,7 +275,7 @@ export function RevenueGoalPlanner({
                 label="Retorno esperado por R$ 1,00"
                 inputMode="decimal"
                 value={returnPerReal}
-                onChange={(event) => setReturnPerReal(event.target.value)}
+                onChange={(event) => update({ returnPerReal: event.target.value })}
                 placeholder="1,5"
               />
             </>

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, Clapperboard, Copy, ExternalLink, FolderOpen, Image, Images, Link2, Loader2, MessageSquare, Pencil, Plus, RefreshCw, Star, Trash2, Upload } from 'lucide-react'
+import { ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, Clapperboard, Copy, ExternalLink, FolderOpen, Image, Loader2, Pencil, Plus, RefreshCw, Star, Trash2, Upload } from 'lucide-react'
 import type { Project } from '@shared/types'
 import type { MusicTrack } from '@shared/musicAnalysis'
 import { formatTimecode } from '@shared/musicAnalysis'
 import { channelCalendarPath, parseDateKey } from '@shared/channelVideos'
 import { MUSIC_COVERS_PATH, MUSIC_LIPSYNC_PATH } from '@shared/workspaceCapabilities'
-import { productionPath, productionOrigin, productionTab, productionFlowPath, PRODUCTION_TABS, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionArtworkKind, type ProductionPublicationDraft, type ProductionTab } from '@shared/productionCenter'
+import { productionPath, productionOrigin, productionTab, PRODUCTION_TABS, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionArtworkKind, type ProductionPublicationDraft, type ProductionTab } from '@shared/productionCenter'
 import { Button } from '../Button'
 import { Card } from '../Card'
 import { ProjectFolderPanel } from '../ProjectFolderPanel'
@@ -15,16 +15,26 @@ import { useToast } from '../Toast'
 import { useOptionalActiveProject } from '../../hooks/useActiveProject'
 import { notifyVideosChanged } from '../../lib/videoEvents'
 import { notifyProjectsChanged } from '../../lib/projectEvents'
+import { editorGalleryPath } from '../../lib/editorNavigation'
 import { cn } from '../../lib/utils'
 import '../../styles/productionCenter.css'
 import { PublicationDatePicker } from './PublicationDatePicker'
 import { ReleasePackage, type ReleaseFill } from './ReleasePackage'
+import { ReleaseCovers } from './ReleaseCovers'
+import { useRelease, type Release } from './useRelease'
+import { RELEASE_COVER_RULES, coverWarnings } from '@shared/releasePackage'
 import { saveProjectPublication } from './saveProjectPublication'
 import { findThumbnailLibraryPrompt } from '@shared/libraryPromptLookup'
 
 const field = 'w-full min-w-0 rounded-lg border border-border-soft bg-bg px-3 py-2.5 text-sm text-text placeholder:text-muted-2 focus:border-accent focus:outline-none'
 const sectionTitle = 'font-display text-lg font-semibold tracking-tight text-ivory'
 const formatDate = (value: string) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('pt-BR') }
+
+/** Dentro do projeto, o nome técnico da entrega do Atlas Preview não ajuda; nome dado pelo usuário fica. */
+const montageName = (name: string, music: string) => /^Atlas Preview · .+ R\d+ V\d+$/.test(name) ? 'Clipe de ' + music : name
+
+/** Títulos, thumbs e capas leem o mesmo pacote, mesmo em cartões separados. */
+function ReleaseScope({projectId,children}:{projectId:string;children:(release:Release)=>ReactNode}){return children(useRelease(projectId))}
 
 type Props = { project: Project; tracks: MusicTrack[]; cuts: ReactNode; onBack: () => void; onEdit: () => void; onDelete: () => void; onChange: (p: Project) => void }
 
@@ -38,7 +48,6 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   const [busy,setBusy] = useState(false)
   const busyRef = useRef(false), seq = useRef(0)
   const mounted = useRef(true)
-  const [flowId,setFlowId] = useState('')
   const [fill,setFill] = useState<ReleaseFill|null>(null)
   const [draftTitle,setDraftTitle] = useState('')
   const [thumbPromptBusy,setThumbPromptBusy] = useState(false)
@@ -81,11 +90,9 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   }
   function goTo(path:string){ctx?.openLipsyncProject(project.id);navigate(productionOrigin(path,project.id))}
   function go(next:ProductionTab){navigate(productionPath(project.id,next))}
-  function goFlow(kind:'images'|'videos'|'references'='images'){if(snapshot?.flow){ctx?.openLipsyncProject(project.id);navigate(productionFlowPath(project.id,snapshot.flow.id,kind))}else go('flow')}
   const comfy=ctx?.comfyStatusFor(project.id)
   const cutCount=tracks.reduce((n,t)=>n+t.cuts.length,0)
   const data=snapshot?.data
-  const flow=snapshot?.flow
   const duration = tracks.reduce((n,t)=>n+t.duration,0)
 
   async function importArtwork(kind:ProductionArtworkKind,paths?:string[]){
@@ -142,22 +149,30 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
     const created=await run(()=>api.editor.create({name:project.name,aspect:'16:9',channelId:project.channelId!,musicProjectId:project.id,musicTrackId:tracks.length===1?tracks[0]!.id:null}))
     if(created&&mounted.current)goTo('/editor/'+encodeURIComponent(created.id))
   }
-  function renderArtworks(s:ProductionCenterSnapshot,compact:boolean) {
+  function applySnapshot(s:ProductionCenterSnapshot){++seq.current;setSnapshot(s)}
+  function renderArtworks(s:ProductionCenterSnapshot,compact:boolean,release:Release) {
     return <>{(['thumbnail','cover'] as const).map(kind=>{
-        const selected=kind==='thumbnail'?s.data.primaryThumbnailId:s.data.primaryCoverId
+        const selected=kind==='thumbnail'?s.data.primaryThumbnailId:s.data.primaryCoverId, saved=s.data.folderChoices?.[kind]
         const items=s.data.artworks.filter(a=>a.kind===kind).sort((a,b)=>Number(b.id===selected)-Number(a.id===selected))
         return <Card key={kind} className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className={sectionTitle}>{kind==='thumbnail'?'Thumbnails YouTube':'Capa SomVibe'}</h2><p className="mt-1 text-xs text-muted">{items.length} artes · {kind==='thumbnail'?'16:9 recomendado':'1:1 recomendado'}</p></div><Button disabled={busy} icon={<Upload className="h-4 w-4"/>} onClick={()=>void importArtwork(kind)}>Importar imagens</Button></div>
+          <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className={sectionTitle}>{kind==='thumbnail'?'Thumbnails YouTube':'Capa SomVibe'}</h2><p className="mt-1 text-xs text-muted">{items.length} artes · {kind==='thumbnail'?'16:9 recomendado':'3000 × 3000 px sugerido'}</p></div><Button variant={kind==='cover'?'secondary':'primary'} disabled={busy} icon={<Upload className="h-4 w-4"/>} onClick={()=>void importArtwork(kind)}>Importar imagens</Button></div>
+          {kind==='cover'&&<ReleaseCovers release={release} primaryCoverId={selected} onSnapshot={applySnapshot}/>}
           <div onDragOver={e=>{e.preventDefault();e.dataTransfer.dropEffect='copy'}} onDrop={e=>{e.preventDefault();if(!busy){const files=Array.from(e.dataTransfer.files).map(f=>api.editor.pathForFile(f)).filter(Boolean);if(files.length)void importArtwork(kind,files)}}} className="rounded-xl border border-dashed border-border-soft bg-bg/60 p-3">
             {items.length?<div className={cn('grid gap-3',compact?'grid-cols-1 sm:grid-cols-2':kind==='thumbnail'?'sm:grid-cols-2 2xl:grid-cols-3':'grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5')}>{items.map(a=><div key={a.id} className={cn('min-w-0 overflow-hidden rounded-xl border bg-card',selected===a.id?'border-accent':'border-border-soft',compact&&selected===a.id&&'sm:col-span-2',compact&&kind==='cover'&&selected===a.id&&'mx-auto w-full max-w-[240px]')}>
               <div className={cn('relative flex items-center justify-center bg-bg',kind==='thumbnail'?'aspect-video':'aspect-square')}>{a.previewUrl?<img src={a.previewUrl} loading="lazy" decoding="async" alt={a.name} className="h-full w-full object-contain"/>:<span className="text-xs text-warning">{a.exists?'Sem prévia':'Arquivo não encontrado'}</span>}{selected===a.id&&<span className="absolute left-2 top-2 flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-xs font-semibold text-on-accent"><Check className="h-3 w-3"/> Principal</span>}</div>
-              <div className="space-y-2 p-3"><p title={a.name} className="truncate text-xs font-semibold text-text">{a.name}</p><p className="text-xs text-muted">{a.width} × {a.height} px</p><div className="flex flex-wrap items-center gap-1"><Button className="h-8 px-2 text-xs" variant="secondary" disabled={busy||selected===a.id||!a.exists} onClick={()=>void mutate({kind:'select_artwork',id:a.id},'Arte principal atualizada.')}> {selected===a.id?'Principal':'Definir principal'}</Button><Button variant="ghost" className="h-8 px-2" title="Abrir arquivo" aria-label="Abrir arquivo" disabled={!a.exists} onClick={()=>void openPath(a.filePath)} icon={<ExternalLink className="h-4 w-4"/>}/><Button variant="ghost" className="h-8 px-2" title="Remover da biblioteca (não apaga o arquivo)" aria-label="Remover da biblioteca" disabled={busy} onClick={()=>void mutate({kind:'remove_artwork',id:a.id},'Arte retirada da biblioteca. O arquivo foi preservado.')} icon={<Trash2 className="h-4 w-4"/>}/></div>
+              <div className="space-y-2 p-3"><p title={a.name} className="truncate text-xs font-semibold text-text">{a.name}</p><p className="text-xs text-muted">{a.width} × {a.height} px</p>{kind==='cover'&&a.exists&&coverWarnings(a).map(w=><p key={w} className="break-words text-xs text-warning">{w}</p>)}<div className="flex flex-wrap items-center gap-1"><Button className="h-8 px-2 text-xs" variant="secondary" disabled={busy||selected===a.id||!a.exists} onClick={()=>void mutate({kind:'select_artwork',id:a.id},'Arte principal atualizada.')}> {selected===a.id?'Principal':'Definir principal'}</Button><Button variant="ghost" className="h-8 px-2" title="Abrir arquivo" aria-label="Abrir arquivo" disabled={!a.exists} onClick={()=>void openPath(a.filePath)} icon={<ExternalLink className="h-4 w-4"/>}/><Button variant="ghost" className="h-8 px-2" title="Remover da biblioteca (não apaga o arquivo)" aria-label="Remover da biblioteca" disabled={busy} onClick={()=>void mutate({kind:'remove_artwork',id:a.id},'Arte retirada da biblioteca. O arquivo foi preservado.')} icon={<Trash2 className="h-4 w-4"/>}/></div>
               {!compact&&kind==='thumbnail'&&project.scheduledVideoId&&selected===a.id&&a.exists&&<Button fullWidth variant="secondary" className="h-8 text-xs" disabled={busy} onClick={()=>void run(async()=>{const result=await api.videos.setThumbnail(project.scheduledVideoId!,a.filePath);if(!result)throw new Error('Publicação não encontrada.');notifyVideosChanged()},'Thumbnail aplicada ao cadastro da publicação.')}>Usar na publicação</Button>}</div>
             </div>)}</div>:<button className="flex w-full flex-col items-center justify-center gap-2 py-6 text-muted hover:text-text" disabled={busy} onClick={()=>void importArtwork(kind)}><Image className="h-8 w-8 text-muted-2"/><span className="text-sm font-medium">Arraste ou selecione imagens</span><span className="text-xs">PNG, JPG ou WebP · até 30 por vez</span></button>}
           </div>
+          {selected&&(saved?.artworkId===selected
+            ?<p className="flex items-start gap-2 text-xs text-muted"><Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" aria-hidden/><span className="min-w-0 break-words">{kind==='thumbnail'?'Thumb':'Capa'} escolhida salva na pasta do projeto: <strong className="font-medium text-text">{saved.filePath.split(/[\\/]/).pop()}</strong></span></p>
+            :project.projectFolderPath
+              ?<div className="flex flex-wrap items-center gap-2"><p className="text-xs text-warning">A {kind==='thumbnail'?'thumb':'capa'} escolhida ainda não está na pasta do projeto.</p><Button variant="secondary" className="h-8 px-3 text-xs" disabled={busy||!items.some(a=>a.id===selected&&a.exists)} icon={<FolderOpen className="h-3.5 w-3.5"/>} onClick={()=>void mutate({kind:'select_artwork',id:selected})}>Salvar na pasta</Button></div>
+              :<p className="text-xs text-warning">Vincule a pasta do projeto para receber a {kind==='thumbnail'?'thumb':'capa'} escolhida.</p>)}
           {project.projectFolderPath&&<p className="text-xs text-muted">Importação automática: salve <strong className="font-medium text-text">{kind==='thumbnail'?'thumb':'somvibe'}</strong> (PNG, JPG ou WebP) na pasta do projeto.</p>}
           {compact&&kind==='thumbnail'&&selected&&<p className="text-xs text-muted">A thumbnail principal será aplicada ao cadastro ao salvar no calendário.</p>}
           {compact&&kind==='thumbnail'&&!selected&&project.scheduledVideoThumbnailDataUrl&&<div className="space-y-2"><p className="text-xs text-muted">Thumbnail atualmente no calendário</p><img className="aspect-video w-full rounded-lg object-contain" src={project.scheduledVideoThumbnailDataUrl} alt="Thumbnail atual da publicação"/></div>}
+          {kind==='cover'&&<details className="text-sm"><summary className="cursor-pointer text-muted hover:text-text">O que faz as plataformas recusarem a capa</summary><ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-muted">{RELEASE_COVER_RULES.map(rule=><li key={rule}>{rule}.</li>)}</ul></details>}
           {kind==='cover'&&<Button variant="secondary" onClick={()=>goTo(MUSIC_COVERS_PATH)}>Abrir ferramenta de capas</Button>}
         </Card>
       })}</>
@@ -197,17 +212,13 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
     tab==='lipsync' ? <Card className="space-y-5">
       <div className="flex items-start gap-3"><AudioLines className="h-7 w-7 shrink-0 text-accent"/><div><h2 className={sectionTitle}>LipSync de {project.name}</h2><p className="mt-1 text-sm text-muted">{cutCount} cortes · {snapshot.lipsyncCount} referências · {comfy?.total?comfy.done+' de '+comfy.total+' tarefas':'Nenhuma fila ativa'}</p></div></div>
       <Button onClick={()=>goTo(MUSIC_LIPSYNC_PATH)} icon={<ArrowRight className="h-4 w-4"/>}>Abrir LipSync</Button>
-    </Card> : tab==='flow' ? <Card className="space-y-5">
-      <div className="flex items-start gap-3"><Images className="h-7 w-7 shrink-0 text-accent"/><div><h2 className={sectionTitle}>Atlas Flow</h2><p className="mt-1 text-sm text-muted">{flow?flow.name:'Vincule a produção de imagens e vídeos desta música.'}</p></div></div>
-      {flow?<><div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{[['Cenas',flow.total],['Concluídas',flow.completed],['Na fila / gerando',flow.active],['Falhas',flow.failed]].map(([label,value])=><div key={label} className="rounded-xl border border-border-soft bg-bg p-4"><span className="block text-xs text-muted">{label}</span><span className="mt-1 block font-display text-2xl tabular-nums text-ivory">{value}</span></div>)}</div>{flow.paused&&<p className="text-sm text-warning">O projeto Flow está pausado.</p>}<div className="flex flex-wrap gap-2"><Button onClick={()=>goFlow('images')}>Imagens · {flow.images}</Button><Button variant="secondary" onClick={()=>goFlow('videos')}>Vídeos · {flow.videos}</Button><Button variant="secondary" onClick={()=>goFlow('references')}>Referências</Button></div></>:
-      <div className="max-w-xl space-y-3"><label className="block text-sm font-medium text-text" htmlFor="production-flow-select">Projeto existente</label><select id="production-flow-select" className={field} value={flowId} onChange={e=>setFlowId(e.target.value)}><option value="">Selecionar projeto do Atlas Flow</option>{snapshot.flowCandidates.map(f=><option key={f.id} value={f.id} disabled={!f.compatible}>{f.name}{f.channelName?' · '+f.channelName:''}{f.folder?' · '+f.folder:''}{!f.compatible?' (já vinculado / outro cantor)':''}</option>)}</select><div className="flex flex-wrap gap-2"><Button disabled={!flowId||busy} onClick={()=>void mutate({kind:'link_flow',flowProjectId:flowId},'Atlas Flow vinculado.')}>Vincular projeto</Button><Button variant="secondary" disabled={busy} onClick={()=>void run(()=>api.projects.productionCreateFlow(project.id),'Projeto Atlas Flow criado.').then(s=>{if(s&&mounted.current)setSnapshot(s)})} icon={<Plus className="h-4 w-4"/>}>Criar projeto no Flow</Button></div><p className="text-xs text-muted">O vínculo preserva as cenas, referências e a fila existentes. Nenhuma geração é iniciada aqui.</p></div>}
     </Card> : tab==='editor' ? <Card className="space-y-4">
       <div className="flex items-center justify-between gap-3"><h2 className={sectionTitle}>Montagens do projeto</h2>{!snapshot.editors.length&&<Button disabled={busy} onClick={()=>void createEditor()} icon={<Plus className="h-4 w-4"/>}>Criar montagem</Button>}</div>
-      {!snapshot.editors.length?<p className="text-sm text-muted">Crie uma montagem para esta música ou abra o Editor para vincular uma montagem existente.{!project.channelId?' Primeiro vincule o cantor em Editar projeto.':''}</p>:snapshot.editors.map(e=><div key={e.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-border-soft bg-bg p-4"><Clapperboard className="h-5 w-5 text-accent"/><div className="min-w-0 flex-1"><p className="truncate font-semibold text-text">{e.name}</p><p className="text-xs text-muted">Revisão {e.timelineVersion} · {e.exported?'Exportado':'Em edição'} · {formatDate(e.updatedAt)}</p></div><Button variant="ghost" disabled={busy||data?.editorProjectId===e.id} onClick={()=>void mutate({kind:'choose_editor',editorProjectId:e.id},'Montagem principal selecionada.')} icon={<Star className="h-4 w-4"/>}>{data?.editorProjectId===e.id?'Principal':'Definir principal'}</Button><Button onClick={()=>goTo('/editor/'+encodeURIComponent(e.id))}>Abrir editor</Button></div>)}
-      <Button variant="secondary" onClick={()=>navigate('/editor')}>Todas as montagens</Button>
-    </Card> : <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.65fr)]">
+      {!snapshot.editors.length?<p className="text-sm text-muted">Esta música ainda não tem montagem.{!project.channelId?' Primeiro vincule o cantor em Editar projeto.':''}</p>:snapshot.editors.map(e=><div key={e.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-border-soft bg-bg p-4"><Clapperboard className="h-5 w-5 text-accent"/><div className="min-w-0 flex-1"><p className="truncate font-semibold text-text" title={e.name}>{montageName(e.name,project.name)}</p><p className="text-xs text-muted">Revisão {e.timelineVersion} · {e.exported?'Exportado':'Em edição'} · {formatDate(e.updatedAt)}</p></div><Button variant="ghost" disabled={busy||data?.editorProjectId===e.id} onClick={()=>void mutate({kind:'choose_editor',editorProjectId:e.id},'Montagem principal selecionada.')} icon={<Star className="h-4 w-4"/>}>{data?.editorProjectId===e.id?'Principal':'Definir principal'}</Button><Button onClick={()=>goTo('/editor/'+encodeURIComponent(e.id))}>Abrir editor</Button></div>)}
+      <Button variant="secondary" onClick={()=>navigate(editorGalleryPath(project.channelId,project.id))}>Todas as montagens</Button>
+    </Card> : <ReleaseScope key={'release-'+project.id} projectId={project.id}>{release=><div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.65fr)]">
       <div className="min-w-0 space-y-5">
-      <ReleasePackage key={'release-'+project.id} projectId={project.id} title={draftTitle} onSnapshot={s=>{++seq.current;setSnapshot(s)}} onUse={next=>{setFill({...next});push('Campos preenchidos. Confira e salve a publicação.','success')}}/>
+      <ReleasePackage release={release} title={draftTitle} onSnapshot={applySnapshot} onUse={next=>{setFill({...next});push('Campos preenchidos. Confira e salve a publicação.','success')}}/>
       <PublicationDraft key={project.id} fill={fill} onTitle={setDraftTitle} initial={snapshot.data.publication} project={project} busy={busy} onOpenFolder={()=>void run(()=>api.projects.openFolder(project.id))} onManageFolder={()=>go('files')} onSave={d=>mutate({kind:'save_publication',publication:d},'Rascunho salvo.')} onCopy={copy} onApply={async (d,date)=>{
         const saved=await run(()=>saveProjectPublication(api,project.id,d,date,()=>{notifyVideosChanged();notifyProjectsChanged()}),'Publicação salva no calendário do Atlas.')
         if(saved&&mounted.current)setSnapshot(saved)
@@ -215,7 +226,7 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
       }}/>
       </div>
       <aside className="min-w-0 space-y-4">
-        {renderArtworks(snapshot,true)}
+        {renderArtworks(snapshot,true,release)}
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" disabled={!project.channelId&&!project.scheduledVideoChannelId} icon={<CalendarDays className="h-4 w-4"/>} onClick={()=>{
             const channelId=project.scheduledVideoChannelId||project.channelId
@@ -243,7 +254,7 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
           </Button>
         </div>
       </aside>
-    </div>}
+    </div>}</ReleaseScope>}
   </div>
 }
 

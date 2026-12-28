@@ -22,6 +22,7 @@ import type {
 import { projectRepository } from '../repositories/projectRepository'
 import { productionCenterRepository, assertProductionFlowCanCreate } from '../repositories/productionCenterRepository'
 import { channelLinksRepository } from '../repositories/channelLinksRepository'
+import { MUSIC_COVER_SIZE, buildCoverOutputFilename } from '../../shared/musicCover'
 import type { ProductionCenterAction, ProductionArtworkKind } from '../../shared/productionCenter'
 import { getFlowProjectPromptDocument } from '../services/storage/flowPromptDocument'
 import { silentProcessManager } from '../services/process/SilentProcessManager'
@@ -83,6 +84,7 @@ import {
   resolveEnvironmentRoot,
   resolveFolderDialogStart,
 } from '../services/storage/projectFolders'
+import { financeRepository } from '../repositories/financeRepository'
 import { settingsRepository } from '../repositories/settingsRepository'
 import type { CodexService } from '../services/codex/CodexService'
 import type { CodexRuntimeManager } from '../services/codex/CodexRuntimeManager'
@@ -1228,9 +1230,9 @@ export function registerIpcHandlers(deps: {
       const sourceDir =
         rawSource && fs.existsSync(path.dirname(rawSource)) ? path.dirname(rawSource) : null
       const defaultDir = sourceDir || settingsRepository.get().musicExportFolder || null
-      const suggested = path.basename(payload.defaultName?.trim() || 'capa-musica-1400x1400.jpg')
+      const suggested = path.basename(payload.defaultName?.trim() || buildCoverOutputFilename(''))
       const result = await dialog.showSaveDialog(win ?? undefined!, {
-        title: 'Salvar capa da música (1400×1400 JPG)',
+        title: `Salvar capa da música (${MUSIC_COVER_SIZE}×${MUSIC_COVER_SIZE} JPG)`,
         defaultPath: defaultDir ? path.join(defaultDir, suggested) : suggested,
         filters: [{ name: 'Imagem JPG', extensions: ['jpg', 'jpeg'] }],
       })
@@ -1604,6 +1606,8 @@ export function registerIpcHandlers(deps: {
     emitAiClipAccess()
     return state
   })
+  ipcMain.handle(IPC.finance.get, () => financeRepository.get())
+  ipcMain.handle(IPC.finance.save, (_e, ledger: unknown) => financeRepository.save(ledger))
   ipcMain.handle(IPC.settings.get, () => settingsRepository.get())
   ipcMain.handle(IPC.settings.update, (_e, patch: Partial<AppSettings>) => {
     const next = settingsRepository.update(patch)
@@ -1988,7 +1992,10 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.comfy.list, () => listComfyViews())
   ipcMain.handle(IPC.comfy.latest, () => latestComfyView())
   ipcMain.handle(IPC.comfy.pause, (_e, batchId: string) => comfyQueueService.pause(batchId))
-  ipcMain.handle(IPC.comfy.resume, (_e, batchId: string) => comfyQueueService.resume(batchId))
+  ipcMain.handle(IPC.comfy.resume, async (_e, batchId: string) => {
+    await comfyQueueService.useCurrentServer(batchId, { onlyIfGone: true })
+    return comfyQueueService.resume(batchId)
+  })
   ipcMain.handle(IPC.comfy.cancel, (_e, batchId: string) => comfyQueueService.cancel(batchId))
   ipcMain.handle(IPC.comfy.retryFailed, (_e, batchId: string) => comfyQueueService.retryFailed(batchId))
 

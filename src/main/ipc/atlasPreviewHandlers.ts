@@ -4,23 +4,25 @@ import { IPC } from '../../shared/types'
 import { PreviewEditSchema, PreviewModeSchema, PreviewAutomaticConfigSchema, PreviewReferenceRegenerateInputSchema } from '../../shared/atlasPreview/contracts'
 import { PreviewAiSendInputSchema } from '../../shared/atlasPreview/chat'
 import { ownerStationGate } from '../services/security/ownerStationGate'
-import { catalogPreview, createPreview, deletePreview, syncPreview, setPreviewSceneWriter, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview, regenerateAutomaticReference, selectAutomaticReferenceVersion, importAutomaticReference, reconcilePreviewFlow, readPreviewPlan } from '../services/atlasPreview/AtlasPreviewService'
+import { catalogPreview, createPreview, deletePreview, syncPreview, setPreviewSceneWriter, setPreviewImageReviewer, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview, regenerateAutomaticReference, selectAutomaticReferenceVersion, importAutomaticReference, reconcilePreviewFlow, readPreviewPlan } from '../services/atlasPreview/AtlasPreviewService'
 import { PreviewConceptAskInputSchema, PreviewConceptSaveInputSchema } from '../../shared/atlasPreview/concept'
 import { askPreviewConcept, assertPreviewConceptIdle, getPreviewConcept, savePreviewConcept } from '../services/atlasPreview/previewConceptService'
 import { PreviewVoiceSaveInputSchema } from '../../shared/atlasPreview/voices'
 import { allTogether, cancelPreviewVoices, getPreviewVoices, listenPreviewVoices, savePreviewVoices, startManualVoices, type PreviewVoiceDeps } from '../services/atlasPreview/previewVoiceService'
 import { logger } from '../services/logging/logger'
+import { createPreviewImageReviewer, reviewPreviewImages } from '../services/atlasPreview/previewImageReview'
 import { writePreviewScenes } from '../services/atlasPreview/previewSceneDirector'
 import { resolveProjectDialogPath } from '../services/storage/projectDialogPath'
 import { clearPreviewChat, getPreviewChat, sendPreviewChat, type PreviewChatRuntimeDeps } from '../services/atlasPreview/AtlasPreviewChatService'
 
-import { getPreviewVideos, preparePreviewVideos, controlPreviewVideos, onPreviewDelivered, previewGpuUrl, withPreviewVideoActivity } from '../services/atlasPreview/AtlasPreviewVideoProductionService'
+import { getPreviewVideos, preparePreviewVideos, controlPreviewVideos, onPreviewDelivered, withPreviewVideoActivity } from '../services/atlasPreview/AtlasPreviewVideoProductionService'
 
 const id=z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/)
 const rev=z.number().int().positive()
 const role=z.enum(['singer','band','stage','object','camera'])
 export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps & PreviewVoiceDeps = {}){
   setPreviewSceneWriter(input=>writePreviewScenes(input,deps))
+  setPreviewImageReviewer(createPreviewImageReviewer(deps))
   // Editor aberto recebe as cenas novas na hora, sem perder o que está sendo editado.
   onPreviewDelivered(event=>{for(const win of BrowserWindow.getAllWindows())if(!win.isDestroyed())win.webContents.send(IPC.editor.projectChanged,event)})
   ipcMain.handle(IPC.atlasPreview.catalog,async()=>{await ownerStationGate.assertAllowed();return withPreviewVideoActivity(catalogPreview())})
@@ -29,7 +31,8 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps & Prev
     const data=z.object({projectId:id,trackId:id,mode:PreviewModeSchema,importLive:z.boolean(),secondaryChannelId:id.nullable().optional()}).strict().parse(input)
     const created=await createPreview(data)
     // A montagem já existe: se a escuta não começar, a etapa Ideia oferece tentar de novo.
-    if(data.secondaryChannelId)try{listenPreviewVoices(created.id,data.secondaryChannelId,deps)}catch(error){logger.warn('atlas_preview.voice_listen_not_started',{message:error instanceof Error?error.message:String(error)})}
+    // No solo a escuta acha onde a plateia canta.
+    if(data.secondaryChannelId||data.mode==='automatic')try{listenPreviewVoices(created.id,data.secondaryChannelId??null,deps)}catch(error){logger.warn('atlas_preview.voice_listen_not_started',{message:error instanceof Error?error.message:String(error)})}
     return created
   })
   ipcMain.handle(IPC.atlasPreview.get,async(_e,p)=>{await ownerStationGate.assertAllowed();return syncPreview(id.parse(p))})
@@ -70,7 +73,7 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps & Prev
   ipcMain.handle(IPC.atlasPreview.videoGet,async(_e,p)=>{await ownerStationGate.assertAllowed();return getPreviewVideos(id.parse(p))})
   ipcMain.handle(IPC.atlasPreview.videoPrepare,async(_e,p,r)=>{await ownerStationGate.assertAllowed();return preparePreviewVideos(id.parse(p),rev.parse(r))})
   ipcMain.handle(IPC.atlasPreview.videoControl,async(_e,p,r,a,confirmed,scene)=>{await ownerStationGate.assertAllowed();return controlPreviewVideos(id.parse(p),rev.parse(r),z.enum(['start','pause','cancel','retry','deliver','release']).parse(a),z.boolean().parse(confirmed),id.optional().parse(scene))})
-  ipcMain.handle(IPC.atlasPreview.gpuUrl,async(_e,p,next)=>{await ownerStationGate.assertAllowed();return previewGpuUrl(id.parse(p),z.string().max(500).optional().parse(next??undefined))})
+  ipcMain.handle(IPC.atlasPreview.reviewImages,async(_e,p,withAi)=>{await ownerStationGate.assertAllowed();return reviewPreviewImages(syncPreview(id.parse(p)),z.boolean().parse(withAi),deps)})
   ipcMain.handle(IPC.atlasPreview.chatGet,async(_e,p)=>{await ownerStationGate.assertAllowed();return getPreviewChat(id.parse(p),deps)})
   ipcMain.handle(IPC.atlasPreview.chatSend,async(_e,input)=>{await ownerStationGate.assertAllowed();return sendPreviewChat(PreviewAiSendInputSchema.parse(input),deps)})
   ipcMain.handle(IPC.atlasPreview.chatClear,async(_e,p)=>{await ownerStationGate.assertAllowed();return clearPreviewChat(id.parse(p),deps)})
@@ -78,9 +81,9 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps & Prev
   ipcMain.handle(IPC.atlasPreview.conceptSave,async(_e,input)=>{await ownerStationGate.assertAllowed();savePreviewConcept(PreviewConceptSaveInputSchema.parse(input))})
   ipcMain.handle(IPC.atlasPreview.conceptAsk,async(_e,input)=>{await ownerStationGate.assertAllowed();return askPreviewConcept(PreviewConceptAskInputSchema.parse(input),deps)})
   ipcMain.handle(IPC.atlasPreview.voicesGet,async(_e,p)=>{await ownerStationGate.assertAllowed();return getPreviewVoices(id.parse(p))})
-  ipcMain.handle(IPC.atlasPreview.voicesListen,async(_e,p,c)=>{await ownerStationGate.assertAllowed();return listenPreviewVoices(id.parse(p),id.parse(c),deps)})
+  ipcMain.handle(IPC.atlasPreview.voicesListen,async(_e,p,c)=>{await ownerStationGate.assertAllowed();return listenPreviewVoices(id.parse(p),id.nullable().parse(c),deps)})
   ipcMain.handle(IPC.atlasPreview.voicesCancel,async(_e,p)=>{await ownerStationGate.assertAllowed();return cancelPreviewVoices(id.parse(p))})
   ipcMain.handle(IPC.atlasPreview.voicesSave,async(_e,input)=>{await ownerStationGate.assertAllowed();return savePreviewVoices(PreviewVoiceSaveInputSchema.parse(input))})
-  ipcMain.handle(IPC.atlasPreview.voicesManual,async(_e,p,c)=>{await ownerStationGate.assertAllowed();return startManualVoices(id.parse(p),id.parse(c))})
-  ipcMain.handle(IPC.atlasPreview.voicesTogether,async(_e,p,c)=>{await ownerStationGate.assertAllowed();return allTogether(id.parse(p),id.parse(c))})
+  ipcMain.handle(IPC.atlasPreview.voicesManual,async(_e,p,c)=>{await ownerStationGate.assertAllowed();return startManualVoices(id.parse(p),id.nullable().parse(c))})
+  ipcMain.handle(IPC.atlasPreview.voicesTogether,async(_e,p,c)=>{await ownerStationGate.assertAllowed();return allTogether(id.parse(p),id.nullable().parse(c))})
 }

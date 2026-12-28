@@ -373,3 +373,54 @@ describe('aiDirector — parse e aplicação segura de planos de edição com IA
     expect(applied.timeline.clips.some((c) => c.role === 'effect' && c.effectId === 'cinematic')).toBe(true)
   })
 })
+
+describe('autoVideoUpgrade — sincronismo do canto ao trocar o quadro pelo take', () => {
+  const assets: EditorAsset[] = [
+    makeAsset({ id: 'img', name: 'V01 (Frame Real v1)', kind: 'image', origin: 'file' }),
+    makeAsset({ id: 'take', name: 'V01 (Performance v1)', kind: 'video', origin: 'lipsync', duration: 8 }),
+  ]
+  const slot = {
+    runId: 'r', sceneId: 'V01', sceneNumber: 1, sceneKind: 'vocal' as const, slotStatus: 'provisional' as const,
+    mediaOrigin: 'frame_provisional' as const, sceneAssetId: null, sceneAssetVersion: null, aiBaselineFingerprint: null,
+    plannedStartSec: 10, plannedEndSec: 16, syncOffsetSec: 0.5, musicalSection: null, emotionalIntensity: null,
+    cameraMotion: null, qcNote: null,
+  }
+  const vocal = (id: string, start: number, inPoint: number, outPoint: number): EditorClip =>
+    makeClip({ id, trackId: 'v', assetId: 'img', start, inPoint, outPoint, aiSlot: { ...slot } })
+  const timelineWith = (clips: EditorClip[]): EditorTimeline => ({
+    aspect: '16:9', fps: 30, watermarks: [], clips,
+    tracks: [{ id: 'v', kind: 'video', name: 'Cantor', muted: true, locked: false, hidden: false }],
+  })
+  const anchorOf = (clip: EditorClip) => clip.start - clip.inPoint
+  const hints = new Map([['V01', { syncOffsetSec: 0.5, expectedDurationSec: 6 }]])
+
+  it('segunda metade de um quadro dividido continua a frase em vez de recomeçar', () => {
+    const res = autoUpgradeImageClipsToVideos(timelineWith([vocal('a', 10, 0, 3), vocal('b', 13, 3, 6)]), assets, { sceneHints: hints })
+    const [a, b] = res.timeline.clips
+    expect(a!.inPoint).toBeCloseTo(0.5, 3)
+    expect(b!.inPoint).toBeCloseTo(3.5, 3)
+    expect(anchorOf(b!)).toBeCloseTo(anchorOf(a!), 3)
+    expect(b!.outPoint - b!.inPoint).toBeCloseTo(3, 3)
+  })
+
+  it('entrada aparada no quadro avança o take na mesma medida e mantém a âncora do slot', () => {
+    const res = autoUpgradeImageClipsToVideos(timelineWith([vocal('a', 12, 0, 4)]), assets, { sceneHints: hints })
+    const clip = res.timeline.clips[0]!
+    expect(clip.inPoint).toBeCloseTo(2.5, 3)
+    expect(clip.aiSlot!.plannedStartSec - clip.aiSlot!.syncOffsetSec).toBeCloseTo(anchorOf(clip), 3)
+  })
+
+  it('take curto demais não é adiantado para preencher: encurta o clipe sem sair do sincronismo', () => {
+    const short = [assets[0]!, makeAsset({ id: 'take', name: 'V01 (Performance v1)', kind: 'video', origin: 'lipsync', duration: 6.2 })]
+    const res = autoUpgradeImageClipsToVideos(timelineWith([vocal('a', 10, 0, 6)]), short, { sceneHints: hints })
+    const clip = res.timeline.clips[0]!
+    expect(clip.inPoint).toBeCloseTo(0.5, 3)
+    expect(clip.outPoint).toBeCloseTo(6.2, 3)
+  })
+
+  it('take que não cobre o trecho do clipe fica de fora e o quadro permanece', () => {
+    const res = autoUpgradeImageClipsToVideos(timelineWith([vocal('a', 17, 0, 3)]), assets, { sceneHints: hints })
+    expect(res.upgradedCount).toBe(0)
+    expect(res.timeline.clips[0]!.assetId).toBe('img')
+  })
+})
