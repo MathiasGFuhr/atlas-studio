@@ -1537,4 +1537,17 @@ export const IPC = {
     deleteClip: 'voice:deleteClip',
     speak: 'voice:speak',
   },
+  compilations: {
+    getWorkspace: 'compilations:getWorkspace',
+    previewSelection: 'compilations:previewSelection',
+    create: 'compilations:create',
+    update: 'compilations:update',
+    remove: 'compilations:remove',
+    generateTexts: 'compilations:generateTexts',
+    generateThumbs: 'compilations:generateThumbs',
+    applyThumb: 'compilations:applyThumb',
+    pickImage: 'compilations:pickImage',
+    buildEditorProject: 'compilations:buildEditorProject',
+    scheduleInCalendar: 'compilations:scheduleInCalendar',
+  },
 } as const

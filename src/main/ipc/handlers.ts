@@ -240,6 +240,7 @@ import { registerAiStudioHandlers } from './aiStudioHandlers'
 import { registerNeuralHandlers } from './neuralHandlers'
 import { registerAtlasPreviewHandlers } from './atlasPreviewHandlers'
 import { registerLiveDirectorHandlers } from './liveDirectorHandlers'
+import { registerCompilationHandlers } from './compilationHandlers'
 import { isLiveDirectorManagedProject } from '../services/liveDirector/LiveDirectorService'
 import { registerCreativeRuntimeHandlers } from './creativeRuntimeHandlers'
 import { registerLocalEnvironmentHandlers } from './localEnvironmentHandlers'
@@ -2245,6 +2246,12 @@ export function registerIpcHandlers(deps: {
     antigravityService,
   })
   registerLiveDirectorHandlers({
+    claudeService,
+    codexService,
+    runtimeManager,
+    antigravityService,
+  })
+  registerCompilationHandlers({
     claudeService,
     codexService,
     runtimeManager,
