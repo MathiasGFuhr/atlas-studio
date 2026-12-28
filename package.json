@@ -155,6 +155,10 @@
         ]
       },
       {
+        "from": "resources/hyperframes-catalog",
+        "to": "hyperframes-catalog"
+      },
+      {
         "from": "extensions/atlas-flow-lipsync/dist",
         "to": "flow-extension"
       }

@@ -31,8 +31,8 @@
 
 **Produces:** `catalog.json` `{ upstreamCommit, fonts[], pieces[] }`; `pieces/<id>.html` com marcas `{{tipo:parametro}}`.
 
-- [ ] Script falha se um trecho a substituir não existir na peça de origem.
-- [ ] Gerar e commitar.
+- [x] Script falha se um trecho a substituir não existir na peça de origem.
+- [x] Gerar e commitar.
 
 ### Task 2: Serviço
 
@@ -40,15 +40,15 @@
 
 **Produces:** `search({query, category, orientation})`, `getPiece(id)`, `compose({pieceId, variables, durationSec, width, height}) → {ok, htmlSource, compositionRole, transparentBackground, durationSec} | {ok:false, code, message}`.
 
-- [ ] Testes: toda peça compõe, passa na auditoria e não tem URL externa; busca em português; valores inválidos; escape; vertical; duração.
+- [x] Testes: toda peça compõe, passa na auditoria e não tem URL externa; busca em português; valores inválidos; escape; vertical; duração.
 
 ### Task 3: Motor e ferramentas
 
 **Files:** Modify `MotionCompositionEngine.ts` (espera `__ATLAS_READY__`, falha com `__ATLAS_PIECE_ERROR__`), `CreativeRuntimeMcpExtension.ts`, `editorMcpSession.ts`, `EditorAiDirectorService.ts`, `agenticChatContext.ts`, `costPolicy/index.ts`.
 
-- [ ] Testes: ferramentas listadas; consulta liberada em leitura; render negado em consulta e no modo assistido; render real com alfa.
+- [x] Testes: ferramentas listadas; consulta liberada em leitura; render negado em consulta e no modo assistido; render real com alfa.
 
 ### Task 4: Conferência
 
-- [ ] Renderizar todas as peças pelo motor real e olhar os quadros; retirar as reprovadas.
-- [ ] `typecheck`, testes relacionados, build do broker, `CONTEXTO_ATLAS.md`.
+- [x] Renderizar todas as peças pelo motor real e olhar os quadros; retirar as reprovadas.
+- [x] `typecheck`, testes relacionados, build do broker, `CONTEXTO_ATLAS.md`.

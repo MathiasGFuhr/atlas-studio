@@ -1,0 +1,120 @@
+<div id="root" data-composition-id="variable-axis-type" data-duration="{{dur}}" data-fps="30">
+        <style>
+          *,
+          *::before,
+          *::after {
+            box-sizing: border-box;
+          }
+          #root {
+            position: absolute;
+            inset: 0;
+            container-type: size;
+            isolation: isolate;
+            overflow: hidden;
+            background: var(--bg, #0b1120);
+            color: var(--fg, #f8fafc);
+          }
+          .vat-clip {
+            width: 100%;
+            height: 100%;
+            display: grid;
+            place-items: center;
+          }
+          /* INVARIANT: width-axis changes may alter glyph advances, so the
+             authored line lives in a fixed box and can never wrap mid-tween. */
+          .vat-lock {
+            width: 92cqw;
+            height: 58cqh;
+            display: grid;
+            place-items: center;
+            overflow: visible;
+          }
+          /* EDIT ZONE: font size and tracking are the only composition-level
+             typography controls. Axis endpoints remain owned by variables. */
+          .vat-headline {
+            display: block;
+            width: 100%;
+            white-space: nowrap;
+            text-align: center;
+            color: var(--fg, #f8fafc);
+            font-family: "Roboto Flex", var(--font-display, sans-serif);
+            font-size: 19cqw;
+            font-weight: 400;
+            font-stretch: 100%;
+            font-optical-sizing: none;
+            font-synthesis: none;
+            line-height: 0.9;
+            letter-spacing: -0.045em;
+          }
+        </style>
+        <div
+          id="variable-axis-type-clip"
+          class="vat-clip clip"
+          data-start="0"
+          data-duration="{{dur}}"
+          data-track-index="0"
+        >
+          <div class="vat-lock">
+            <div class="vat-headline">IMPACT</div>
+          </div>
+        </div>
+        <script type="text/atlas-piece">
+          (function () {
+            "use strict";
+            var root = document.getElementById("root");
+            var headline = root.querySelector(".vat-headline");
+            var vars =
+              window.__hyperframes && window.__hyperframes.getVariables
+                ? window.__hyperframes.getVariables()
+                : {};
+            var text = vars.text == null ? "IMPACT" : String(vars.text);
+            var axis = vars.axis === "wdth" ? "wdth" : "wght";
+            var minimum = axis === "wdth" ? 25 : 100;
+            var maximum = axis === "wdth" ? 151 : 1000;
+            var fromNumber = Number(vars.fromValue);
+            var toNumber = Number(vars.toValue);
+            var fromValue = Number.isFinite(fromNumber) ? fromNumber : 200;
+            var toValue = Number.isFinite(toNumber) ? toNumber : 900;
+            fromValue = Math.max(minimum, Math.min(maximum, fromValue));
+            toValue = Math.max(minimum, Math.min(maximum, toValue));
+            headline.textContent = text;
+            // Both endpoints list the same complete axis set in the same order.
+            // Omitting even an unchanged axis can silently disable interpolation.
+            var fromSettings =
+              axis === "wdth"
+                ? '"wght" 700, "wdth" ' + fromValue + ', "opsz" 96'
+                : '"wght" ' + fromValue + ', "wdth" 100, "opsz" 96';
+            var toSettings =
+              axis === "wdth"
+                ? '"wght" 700, "wdth" ' + toValue + ', "opsz" 96'
+                : '"wght" ' + toValue + ', "wdth" 100, "opsz" 96';
+            // RETIME RANGE: the morph is the fixed IN phase. Any time after it
+            // is an elastic still HOLD, which preserves the landed emphasis.
+            var IN_BASE = 1.4;
+            var duration = Math.max(0.001, parseFloat(root.dataset.duration || "1.6"));
+            var IN = Math.min(IN_BASE, duration);
+            // Font readiness owns timeline registration. This prevents fallback
+            // glyph metrics from leaking into any captured or midpoint frame.
+            document.fonts
+              .load('700 64px "Roboto Flex"', text)
+              .then(function () {
+                return document.fonts.ready;
+              })
+              .then(function () {
+                if (!document.fonts.check('700 64px "Roboto Flex"', text)) {
+                  throw new Error("Roboto Flex failed to load");
+                }
+                var tl = gsap.timeline({ paused: true });
+                tl.fromTo(
+                  headline,
+                  { fontVariationSettings: fromSettings },
+                  { fontVariationSettings: toSettings, duration: IN, ease: "expo.out" },
+                  0,
+                );
+                tl.seek(0);
+                window.__timelines = window.__timelines || {};
+                window.__timelines["variable-axis-type"] = tl;
+              });
+          })();
+        </script>
+      </div>

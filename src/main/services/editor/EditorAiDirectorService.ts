@@ -1610,6 +1610,7 @@ export class EditorAiDirectorService {
       'timeline_apply_patch',
       'timeline_rollback',
       'execute_creative_code',
+      'hyperframes_render',
       'import_external_asset',
       'stock_acquire_and_import',
       'expansion_reconcile_and_import',
@@ -1832,7 +1833,7 @@ export class EditorAiDirectorService {
       }
 
       const resolvedIntent: ChatToolIntent = rawToolExecs.some(
-        (t) => t.toolName === 'execute_creative_code' || t.toolName === 'render_blender_scene',
+        (t) => t.toolName === 'execute_creative_code' || t.toolName === 'hyperframes_render' || t.toolName === 'render_blender_scene',
       )
         ? 'creative_resource'
         : rawToolExecs.some((t) => t.toolName.startsWith('atlas_flow_') || t.toolName.startsWith('expansion_'))
@@ -3331,7 +3332,7 @@ export class EditorAiDirectorService {
                       const stage: DirectorSessionStageId =
                         latest.toolName === 'inspect_render' || latest.toolName === 'render_timeline_proxy'
                           ? 'reviewing_rendered_result'
-                          : latest.toolName === 'execute_creative_code' || latest.toolName === 'render_blender_scene'
+                          : latest.toolName === 'execute_creative_code' || latest.toolName === 'hyperframes_render' || latest.toolName === 'render_blender_scene'
                             ? 'creating_custom_visuals'
                             : latest.toolName.startsWith('stock_')
                               ? 'searching_external_media'
@@ -3471,6 +3472,7 @@ export class EditorAiDirectorService {
                               (t.toolName === 'timeline_apply_patch' ||
                                 t.toolName === 'timeline_rollback' ||
                                 t.toolName === 'execute_creative_code' ||
+                                t.toolName === 'hyperframes_render' ||
                                 t.toolName === 'import_external_asset' ||
                                 t.toolName === 'atlas_flow_plan' || t.toolName === 'atlas_flow_create' ||
                                 t.toolName === 'expansion_reconcile_and_import'),

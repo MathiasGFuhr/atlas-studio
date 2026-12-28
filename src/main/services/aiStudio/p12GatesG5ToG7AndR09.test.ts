@@ -899,6 +899,22 @@ describe('P12 Gates G5–G7 e Requisito R09 (T45–T55)', () => {
       expect(fs.existsSync(v1Data.artifact.outputPath)).toBe(true)
       expect(fs.existsSync(v2Data.artifact.outputPath)).toBe(true)
 
+      // Peça do catálogo HyperFrames: render real, transparente e importada no Editor pelo mesmo caminho.
+      const hfRes = await ext.execute('hyperframes_render', {
+        projectId: edProject.id,
+        editorProjectId: edProject.id,
+        pieceId: 'lt-clean-bar',
+        variables: { name: 'Coração "Adorador"', role: 'Canção' },
+        width: 640,
+        height: 360,
+        fps: 8,
+        durationSec: 2,
+      })
+      expect(hfRes.error).toBeUndefined()
+      const hfData = hfRes.data as { inspection: { nonBlankVerified: boolean; hasAlpha: boolean }; editorAssetId: string | null }
+      expect(hfData.inspection).toMatchObject({ nonBlankVerified: true, hasAlpha: true })
+      expect(hfData.editorAssetId).toBeTruthy()
+
       // Canvas 100% vazio/transparente deve reportar nonBlankVerified: false!
       const blankRes = await ext.execute('execute_creative_code', {
         compositionId: 'blank_check_p12',

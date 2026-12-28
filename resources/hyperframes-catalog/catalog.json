@@ -1,0 +1,3185 @@
+{
+  "schemaVersion": 1,
+  "upstream": "heygen-com/hyperframes",
+  "upstreamCommit": "83a24aea475866f16f938505f8ffb8f4e4f829a3",
+  "license": "Apache-2.0",
+  "fonts": [
+    {
+      "family": "Inter",
+      "file": "inter.woff2",
+      "weights": "100 900"
+    },
+    {
+      "family": "Montserrat",
+      "file": "montserrat.woff2",
+      "weights": "100 900"
+    },
+    {
+      "family": "Oswald",
+      "file": "oswald.woff2",
+      "weights": "200 700"
+    },
+    {
+      "family": "Playfair Display",
+      "file": "playfair-display.woff2",
+      "weights": "400 900"
+    },
+    {
+      "family": "Cinzel",
+      "file": "cinzel.woff2",
+      "weights": "400 900"
+    },
+    {
+      "family": "JetBrains Mono",
+      "file": "jetbrains-mono.woff2",
+      "weights": "100 800"
+    },
+    {
+      "family": "Roboto Flex",
+      "file": "roboto-flex.woff2",
+      "weights": "100 1000"
+    },
+    {
+      "family": "Space Mono",
+      "file": "space-mono.woff2",
+      "weights": "100 900"
+    },
+    {
+      "family": "Archivo Black",
+      "file": "archivo-black.woff2",
+      "weights": "100 900"
+    },
+    {
+      "family": "League Gothic",
+      "file": "league-gothic.woff2",
+      "weights": "100 900"
+    },
+    {
+      "family": "Bebas Neue",
+      "file": "bebas-neue.woff2",
+      "weights": "100 900"
+    },
+    {
+      "family": "Caveat",
+      "file": "caveat.woff2",
+      "weights": "100 900"
+    }
+  ],
+  "pieces": [
+    {
+      "id": "lt-accent-underline",
+      "name": "Nome com linha",
+      "category": "lower_third",
+      "description": "Nome sobe, uma linha de destaque se desenha e a música aparece embaixo. Sem fundo, elegante.",
+      "tags": [
+        "discreto",
+        "elegante",
+        "linha"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4.8,
+      "inEnd": 1.3,
+      "outLen": 0.65,
+      "defaultDuration": 5,
+      "minDuration": 1.95,
+      "maxDuration": 15,
+      "fonts": [
+        "Oswald",
+        "Space Mono"
+      ],
+      "titleFont": "Oswald",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [
+        {
+          "selector": ".lt-name",
+          "maxWidth": 1500
+        },
+        {
+          "selector": ".lt-role",
+          "maxWidth": 1500
+        }
+      ],
+      "params": [
+        {
+          "id": "name",
+          "type": "string",
+          "default": "Nome do Cantor",
+          "description": "Nome do artista.",
+          "maxLength": 60,
+          "via": "token"
+        },
+        {
+          "id": "role",
+          "type": "string",
+          "default": "Nome da Música",
+          "description": "Linha de apoio: música, função ou cidade.",
+          "maxLength": 70,
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#46e5b7",
+          "description": "Cor de destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Oswald",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/lt-accent-underline"
+    },
+    {
+      "id": "lt-bold-block",
+      "name": "Bloco forte",
+      "category": "lower_third",
+      "description": "Bloco escuro entra com impacto, nome em maiúsculas e etiqueta colorida.",
+      "tags": [
+        "forte",
+        "impacto",
+        "bloco"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4.8,
+      "inEnd": 1.3,
+      "outLen": 0.65,
+      "defaultDuration": 5,
+      "minDuration": 1.95,
+      "maxDuration": 15,
+      "fonts": [
+        "Archivo Black",
+        "Space Mono"
+      ],
+      "titleFont": "Archivo Black",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [
+        {
+          "selector": ".lt-name",
+          "maxWidth": 1500
+        },
+        {
+          "selector": ".lt-tag",
+          "maxWidth": 1500
+        }
+      ],
+      "params": [
+        {
+          "id": "name",
+          "type": "string",
+          "default": "Nome do Cantor",
+          "description": "Nome do artista.",
+          "maxLength": 60,
+          "via": "token"
+        },
+        {
+          "id": "role",
+          "type": "string",
+          "default": "Nome da Música",
+          "description": "Linha de apoio: música, função ou cidade.",
+          "maxLength": 70,
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#ffd23f",
+          "description": "Cor de destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Archivo Black",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/lt-bold-block"
+    },
+    {
+      "id": "lt-clean-bar",
+      "name": "Cartão claro",
+      "category": "lower_third",
+      "description": "Cartão branco minimalista com aba colorida. Bom sobre imagem escura.",
+      "tags": [
+        "limpo",
+        "claro",
+        "cartão"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4.8,
+      "inEnd": 1.3,
+      "outLen": 0.65,
+      "defaultDuration": 5,
+      "minDuration": 1.95,
+      "maxDuration": 15,
+      "fonts": [
+        "Montserrat"
+      ],
+      "titleFont": "Montserrat",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [
+        {
+          "selector": ".lt-name",
+          "maxWidth": 1500
+        },
+        {
+          "selector": ".lt-role",
+          "maxWidth": 1500
+        }
+      ],
+      "params": [
+        {
+          "id": "name",
+          "type": "string",
+          "default": "Nome do Cantor",
+          "description": "Nome do artista.",
+          "maxLength": 60,
+          "via": "token"
+        },
+        {
+          "id": "role",
+          "type": "string",
+          "default": "Nome da Música",
+          "description": "Linha de apoio: música, função ou cidade.",
+          "maxLength": 70,
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#ff5a36",
+          "description": "Cor de destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Montserrat",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/lt-clean-bar"
+    },
+    {
+      "id": "lt-color-block",
+      "name": "Bloco de cor",
+      "category": "lower_third",
+      "description": "Bloco inteiro na cor de destaque, com letra condensada alta.",
+      "tags": [
+        "cor",
+        "moderno",
+        "bloco"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4.8,
+      "inEnd": 1.3,
+      "outLen": 0.65,
+      "defaultDuration": 5,
+      "minDuration": 1.95,
+      "maxDuration": 15,
+      "fonts": [
+        "League Gothic",
+        "Space Mono"
+      ],
+      "titleFont": "League Gothic",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [
+        {
+          "selector": ".lt-name",
+          "maxWidth": 1500
+        },
+        {
+          "selector": ".lt-role",
+          "maxWidth": 1500
+        }
+      ],
+      "params": [
+        {
+          "id": "name",
+          "type": "string",
+          "default": "Nome do Cantor",
+          "description": "Nome do artista.",
+          "maxLength": 60,
+          "via": "token"
+        },
+        {
+          "id": "role",
+          "type": "string",
+          "default": "Nome da Música",
+          "description": "Linha de apoio: música, função ou cidade.",
+          "maxLength": 70,
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#2756ff",
+          "description": "Cor de destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "League Gothic",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/lt-color-block"
+    },
+    {
+      "id": "lt-dark-card",
+      "name": "Cartão escuro",
+      "category": "lower_third",
+      "description": "Cartão grafite com sublinhado que se desenha. Bom sobre imagem clara.",
+      "tags": [
+        "escuro",
+        "cartão",
+        "sóbrio"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4.8,
+      "inEnd": 1.3,
+      "outLen": 0.65,
+      "defaultDuration": 5,
+      "minDuration": 1.95,
+      "maxDuration": 15,
+      "fonts": [
+        "Montserrat"
+      ],
+      "titleFont": "Montserrat",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [
+        {
+          "selector": ".lt-name",
+          "maxWidth": 1500
+        },
+        {
+          "selector": ".lt-role",
+          "maxWidth": 1500
+        }
+      ],
+      "params": [
+        {
+          "id": "name",
+          "type": "string",
+          "default": "Nome do Cantor",
+          "description": "Nome do artista.",
+          "maxLength": 60,
+          "via": "token"
+        },
+        {
+          "id": "role",
+          "type": "string",
+          "default": "Nome da Música",
+          "description": "Linha de apoio: música, função ou cidade.",
+          "maxLength": 70,
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f5b942",
+          "description": "Cor de destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Montserrat",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/lt-dark-card"
+    },
+    {
+      "id": "lt-kicker-name",
+      "name": "Etiqueta e nome",
+      "category": "lower_third",
+      "description": "Etiqueta colorida em cima, nome pesado e linha de base.",
+      "tags": [
+        "etiqueta",
+        "forte"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4.8,
+      "inEnd": 1.3,
+      "outLen": 0.65,
+      "defaultDuration": 5,
+      "minDuration": 1.95,
+      "maxDuration": 15,
+      "fonts": [
+        "Archivo Black",
+        "Space Mono"
+      ],
+      "titleFont": "Archivo Black",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [
+        {
+          "selector": ".lt-name",
+          "maxWidth": 1500
+        },
+        {
+          "selector": ".lt-kicker",
+          "maxWidth": 1500
+        }
+      ],
+      "params": [
+        {
+          "id": "name",
+          "type": "string",
+          "default": "Nome do Cantor",
+          "description": "Nome do artista.",
+          "maxLength": 60,
+          "via": "token"
+        },
+        {
+          "id": "role",
+          "type": "string",
+          "default": "Nome da Música",
+          "description": "Linha de apoio: música, função ou cidade.",
+          "maxLength": 70,
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#46e5b7",
+          "description": "Cor de destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Archivo Black",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/lt-kicker-name"
+    },
+    {
+      "id": "lt-mask-reveal",
+      "name": "Nome revelado por luz",
+      "category": "lower_third",
+      "description": "Um traço de luz cruza e revela o nome. Sem fundo.",
+      "tags": [
+        "luz",
+        "revelação",
+        "elegante"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4.8,
+      "inEnd": 1.3,
+      "outLen": 0.65,
+      "defaultDuration": 5,
+      "minDuration": 1.95,
+      "maxDuration": 15,
+      "fonts": [
+        "Montserrat"
+      ],
+      "titleFont": "Montserrat",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [
+        {
+          "selector": ".lt-name",
+          "maxWidth": 1500
+        },
+        {
+          "selector": ".lt-role",
+          "maxWidth": 1500
+        }
+      ],
+      "params": [
+        {
+          "id": "name",
+          "type": "string",
+          "default": "Nome do Cantor",
+          "description": "Nome do artista.",
+          "maxLength": 60,
+          "via": "token"
+        },
+        {
+          "id": "role",
+          "type": "string",
+          "default": "Nome da Música",
+          "description": "Linha de apoio: música, função ou cidade.",
+          "maxLength": 70,
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#ffd23f",
+          "description": "Cor de destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Montserrat",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/lt-mask-reveal"
+    },
+    {
+      "id": "lt-side-rule",
+      "name": "Barra lateral",
+      "category": "lower_third",
+      "description": "Barra vertical de destaque com nome condensado grande.",
+      "tags": [
+        "barra",
+        "moderno",
+        "vertical"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4.8,
+      "inEnd": 1.3,
+      "outLen": 0.65,
+      "defaultDuration": 5,
+      "minDuration": 1.95,
+      "maxDuration": 15,
+      "fonts": [
+        "League Gothic",
+        "JetBrains Mono"
+      ],
+      "titleFont": "League Gothic",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [
+        {
+          "selector": ".lt-name",
+          "maxWidth": 1500
+        },
+        {
+          "selector": ".lt-role",
+          "maxWidth": 1500
+        }
+      ],
+      "params": [
+        {
+          "id": "name",
+          "type": "string",
+          "default": "Nome do Cantor",
+          "description": "Nome do artista.",
+          "maxLength": 60,
+          "via": "token"
+        },
+        {
+          "id": "role",
+          "type": "string",
+          "default": "Nome da Música",
+          "description": "Linha de apoio: música, função ou cidade.",
+          "maxLength": 70,
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#46e5b7",
+          "description": "Cor de destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "League Gothic",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/lt-side-rule"
+    },
+    {
+      "id": "lt-soft-pill",
+      "name": "Pílula suave",
+      "category": "lower_third",
+      "description": "Pílula branca arredondada com ponto colorido.",
+      "tags": [
+        "suave",
+        "arredondado",
+        "leve"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4.8,
+      "inEnd": 1.3,
+      "outLen": 0.65,
+      "defaultDuration": 5,
+      "minDuration": 1.95,
+      "maxDuration": 15,
+      "fonts": [
+        "Montserrat"
+      ],
+      "titleFont": "Montserrat",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [
+        {
+          "selector": ".lt-name",
+          "maxWidth": 1500
+        },
+        {
+          "selector": ".lt-role",
+          "maxWidth": 1500
+        }
+      ],
+      "params": [
+        {
+          "id": "name",
+          "type": "string",
+          "default": "Nome do Cantor",
+          "description": "Nome do artista.",
+          "maxLength": 60,
+          "via": "token"
+        },
+        {
+          "id": "role",
+          "type": "string",
+          "default": "Nome da Música",
+          "description": "Linha de apoio: música, função ou cidade.",
+          "maxLength": 70,
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#ff5a36",
+          "description": "Cor de destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Montserrat",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/lt-soft-pill"
+    },
+    {
+      "id": "lt-stack-bars",
+      "name": "Duas barras",
+      "category": "lower_third",
+      "description": "Barra escura do nome e barra colorida da música entram de lados opostos.",
+      "tags": [
+        "barras",
+        "forte",
+        "energia"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4.8,
+      "inEnd": 1.3,
+      "outLen": 0.65,
+      "defaultDuration": 5,
+      "minDuration": 1.95,
+      "maxDuration": 15,
+      "fonts": [
+        "Archivo Black",
+        "Space Mono"
+      ],
+      "titleFont": "Archivo Black",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [
+        {
+          "selector": ".lt-name",
+          "maxWidth": 1500
+        },
+        {
+          "selector": ".lt-role",
+          "maxWidth": 1500
+        }
+      ],
+      "params": [
+        {
+          "id": "name",
+          "type": "string",
+          "default": "Nome do Cantor",
+          "description": "Nome do artista.",
+          "maxLength": 60,
+          "via": "token"
+        },
+        {
+          "id": "role",
+          "type": "string",
+          "default": "Nome da Música",
+          "description": "Linha de apoio: música, função ou cidade.",
+          "maxLength": 70,
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#ffd23f",
+          "description": "Cor de destaque.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Archivo Black",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/lt-stack-bars"
+    },
+    {
+      "id": "lt-neon-border",
+      "name": "Borda de néon",
+      "category": "lower_third",
+      "description": "Painel com luz percorrendo a borda.",
+      "tags": [
+        "neon",
+        "luz",
+        "noite"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "hold",
+      "nativeDuration": 4.8,
+      "inEnd": 1.4,
+      "outLen": 0.65,
+      "defaultDuration": 5,
+      "minDuration": 2.05,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [
+        {
+          "selector": "#nb-name",
+          "maxWidth": 690
+        },
+        {
+          "selector": "#nb-role",
+          "maxWidth": 690
+        }
+      ],
+      "params": [
+        {
+          "id": "name",
+          "type": "string",
+          "default": "Nome do Cantor",
+          "description": "Name",
+          "maxLength": 40,
+          "via": "variable"
+        },
+        {
+          "id": "role",
+          "type": "string",
+          "default": "Nome da Música",
+          "description": "Role",
+          "maxLength": 60,
+          "via": "variable"
+        },
+        {
+          "id": "accent",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Accent",
+          "via": "variable"
+        },
+        {
+          "id": "movement",
+          "type": "enum",
+          "default": "step",
+          "description": "Movement",
+          "options": [
+            "step",
+            "glide"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "speed",
+          "type": "number",
+          "default": 1.6,
+          "description": "Speed",
+          "min": 0.2,
+          "max": 6,
+          "via": "variable"
+        },
+        {
+          "id": "glow",
+          "type": "number",
+          "default": 1,
+          "description": "Glow",
+          "min": 0,
+          "max": 2,
+          "via": "variable"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/lt-neon-border"
+    },
+    {
+      "id": "yt-prism-title",
+      "name": "Título prisma",
+      "category": "title",
+      "description": "Título grande que entra em foco com franja vermelha e azul, como tela antiga.",
+      "tags": [
+        "retrô",
+        "prisma",
+        "foco",
+        "grande"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Título da Música",
+          "description": "Título.",
+          "maxLength": 32,
+          "via": "token"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/yt-prism-title"
+    },
+    {
+      "id": "hw-title",
+      "name": "Título à mão",
+      "category": "title",
+      "description": "Letra manuscrita que acende palavra por palavra, com sublinhado rabiscado.",
+      "tags": [
+        "manuscrito",
+        "íntimo",
+        "acústico",
+        "verso"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 6,
+      "minDuration": 4.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Caveat"
+      ],
+      "titleFont": "Caveat",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Teu amor me encontrou",
+          "description": "Frase curta ou título.",
+          "maxLength": 48,
+          "via": "token"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#ffb020",
+          "description": "Cor do sublinhado.",
+          "via": "token"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Caveat",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/hw-title"
+    },
+    {
+      "id": "weight-wave",
+      "name": "Onda de peso",
+      "category": "title",
+      "description": "Uma onda passa pelo texto e engrossa cada letra.",
+      "tags": [
+        "onda",
+        "moderno",
+        "ritmo"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 6,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "TÍTULO DA MÚSICA",
+          "description": "Headline",
+          "maxLength": 60,
+          "via": "variable"
+        },
+        {
+          "id": "color",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Text color",
+          "via": "variable"
+        },
+        {
+          "id": "crestWidth",
+          "type": "number",
+          "default": 4,
+          "description": "Crest width",
+          "min": 1,
+          "max": 24,
+          "via": "variable"
+        },
+        {
+          "id": "sweepSpeed",
+          "type": "number",
+          "default": 0.5,
+          "description": "Sweep speed",
+          "min": 0.05,
+          "max": 3,
+          "via": "variable"
+        },
+        {
+          "id": "slant",
+          "type": "number",
+          "default": -12,
+          "description": "Slant at crest",
+          "min": -15,
+          "max": 0,
+          "via": "variable"
+        },
+        {
+          "id": "direction",
+          "type": "enum",
+          "default": "ltr",
+          "description": "Direction",
+          "options": [
+            "ltr",
+            "rtl"
+          ],
+          "via": "variable"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/weight-wave"
+    },
+    {
+      "id": "titlecard-calm",
+      "name": "Cartela calma",
+      "category": "title",
+      "description": "Título grande à esquerda com uma linha pequena em cima. Entrada serena.",
+      "tags": [
+        "calmo",
+        "sóbrio",
+        "abertura"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter",
+        "JetBrains Mono"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "headline",
+          "type": "string",
+          "default": "Título da Música",
+          "description": "Primary title displayed in the card.",
+          "maxLength": 60,
+          "via": "variable"
+        },
+        {
+          "id": "kicker",
+          "type": "string",
+          "default": "NOME DO CANTOR",
+          "description": "Small uppercase label displayed above the headline.",
+          "maxLength": 60,
+          "via": "variable"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "mutedColor",
+          "type": "color",
+          "default": "#d8d2c4",
+          "description": "Cor da linha de apoio.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/titlecard-calm"
+    },
+    {
+      "id": "titlecard-lockup",
+      "name": "Assinatura",
+      "category": "title",
+      "description": "Conjunto centralizado: linha pequena, título em destaque, filete e legenda.",
+      "tags": [
+        "abertura",
+        "assinatura",
+        "encerramento"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter",
+        "JetBrains Mono"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "wordmark",
+          "type": "string",
+          "default": "TÍTULO DA MÚSICA",
+          "description": "Display wordmark that settles dead-center.",
+          "maxLength": 40,
+          "via": "variable"
+        },
+        {
+          "id": "label",
+          "type": "string",
+          "default": "NOME DO CANTOR",
+          "description": "Mono caption under the rule. Empty hides it.",
+          "maxLength": 60,
+          "via": "variable"
+        },
+        {
+          "id": "kicker",
+          "type": "string",
+          "default": "VIDEOCLIPE OFICIAL",
+          "description": "Small mono label above the wordmark. Empty hides it.",
+          "maxLength": 40,
+          "via": "variable"
+        },
+        {
+          "id": "rule",
+          "type": "enum",
+          "default": "show",
+          "description": "Hairline rule drawn left to right under the wordmark.",
+          "options": [
+            "show",
+            "hide"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "exit",
+          "type": "enum",
+          "default": "fade",
+          "description": "Optional departure. Frame roots own transitions, so none is the default.",
+          "options": [
+            "none",
+            "fade",
+            "up"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/titlecard-lockup"
+    },
+    {
+      "id": "headline-slam",
+      "name": "Batida no quadro",
+      "category": "title",
+      "description": "Título pesado cai no quadro com tremor. Uma palavra ganha a cor de destaque.",
+      "tags": [
+        "impacto",
+        "refrão",
+        "batida",
+        "forte"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 3.5,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Deus é fiel",
+          "description": "Text displayed as the headline.",
+          "maxLength": 40,
+          "via": "variable"
+        },
+        {
+          "id": "accent_word_index",
+          "type": "number",
+          "default": 1,
+          "description": "Zero-based word index to color. Out of range leaves the headline unaccented.",
+          "min": 0,
+          "max": 20,
+          "via": "variable"
+        },
+        {
+          "id": "shadow",
+          "type": "boolean",
+          "default": true,
+          "description": "Drop shadow cast under the headline. On by default; set false for a flat matte look.",
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/headline-slam"
+    },
+    {
+      "id": "per-word-rise",
+      "name": "Palavra por palavra",
+      "category": "title",
+      "description": "As palavras sobem do desfoque uma a uma. `cues` marca o segundo de cada palavra.",
+      "tags": [
+        "verso",
+        "letra",
+        "suave",
+        "palavras"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Teu amor me encontrou",
+          "description": "Text whose words or characters rise into place.",
+          "maxLength": 48,
+          "via": "variable"
+        },
+        {
+          "id": "split",
+          "type": "enum",
+          "default": "word",
+          "description": "Animate the text as words or individual characters.",
+          "options": [
+            "word",
+            "char"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "cues",
+          "type": "string",
+          "default": "",
+          "description": "Comma-separated seconds (from mount start) for each unit landing. Empty keeps the authored cascade rhythm.",
+          "maxLength": 200,
+          "via": "variable"
+        },
+        {
+          "id": "exit",
+          "type": "enum",
+          "default": "fade",
+          "description": "Optional departure. Default none: the line holds until the frame cuts.",
+          "options": [
+            "none",
+            "fade",
+            "up"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/per-word-rise"
+    },
+    {
+      "id": "char-slam-explode",
+      "name": "Letras que se juntam",
+      "category": "title",
+      "description": "Letras espalhadas se juntam com impacto.",
+      "tags": [
+        "impacto",
+        "letras",
+        "energia"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 3.5,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Glória",
+          "description": "Text split into glyphs for the scatter and slam.",
+          "maxLength": 24,
+          "via": "variable"
+        },
+        {
+          "id": "spread",
+          "type": "enum",
+          "default": "tight",
+          "description": "Distance and rotation of the scattered glyphs.",
+          "options": [
+            "tight",
+            "wild"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/char-slam-explode"
+    },
+    {
+      "id": "marker-highlight",
+      "name": "Marca-texto",
+      "category": "title",
+      "description": "Frase com uma palavra marcada: realce, círculo, sublinhado ou rabisco.",
+      "tags": [
+        "destaque",
+        "letra",
+        "palavra-chave"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Eu confio no Senhor",
+          "description": "Full line of display text.",
+          "maxLength": 70,
+          "via": "variable"
+        },
+        {
+          "id": "emphasis_word",
+          "type": "string",
+          "default": "confio",
+          "description": "First case-insensitive substring match in text receives the marker. Empty or unmatched draws no marker.",
+          "maxLength": 30,
+          "via": "variable"
+        },
+        {
+          "id": "style",
+          "type": "enum",
+          "default": "highlight",
+          "description": "Shape of the hand-drawn marker stroke.",
+          "options": [
+            "highlight",
+            "circle",
+            "underline",
+            "scribble"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "draw_at",
+          "type": "number",
+          "default": 0.9,
+          "description": "Second (from mount start) the marker starts drawing. Clamped so the stroke completes before any exit.",
+          "min": 0,
+          "max": 8,
+          "via": "variable"
+        },
+        {
+          "id": "exit",
+          "type": "enum",
+          "default": "fade",
+          "description": "Optional departure. Default none: the lockup holds until the frame cuts.",
+          "options": [
+            "none",
+            "fade",
+            "up"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/marker-highlight"
+    },
+    {
+      "id": "scramble-reveal",
+      "name": "Decodificar",
+      "category": "title",
+      "description": "Caracteres embaralham até formar o texto.",
+      "tags": [
+        "tecnológico",
+        "mistério"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 3.5,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "JetBrains Mono"
+      ],
+      "titleFont": "JetBrains Mono",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "TÍTULO DA MÚSICA",
+          "description": "Target string that resolves from deterministic wrong glyphs.",
+          "maxLength": 30,
+          "via": "variable"
+        },
+        {
+          "id": "style",
+          "type": "enum",
+          "default": "clean",
+          "description": "Terminal frame or clean text-only presentation.",
+          "options": [
+            "terminal",
+            "clean"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "exit",
+          "type": "enum",
+          "default": "fade",
+          "description": "Optional departure. Default none: the locked string holds until the frame cuts.",
+          "options": [
+            "none",
+            "fade",
+            "up"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "JetBrains Mono",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/scramble-reveal"
+    },
+    {
+      "id": "kinetic-center-build",
+      "name": "Frase que se monta",
+      "category": "title",
+      "description": "Cada palavra entra e empurra a frase, que segue centralizada.",
+      "tags": [
+        "verso",
+        "letra",
+        "dinâmico"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 3,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap",
+        "CustomEase"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "Tua graça me basta",
+          "description": "Short phrase that builds one word at a time.",
+          "maxLength": 60,
+          "via": "variable"
+        },
+        {
+          "id": "font_size",
+          "type": "number",
+          "default": 120,
+          "description": "Maximum text size in pixels. Longer phrases shrink to stay inside the frame.",
+          "min": 36,
+          "max": 160,
+          "via": "variable"
+        },
+        {
+          "id": "entry_offset",
+          "type": "number",
+          "default": 88,
+          "description": "Horizontal distance each new word travels before it lands.",
+          "min": 20,
+          "max": 160,
+          "via": "variable"
+        },
+        {
+          "id": "color",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Text color for the full phrase.",
+          "via": "variable"
+        },
+        {
+          "id": "font_weight",
+          "type": "enum",
+          "default": "600",
+          "description": "Weight used by every word in the phrase.",
+          "options": [
+            "500",
+            "600",
+            "700",
+            "800"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/kinetic-center-build"
+    },
+    {
+      "id": "svg-mask-reveal",
+      "name": "Letra revelada",
+      "category": "title",
+      "description": "Palavra gigante preenchida por um degradê que avança da esquerda para a direita.",
+      "tags": [
+        "grande",
+        "palavra",
+        "abertura",
+        "degradê"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "GRAÇA",
+          "description": "Text used as the SVG mask window.",
+          "maxLength": 12,
+          "via": "variable"
+        },
+        {
+          "id": "featherPx",
+          "type": "number",
+          "default": 24,
+          "description": "Softness of the traveling reveal edge.",
+          "min": 0,
+          "max": 120,
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/svg-mask-reveal"
+    },
+    {
+      "id": "logo-sting",
+      "name": "Assinatura rápida",
+      "category": "title",
+      "description": "Entrada curta para o nome do canal ou do cantor.",
+      "tags": [
+        "vinheta",
+        "canal",
+        "curto"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 3,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "wordmark",
+          "type": "string",
+          "default": "NOME DO CANTOR",
+          "description": "Brand name displayed in the final lockup.",
+          "maxLength": 15,
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/logo-sting"
+    },
+    {
+      "id": "variable-axis-type",
+      "name": "Peso crescente",
+      "category": "title",
+      "description": "Uma palavra engrossa de fina a pesada.",
+      "tags": [
+        "crescendo",
+        "refrão",
+        "palavra"
+      ],
+      "role": "title_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 3,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Roboto Flex"
+      ],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "ALELUIA",
+          "description": "Word or short headline to emphasize.",
+          "maxLength": 8,
+          "via": "variable"
+        },
+        {
+          "id": "fromValue",
+          "type": "number",
+          "default": 200,
+          "description": "Starting coordinate on the selected font axis.",
+          "min": 25,
+          "max": 1000,
+          "via": "variable"
+        },
+        {
+          "id": "toValue",
+          "type": "number",
+          "default": 900,
+          "description": "Ending coordinate on the selected font axis.",
+          "min": 25,
+          "max": 1000,
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/variable-axis-type"
+    },
+    {
+      "id": "snow",
+      "name": "Neve",
+      "category": "overlay",
+      "description": "Flocos caindo sobre a cena.",
+      "tags": [
+        "neve",
+        "inverno",
+        "natal",
+        "partículas"
+      ],
+      "role": "effect_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 6,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "density",
+          "type": "enum",
+          "default": "sparse",
+          "description": "Flake count across the frame.",
+          "options": [
+            "sparse",
+            "dense"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "speed",
+          "type": "enum",
+          "default": "calm",
+          "description": "How fast flakes fall and sway.",
+          "options": [
+            "calm",
+            "gust"
+          ],
+          "via": "variable"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/snow"
+    },
+    {
+      "id": "starfield",
+      "name": "Céu estrelado",
+      "category": "overlay",
+      "description": "Estrelas que piscam devagar sobre a cena.",
+      "tags": [
+        "estrelas",
+        "noite",
+        "céu",
+        "partículas"
+      ],
+      "role": "effect_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 6,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "density",
+          "type": "enum",
+          "default": "dense",
+          "description": "Star count across the frame.",
+          "options": [
+            "sparse",
+            "dense"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "tone",
+          "type": "enum",
+          "default": "warm",
+          "description": "Star color mix.",
+          "options": [
+            "warm",
+            "cool",
+            "white"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "speed",
+          "type": "enum",
+          "default": "slow",
+          "description": "How fast stars pulse.",
+          "options": [
+            "slow",
+            "fast"
+          ],
+          "via": "variable"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/starfield"
+    },
+    {
+      "id": "organic-light-leak-overlay",
+      "name": "Vazamento de luz",
+      "category": "overlay",
+      "description": "Luz quente de filme atravessa o quadro. Boa para lembrança e passagem.",
+      "tags": [
+        "luz",
+        "filme",
+        "quente",
+        "nostalgia"
+      ],
+      "role": "effect_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 10,
+      "renderHeight": 540,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/organic-light-leak-overlay"
+    },
+    {
+      "id": "editorial-flash-overlay",
+      "name": "Flash de câmera",
+      "category": "overlay",
+      "description": "Clarão suave para acompanhar um corte. O clarão acontece a 58% da duração: alinhe esse ponto com o corte.",
+      "tags": [
+        "flash",
+        "corte",
+        "luz"
+      ],
+      "role": "effect_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 2,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/editorial-flash-overlay"
+    },
+    {
+      "id": "camcorder-hud",
+      "name": "Filmadora antiga",
+      "category": "overlay",
+      "description": "REC, bateria, data e contador de filmadora.",
+      "tags": [
+        "vhs",
+        "retrô",
+        "lembrança",
+        "família"
+      ],
+      "role": "effect_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 5,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Space Mono"
+      ],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "date",
+          "type": "string",
+          "default": "27 DEZ 1998",
+          "description": "Data mostrada.",
+          "maxLength": 20,
+          "via": "token"
+        },
+        {
+          "id": "time",
+          "type": "string",
+          "default": "18:30",
+          "description": "Hora mostrada.",
+          "maxLength": 12,
+          "via": "token"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f12c2c",
+          "description": "Cor do ponto de gravação.",
+          "via": "token"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/camcorder-hud"
+    },
+    {
+      "id": "beat-accent",
+      "name": "Golpe de batida",
+      "category": "overlay",
+      "description": "Clarão e palavra curta pulsam em uma batida.",
+      "tags": [
+        "batida",
+        "refrão",
+        "impacto",
+        "ritmo"
+      ],
+      "role": "effect_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 2,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": "Inter",
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "text",
+          "type": "string",
+          "default": "GLÓRIA",
+          "description": "Word or short label emphasized by the beat hit.",
+          "maxLength": 10,
+          "via": "variable"
+        },
+        {
+          "id": "flashColor",
+          "type": "enum",
+          "default": "accent",
+          "description": "Token-backed accent tone used by the radial flash.",
+          "options": [
+            "accent",
+            "soft",
+            "bright"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "intensity",
+          "type": "number",
+          "default": 1,
+          "description": "Strength of the scale pulse, flash, and shake.",
+          "min": 0.5,
+          "max": 2,
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        },
+        {
+          "id": "textColor",
+          "type": "color",
+          "default": "#ffffff",
+          "description": "Cor do texto.",
+          "via": "theme"
+        },
+        {
+          "id": "fontFamily",
+          "type": "enum",
+          "default": "Inter",
+          "options": [
+            "Inter",
+            "Montserrat",
+            "Oswald",
+            "Playfair Display",
+            "Cinzel",
+            "JetBrains Mono",
+            "Roboto Flex",
+            "Space Mono",
+            "Archivo Black",
+            "League Gothic",
+            "Bebas Neue",
+            "Caveat"
+          ],
+          "description": "Fonte principal.",
+          "via": "font"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/beat-accent"
+    },
+    {
+      "id": "hw-scribble-transition",
+      "name": "Rabisco",
+      "category": "transition",
+      "description": "Rabiscos cobrem o quadro e saem. O quadro fica coberto na metade da duração: troque o plano nesse ponto.",
+      "tags": [
+        "rabisco",
+        "manuscrito",
+        "divertido"
+      ],
+      "role": "effect_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 2.2,
+      "minDuration": 1.6,
+      "maxDuration": 4,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor do rabisco.",
+          "via": "token"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/hw-scribble-transition"
+    },
+    {
+      "id": "curtain-reveal",
+      "name": "Cortina de palco",
+      "category": "transition",
+      "description": "Cortina de veludo abre e mostra a cena embaixo.",
+      "tags": [
+        "cortina",
+        "palco",
+        "show",
+        "abertura"
+      ],
+      "role": "effect_overlay",
+      "transparent": true,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 2.4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "tone",
+          "type": "enum",
+          "default": "burgundy",
+          "description": "Curtain color.",
+          "options": [
+            "red",
+            "burgundy",
+            "navy",
+            "forest"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "pelmet",
+          "type": "enum",
+          "default": "off",
+          "description": "Static valance framing the top of the stage.",
+          "options": [
+            "on",
+            "off"
+          ],
+          "via": "variable"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/curtain-reveal"
+    },
+    {
+      "id": "aurora-drift",
+      "name": "Aurora",
+      "category": "background",
+      "description": "Três campos de luz suaves flutuam sobre fundo escuro.",
+      "tags": [
+        "aurora",
+        "calmo",
+        "adoração",
+        "letra"
+      ],
+      "role": "full_frame",
+      "transparent": false,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 8,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "renderHeight": 540,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "mood",
+          "type": "enum",
+          "default": "deep",
+          "description": "Base luminance and aurora field strength.",
+          "options": [
+            "deep",
+            "bright"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#7fb2ff",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/aurora-drift"
+    },
+    {
+      "id": "grain-field",
+      "name": "Campo de grãos",
+      "category": "background",
+      "description": "Pontos finos à deriva sobre um degradê discreto.",
+      "tags": [
+        "textura",
+        "discreto",
+        "grão"
+      ],
+      "role": "full_frame",
+      "transparent": false,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 8,
+      "minDuration": 1.5,
+      "maxDuration": 10,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "density",
+          "type": "enum",
+          "default": "fine",
+          "description": "Dot size and spacing across the grain field.",
+          "options": [
+            "fine",
+            "coarse"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/grain-field"
+    },
+    {
+      "id": "beat-pulse-background",
+      "name": "Fundo que pulsa",
+      "category": "background",
+      "description": "O brilho pulsa nos segundos informados em `beats`.",
+      "tags": [
+        "batida",
+        "ritmo",
+        "refrão",
+        "pulsação"
+      ],
+      "role": "full_frame",
+      "transparent": false,
+      "orientations": [
+        "horizontal",
+        "vertical"
+      ],
+      "fluid": true,
+      "timing": "elastic",
+      "defaultDuration": 4,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "renderHeight": 540,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "beats",
+          "type": "string",
+          "default": "0.5,1.0,1.5,2.0,2.5,3.0,3.5",
+          "description": "Comma-separated beat times in seconds. Invalid entries are ignored and numeric values are clamped to the composition duration.",
+          "maxLength": 400,
+          "via": "variable"
+        },
+        {
+          "id": "intensity",
+          "type": "enum",
+          "default": "subtle",
+          "description": "Strength of the glow and saturation pulse.",
+          "options": [
+            "subtle",
+            "club"
+          ],
+          "via": "variable"
+        },
+        {
+          "id": "accentColor",
+          "type": "color",
+          "default": "#f2784b",
+          "description": "Cor de destaque.",
+          "via": "theme"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/components/beat-pulse-background"
+    },
+    {
+      "id": "halftone-field",
+      "name": "Retícula de luz",
+      "category": "background",
+      "description": "Pontos de retícula que crescem com um campo de luz em movimento.",
+      "tags": [
+        "retícula",
+        "pop",
+        "colorido"
+      ],
+      "role": "full_frame",
+      "transparent": false,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 8,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "frequency",
+          "type": "number",
+          "default": 2,
+          "description": "Field frequency",
+          "min": 1,
+          "max": 10,
+          "via": "variable"
+        },
+        {
+          "id": "speed",
+          "type": "number",
+          "default": 5,
+          "description": "Flow speed",
+          "min": 0,
+          "max": 10,
+          "via": "variable"
+        },
+        {
+          "id": "cellSize",
+          "type": "number",
+          "default": 54,
+          "description": "Cell size",
+          "min": 1,
+          "max": 100,
+          "via": "variable"
+        },
+        {
+          "id": "palette1",
+          "type": "color",
+          "default": "#f2784b",
+          "description": "Palette stop 1 (lows)",
+          "via": "variable"
+        },
+        {
+          "id": "palette2",
+          "type": "color",
+          "default": "#f2c46d",
+          "description": "Palette stop 2",
+          "via": "variable"
+        },
+        {
+          "id": "palette3",
+          "type": "color",
+          "default": "#7a2e3a",
+          "description": "Palette stop 3",
+          "via": "variable"
+        },
+        {
+          "id": "palette4",
+          "type": "color",
+          "default": "#000000",
+          "description": "Palette stop 4 (crests)",
+          "via": "variable"
+        },
+        {
+          "id": "background",
+          "type": "color",
+          "default": "#000000",
+          "description": "Background",
+          "via": "variable"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/halftone-field"
+    },
+    {
+      "id": "vfx-anamorphic-flare",
+      "name": "Brilho anamórfico",
+      "category": "background",
+      "description": "Pontos de luz com riscos horizontais de lente de cinema.",
+      "tags": [
+        "cinema",
+        "lente",
+        "luz",
+        "noite",
+        "show"
+      ],
+      "role": "full_frame",
+      "transparent": false,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 8,
+      "minDuration": 1.5,
+      "maxDuration": 15,
+      "fonts": [],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "intensity",
+          "type": "number",
+          "default": 5,
+          "description": "Streak intensity",
+          "min": 0,
+          "max": 20,
+          "via": "variable"
+        },
+        {
+          "id": "streakLength",
+          "type": "number",
+          "default": 1,
+          "description": "Streak length gain",
+          "min": 0.1,
+          "max": 6,
+          "via": "variable"
+        },
+        {
+          "id": "tint",
+          "type": "color",
+          "default": "#7a8aff",
+          "description": "Streak tint",
+          "via": "variable"
+        },
+        {
+          "id": "timeScale",
+          "type": "number",
+          "default": 0.5,
+          "description": "Drift rate",
+          "min": 0,
+          "max": 3,
+          "via": "variable"
+        },
+        {
+          "id": "emitters",
+          "type": "number",
+          "default": 140,
+          "description": "Emitter count",
+          "min": 1,
+          "max": 400,
+          "via": "variable"
+        },
+        {
+          "id": "backdrop",
+          "type": "color",
+          "default": "#04040a",
+          "description": "Backdrop",
+          "via": "variable"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/vfx-anamorphic-flare"
+    },
+    {
+      "id": "mk-background",
+      "name": "Degradê macio",
+      "category": "background",
+      "description": "Duas manchas de cor passeiam sobre fundo escuro.",
+      "tags": [
+        "degradê",
+        "suave",
+        "letra"
+      ],
+      "role": "full_frame",
+      "transparent": false,
+      "orientations": [
+        "horizontal"
+      ],
+      "fluid": false,
+      "timing": "elastic",
+      "defaultDuration": 8,
+      "minDuration": 3,
+      "maxDuration": 15,
+      "renderHeight": 540,
+      "fonts": [
+        "Inter"
+      ],
+      "titleFont": null,
+      "libs": [
+        "gsap"
+      ],
+      "fit": [],
+      "params": [
+        {
+          "id": "color1",
+          "type": "color",
+          "default": "#7a4a1e",
+          "description": "Cor da primeira mancha.",
+          "via": "token"
+        },
+        {
+          "id": "color2",
+          "type": "color",
+          "default": "#3a2233",
+          "description": "Cor da segunda mancha.",
+          "via": "token"
+        }
+      ],
+      "forcedVariables": {},
+      "source": "https://github.com/heygen-com/hyperframes/tree/main/registry/blocks/mk-background"
+    }
+  ]
+}

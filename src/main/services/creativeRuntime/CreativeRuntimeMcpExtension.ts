@@ -51,6 +51,7 @@ import { defaultDependencyManagerService, type DependencyManagerService } from '
 import { defaultVisionAndMusicWorkerService, type VisionAndMusicWorkerService } from './VisionAndMusicWorkerService'
 import { defaultNeuralMediaWorkerService, type NeuralMediaWorkerService } from './NeuralMediaWorkerService'
 import { defaultCreativeCodeLabRuntimeService, type CreativeCodeLabRuntimeService } from './CreativeCodeLabRuntimeService'
+import { HYPERFRAMES_CATEGORIES, HyperFramesCatalogService, defaultHyperFramesCatalogService } from './HyperFramesCatalogService'
 import { defaultUniversalAssetBridgeService, type UniversalAssetBridgeService } from './UniversalAssetBridgeService'
 import { defaultTypographyAndResourcesService, type TypographyAndResourcesService } from './TypographyAndResourcesService'
 import { defaultBlenderHeadlessService, type BlenderHeadlessService } from './BlenderHeadlessService'
@@ -318,6 +319,46 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         parameters: { type: 'object' },
         previewOnly: { type: 'boolean' },
         autoImportToEditor: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'hyperframes_catalog',
+    description:
+      'Consulta o catálogo de animações prontas HyperFrames do Atlas: identificação do cantor (lower_third), títulos (title), sobreposições (overlay), transições (transition) e fundos (background). Devolve id, descrição, formatos, duração e as variáveis editáveis (texto, cor, fonte) com limites e padrões. Consulte antes de criar uma animação do zero. Busca em português, por exemplo "refrão impacto" ou "nome do cantor discreto".',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Palavras de busca em português. Vazio lista tudo.' },
+        category: { type: 'string', enum: [...HYPERFRAMES_CATEGORIES] },
+        orientation: { type: 'string', enum: ['horizontal', 'vertical'] },
+        limit: { type: 'number', description: 'Máximo de peças detalhadas (padrão 12).' },
+      },
+    },
+  },
+  {
+    name: 'hyperframes_render',
+    description:
+      'Renderiza uma peça do catálogo HyperFrames com os seus textos, cores e fonte, sem internet e sem custo, e importa em editor_assets (retorna `editorAssetId`). Use `insert_clip` em timeline_apply_patch para colocar na timeline. Transparência e formato são definidos pela peça. Use previewOnly=true para conferir antes: a prévia não é importada.',
+    readOnly: false,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['projectId', 'pieceId'],
+      properties: {
+        projectId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        runId: { type: 'string' },
+        pieceId: { type: 'string', description: 'Id devolvido por hyperframes_catalog.' },
+        variables: { type: 'object', description: 'Somente as variáveis que mudam em relação ao padrão. Sempre informe os textos reais do projeto.' },
+        durationSec: { type: 'number' },
+        width: { type: 'number', description: 'Padrão 1920.' },
+        height: { type: 'number', description: 'Padrão 1080. Vertical só nas peças que aceitam.' },
+        fps: { type: 'number', description: 'Padrão 24.' },
+        compositionId: { type: 'string', description: 'Reutilize para gerar uma nova versão da mesma animação.' },
+        previewOnly: { type: 'boolean' },
       },
     },
   },
@@ -627,6 +668,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
   visionWorker?: VisionAndMusicWorkerService
   neuralWorker?: NeuralMediaWorkerService
   codeLab?: CreativeCodeLabRuntimeService
+  hyperframes?: HyperFramesCatalogService
   assetBridge?: UniversalAssetBridgeService
   typography?: TypographyAndResourcesService
   blender?: BlenderHeadlessService
@@ -643,6 +685,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
   const visionWorker = deps.visionWorker ?? defaultVisionAndMusicWorkerService
   const neuralWorker = deps.neuralWorker ?? defaultNeuralMediaWorkerService
   const codeLab = deps.codeLab ?? defaultCreativeCodeLabRuntimeService
+  const hyperframes = deps.hyperframes ?? defaultHyperFramesCatalogService
   const assetBridge = deps.assetBridge ?? defaultUniversalAssetBridgeService
   const typography = deps.typography ?? defaultTypographyAndResourcesService
   const blender = deps.blender ?? defaultBlenderHeadlessService
@@ -695,6 +738,160 @@ export function createCreativeRuntimeMcpExtension(deps: {
       }
     }
     return [...new Set(roots)]
+  }
+
+  /** Caminho único de renderização e importação: código autoral da IA e peças do catálogo HyperFrames. */
+  const renderCreativeCode = async (
+    input: Record<string, unknown>,
+    requestId: string,
+    authContext?: ExecutionAuthContext,
+    attribution = { label: 'Code Lab', license: 'Atlas Creative Code Lab (Original Authorial Composition)' },
+  ): Promise<ToolResultEnvelope> => {
+    const projectId = String(input.projectId ?? '').trim() || 'default'
+    const explicitEditorProjectId =
+      typeof input.editorProjectId === 'string' && input.editorProjectId.trim()
+        ? input.editorProjectId.trim()
+        : ''
+    // Verifica propriedade básica do projeto quando banco está disponível
+    let resolvedEditorProject: ReturnType<typeof editorRepository.getProject> = null
+    try {
+      resolvedEditorProject = explicitEditorProjectId
+        ? editorRepository.getProject(explicitEditorProjectId)
+        : editorRepository.getProject(projectId) ?? editorRepository.findByMusicProjectId(projectId)
+      const projectOwner =
+        resolvedEditorProject?.musicProjectId
+          ? aiStudioRepository.getProjectOwnerUserId(resolvedEditorProject.musicProjectId)
+          : null
+      if (
+        authContext?.authenticatedUserId &&
+        projectOwner &&
+        projectOwner !== authContext.authenticatedUserId
+      ) {
+        return {
+          status: 'fatal_error',
+          requestId,
+          error: {
+            code: 'PROJECT_ACCESS_DENIED',
+            message: 'Projeto do Editor não pertence ao usuário autenticado desta sessão.',
+          },
+        }
+      }
+    } catch {
+      /* testes unitários sem DB */
+    }
+
+    const allowedLibs = new Set(['gsap', 'three', 'lottie'])
+    const injectLibraries = Array.isArray(input.injectLibraries)
+      ? (input.injectLibraries
+          .map((l) => String(l).trim())
+          .filter((l) => allowedLibs.has(l)) as Array<'gsap' | 'three' | 'lottie'>)
+      : undefined
+    const fonts = Array.isArray(input.fonts)
+      ? (input.fonts.filter((f) => f && typeof f === 'object') as Array<{
+          family: string
+          filePath: string
+          weight?: string
+          style?: string
+        }>)
+      : undefined
+    const parameters = (input.parameters && typeof input.parameters === 'object'
+      ? input.parameters
+      : {}) as Record<string, string | number | boolean>
+
+    const role = resolveCompositionRole({ role: input.compositionRole, title: String(input.title ?? ''), compositionId: String(input.compositionId ?? ''), transparentBackground: typeof input.transparentBackground === 'boolean' ? input.transparentBackground : undefined })
+    const wantsTransparentBg = typeof input.transparentBackground === 'boolean' ? input.transparentBackground : role === 'title_overlay'
+    const resolvedOutputFormat = String(
+      input.outputFormat ?? (wantsTransparentBg ? 'webm_vp9_alpha' : 'mp4_h264'),
+    ) as never
+
+    const res = await codeLab.executeAndInspect({
+      compositionId: String(input.compositionId ?? `comp_${Date.now()}`),
+      projectId,
+      runId: typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : undefined,
+      engine: String(input.engine ?? 'hyperframes_html') as never,
+      title: String(input.title ?? 'Composição Criativa'),
+      width: typeof input.width === 'number' ? input.width : 1280,
+      height: typeof input.height === 'number' ? input.height : 720,
+      fps: typeof input.fps === 'number' ? input.fps : 24,
+      durationSec: typeof input.durationSec === 'number' ? input.durationSec : 2,
+      transparentBackground: wantsTransparentBg,
+      compositionRole: role,
+      outputFormat: resolvedOutputFormat,
+      htmlSource: String(input.htmlSource ?? ''),
+      parameters,
+      fonts,
+      injectLibraries,
+      audioFeaturesJsonPath:
+        typeof input.audioFeaturesJsonPath === 'string' && input.audioFeaturesJsonPath.trim()
+          ? input.audioFeaturesJsonPath.trim()
+          : null,
+      version: typeof input.version === 'number' ? input.version : undefined,
+      artisticRationale: typeof input.artisticRationale === 'string' ? input.artisticRationale : undefined,
+      previewOnly: Boolean(input.previewOnly),
+      runtimeHomeOverride: homeOverride,
+    })
+
+    let bridgeResult: Awaited<ReturnType<UniversalAssetBridgeService['importToEditor']>> | null = null
+    if (
+      res.ok &&
+      res.artifact &&
+      input.autoImportToEditor !== false &&
+      !input.previewOnly &&
+      res.artifact.outputFormat !== 'png_sequence' &&
+      resolvedEditorProject
+    ) {
+      try {
+        bridgeResult = await assetBridge.importToEditor({
+          editorProjectId: resolvedEditorProject.id,
+          filePath: res.artifact.outputPath,
+          displayName: `${String(input.title ?? res.artifact.compositionId)} (${attribution.label} v${res.artifact.version})`,
+          originKind: 'creative_code_lab',
+          license: attribution.license,
+          commercialUseVerified: true,
+          provenanceId: `${res.artifact.compositionId}:v${res.artifact.version}`,
+          recipeId: res.artifact.compositionId,
+          parameters: {
+            ...parameters,
+            version: res.artifact.version,
+            engine: res.artifact.engine,
+            htmlPath: res.artifact.htmlPath,
+            parametersPath: res.artifact.parametersPath,
+            manifestPath: res.artifact.manifestPath,
+          },
+          placeOnTimeline: null,
+        })
+      } catch {
+        /* mantém artefato renderizado acessível */
+      }
+    }
+
+    const mcpImages: McpImageContentBlock[] = []
+    if (res.artifact?.previewFramePath && fs.existsSync(res.artifact.previewFramePath)) {
+      try {
+        const rawPng = fs.readFileSync(res.artifact.previewFramePath)
+        if (rawPng.byteLength > 0 && rawPng.byteLength <= 1_800_000) {
+          mcpImages.push({
+            mimeType: 'image/png',
+            dataBase64: rawPng.toString('base64'),
+            label: `Creative Code Lab ${res.artifact.compositionId} v${res.artifact.version} (${res.artifact.width}x${res.artifact.height})`,
+          })
+        }
+      } catch {
+        /* ignora erro de leitura da prévia */
+      }
+    }
+
+    return {
+      status: res.ok ? 'ok' : res.error?.startsWith('TITLE_ALPHA_') ? 'retryable_error' : 'fatal_error',
+      requestId,
+      data: {
+        ...res,
+        editorAssetId: bridgeResult?.ok ? bridgeResult.assetId : null,
+        bridgeResult,
+      },
+      mcpImages,
+      ...(res.ok ? {} : { error: { code: 'CODE_LAB_FAILED', message: res.error || 'Falha na execução.' } }),
+    }
   }
 
   return {
@@ -899,152 +1096,70 @@ export function createCreativeRuntimeMcpExtension(deps: {
             return { status: 'ok', requestId, data: res }
           }
 
-          case 'execute_creative_code': {
-            const projectId = String(input.projectId ?? '').trim() || 'default'
-            const explicitEditorProjectId =
-              typeof input.editorProjectId === 'string' && input.editorProjectId.trim()
-                ? input.editorProjectId.trim()
-                : ''
-            // Verifica propriedade básica do projeto quando banco está disponível
-            let resolvedEditorProject: ReturnType<typeof editorRepository.getProject> = null
-            try {
-              resolvedEditorProject = explicitEditorProjectId
-                ? editorRepository.getProject(explicitEditorProjectId)
-                : editorRepository.getProject(projectId) ?? editorRepository.findByMusicProjectId(projectId)
-              const projectOwner =
-                resolvedEditorProject?.musicProjectId
-                  ? aiStudioRepository.getProjectOwnerUserId(resolvedEditorProject.musicProjectId)
-                  : null
-              if (
-                authContext?.authenticatedUserId &&
-                projectOwner &&
-                projectOwner !== authContext.authenticatedUserId
-              ) {
-                return {
-                  status: 'fatal_error',
-                  requestId,
-                  error: {
-                    code: 'PROJECT_ACCESS_DENIED',
-                    message: 'Projeto do Editor não pertence ao usuário autenticado desta sessão.',
-                  },
-                }
-              }
-            } catch {
-              /* testes unitários sem DB */
-            }
+          case 'execute_creative_code':
+            return await renderCreativeCode(input, requestId, authContext)
 
-            const allowedLibs = new Set(['gsap', 'three', 'lottie'])
-            const injectLibraries = Array.isArray(input.injectLibraries)
-              ? (input.injectLibraries
-                  .map((l) => String(l).trim())
-                  .filter((l) => allowedLibs.has(l)) as Array<'gsap' | 'three' | 'lottie'>)
-              : undefined
-            const fonts = Array.isArray(input.fonts)
-              ? (input.fonts.filter((f) => f && typeof f === 'object') as Array<{
-                  family: string
-                  filePath: string
-                  weight?: string
-                  style?: string
-                }>)
-              : undefined
-            const parameters = (input.parameters && typeof input.parameters === 'object'
-              ? input.parameters
-              : {}) as Record<string, string | number | boolean>
-
-            const role = resolveCompositionRole({ role: input.compositionRole, title: String(input.title ?? ''), compositionId: String(input.compositionId ?? ''), transparentBackground: typeof input.transparentBackground === 'boolean' ? input.transparentBackground : undefined })
-            const wantsTransparentBg = typeof input.transparentBackground === 'boolean' ? input.transparentBackground : role === 'title_overlay'
-            const resolvedOutputFormat = String(
-              input.outputFormat ?? (wantsTransparentBg ? 'webm_vp9_alpha' : 'mp4_h264'),
-            ) as never
-
-            const res = await codeLab.executeAndInspect({
-              compositionId: String(input.compositionId ?? `comp_${Date.now()}`),
-              projectId,
-              runId: typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : undefined,
-              engine: String(input.engine ?? 'hyperframes_html') as never,
-              title: String(input.title ?? 'Composição Criativa'),
-              width: typeof input.width === 'number' ? input.width : 1280,
-              height: typeof input.height === 'number' ? input.height : 720,
-              fps: typeof input.fps === 'number' ? input.fps : 24,
-              durationSec: typeof input.durationSec === 'number' ? input.durationSec : 2,
-              transparentBackground: wantsTransparentBg,
-              compositionRole: role,
-              outputFormat: resolvedOutputFormat,
-              htmlSource: String(input.htmlSource ?? ''),
-              parameters,
-              fonts,
-              injectLibraries,
-              audioFeaturesJsonPath:
-                typeof input.audioFeaturesJsonPath === 'string' && input.audioFeaturesJsonPath.trim()
-                  ? input.audioFeaturesJsonPath.trim()
-                  : null,
-              version: typeof input.version === 'number' ? input.version : undefined,
-              artisticRationale: typeof input.artisticRationale === 'string' ? input.artisticRationale : undefined,
-              previewOnly: Boolean(input.previewOnly),
-              runtimeHomeOverride: homeOverride,
+          case 'hyperframes_catalog': {
+            const limit = typeof input.limit === 'number' ? Math.max(1, Math.min(60, Math.round(input.limit))) : 12
+            const found = hyperframes.search({
+              query: typeof input.query === 'string' ? input.query : undefined,
+              category: typeof input.category === 'string' ? input.category : undefined,
+              orientation: typeof input.orientation === 'string' ? input.orientation : undefined,
             })
-
-            let bridgeResult: Awaited<ReturnType<UniversalAssetBridgeService['importToEditor']>> | null = null
-            if (
-              res.ok &&
-              res.artifact &&
-              input.autoImportToEditor !== false &&
-              !input.previewOnly &&
-              res.artifact.outputFormat !== 'png_sequence' &&
-              resolvedEditorProject
-            ) {
-              try {
-                bridgeResult = await assetBridge.importToEditor({
-                  editorProjectId: resolvedEditorProject.id,
-                  filePath: res.artifact.outputPath,
-                  displayName: `${String(input.title ?? res.artifact.compositionId)} (Code Lab v${res.artifact.version})`,
-                  originKind: 'creative_code_lab',
-                  license: 'Atlas Creative Code Lab (Original Authorial Composition)',
-                  commercialUseVerified: true,
-                  provenanceId: `${res.artifact.compositionId}:v${res.artifact.version}`,
-                  recipeId: res.artifact.compositionId,
-                  parameters: {
-                    ...parameters,
-                    version: res.artifact.version,
-                    engine: res.artifact.engine,
-                    htmlPath: res.artifact.htmlPath,
-                    parametersPath: res.artifact.parametersPath,
-                    manifestPath: res.artifact.manifestPath,
-                  },
-                  placeOnTimeline: null,
-                })
-              } catch {
-                /* mantém artefato renderizado acessível */
-              }
-            }
-
-            const mcpImages: McpImageContentBlock[] = []
-            if (res.artifact?.previewFramePath && fs.existsSync(res.artifact.previewFramePath)) {
-              try {
-                const rawPng = fs.readFileSync(res.artifact.previewFramePath)
-                if (rawPng.byteLength > 0 && rawPng.byteLength <= 1_800_000) {
-                  mcpImages.push({
-                    mimeType: 'image/png',
-                    dataBase64: rawPng.toString('base64'),
-                    label: `Creative Code Lab ${res.artifact.compositionId} v${res.artifact.version} (${res.artifact.width}x${res.artifact.height})`,
-                  })
-                }
-              } catch {
-                /* ignora erro de leitura da prévia */
-              }
-            }
-
             return {
-              status: res.ok ? 'ok' : res.error?.startsWith('TITLE_ALPHA_') ? 'retryable_error' : 'fatal_error',
+              status: 'ok',
               requestId,
               data: {
-                ...res,
-                editorAssetId: bridgeResult?.ok ? bridgeResult.assetId : null,
-                bridgeResult,
+                total: found.length,
+                pieces: found.slice(0, limit).map((p) => ({
+                  id: p.id,
+                  name: p.name,
+                  category: p.category,
+                  description: p.description,
+                  tags: p.tags,
+                  transparent: p.transparent,
+                  orientations: p.orientations,
+                  durationSec: { default: p.defaultDuration, min: p.minDuration, max: p.maxDuration },
+                  variables: p.params.map(({ via: _via, ...param }) => param),
+                })),
+                more: found.slice(limit).map((p) => ({ id: p.id, name: p.name, category: p.category })),
               },
-              mcpImages,
-              ...(res.ok ? {} : { error: { code: 'CODE_LAB_FAILED', message: res.error || 'Falha na execução.' } }),
             }
+          }
+
+          case 'hyperframes_render': {
+            const composed = hyperframes.compose({
+              pieceId: String(input.pieceId ?? '').trim(),
+              variables: input.variables && typeof input.variables === 'object' ? (input.variables as Record<string, unknown>) : {},
+              durationSec: typeof input.durationSec === 'number' ? input.durationSec : undefined,
+              width: typeof input.width === 'number' ? input.width : undefined,
+              height: typeof input.height === 'number' ? input.height : undefined,
+            })
+            if (!composed.ok) {
+              return { status: 'retryable_error', requestId, error: { code: composed.code, message: composed.message } }
+            }
+            return await renderCreativeCode(
+              {
+                compositionId: typeof input.compositionId === 'string' && input.compositionId.trim() ? input.compositionId.trim() : `hf_${composed.piece.id}`,
+                projectId: input.projectId,
+                editorProjectId: input.editorProjectId,
+                runId: input.runId,
+                engine: 'hyperframes_html',
+                title: composed.piece.name,
+                htmlSource: composed.htmlSource,
+                width: composed.width,
+                height: composed.height,
+                fps: input.fps,
+                durationSec: composed.durationSec,
+                transparentBackground: composed.transparentBackground,
+                compositionRole: composed.compositionRole,
+                parameters: { hyperframesPiece: composed.piece.id, ...composed.variables },
+                previewOnly: input.previewOnly,
+              },
+              requestId,
+              authContext,
+              { label: 'HyperFrames', license: `HyperFrames (Apache-2.0) · ${composed.piece.source}` },
+            )
           }
 
           case 'import_external_asset': {

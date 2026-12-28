@@ -10,7 +10,7 @@ O Atlas já citava o HyperFrames, mas as peças da biblioteca não estavam nele:
 
 ## O que entra
 
-- Cerca de 40 peças de `heygen-com/hyperframes` (Apache-2.0), úteis para videoclipe e diferentes entre si: identificação do cantor, títulos, sobreposições, transições e fundos.
+- 39 peças de `heygen-com/hyperframes` (Apache-2.0), úteis para videoclipe e diferentes entre si: identificação do cantor, títulos, sobreposições, transições e fundos.
 - Cada peça funciona offline: GSAP e fontes vão junto, sem CDN.
 - Duas ferramentas MCP, iguais para todas as IAs: `hyperframes_catalog` (consulta) e `hyperframes_render` (renderiza e importa).
 - As instruções do Editor mandam consultar o catálogo antes de criar do zero.

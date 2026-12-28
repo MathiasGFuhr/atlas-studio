@@ -1101,13 +1101,13 @@ ${spec.htmlSource}
       const loadDeadline = Date.now() + 15_000
       while (Date.now() < loadDeadline) {
         const evalRes = await cdp.send('Runtime.evaluate', {
-          expression: `JSON.stringify({ ready: document.readyState, hasSeek: typeof window.__ATLAS_SEEK__ === 'function', threeOk: ${needsThree ? 'Boolean(window.THREE)' : 'true'} })`,
+          expression: `JSON.stringify({ ready: document.readyState, hasSeek: typeof window.__ATLAS_SEEK__ === 'function', threeOk: ${needsThree ? 'Boolean(window.THREE)' : 'true'}, pieceReady: window.__ATLAS_READY__ !== false })`,
           returnByValue: true,
         })
         const rawVal = (evalRes.result as { value?: string } | undefined)?.value
         if (rawVal) {
-          const st = JSON.parse(rawVal) as { ready: string; hasSeek: boolean; threeOk: boolean }
-          if (st.ready === 'complete' && st.threeOk) {
+          const st = JSON.parse(rawVal) as { ready: string; hasSeek: boolean; threeOk: boolean; pieceReady: boolean }
+          if (st.ready === 'complete' && st.threeOk && st.pieceReady) {
             break
           }
         }
@@ -1118,6 +1118,14 @@ ${spec.htmlSource}
         expression: 'document.fonts ? document.fonts.ready : Promise.resolve()',
         awaitPromise: true,
       })
+
+      // Peças do catálogo HyperFrames avisam quando montaram e quando falharam: sem isso, um erro viraria vídeo vazio.
+      const pieceState = await cdp.send('Runtime.evaluate', {
+        expression: `window.__ATLAS_READY__ === false ? 'A peça não terminou de carregar.' : String(window.__ATLAS_PIECE_ERROR__ || '')`,
+        returnByValue: true,
+      })
+      const pieceError = (pieceState.result as { value?: string } | undefined)?.value
+      if (pieceError) throw new Error(`COMPOSITION_PIECE_FAILED: ${pieceError}`)
 
       // Loop determinístico de captura frame-a-frame com teto global de tempo e disco
       let cumulativeFramesBytes = 0

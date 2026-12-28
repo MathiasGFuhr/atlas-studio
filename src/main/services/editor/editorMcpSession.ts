@@ -70,6 +70,7 @@ const EDITOR_READ_ONLY_ALLOWED_TOOLS = [
   'creative_validate_adapter',
   'discover_tools',
   'get_tool_capabilities',
+  'hyperframes_catalog',
   'inspect_video',
   'compare_takes',
   'detect_scenes',
@@ -92,7 +93,7 @@ const EDITOR_EDITORIAL_MUTATION_TOOLS = [
   'get_creative_job_status',
 ] as const
 
-const EDITOR_CODE_LAB_TOOLS = ['execute_creative_code', 'render_blender_scene'] as const
+const EDITOR_CODE_LAB_TOOLS = ['execute_creative_code', 'hyperframes_render', 'render_blender_scene'] as const
 
 const EDITOR_ALWAYS_DENIED_INFRA_AND_PAID_TOOLS = [
   'runpod_start',
