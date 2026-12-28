@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Music2, Plus, Scissors } from 'lucide-react'
-import type { Channel, Project, ProjectType } from '@shared/types'
+import type { Channel, Project, ProjectRemovalItem, ProjectType } from '@shared/types'
 import type { MusicTrack } from '@shared/musicAnalysis'
 import { formatTimecode } from '@shared/musicAnalysis'
 import { PageShell } from '../components/PageShell'
@@ -43,6 +43,7 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
   const [loading, setLoading] = useState(true)
   const [importing, setImporting] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [removalItems, setRemovalItems] = useState<ProjectRemovalItem[]>([])
   const [editOpen, setEditOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [form, setForm] = useState<ProjectFormValues>(EMPTY_PROJECT_FORM)
@@ -180,6 +181,16 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
     }
   }
 
+  async function askDelete() {
+    if (!project) return
+    try {
+      setRemovalItems(await api.projects.removalItems(project.id))
+      setConfirmDelete(true)
+    } catch (error) {
+      pushError(error, 'Não foi possível conferir o que sai junto com o projeto.')
+    }
+  }
+
   async function removeProject() {
     if (!project) return
     setConfirmDelete(false)
@@ -212,7 +223,7 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
   return (
     <PageShell>
       <ProductionCenter key={project.id} project={project} tracks={tracks}
-        onBack={()=>navigate(projectCatalogPath(projectCatalogGroupKey(project)))} onEdit={openEdit} onDelete={()=>setConfirmDelete(true)} onChange={setProject}
+        onBack={()=>navigate(projectCatalogPath(projectCatalogGroupKey(project)))} onEdit={openEdit} onDelete={()=>void askDelete()} onChange={setProject}
         cuts={<div className="space-y-4">
           <SongLyricsPanel
             lyrics={project.songLyrics ?? ''}
@@ -287,9 +298,10 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
         title="Excluir projeto?"
         message={
           project.scheduledVideoId
-            ? 'Este projeto possui um vídeo no canal. Excluir o projeto também remove esse registro. Os arquivos físicos não serão apagados.'
-            : 'O projeto será removido do Atlas. Os arquivos da pasta do projeto não serão apagados.'
+            ? 'O projeto, o vídeo dele no canal e tudo o que foi feito a partir dele saem do Atlas. A pasta do projeto não é apagada.'
+            : 'O projeto e tudo o que foi feito a partir dele saem do Atlas. A pasta do projeto não é apagada.'
         }
+        details={removalItems}
         confirmLabel={project.scheduledVideoId ? 'Excluir projeto e publicação' : 'Excluir projeto'}
         onConfirm={() => void removeProject()}
         onClose={() => setConfirmDelete(false)}

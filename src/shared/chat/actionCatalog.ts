@@ -51,7 +51,7 @@ export const ATLAS_ACTION_CATALOG: ChatActionDefinition[] = [
   {
     name: 'delete_project',
     description:
-      'Remove apenas o cadastro do projeto no Atlas. NÃO apaga a pasta física. Sempre exige confirmação.',
+      'Remove o projeto do Atlas junto com o que foi feito a partir dele: montagem do Atlas Preview, Atlas Flow, edição e faixa. NÃO apaga a pasta física. Sempre exige confirmação.',
     category: 'projects',
     confirmationRequired: true,
     inputSchema: { id: 'string?', name: 'string?' },

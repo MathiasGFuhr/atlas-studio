@@ -53,6 +53,8 @@ function save(id: string, state: State): void {
   getDb().prepare('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(KEY + id, JSON.stringify(state))
   if (!requestDatabasePersistSoon()) getDb().persist()
 }
+/** Projeto Flow das artes de lançamento desta música, se já foi criado. */
+export const releaseFlowProjectId = (id: string): string | null => read(id).flowProjectId
 async function exclusive<T>(id: string, stage: ReleaseStage, task: () => Promise<T>): Promise<T> {
   if (busy.has(id)) throw new Error('Já existe uma geração em andamento para esta música.')
   busy.set(id, stage)

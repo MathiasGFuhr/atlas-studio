@@ -1787,7 +1787,8 @@ export function StudioHubView({
           <div className="space-y-3.5 text-xs text-muted">
             <p className="leading-relaxed text-text">
               Esta ação remove a produção <strong>{deleteTarget.projectName}</strong> da Central de Produções,
-              incluindo seus conceitos, storyboard, filas pendentes e histórico no banco local.
+              incluindo seus conceitos, storyboard, filas pendentes e histórico no banco local. Se for a última
+              produção do projeto, o projeto também sai do Atlas, com a montagem, o Atlas Flow, a edição e a faixa.
             </p>
             <div className="rounded-lg border border-border-soft bg-elevated/60 p-3 text-[11px] leading-relaxed">
               <strong className="text-text">Preservado com segurança:</strong> a identidade permanente do artista

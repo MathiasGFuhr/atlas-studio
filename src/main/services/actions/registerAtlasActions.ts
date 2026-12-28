@@ -15,7 +15,7 @@ import { channelRepository } from '../../repositories/channelRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { quickPromptRepository } from '../../repositories/quickPromptRepository'
 import { taskRepository } from '../../repositories/taskRepository'
-import { removeProject } from '../videos/musicVideoProjectService'
+import { removeProjectEverywhere } from '../production/projectRemoval'
 import {
   createProjectFolder,
   folderExists,
@@ -325,13 +325,13 @@ export function createAtlasActionRegistry(deps: {
     })
   })
 
-  registry.register('delete_project', (input, ctx) => {
+  registry.register('delete_project', async (input, ctx) => {
     const project = findProject(input, ctx)
-    removeProject(project.id)
+    await removeProjectEverywhere(project.id)
     return ok({
       name: 'delete_project',
       title: 'Projeto removido do Atlas',
-      subtitle: `${project.name} — a pasta física não foi apagada.`,
+      subtitle: `${project.name} saiu junto com a montagem, o Flow, a edição e a faixa feitos a partir dele. A pasta física não foi apagada.`,
       entityType: 'project',
       entityId: project.id,
     })

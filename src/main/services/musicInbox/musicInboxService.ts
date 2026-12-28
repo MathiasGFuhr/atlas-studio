@@ -16,7 +16,7 @@ export type MusicInboxDeps = {
   importTrack: (filePath: string, projectId: string, channelId: string) => Promise<{ id: string; duration: number }>
   /** Há vídeo final exportado para este projeto? */
   isExported: (projectId: string) => boolean
-  removeProject: (projectId: string) => void
+  removeProject: (projectId: string) => void | Promise<void>
   now?: () => number
 }
 
@@ -94,7 +94,7 @@ export function createMusicInbox(deps: MusicInboxDeps) {
       const track = await deps.importTrack(file, project.id, channelId)
       musicInboxRepository.create({ channelId, projectId: project.id, trackId: track.id, duration: track.duration, filePath: file, fileSize: size })
     } catch (error) {
-      deps.removeProject(project.id)
+      await deps.removeProject(project.id)
       throw error
     }
   }
@@ -213,9 +213,9 @@ export function createMusicInbox(deps: MusicInboxDeps) {
     },
 
     /** Tira da lista e apaga o projeto; o arquivo fica na pasta e não é importado de novo. */
-    dismiss(id: string): void {
+    async dismiss(id: string): Promise<void> {
       const record = requireRecord(id)
-      if (projectRepository.get(record.projectId)) deps.removeProject(record.projectId)
+      if (projectRepository.get(record.projectId)) await deps.removeProject(record.projectId)
       musicInboxRepository.setStatus(record.id, 'dismissed', record.filePath)
     },
   }

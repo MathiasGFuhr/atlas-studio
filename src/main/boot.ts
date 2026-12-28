@@ -16,6 +16,7 @@ import { settingsRepository } from './repositories/settingsRepository'
 import { registerAtlasMediaProtocol } from './services/media/atlasMediaProtocol'
 import { flowStudioService } from './services/flow'
 import { flowVideoQueueService } from './services/flow/video/FlowVideoQueueService'
+import { sweepDeletedProjectPreviews } from './services/production/projectRemoval'
 import { startEditorAtlasFlowReconciliation } from './services/editor/EditorAtlasFlowService'
 import { IPC } from '../shared/types'
 import { startElectronInProcessCentralBroker } from './services/aiStudio/mcp/atlasCentralBroker'
@@ -181,6 +182,13 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
 
   void flowStudioService.start({ getWindow: getMainWindow }).catch(() => undefined)
   flowVideoQueueService.attachWindow(getMainWindow)
+  if (process.env.VITEST !== 'true') {
+    // Antes da primeira tela e da fila do Flow, para o projeto excluído não reaparecer. A Lixeira lenta não segura a abertura.
+    await Promise.race([
+      sweepDeletedProjectPreviews().catch(() => 0),
+      new Promise((resolve) => setTimeout(resolve, 4000)),
+    ])
+  }
   void flowVideoQueueService.reconcileOnBoot().catch(() => undefined)
   flowVideoQueueService.autoStartFlowPilotOnBoot()
   void defaultAiStudioAsyncJobManager.recoverInterruptedJobsOnBoot().catch(() => undefined)

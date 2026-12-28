@@ -22,6 +22,7 @@ import type {
   Niche,
   Project,
   ProjectType,
+  ProjectRemovalItem,
   RemoveProjectOptions,
   ScriptRecord,
   ScriptVersion,
@@ -433,6 +434,7 @@ export const mockApi = {
       projects[idx] = next
       return projects[idx]
     },
+    removalItems: async (_id: string): Promise<ProjectRemovalItem[]> => [],
     remove: async (id: string, options?: RemoveProjectOptions) => {
       const idx = projects.findIndex((p) => p.id === id)
       if (idx < 0) return false

@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Check, Trash2 } from 'lucide-react'
 import type { MusicInboxItem, MusicInboxSnapshot } from '@shared/musicInbox'
+import type { ProjectRemovalItem } from '@shared/types'
 import { Button } from '../Button'
 import { Card } from '../Card'
 import { ClipChoice } from '../ClipChoice'
@@ -45,10 +46,18 @@ export function NewSongs({ items, canMakeClip, onChange }: { items: MusicInboxIt
     })
   }
 
-  function dismiss(item: MusicInboxItem) {
+  async function dismiss(item: MusicInboxItem) {
+    let details: ProjectRemovalItem[]
+    try {
+      details = await getAtlasApi().projects.removalItems(item.projectId)
+    } catch (failure) {
+      pushError(failure, 'Não foi possível conferir o que sai junto com o projeto.')
+      return
+    }
     ask({
       title: 'Tirar da lista',
-      message: `O projeto de “${item.name}” é excluído do Atlas. O arquivo continua na pasta e não é importado de novo.`,
+      details,
+      message: `O projeto de “${item.name}” e tudo o que foi feito a partir dele saem do Atlas. O arquivo continua na pasta e não é importado de novo.`,
       confirmLabel: 'Excluir projeto',
       tone: 'danger',
       onConfirm: () =>
@@ -72,7 +81,7 @@ export function NewSongs({ items, canMakeClip, onChange }: { items: MusicInboxIt
               {canMakeClip && <ClipChoice project={{ id: item.projectId, channelId: item.channelId }} />}
               <Link to={projectPath('music', item.projectId)} className="px-2 text-sm font-medium text-muted underline-offset-4 hover:text-text hover:underline">Abrir projeto</Link>
               <Button variant="ghost" disabled={busy} icon={<Check className="h-4 w-4" />} onClick={() => markDone(item)}>Pronto</Button>
-              <Button variant="ghost" disabled={busy} icon={<Trash2 className="h-4 w-4" />} aria-label={`Tirar ${item.name} da lista`} title="Tirar da lista" onClick={() => dismiss(item)} />
+              <Button variant="ghost" disabled={busy} icon={<Trash2 className="h-4 w-4" />} aria-label={`Tirar ${item.name} da lista`} title="Tirar da lista" onClick={() => void dismiss(item)} />
             </div>
           </li>
         ))}
