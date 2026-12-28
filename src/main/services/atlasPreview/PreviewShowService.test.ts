@@ -30,9 +30,8 @@ vi.mock('../flow/FlowMusicPlanService', () => ({ getFlowMusicSnapshot: () => ({ 
 
 import { createPreview, deletePreview, ideasFromOtherPreviews, openingsFromOtherPreviews, readPreviewPlan, getPreviewProjectDir, shotsFromOtherPreviews } from './AtlasPreviewService'
 import { looksFromOtherPreviews } from './previewLooks'
-import { writeShow } from './PreviewShowStore'
 import { createShow, deleteShow, getShow, reorderShow } from './PreviewShowService'
-import { listShows, showOfPreview } from './PreviewShowStore'
+import { listShows, readShow, showOfPreview, writeShow } from './PreviewShowStore'
 import { writeJsonDurable } from './durableJson'
 
 const songs = (...ids: string[]) => ids.map((id) => ({ projectId: 'p' + id, trackId: 't' + id }))
@@ -100,6 +99,22 @@ describe('situação de cada música', () => {
     p.automation = { status: 'frames', phase: 'frames', references: [], sceneReferences: {}, config: {} } as never
     writeJsonDurable(path.join(getPreviewProjectDir(p.id), 'plan.json'), p)
     expect(getShow(show.id).songs.map((s) => s.state)).toEqual(['paused', 'waiting'])
+  })
+})
+
+describe('o que já pode gerar', () => {
+  it('música aprovada pode gerar até ter todos os vídeos; prova de cenas que mudaram não vale', async () => {
+    const { show } = await createShow({ name: '', songs: songs('1', '2'), secondaryChannelId: null }), [a] = show.songs as [string]
+    const save = (patch: object) => writeJsonDurable(path.join(getPreviewProjectDir(a), 'plan.json'), { ...readPreviewPlan(a), ...patch })
+    const video = (status: string) => writeJsonDurable(path.join(getPreviewProjectDir(a), 'video-production', 'state.json'), { revision: 5, status, scenes: [] })
+    const can = () => getShow(show.id).songs.map((s) => s.canGenerate)
+    save({ automation: { status: 'review', phase: 'frames', references: [], sceneReferences: {}, config: {} }, revision: 5, approvedRevision: 5 })
+    expect(can()).toEqual([true, false])
+    video('failed'); expect(can()).toEqual([true, false])
+    for (const status of ['running', 'complete']) { video(status); expect(can()).toEqual([false, false]) }
+    writeShow({ ...readShow(show.id), proof: { previewId: a, revision: 5, sceneIds: [], status: 'review' } })
+    expect(getShow(show.id).proofStale).toBe(false)
+    save({ revision: 6 }); expect(getShow(show.id).proofStale).toBe(true); expect(can()).toEqual([false, false])
   })
 })
 

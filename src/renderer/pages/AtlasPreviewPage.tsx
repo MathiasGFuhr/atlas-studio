@@ -10,6 +10,10 @@ import { importPreviewSourceTrack,importSongAsSource, upsertPreviewSource } from
 import { useMusicInbox } from '../hooks/useMusicInbox'
 import { groupPreviewCatalog, previewCatalogGroupKey } from '../lib/atlasPreviewCatalogGroups'
 import type { Channel } from '../../shared/types'
+import type { PreviewShowView } from '../../shared/atlasPreview/show'
+import { ShowBar } from '../components/atlasPreview/ShowBar'
+import { showWorking, type SetListSong } from '../components/atlasPreview/showCreator'
+import { useShow, type ShowSongContext } from '../components/atlasPreview/useShow'
 import { voiceLabel } from '../../shared/atlasPreview/voices'
 import { PageShell } from '../components/PageShell'
 import { PreviewPlayer } from '../components/editor/PreviewPlayer'
@@ -131,7 +135,8 @@ function sceneSinger(p:PreviewProject,draft:SceneDraft):string|undefined{
   const [first,second]=(p.layouts.find(l=>l.id===draft.layoutId)??p.layouts[0]).entities.filter(e=>e.kind==='singer').map(e=>e.name)
   return voiceLabel(draft.voice,{primary:first??'Cantor',secondary:second??'Segundo cantor'})
 }
-function Workspace({initial,onBack,backLabel}:{initial:PreviewProject;onBack:()=>void;backLabel?:string}){
+/** `goTo` muda de etapa a pedido do show; cada pedido é um objeto novo. */
+function Workspace({initial,onBack,backLabel,show,goTo}:{initial:PreviewProject;onBack:()=>void;backLabel?:string;show?:ShowSongContext;goTo?:{step:PreviewStep}|null}){
   const comfyQueue=useComfyQueue()
   const {ask,dialog}=useConfirm()
   const [p,setP]=useState(initial)
@@ -172,8 +177,18 @@ function Workspace({initial,onBack,backLabel}:{initial:PreviewProject;onBack:()=
   // Com a abertura ainda vazia, começar na primeira imagem evita abrir numa tela preta.
   useEffect(()=>{store.setDuration(initial.duration);const first=previewMontageGaps(initial)[0];if(first?.start===0&&first.end<initial.duration)store.seek(first.end);return()=>store.pause()},[initial,store])
   function setStep(next:PreviewStep){store.pause();setStoredStep(next);slot?.closest('.ap-shell')?.scrollTo({top:0})}
+  useEffect(()=>{if(goTo)setStoredStep(goTo.step)},[goTo,setStoredStep])
   const data=useMemo(()=>projectTimeline(p,new Map((videoProduction?.revision===p.revision?videoProduction.scenes:[]).flatMap(s=>s.video?[[s.sceneId,s.video] as const]:[]))),[p,videoProduction])
   useEffect(()=>{let alive=true;let fetching=false;const refresh=()=>{if(videoAction.current||fetching)return;fetching=true;api().videoGet(initial.id).then(v=>{if(alive&&!videoAction.current)setVideoProduction(previous=>JSON.stringify(previous)===JSON.stringify(v)?previous:v)}).catch(()=>{/* Status retried on the next poll. */}).finally(()=>{fetching=false})};refresh();const interval=setInterval(refresh,2000);return()=>{alive=false;clearInterval(interval)}},[initial.id])
+  // A música do show começa sem ninguém clicar aqui: a tela relê quando a situação dela muda.
+  const showState=show?.song.state
+  useEffect(()=>{
+    if(!showState||active.current)return
+    let alive=true
+    const revision=snapshot.current.revision
+    api().get(initial.id).then(next=>{if(alive&&!active.current&&snapshot.current.revision===revision)setP(next)}).catch(()=>{/* a próxima mudança relê */})
+    return()=>{alive=false}
+  },[showState,initial.id])
   async function runVideo(action:()=>Promise<PreviewVideoProduction>){if(videoAction.current)return;videoAction.current=true;setVideoBusy(true);setError('');try{setVideoProduction(await action())}catch(e){setError(errorText(e))}finally{videoAction.current=false;setVideoBusy(false)}}
   useEffect(()=>{let alive=true;const timer=setInterval(()=>{if(!active.current&&(snapshot.current.scenes.some(pending)||snapshot.current.automation&&snapshot.current.automation.status!=='review')){const current=snapshot.current;api().get(current.id).then(next=>{if(alive&&!active.current&&snapshot.current.revision===current.revision)setP(next)}).catch(e=>{if(alive)setError(errorText(e))})}},2000);return()=>{alive=false;clearInterval(timer)}},[])
   async function run(action:()=>Promise<PreviewProject|null>){if(active.current)return;active.current=true;setBusy(true);setError('');try{const next=await action();if(next)setP(next);return next??undefined}catch(e){setError(errorText(e));try{setP(await api().get(p.id))}catch{/* preserve snapshot */}}finally{setBusy(false);active.current=false}}
@@ -280,6 +295,11 @@ function Workspace({initial,onBack,backLabel}:{initial:PreviewProject;onBack:()=
   const startAuto=(c:PreviewAutomaticConfig)=>{
     const autoModel=c.imageModel!==undefined?c.imageModel:p.imageModel
     closeScene();setEdits({});setStep('visual')
+    if(show){
+      const id=snapshot.current.id
+      void run(async()=>{await flushAiProvider();const started=await getAtlasApi().atlasPreviewShows.start(show.view.show.id,snapshot.current.revision,{...c,imageModel:autoModel??null},true,true);void show.act(async()=>started);return api().get(id)})
+      return
+    }
     void run(async()=>{await flushAiProvider();return api().startAutomatic(snapshot.current.id,snapshot.current.revision,{...c,imageModel:autoModel??null},true,true)})
   }
   const resumeAuto=()=>void run(async()=>{await flushAiProvider();return api().resumeAutomatic(snapshot.current.id,snapshot.current.revision,true,true)})
@@ -339,9 +359,9 @@ function Workspace({initial,onBack,backLabel}:{initial:PreviewProject;onBack:()=
   return <div className="ap-workspace">{dialog}
     <StepHeader backLabel={backLabel} title={shortName(p.name)} subtitle={`${p.scenes.length?`${p.scenes.length} ${p.scenes.length===1?'cena':'cenas'} · `:''}${minutes(p.duration)}`} step={step} done={finishedSteps(p,videoProduction)} backDisabled={busy} onBack={onBack} onStep={setStep} actionRef={setSlot}/>
     {error&&<div role="alert" className="ap-error ap-error-sticky">{error} <button type="button" onClick={()=>setError('')}>Fechar</button></div>}
-    {step==='idea'&&<IdeaStep p={p} busy={busy} concept={concept} slot={slot} modelField={modelField} aiPicker={aiPicker} stageDirty={stageDirty} onOpenStage={openStage} onSecondSinger={setSecondSinger} onStart={startAuto} onStep={setStep}/>}
-    {step==='visual'&&<VisualStep p={p} busy={busy} slot={slot} modelField={modelField} aiPicker={aiPicker} onOpenStage={openStage} onPause={pauseAuto} onResume={resumeAuto} onFinish={askFinish} onReconcile={release=>release?askRelease():void reconcileFlow(false)} onRegenerateReference={input=>run(()=>api().regenerateReference(p.id,p.revision,input))} onSelectReferenceVersion={(key,refId)=>run(()=>api().selectReferenceVersion(p.id,p.revision,key,refId))} onImportReference={key=>run(()=>api().importAutomaticReference(p.id,p.revision,key))} onStep={setStep}/>}
-    {step==='videos'&&<VideoProductionPanel p={p} state={videoProduction} selected={selected} busy={busy||videoBusy||productionLocked} slot={slot} onPrepare={()=>void runVideo(()=>api().videoPrepare(p.id,p.revision))} onControl={(action,sceneId)=>void runVideo(()=>api().videoControl(p.id,videoProduction?.revision??p.revision,action,action==='start'||action==='retry'||action==='release',sceneId))} onPick={setSelected} onShowScene={id=>{const target=p.scenes.find(s=>s.id===id);if(!target)return;setStep('scenes');pick(target);setSideMode('inspector');focusTime(target.start)}} onGoScenes={()=>setStep('scenes')}/>}
+    {step==='idea'&&<IdeaStep p={p} busy={busy} concept={concept} slot={slot} modelField={modelField} aiPicker={aiPicker} stageDirty={stageDirty} onOpenStage={openStage} onSecondSinger={setSecondSinger} onStart={startAuto} onStep={setStep} {...(show?{show}:{})}/>}
+    {step==='visual'&&<VisualStep p={p} busy={busy} slot={slot} modelField={modelField} aiPicker={aiPicker} onOpenStage={openStage} onPause={pauseAuto} onResume={resumeAuto} onFinish={askFinish} onReconcile={release=>release?askRelease():void reconcileFlow(false)} onRegenerateReference={input=>run(()=>api().regenerateReference(p.id,p.revision,input))} onSelectReferenceVersion={(key,refId)=>run(()=>api().selectReferenceVersion(p.id,p.revision,key,refId))} onImportReference={key=>run(()=>api().importAutomaticReference(p.id,p.revision,key))} onStep={setStep} {...(show?{show,onVisualApplied:setP}:{})}/>}
+    {step==='videos'&&<VideoProductionPanel p={p} state={videoProduction} selected={selected} busy={busy||videoBusy||productionLocked} slot={slot} onPrepare={()=>void runVideo(()=>api().videoPrepare(p.id,p.revision))} onControl={(action,sceneId)=>void runVideo(()=>api().videoControl(p.id,videoProduction?.revision??p.revision,action,action==='start'||action==='retry'||action==='release',sceneId))} onPick={setSelected} onShowScene={id=>{const target=p.scenes.find(s=>s.id===id);if(!target)return;setStep('scenes');pick(target);setSideMode('inspector');focusTime(target.start)}} onGoScenes={()=>setStep('scenes')} {...(show?{show}:{})}/>}
     {step==='scenes'&&<>
       <StepAction slot={slot}>
         {productionLocked?autoRunning?<><Button secondary disabled={busy} title="Impede novos envios; o que já foi enviado pode terminar" onClick={pauseAuto}><Pause size={15}/> Pausar</Button><Button disabled><Loader2 size={15} className="ap-spin"/> Criando as cenas…</Button></>:uncertain.length?<Button disabled={busy} onClick={()=>void reconcileFlow(false)}><RefreshCw size={15}/> Conferir no Flow</Button>:<Button disabled={busy} onClick={resumeAuto}><Play size={15}/> Continuar</Button>
@@ -382,13 +402,15 @@ export function AtlasPreviewPage(){
   const navigate=useNavigate()
   const [searchParams,setSearchParams]=useSearchParams()
   const selectedGroupKey=searchParams.get('cantor'),previewId=searchParams.get('preview')
-  const [catalog,setCatalog]=useState<PreviewCatalog|null>(null),[channels,setChannels]=useState<Channel[]>([]),[loading,setLoading]=useState(true)
+  const [catalog,setCatalog]=useState<PreviewCatalog|null>(null),[shows,setShows]=useState<PreviewShowView[]>([]),[channels,setChannels]=useState<Channel[]>([]),[loading,setLoading]=useState(true)
   const [p,setP]=useState<PreviewProject|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false)
   const {ask,dialog}=useConfirm()
   const [loadFailed,setLoadFailed]=useState('')
   const [creatorOpen,setCreatorOpen]=useState(false)
   const [source,setSource]=useState(''),[track,setTrack]=useState(''),[mode,setMode]=useState<PreviewProject['mode']>('automatic'),[importLive,setImportLive]=useState(false)
   const [singer,setSinger]=useState(''),[second,setSecond]=useState<string|null>(null),[existing,setExisting]=useState(false)
+  const showState=useShow(p?.showId)
+  const [goTo,setGoTo]=useState<{id:string;step:PreviewStep}|null>(null)
   const active=useRef(false)
   const loadSeq=useRef(0)
   const {snapshot:inbox}=useMusicInbox()
@@ -404,12 +426,15 @@ export function AtlasPreviewPage(){
   const load=useCallback(async()=>{
     const seq=++loadSeq.current
     try{
-      const [nextCatalog,nextChannels]=await Promise.all([
+      const [nextCatalog,nextChannels,nextShows]=await Promise.all([
         api().catalog(),
         getAtlasApi().channels.list({channelType:'music'}),
+        // Sem a lista, as músicas do show aparecem separadas; o catálogo abre do mesmo jeito.
+        getAtlasApi().atlasPreviewShows.list().catch(()=>[]),
       ])
       if(seq!==loadSeq.current)return
       setCatalog(nextCatalog)
+      setShows(nextShows)
       setChannels(nextChannels)
       setLoadFailed('')
     }catch(e){
@@ -426,7 +451,7 @@ export function AtlasPreviewPage(){
     return()=>{++loadSeq.current;stopProjects()}
   },[load])
   // Com algo sendo gerado, o catálogo se atualiza sozinho até o aviso sumir.
-  const generating=!p&&!!catalog?.previews.some(item=>item.videoRun||item.automationRunning)
+  const generating=!p&&!!catalog?.previews.some(item=>item.videoRun||item.automationRunning)||!p&&shows.some(showWorking)
   useEffect(()=>{
     if(!generating)return
     const timer=setInterval(()=>void load(),5000)
@@ -450,6 +475,32 @@ export function AtlasPreviewPage(){
       await load()
       setNotice('Montagem excluída. A música continua no projeto.')
     })})
+  }
+  function askDeleteShow(view:PreviewShowView){
+    ask({title:'Excluir o show?',message:`"${view.show.name}" sai do Atlas Preview com as cenas, imagens, vídeos e conversas das ${view.songs.length} músicas. Os arquivos vão para a Lixeira do Windows. As músicas continuam nos projetos, e o que já está no Editor não muda.`,confirmLabel:'Excluir show',tone:'danger',onConfirm:()=>void run(async()=>{
+      await getAtlasApi().atlasPreviewShows.remove(view.show.id)
+      await load()
+      setNotice('Show excluído. As músicas continuam nos projetos.')
+    })})
+  }
+  /** Abre na música que pede atenção; sem nenhuma, na que definiu o visual. */
+  const showEntry=(view:PreviewShowView)=>(!view.show.directedOrder?undefined:view.songs.find(s=>['problem','needs-voices','review','paused'].includes(s.state)))?.previewId??view.show.leadId
+  const openSong=(id:string,step?:PreviewStep)=>{
+    if(step)setGoTo({id,step})
+    if(id!==p?.id)void open(()=>api().get(id))
+  }
+  async function importShowSong(channelId:string):Promise<SetListSong|null>{
+    const channel=channels.find(c=>c.id===channelId)
+    let song:SetListSong|null=null
+    if(channel)await run(async()=>{
+      const result=await importSongAsSource(getAtlasApi().music,channel)
+      const added=result?.source.tracks.find(t=>t.id===result.trackId)
+      if(!result||!added)return
+      setCatalog(c=>c?upsertPreviewSource(c,result.source):c)
+      song={projectId:result.source.id,trackId:added.id,name:added.name,duration:added.duration}
+      notifyProjectsChanged()
+    })
+    return song
   }
   const openRef=useRef(p);openRef.current=p
   // O projeto aberto fica no endereço: ir ao Editor ou às Configurações e voltar reabre a mesma montagem.
@@ -535,14 +586,22 @@ export function AtlasPreviewPage(){
   }
 
   if(p){
+    const view=p.showId&&showState.view?.show.id===p.showId?showState.view:null,song=view?.songs.find(s=>s.previewId===p.id)
+    const lead=view?.songs.find(s=>s.previewId===view.show.leadId)
+    // As etapas da música dependem do papel dela no show: sem isso, ela pareceria um clipe comum.
+    if(p.showId&&(!view||!song))return <PageShell className="ap-shell">
+      {showState.error?<div role="alert" className="ap-error">{showState.error} <button type="button" onClick={()=>{setP(null);setSearchParams({})}}>Voltar</button></div>:<p role="status" className="ap-hint"><Loader2 size={14} className="ap-spin"/> Abrindo o show…</p>}
+    </PageShell>
     return <PageShell className="ap-shell">
-      <Workspace key={p.id} initial={p} backLabel={searchParams.get('producao')?'Voltar aos projetos':undefined} onBack={()=>{if(searchParams.get('producao')){navigate(projectCatalogPath(searchParams.get('cantor')??undefined));return}setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
+      {view&&<ShowBar state={showState} view={view} currentId={p.id} onOpenSong={id=>openSong(id)} onEditSong={id=>openSong(id,'scenes')}/>}
+      <Workspace key={p.id} initial={p} goTo={goTo?.id===p.id?goTo:null} {...(view&&song?{show:{view,song,isLead:song.previewId===view.show.leadId,leadName:lead?.name??'primeira música',busy:showState.busy,openLead:()=>openSong(view.show.leadId),act:showState.act}}:{})} backLabel={searchParams.get('producao')?'Voltar aos projetos':undefined} onBack={()=>{if(searchParams.get('producao')){navigate(projectCatalogPath(searchParams.get('cantor')??undefined));return}setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
     </PageShell>
   }
 
   return <PageShell key={selectedGroupKey||'artists'}>
     <AtlasPreviewCatalog
       groups={groups}
+      shows={shows}
       selectedGroupKey={selectedGroupKey}
       loading={loading||!!previewId}
       loadFailed={catalog?'':loadFailed}
@@ -563,6 +622,13 @@ export function AtlasPreviewPage(){
         existing,
         inbox:inbox.items,
         busy,
+        show:{sources:catalog?.sources??[],channels,initialSingerId:selectedGroup?.channelId??singer,busy,onImport:importShowSong,onCreate:input=>void run(async()=>{
+          const created=await getAtlasApi().atlasPreviewShows.create(input)
+          const first=await api().get(created.show.leadId)
+          resetCreatorState()
+          setP(first)
+          setSearchParams({cantor:previewCatalogGroupKey(created.show.channelId),preview:first.id})
+        })},
         onClose:()=>setCreatorOpen(false),
         onChangeSinger:chooseSinger,
         onChangeSecond:setSecond,
@@ -581,6 +647,11 @@ export function AtlasPreviewPage(){
         void open(()=>api().get(preview.id))
       }}
       onDeletePreview={askDelete}
+      onOpenShow={(view,groupKey)=>{
+        if(selectedGroupKey!==groupKey)setSearchParams({cantor:groupKey})
+        void open(()=>api().get(showEntry(view)))
+      }}
+      onDeleteShow={askDeleteShow}
       onOpenCreator={openCreator}
       onGoToChannels={()=>navigate('/canais')}
     />

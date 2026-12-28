@@ -76,6 +76,8 @@ export interface ShowSong {
   note?: string
   scenes: number
   readyVideos: number
+  /** Aprovada e ainda sem todos os vídeos. */
+  canGenerate: boolean
   /** Vídeos que a IA apontou e a pessoa ainda não resolveu. */
   flags: VideoFlag[]
   /** Vídeos que a IA não conseguiu conferir. */
@@ -87,6 +89,8 @@ export interface PreviewShowView {
   canAssemble: boolean
   /** Músicas que ainda faltam para montar. */
   missing: string[]
+  /** As cenas da prova mudaram depois dela. */
+  proofStale: boolean
 }
 
 /** Itens do visual em que esta música ficou com uma versão antiga. */
@@ -101,7 +105,7 @@ export function songOffsets(durations: readonly number[]): number[] {
   return durations.map((d) => { const start = at; at += d; return start })
 }
 
-export function moveSong(songs: readonly string[], from: number, to: number): string[] {
+export function moveSong<T>(songs: readonly T[], from: number, to: number): T[] {
   if (from < 0 || to < 0 || from >= songs.length || to >= songs.length) return [...songs]
   const next = [...songs]
   next.splice(to, 0, ...next.splice(from, 1))

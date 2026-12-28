@@ -45,7 +45,9 @@ function showSong(show: PreviewShow, previewId: string, lead: PreviewProject | n
   const note = show.notes[previewId] ?? (p.automation?.status === 'failed' ? p.automation.error : video?.revision === p.revision ? video?.error : undefined)
   return {
     previewId, name: p.name, duration: p.duration, state: songState(show, p, video), staleVisual: Boolean(lead && staleShowVisual(lead, p).length),
-    ...(note ? { note } : {}), scenes: scenes.length || p.scenes.length, readyVideos: scenes.filter((s) => s.status === 'ready').length, ...(scenes.length ? readVideoFlags(previewId) : { flags: [], unchecked: 0 }),
+    ...(note ? { note } : {}), scenes: scenes.length || p.scenes.length, readyVideos: scenes.filter((s) => s.status === 'ready').length,
+    canGenerate: p.approvedRevision === p.revision && !automationRunning(p.automation) && !(video?.status === 'running' || (video?.revision === p.revision && video.status === 'complete')),
+    ...(scenes.length ? readVideoFlags(previewId) : { flags: [], unchecked: 0 }),
   }
 }
 
@@ -54,7 +56,11 @@ export function showView(show: PreviewShow): PreviewShowView {
   try { lead = readPreviewPlan(show.leadId) } catch { /* a música principal aparece como ausente na lista */ }
   const songs = show.songs.flatMap((id) => showSong(show, id, lead) ?? [])
   const missing = songs.filter((s) => s.state !== 'ready').map((s) => s.name)
-  return { show, songs, missing, canAssemble: !missing.length && songs.length === show.songs.length }
+  let proofStale = false
+  if (show.proof && show.proof.status !== 'approved') {
+    try { const p = readPreviewPlan(show.proof.previewId); proofStale = p.revision !== show.proof.revision || p.approvedRevision !== p.revision } catch { proofStale = true }
+  }
+  return { show, songs, missing, proofStale, canAssemble: !missing.length && songs.length === show.songs.length }
 }
 export const getShow = (id: string): PreviewShowView => showView(readShow(id))
 

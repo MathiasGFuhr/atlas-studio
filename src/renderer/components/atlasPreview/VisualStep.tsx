@@ -4,6 +4,8 @@ import { automationRunning, dependentReferenceJobs, displayImage, type PreviewPr
 import { isReferenceDependentStale, staleDependentReferenceJobs } from '../../../shared/atlasPreview/referenceConsistency'
 import { Modal } from '../Modal'
 import { Button, Field, thumbUrl } from './controls'
+import { getAtlasApi } from '../../lib/api'
+import type { ShowSongContext } from './useShow'
 import { uncertainImages, uncertainNames, uncertainTitle, type PreviewStep } from './previewSteps'
 import { StepAction } from './StepHeader'
 
@@ -31,8 +33,8 @@ export function visualTitle(p:PreviewProject):string{
   if(a.interrupted||a.status==='failed')return 'A criação das imagens parou'
   if(a.status==='paused')return 'Criação pausada'
   if(a.status==='analyzing')return a.direction?.writing?'Criando o visual e escrevendo as cenas':'Analisando a música'
-  if(a.status==='references')return 'Criando o visual do clipe'
-  return 'Este é o visual do clipe'
+  if(a.status==='references')return `Criando o visual do ${p.showId?'show':'clipe'}`
+  return `Este é o visual do ${p.showId?'show':'clipe'}`
 }
 /** Referências que a IA não conseguiu acertar, com o motivo. */
 function reviewNotes(p:PreviewProject):{key:string;title:string;note:string}[]{
@@ -41,7 +43,8 @@ function reviewNotes(p:PreviewProject):{key:string;title:string;note:string}[]{
     return mark?.state==='person'&&mark.imageId===j.referenceId?[{key:j.key,title:j.title,note:mark.notes.join(' · ')}]:[]
   })
 }
-function visualText(p:PreviewProject):string{
+function visualText(p:PreviewProject,fixed=false):string{
+  const look=fixed?'Clique numa imagem para ver grande.':'Clique numa imagem para ver grande, trocar ou pedir outra.'
   const a=p.automation!
   if(a.interrupted||a.status==='failed')return 'O que ficou pronto está guardado. Continue quando quiser.'
   if(a.status==='paused'&&reviewNotes(p).length)return 'A IA ainda vê defeito nas imagens apontadas abaixo. Troque ou crie outra; se estiverem boas para você, continue para criar as cenas.'
@@ -49,10 +52,10 @@ function visualText(p:PreviewProject):string{
   if(a.status==='analyzing')return a.direction?.writing?'As imagens são criadas enquanto a IA escreve cada cena. Pode sair desta tela.':'As imagens começam logo depois disso. Pode sair desta tela.'
   if(a.status==='references'&&a.imageReview?.checking)return 'A IA está comparando estas imagens com as fotos oficiais antes de criar as cenas. Pode sair desta tela.'
   if(a.status==='references')return 'As cenas começam sozinhas quando estas imagens ficarem prontas. Pode sair desta tela.'
-  if(a.status==='frames')return 'As cenas já estão sendo criadas a partir dele. Clique numa imagem para ver grande, trocar ou pedir outra.'
-  return 'Clique numa imagem para ver grande, trocar ou pedir outra.'
+  if(a.status==='frames')return 'As cenas já estão sendo criadas a partir dele. '+look
+  return look
 }
-export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,onResume,onFinish,onReconcile,onRegenerateReference,onSelectReferenceVersion,onImportReference,onStep}:{
+export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,onResume,onFinish,onReconcile,onRegenerateReference,onSelectReferenceVersion,onImportReference,onStep,show,onVisualApplied}:{
   p:PreviewProject;busy:boolean;slot:HTMLElement|null;modelField:ReactNode;aiPicker?:ReactNode
   onOpenStage:()=>void;onPause:()=>void;onResume:()=>void;onFinish:()=>void
   onReconcile:(confirmResetUnverified:boolean)=>Promise<unknown>|void
@@ -60,6 +63,8 @@ export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,
   onSelectReferenceVersion:(key:string,referenceId:string)=>Promise<unknown>|void
   onImportReference:(key:string)=>Promise<PreviewProject|undefined>|void
   onStep:(step:PreviewStep)=>void
+  /** Num show, o visual só muda na música que o criou. */
+  show?:ShowSongContext;onVisualApplied?:(p:PreviewProject)=>void
 }){
   const a=p.automation
   const [modalKey,setModalKey]=useState<string|null>(null)
@@ -80,7 +85,10 @@ export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,
   const viewedRef=activeVersions.find(r=>r.id===previewRefId)??activeVersions.find(r=>r.id===activeJob?.referenceId)??activeVersions.at(-1)??null
   const affectedDependents=activeJob&&a?dependentReferenceJobs(a.references,activeJob.key).filter(d=>d.status!=='waiting'||d.referenceId||d.flowSceneId):[]
 
-  const lockReason=busy?'Aguarde a operação atual':a?.phase==='analyzing'?'Aguarde a análise da música':activeJob&&['queued','running','uncertain'].includes(activeJob.status)?'Aguarde esta imagem terminar':scenesBusy?'Para trocar, pause e espere as cenas em andamento':''
+  const fixed=!!show&&!show.isLead
+  const outdated=show?.isLead?show.view.songs.filter(s=>s.staleVisual):show?.song.staleVisual?[show.song]:[]
+  const useVisual=()=>void show!.act(async()=>{for(const s of outdated){const next=await getAtlasApi().atlasPreviewShows.applyVisual(show!.view.show.id,s.previewId);if(s.previewId===p.id)onVisualApplied?.(next)}})
+  const lockReason=fixed?`Para trocar, abra "${show.leadName}"`:busy?'Aguarde a operação atual':a?.phase==='analyzing'?'Aguarde a análise da música':activeJob&&['queued','running','uncertain'].includes(activeJob.status)?'Aguarde esta imagem terminar':scenesBusy?'Para trocar, pause e espere as cenas em andamento':''
 
   function openReference(job:PreviewReferenceJob){
     const versions=jobVersions(job,p.references)
@@ -114,7 +122,7 @@ export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,
 
   if(!a)return <>
     <StepAction slot={slot}><Button onClick={()=>onStep('idea')}>Ir para a ideia</Button></StepAction>
-    <div className="ap-blank"><Image size={26}/><h2>{visualTitle(p)}</h2><p>Quando você aprovar a ideia, o Atlas cria o cantor, a banda, o palco e a plateia. Eles servem de modelo para todas as cenas.</p></div>
+    <div className="ap-blank"><Image size={26}/><h2>{visualTitle(p)}</h2><p>{fixed?`Esta música usa o visual criado em "${show.leadName}".`:<>Quando você aprovar a ideia, o Atlas cria o cantor, a banda, o palco e a plateia. Eles servem de modelo para todas as cenas{show?' de todas as músicas':''}.</>}</p></div>
   </>
 
   const refsReady=a.references.filter(r=>r.status==='ready').length
@@ -135,10 +143,12 @@ export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,
   }
   return <>
     <StepAction slot={slot}>{running&&<Button secondary disabled={busy} title="Impede novos envios; o que já foi enviado pode terminar" onClick={onPause}><Pause size={15}/> Pausar</Button>}{stopped?<Button disabled={busy} onClick={onResume}><Play size={15}/> Continuar</Button>:<Button onClick={()=>onStep('scenes')}>Ver as cenas</Button>}</StepAction>
-    <div className="ap-step-intro"><div><h2>{visualTitle(p)}</h2><p>{visualText(p)}</p></div>{(aiPicker||stopped)&&<div className="ap-stage-toolbar">{aiPicker}{stopped&&<Button secondary disabled={busy} onClick={onFinish}>Encerrar e editar à mão</Button>}</div>}</div>
+    <div className="ap-step-intro"><div><h2>{visualTitle(p)}</h2><p>{visualText(p,fixed)}</p></div>{(aiPicker||stopped)&&<div className="ap-stage-toolbar">{aiPicker}{stopped&&<Button secondary disabled={busy} onClick={onFinish}>Encerrar e editar à mão</Button>}</div>}</div>
     {a.status!=='review'&&<div className="ap-visual-progress"><div><span>Visual: {refsReady} de {a.references.length}</span><progress aria-label="Imagens do visual prontas" max={Math.max(1,a.references.length)} value={refsReady}/></div><div><span>Cenas: {ready} de {p.scenes.length}</span><progress aria-label="Cenas prontas" max={Math.max(1,p.scenes.length)} value={ready}/></div></div>}
+    {fixed&&<div className="ap-tip"><p>O visual é o mesmo do show inteiro. Trocas são feitas em "{show.leadName}".</p><Button secondary onClick={show.openLead}>Abrir essa música</Button></div>}
+    {outdated.length>0&&show&&<div className="ap-notice-line" role="status"><p><strong>{fixed?'O visual do show mudou.':outdated.length===1?`"${outdated[0].name}" ainda usa o visual anterior.`:`${outdated.length} músicas ainda usam o visual anterior.`}</strong> As cenas prontas e as travadas não são refeitas sozinhas.</p><Button secondary disabled={busy||show.busy} onClick={useVisual}>{fixed?'Usar o visual novo':'Usar este visual nas outras músicas'}</Button></div>}
     {a.error&&<p role="alert" className="ap-error">{a.error}</p>}
-    {!running&&staleDependents.length>0&&<div className="ap-notice-line" role="status"><p><strong>Referências dependentes desatualizadas.</strong> {staleDependents.map(d=>d.title).join(', ')} ainda mostram a versão anterior e não são usadas nas novas cenas. Refaça para alinhar os ângulos do palco com a nova referência.</p>{firstStaleRoot&&<Button secondary disabled={busy||scenesBusy} onClick={()=>void onRegenerateReference({key:firstStaleRoot.key,includeDependents:true,confirmedPaidRun:true,uploadConsent:true})}><RefreshCw size={14}/> Refazer dependentes</Button>}</div>}
+    {!fixed&&!running&&staleDependents.length>0&&<div className="ap-notice-line" role="status"><p><strong>Referências dependentes desatualizadas.</strong> {staleDependents.map(d=>d.title).join(', ')} ainda mostram a versão anterior e não são usadas nas novas cenas. Refaça para alinhar os ângulos do palco com a nova referência.</p>{firstStaleRoot&&<Button secondary disabled={busy||scenesBusy} onClick={()=>void onRegenerateReference({key:firstStaleRoot.key,includeDependents:true,confirmedPaidRun:true,uploadConsent:true})}><RefreshCw size={14}/> Refazer dependentes</Button>}</div>}
     {!running&&reviewNotes(p).map(n=><div key={n.key} className="ap-notice-line" role="status"><p><strong>{n.title}.</strong> {n.note}</p><Button secondary aria-label={`Ver ${n.title}`} onClick={()=>{const job=a.references.find(j=>j.key===n.key);if(job)openReference(job)}}>Ver imagem</Button></div>)}
     {a.imageReview?.skipped?.references&&<p className="ap-hint" role="status">O visual seguiu sem a conferência da IA: {a.imageReview.skipped.references}</p>}
     {uncertainItems.length>0&&<div className="ap-notice-line" role="region" aria-label="Imagens sem confirmação"><p><strong>{uncertainTitle(uncertainItems.length)}.</strong> {uncertainNames(uncertainItems)}{uncertainItems[0]?.detail?` · ${uncertainItems[0].detail}`:''}</p><div className="ap-stage-toolbar"><Button secondary disabled={busy} onClick={()=>void onReconcile(false)}><RefreshCw size={14}/> Conferir no Flow</Button><Button secondary disabled={busy} onClick={()=>void onReconcile(true)}>Já conferi, liberar</Button></div></div>}
