@@ -33,12 +33,14 @@ export function stripTechnicalErrorWrappers(message: string): string {
   return text
 }
 
+const NON_LOOPBACK_HTTP_URL_RE = /https?:\/\/(?!(?:127\.0\.0\.1|localhost)(?::\d+)?\b)/i
+
 function looksLikeTechnicalNoise(text: string): boolean {
   if (!text) return true
   if (IPC_REMOTE_METHOD_RE.test(text) || /Error invoking remote method/i.test(text)) return true
   if (STACK_FRAME_RE.test(text)) return true
   if (NODE_ERRNO_RE.test(text)) return true
-  if (/https?:\/\//i.test(text) && text.length > 100) return true
+  if (NON_LOOPBACK_HTTP_URL_RE.test(text) && text.length > 100) return true
   if (/^[A-Za-z]+Error\b/.test(text) && !/[àáâãéêíóôõúç]/i.test(text)) return true
   return false
 }

@@ -221,11 +221,16 @@ export function isChromeProfileLocked(
   }
 }
 
-function writeJsonFileSafe(targetPath: string, data: unknown): void {
-  const serialized = JSON.stringify(data)
+function writeBufferAtomicSync(targetPath: string, data: Buffer): void {
   const tmpPath = `${targetPath}.atlas-${process.pid}.tmp`
   try {
-    fs.writeFileSync(tmpPath, serialized, 'utf8')
+    const fd = fs.openSync(tmpPath, 'w')
+    try {
+      fs.writeSync(fd, data, 0, data.length)
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
     fs.renameSync(tmpPath, targetPath)
   } catch {
     try {
@@ -233,7 +238,237 @@ function writeJsonFileSafe(targetPath: string, data: unknown): void {
     } catch {
       /* ignore */
     }
-    fs.writeFileSync(targetPath, serialized, 'utf8')
+    const fd = fs.openSync(targetPath, 'w')
+    try {
+      fs.writeSync(fd, data, 0, data.length)
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+  }
+}
+
+function writeJsonFileSafe(targetPath: string, data: unknown): void {
+  writeBufferAtomicSync(targetPath, Buffer.from(JSON.stringify(data), 'utf8'))
+}
+
+const FLOWPILOT_VALID_LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error'])
+
+function isValidFlowPilotConfigObject(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const obj = value as Record<string, unknown>
+  const isOptionalString = (v: unknown) => v === undefined || typeof v === 'string'
+  const isOptionalIntInRange = (v: unknown, min: number, max?: number) =>
+    v === undefined ||
+    (typeof v === 'number' &&
+      Number.isInteger(v) &&
+      v >= min &&
+      (max === undefined || v <= max))
+  const isOptionalBool = (v: unknown) => v === undefined || typeof v === 'boolean'
+
+  return (
+    isOptionalString(obj.outputDir) &&
+    isOptionalString(obj.defaultVideoModel) &&
+    isOptionalString(obj.defaultImageModel) &&
+    isOptionalString(obj.locale) &&
+    isOptionalIntInRange(obj.outputs, 1, 4) &&
+    isOptionalIntInRange(obj.maxCreditsPerJob, 0) &&
+    isOptionalIntInRange(obj.monthlyCreditLimit, 0) &&
+    isOptionalIntInRange(obj.port, 1024, 65535) &&
+    (obj.logLevel === undefined ||
+      (typeof obj.logLevel === 'string' && FLOWPILOT_VALID_LOG_LEVELS.has(obj.logLevel))) &&
+    isOptionalBool(obj.acceptUploadRights) &&
+    isOptionalIntInRange(obj.idleMinutes, 0) &&
+    isOptionalBool(obj.showBrowser)
+  )
+}
+
+export interface FlowPilotConfigRepairResult {
+  repaired: boolean
+  backupPath: string | null
+  reason?: string
+}
+
+/**
+ * Detecta e recupera `FlowPilot/config.json` corrompido (por exemplo, preenchido com bytes NUL
+ * após queda de energia ou reinício abrupto durante o `saveConfig` sem fsync do FlowPilot).
+ * Preserva cópia forense `.corrupt-*.bak` e grava a configuração padrão segura (`acceptUploadRights: false`)
+ * com fsync atômico. Nunca altera um `config.json` válido nem cria o arquivo se ele não existir.
+ */
+export function repairCorruptFlowPilotConfig(
+  configDir: string = resolveFlowPilotConfigDir(),
+): FlowPilotConfigRepairResult {
+  const filePath = path.join(configDir, 'config.json')
+  if (!fs.existsSync(filePath)) return { repaired: false, backupPath: null }
+
+  let rawBuf: Buffer
+  try {
+    rawBuf = fs.readFileSync(filePath)
+  } catch {
+    return { repaired: false, backupPath: null }
+  }
+
+  let reason: string | null = null
+  if (rawBuf.length === 0) {
+    reason = 'arquivo vazio'
+  } else if (rawBuf.includes(0)) {
+    reason = 'arquivo corrompido com bytes nulos'
+  } else {
+    const rawText = rawBuf.toString('utf8')
+    if (!rawText.trim()) {
+      reason = 'arquivo vazio'
+    } else {
+      try {
+        const parsed: unknown = JSON.parse(rawText)
+        if (!isValidFlowPilotConfigObject(parsed)) {
+          reason = 'estrutura inválida no config.json'
+        }
+      } catch {
+        reason = 'JSON inválido no config.json'
+      }
+    }
+  }
+
+  if (!reason) return { repaired: false, backupPath: null }
+
+  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)
+  let backupPath: string | null = path.join(configDir, `config.json.corrupt-${stamp}.bak`)
+  try {
+    fs.copyFileSync(filePath, backupPath)
+  } catch {
+    backupPath = null
+  }
+
+  const safeDefaultConfig = {
+    outputDir: path.join(os.homedir(), 'Documents', 'FlowPilot'),
+    outputs: 1,
+    maxCreditsPerJob: 20,
+    monthlyCreditLimit: 1000,
+    port: 47820,
+    logLevel: 'info',
+    acceptUploadRights: false,
+    idleMinutes: 30,
+    showBrowser: false,
+  }
+  try {
+    fs.mkdirSync(configDir, { recursive: true })
+    writeBufferAtomicSync(
+      filePath,
+      Buffer.from(`${JSON.stringify(safeDefaultConfig, null, 2)}\n`, 'utf8'),
+    )
+    return { repaired: true, backupPath, reason }
+  } catch {
+    return { repaired: false, backupPath, reason }
+  }
+}
+
+export interface FlowPilotCreditsRepairResult {
+  repaired: boolean
+  trimmedBytes: number
+  backupPath: string | null
+}
+
+/**
+ * Remove bytes NUL (`0x00`) puros no fim de `credits.jsonl` deixados por queda abrupta do sistema,
+ * evitando que o próximo `appendFileSync` do FlowPilot concatene o novo registro sobre bytes nulos.
+ * Nunca remove linhas válidas nem modifica arquivos com bytes não-nulos após o primeiro `0x00`.
+ */
+export function repairCorruptFlowPilotCreditsTail(
+  dataDir: string = resolveFlowPilotDataDir(),
+): FlowPilotCreditsRepairResult {
+  const filePath = path.join(dataDir, 'credits.jsonl')
+  if (!fs.existsSync(filePath)) return { repaired: false, trimmedBytes: 0, backupPath: null }
+
+  let rawBuf: Buffer
+  try {
+    rawBuf = fs.readFileSync(filePath)
+  } catch {
+    return { repaired: false, trimmedBytes: 0, backupPath: null }
+  }
+
+  const firstZero = rawBuf.indexOf(0)
+  if (firstZero < 0) return { repaired: false, trimmedBytes: 0, backupPath: null }
+  for (let i = firstZero; i < rawBuf.length; i += 1) {
+    if (rawBuf[i] !== 0) {
+      return { repaired: false, trimmedBytes: 0, backupPath: null }
+    }
+  }
+
+  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)
+  let backupPath: string | null = path.join(dataDir, `credits.jsonl.corrupt-tail-${stamp}.bak`)
+  try {
+    fs.copyFileSync(filePath, backupPath)
+  } catch {
+    backupPath = null
+  }
+
+  const prefix = rawBuf.subarray(0, firstZero)
+  const needsNewline = prefix.length > 0 && prefix[prefix.length - 1] !== 0x0a
+  const cleanBuf = needsNewline ? Buffer.concat([prefix, Buffer.from('\n')]) : prefix
+  try {
+    writeBufferAtomicSync(filePath, cleanBuf)
+    return { repaired: true, trimmedBytes: rawBuf.length - firstZero, backupPath }
+  } catch {
+    return { repaired: false, trimmedBytes: 0, backupPath }
+  }
+}
+
+/**
+ * Lê o último erro fatal gravado pelo FlowPilot em `service-stdout.log` a partir do deslocamento
+ * anterior ao lançamento atual, devolvendo um resumo curto e legível.
+ */
+export function readFlowPilotFatalReasonFromLog(logPath: string, startOffset = 0): string | null {
+  try {
+    if (!fs.existsSync(logPath)) return null
+    const st = fs.statSync(logPath)
+    if (st.size <= 0) return null
+    const safeOffset = startOffset >= 0 && startOffset <= st.size ? startOffset : 0
+    const maxBytes = 16_384
+    const readStart = Math.max(safeOffset, st.size - maxBytes)
+    const length = st.size - readStart
+    if (length <= 0) return null
+    const buf = Buffer.alloc(length)
+    const fd = fs.openSync(logPath, 'r')
+    try {
+      fs.readSync(fd, buf, 0, length, readStart)
+    } finally {
+      fs.closeSync(fd)
+    }
+    const text = buf
+      .toString('utf8')
+      // eslint-disable-next-line no-control-regex
+      .replace(/\x00+/g, ' ')
+    const lines = text
+      .split(/\r?\n/)
+      .map((line) => line.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i]!
+      const fatalMatch = /^FlowPilot service failed:\s*(.+)$/i.exec(line)
+      if (fatalMatch?.[1]) {
+        const detail = fatalMatch[1].trim()
+        if (/Invalid configuration file/i.test(detail)) {
+          return 'arquivo de configuração do FlowPilot inválido (config.json corrompido)'
+        }
+        if (/EADDRINUSE/i.test(detail)) {
+          return 'a porta local do FlowPilot já está em uso por outro processo'
+        }
+        return detail.slice(0, 140)
+      }
+    }
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i]!
+      if (/EADDRINUSE/i.test(line)) {
+        return 'a porta local do FlowPilot já está em uso por outro processo'
+      }
+      if (/^SyntaxError:|^Error:|^TypeError:/i.test(line)) {
+        return line.slice(0, 140)
+      }
+    }
+    return null
+  } catch {
+    return null
   }
 }
 
@@ -592,6 +827,10 @@ export interface FlowPilotServiceDeps {
   resolveNode?: () => NodeRuntimeSpec
   openExternalUrl?: (url: string) => Promise<void>
   logPath?: string
+  /** Pasta de configuração do FlowPilot (testes injetam pasta temporária). */
+  configDir?: string
+  /** Pasta de dados do FlowPilot (testes injetam pasta temporária). */
+  dataDir?: string
   /** Trava de início entre processos (testes usam pasta temporária). */
   startLockPath?: string
   /** PID registrado em service.json pelo FlowPilot (testes injetam para não tocar no serviço real). */
@@ -617,6 +856,8 @@ export class FlowPilotServiceManager {
   private readonly resolveNode: () => NodeRuntimeSpec
   private readonly openExternalUrl?: (url: string) => Promise<void>
   private readonly customLogPath?: string
+  private readonly configDir?: string
+  private readonly dataDir?: string
   private readonly startLockPath?: string
   private readonly readServicePid: () => number | null
   private readonly isPidAlive: (pid: number) => boolean
@@ -630,6 +871,8 @@ export class FlowPilotServiceManager {
     this.resolveNode = deps.resolveNode ?? resolveNodeRuntimeWithCompatHook
     this.openExternalUrl = deps.openExternalUrl
     this.customLogPath = deps.logPath
+    this.configDir = deps.configDir
+    this.dataDir = deps.dataDir
     this.startLockPath = deps.startLockPath
     this.readServicePid = deps.readServicePid ?? readFlowPilotServicePid
     this.isPidAlive = deps.isPidAlive ?? defaultIsPidAlive
@@ -661,6 +904,16 @@ export class FlowPilotServiceManager {
       if (repairChromeProfileDir(dir)) count += 1
     }
     return count
+  }
+
+  repairLocalState(): {
+    config: FlowPilotConfigRepairResult
+    credits: FlowPilotCreditsRepairResult
+  } {
+    return {
+      config: repairCorruptFlowPilotConfig(this.configDir),
+      credits: repairCorruptFlowPilotCreditsTail(this.dataDir),
+    }
   }
 
   async isHealthy(httpUrl: string, timeoutMs = 6000): Promise<boolean> {
@@ -725,7 +978,8 @@ export class FlowPilotServiceManager {
     const installDir = this.detectDir(opts.installDir)
     let logPath = this.customLogPath ?? resolveFlowPilotLogPath()
 
-    // Limpa estado "Crashed" do perfil Chrome antes de qualquer abertura/conexão do FlowPilot
+    // Recupera config.json/credits.jsonl corrompidos por queda abrupta e estado "Crashed" do Chrome
+    this.repairLocalState()
     this.repairChromeProfiles()
 
     if (await this.isHealthy(opts.httpUrl, 3500)) {
@@ -754,6 +1008,12 @@ export class FlowPilotServiceManager {
       fs.mkdirSync(path.dirname(logPath), { recursive: true })
     } catch {
       logPath = path.join(os.tmpdir(), 'atlas-flowpilot-service.log')
+    }
+    let logStartOffset = 0
+    try {
+      if (fs.existsSync(logPath)) logStartOffset = fs.statSync(logPath).size
+    } catch {
+      logStartOffset = 0
     }
 
     // Outra instância/perfil do Atlas pode estar iniciando o mesmo serviço agora: espera por ele em vez de duplicar.
@@ -834,12 +1094,16 @@ export class FlowPilotServiceManager {
     }
 
     const waitSec = Math.max(1, Math.round((opts.timeoutMs ?? 12_000) / 1000))
+    const fatalReason = readFlowPilotFatalReasonFromLog(logPath, logStartOffset)
+    const error = fatalReason
+      ? `O FlowPilot falhou ao iniciar: ${fatalReason}.`
+      : `O FlowPilot foi iniciado, mas não respondeu em ${opts.httpUrl} após ${waitSec}s. Verifique ${logPath}.`
     return {
       started: false,
       alreadyRunning: false,
       installDir,
       logPath,
-      error: `O FlowPilot foi iniciado, mas não respondeu em ${opts.httpUrl} após ${waitSec}s. Verifique ${logPath}.`,
+      error,
     }
   }
 
@@ -891,6 +1155,7 @@ export class FlowPilotServiceManager {
   }
 
   async openLogin(opts: { installDir?: string | null; extraProfileDirs?: Array<string | null | undefined> }): Promise<FlowPilotOpenLoginResult> {
+    this.repairLocalState()
     this.repairChromeProfiles(opts.extraProfileDirs)
     const installDir = this.detectDir(opts.installDir)
     const cliEntry = installDir ? path.join(installDir, 'dist', 'cli', 'index.js') : null
