@@ -24,6 +24,8 @@ import { getPreviewProjectDir, readPreviewPlan, syncPreview, ideasFromOtherPrevi
 import { tryReadJsonDurable, writeJsonDurable } from './durableJson'
 import { openingRule, type OpeningShot } from './previewOpening'
 import { formatAudioIntelligenceForPrompt } from './previewAudioIntelligence'
+import { showOfPreview } from './PreviewShowStore'
+import { SHOW_PRESENTATIONS, showPart } from '../../../shared/atlasPreview/show'
 import { looksFromOtherPreviews, mentionsClothes, sameLook, type PreviewLook } from './previewLooks'
 import { collectFullPreviewSystemContext, type FullPreviewSystemContext } from './previewChatContext'
 
@@ -111,8 +113,11 @@ export function buildPreviewConceptPrompt(params: {
   looks?: readonly PreviewLook[]
   /** Quantas das imagens anexadas, as últimas, são looks de outros clipes. */
   lookPhotos?: number
+  /** Papel desta música no show e, fora da principal, o visual que não muda. */
+  show?: { part: string; fixed?: PreviewConceptIdea | null }
   text?: string
 }): string {
+  const { show } = params
   const { project, context, second, config, idea, messages, memories, text } = params
   const cast = context.artistCast
   const captions = (project.captions ?? []).map((c) => `${c.start.toFixed(1)}-${c.end.toFixed(1)}s ${c.text}`).join('\n').slice(0, 12_000)
@@ -123,6 +128,8 @@ export function buildPreviewConceptPrompt(params: {
     config.autoPresentation
       ? `TIPO DE CLIPE: o usuário pediu que VOCÊ escolha o que mais combina com esta música, a letra e o que ele tem em mente. Formação: ${config.formation === 'duo' ? 'dupla' : 'cantor solo'}. Opções:\n${PRESENTATION_IDS.filter((id) => id !== 'solo' || config.formation !== 'duo').map((id) => `${id} (${PRESENTATIONS[id].label}; banda: ${PRESENTATIONS[id].withBand ? 'sim' : 'não'}; plateia: ${PRESENTATIONS[id].audience ? 'sim' : 'não'}): ${PRESENTATIONS[id].direction}`).join('\n')}\nEscreva a ideia inteira para o tipo escolhido; onde as regras abaixo falam de palco, banda ou plateia, vale o que esse tipo tem. Se escolher clip, é um clipe com história: o cantor é o personagem principal, vive a letra em três a cinco lugares reais, sem palco nem microfone.`
       : `ESCOLHAS DO USUÁRIO: ${PRESENTATIONS[config.presentation].direction}; ${config.formation === 'duo' ? 'dupla' : 'cantor solo'}; ${config.withBand ? 'com banda' : 'sem banda'}; ${config.audience ? 'com plateia' : 'sem plateia'}.`,
+    show ? `SHOW COM VÁRIAS MÚSICAS: este vídeo é um show só, no mesmo palco, com a mesma roupa e a mesma banda em todas as músicas. ${show.part} Use esse papel em story, mood, lighting, camera, audience e moments.` : '',
+    show?.fixed ? `VISUAL FIXO DO SHOW, já filmado nas outras músicas (copie igual e escreva a ideia dentro dele): ${JSON.stringify({ wardrobeSinger: show.fixed.wardrobeSinger, wardrobeSecond: show.fixed.wardrobeSecond, wardrobeBand: show.fixed.wardrobeBand, scenery: show.fixed.scenery, props: show.fixed.props, audience: show.fixed.audience, palette: show.fixed.palette, objects: show.fixed.objects ?? [] })}` : '',
     config.brief ? `O QUE O USUÁRIO JÁ TEM EM MENTE (prevalece sobre o seu gosto):\n${config.brief}` : '',
     [
       `CANTOR: ${cast?.stageName ?? project.channelName ?? 'artista do canal'}`,
@@ -142,7 +149,7 @@ export function buildPreviewConceptPrompt(params: {
       ? `NOVA MENSAGEM DO USUÁRIO:\n${text}\n\nResponda à mensagem em "reply" (curto, falado, sem listas nem markdown) e devolva em "idea" a ideia completa. Mude só o que a mensagem pede e o que depende disso; copie o resto igual. Se for apenas uma pergunta, responda e devolva a ideia sem mudanças. Mude "settings" somente se o usuário pedir outro tipo de clipe, tirar ou incluir banda ou plateia. Tipos: ${PRESENTATION_IDS.map((id) => `${id} = ${PRESENTATIONS[id].label}`).join('; ')}. Se ele pedir para gerar ou aprovar, diga que a geração começa no botão "Aprovar ideia e gerar prévia".`
       : `Apresente ${idea ? 'uma ideia claramente DIFERENTE da atual' : 'a sua ideia'}. Em "reply", conte em duas ou três frases o que a música transmite e por que a ideia combina com ela. ${config.autoPresentation ? 'Em "settings", devolva o tipo que você escolheu, com a banda e a plateia dele, e diga em "reply" qual foi e por quê.' : 'Em "settings", repita as escolhas do usuário.'}`,
     params.otherIdeas?.length ? `IDEIAS DOS OUTROS CLIPES DO USUÁRIO. Cada vídeo é único: não repita a história, o tipo de lugar, a luz nem a paleta, a não ser que o usuário peça:\n${params.otherIdeas.join('\n')}` : '',
-    `FIGURINO ÚNICO: cada clipe tem um look próprio, totalmente diferente dos outros, para o cantor e para cada músico da banda. As fotos oficiais mostram só quem são as pessoas (rosto, cabelo, corpo, marcas) e os instrumentos: não copie a roupa das fotos oficiais, nem peça, nem tecido, nem cor. Descreva essa roupa oficial em "official" (vazio para quem não aparece) e crie outra em "idea". Mude a peça principal, a silhueta, os tecidos, a paleta, o calçado e os acessórios, e deixe a roupa nascer desta música e deste cenário; trocar só o tom ou um detalhe não conta como look novo. Só repita uma roupa se o usuário pedir.`,
+    show?.fixed ? '' : `FIGURINO ÚNICO: cada clipe tem um look próprio, totalmente diferente dos outros, para o cantor e para cada músico da banda. As fotos oficiais mostram só quem são as pessoas (rosto, cabelo, corpo, marcas) e os instrumentos: não copie a roupa das fotos oficiais, nem peça, nem tecido, nem cor. Descreva essa roupa oficial em "official" (vazio para quem não aparece) e crie outra em "idea". Mude a peça principal, a silhueta, os tecidos, a paleta, o calçado e os acessórios, e deixe a roupa nascer desta música e deste cenário; trocar só o tom ou um detalhe não conta como look novo. Só repita uma roupa se o usuário pedir.`,
     params.looks?.some((l) => l.singer || l.band) ? `LOOKS JÁ USADOS NOS OUTROS CLIPES (proibido repetir, nem parecido):\n${params.looks.filter((l) => l.singer || l.band).map(lookLine).join('\n')}` : '',
     params.lookPhotos ? `${params.lookPhotos === 1 ? 'A 1 última imagem anexada é o look' : `As ${params.lookPhotos} últimas imagens anexadas são looks`} de outros clipes: servem só para você não repetir essas roupas. Não as descreva em "official".` : '',
     openingRule(params.openings ?? []),
@@ -157,6 +164,53 @@ ${tellsStory(config.presentation) ? '- Isto é um clipe com história: story tem
 - objects: todo objeto, veículo ou animal que aparece em mais de um trecho ou cena (carro, carta, cadeira, celular, mala, cachorro). Cada um vira uma imagem de referência, para sair igual no clipe inteiro; sem ela, cada cena mostraria um diferente. name: curto em português, com o substantivo primeiro ("Carro antigo"). english: o nome em inglês, com o substantivo por último ("vintage car"). look: modelo ou tipo, cor, material, desgaste e marcas. Até 6, os que mais aparecem primeiro; lista vazia só se nada se repetir. Não inclua roupa, microfone, instrumentos da banda nem o cenário, que já têm imagem própria. story, props e moments citam esses mesmos objetos.
 - Não mude rosto, idade nem corpo dos artistas. Não coloque textos, letreiros ou logotipos.`,
   ].filter(Boolean).join('\n\n')
+}
+
+function showContext(project: PreviewProject, fixed?: PreviewConceptIdea | null): { part: string; fixed?: PreviewConceptIdea | null } | undefined {
+  const show = project.showId ? showOfPreview(project.id) : null
+  if (!show) return undefined
+  const order = show.directedOrder ?? show.songs
+  return { part: showPart(order.indexOf(project.id), order.length), fixed }
+}
+
+/** Ideia de uma música do show dentro do visual da principal. A roupa, o lugar e os objetos são os dela, mesmo que a IA mude. */
+export async function askShowSongConcept(id: string, lead: PreviewAutomaticConfig, deps: NeuralChatRuntimeDeps = {}): Promise<PreviewAutomaticConfig> {
+  assertEditable(id)
+  running.set(id, 'music')
+  lastError.delete(id)
+  try {
+    let project = readPreviewPlan(id)
+    await ensurePreviewMusicPlan(project.sourceProjectId, project.trackId)
+    project = syncPreview(id)
+    const context = await collectFullPreviewSystemContext({ project, previewDir: getPreviewProjectDir(id), selectedSceneId: null })
+    const secondId = lead.formation === 'duo' ? lead.secondaryChannelId ?? null : null
+    const second = secondId ? readArtistCastForChannel(secondId) : null
+    const memories = await previewNeuralMemories(project, secondId)
+    running.set(id, 'idea')
+    const heard = readPreviewVoices(getPreviewProjectDir(id), id)
+    const listed = heard.status !== 'listening' && heard.secondaryChannelId === secondId ? usableVoiceTurns(heard) : []
+    const voices = listed.length ? describeVoices(listed, { primary: context.artistCast?.stageName ?? project.channelName ?? 'Cantor 1', secondary: second?.stageName ?? 'Segundo cantor' }) : ''
+    const fixed = lead.concept
+    const { data, provider } = await runReleaseAi(deps, {
+      name: 'preview-concept',
+      schema: PREVIEW_CONCEPT_AI_SCHEMA,
+      images: [],
+      ...(project.aiProvider ? { provider: project.aiProvider } : {}),
+      prompt: buildPreviewConceptPrompt({ project, context, second, config: withoutConcept(lead), idea: null, messages: [], memories: memories.block, voices, openings: openingsFromOtherPreviews(id), show: showContext(project, fixed) }),
+    })
+    const written = normalizeConceptIdea(data.idea, project.duration, fixed ?? null)
+    const idea = fixed ? { ...written, wardrobeSinger: fixed.wardrobeSinger, wardrobeSecond: fixed.wardrobeSecond, wardrobeBand: fixed.wardrobeBand, scenery: fixed.scenery, props: fixed.props, audience: fixed.audience, palette: fixed.palette, objects: fixed.objects } : written
+    const config = PreviewAutomaticConfigSchema.parse({ ...lead, concept: idea })
+    readPreviewPlan(id)
+    const reply = typeof data.reply === 'string' && data.reply.trim() ? data.reply.trim().slice(0, 4000) : 'Ideia pronta.'
+    write(id, { ...EMPTY, config: withoutConcept(lead), idea, ideaConfig: withoutConcept(lead), messages: [{ id: randomUUID(), role: 'assistant', text: reply, createdAt: new Date().toISOString() }], provider })
+    return config
+  } catch (error) {
+    lastError.set(id, error instanceof Error ? error.message : String(error))
+    throw error
+  } finally {
+    running.delete(id)
+  }
 }
 
 export async function askPreviewConcept(input: PreviewConceptAskInput, deps: NeuralChatRuntimeDeps = {}): Promise<PreviewConceptSnapshot> {
@@ -186,7 +240,7 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     const channels = [project.sourceChannelId, config.formation === 'duo' ? config.secondaryChannelId : null]
     const looks = looksFromOtherPreviews(getPreviewProjectDir(id), channels)
     const lookPhotos = looks.filter((l) => l.sameArtist).flatMap((l) => l.images).slice(0, MAX_LOOK_PHOTOS)
-    const prompt = buildPreviewConceptPrompt({ project, context, second, config, idea: input.idea, messages: stored.messages, memories: memories.block, voices, openings: openingsFromOtherPreviews(id), otherIdeas: ideasFromOtherPreviews(id), looks, lookPhotos: lookPhotos.length, text: input.text })
+    const prompt = buildPreviewConceptPrompt({ project, context, second, config, idea: input.idea, messages: stored.messages, memories: memories.block, voices, openings: openingsFromOtherPreviews(id), otherIdeas: ideasFromOtherPreviews(id), looks, lookPhotos: lookPhotos.length, show: showContext(project), text: input.text })
     const ask = (correction = '') => runReleaseAi(deps, {
       name: 'preview-concept',
       schema: PREVIEW_CONCEPT_AI_SCHEMA,
@@ -213,7 +267,9 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     // Só a conversa e o "IA escolhe" mudam as escolhas da tela, e a banda precisa existir no cadastro.
     const { autoPresentation, ...chosen } = config
     // Na dupla, Solo tiraria o segundo cantor que a pessoa escolheu.
-    const picked = autoPresentation && config.formation === 'duo' && settings.presentation === 'solo' ? 'show' : settings.presentation
+    const asked = autoPresentation && config.formation === 'duo' && settings.presentation === 'solo' ? 'show' : settings.presentation
+    // Clipe com história e solo não cabem num show com várias músicas.
+    const picked = project.showId && !SHOW_PRESENTATIONS.some((p) => p === asked) ? config.presentation : asked
     const requested = input.text || autoPresentation
       ? fitPresentation(PreviewAutomaticConfigSchema.parse({ ...chosen, presentation: picked ?? config.presentation, audience: settings.audience ?? config.audience, withBand: autoPresentation ? PRESENTATIONS[picked ?? config.presentation].withBand : (settings.withBand ?? config.withBand) && (config.withBand || Boolean(cast?.bandMembers.length)) }))
       : config

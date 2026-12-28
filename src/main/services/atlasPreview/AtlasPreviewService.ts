@@ -728,11 +728,12 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
 }
 
 /** Prepare one independent visual continuity package. Only untouched musical cuts can be replaced. */
-export async function startAutomaticPreview(id:string,expected:number,config:PreviewAutomaticConfig,confirmedPaidRun:boolean,uploadConsent:boolean):Promise<PreviewProject>{
+export async function startAutomaticPreview(id:string,expected:number,config:PreviewAutomaticConfig,confirmedPaidRun:boolean,uploadConsent:boolean,fromShow=false):Promise<PreviewProject>{
   if(!confirmedPaidRun||!uploadConsent)throw new Error('Confirme a geração de imagens e o direito de uso das referências.')
   config=fitPresentation(config)
   if(active.has(id)||automaticWorkers.has(id))throw new Error('Já existe uma produção automática em andamento.')
   const p=syncPreview(id);checkRevision(p,expected)
+  if(p.showId&&!fromShow)throw new Error('Esta música faz parte de um show. Aprove a ideia na primeira música do show.')
   if(p.automation)throw new Error('Este Preview já tem uma produção automática. Retome-a ou crie outro Preview.')
   if(p.scenes.some(s=>s.locked||s.inputRevision!==1||s.images.length||s.generation||s.imagePrompt||s.videoPrompt||s.referenceIds.length||s.motion.length||!/^Corte \d+$/.test(s.title)))throw new Error('Este Preview já contém direção manual. Crie um novo Preview para não sobrescrever suas cenas.')
   const source=projectRepository.get(p.sourceProjectId)
@@ -806,6 +807,66 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   if(!tellsStory(config.presentation))stageJob.prompt+=' Fixed equipment positions, in meters relative to the stage center: '+validatedLayout.entities.filter(e=>e.kind!=='audience').map(e=>e.name+': X='+e.position.x+', Y='+e.position.y).join('; ')+'. For the empty set render equipment only, no performers.'
   p.automation={config,status:'analyzing',phase:'analyzing',references,sceneReferences:{},...(config.autoReview===false?{}:{imageReview:{limit:extraImageLimit(p.duration),used:0,references:{},scenes:{}}})}
   save(p,true);launchAutomatic(id);return p
+}
+
+/** Copia para esta montagem as referências da música principal do show; devolve o ID novo de cada uma. */
+function copySharedReferences(p:PreviewProject,lead:PreviewProject,ids:Iterable<string>):Map<string,string>{
+  const copies=new Map<string,string>()
+  for(const id of new Set(ids)){
+    const from=lead.references.find(r=>r.id===id)
+    if(!from||!fs.existsSync(from.path))throw new Error('Uma imagem do visual do show não foi encontrada na primeira música.')
+    copies.set(id,addReference(p,from.path,from.name,from.role).id)
+  }
+  return copies
+}
+/** Música de um show: começa com o palco, a roupa e as referências prontas da música principal. Nada do visual vai de novo ao Flow. */
+export function startSharedAutomaticPreview(id:string,lead:PreviewProject,config:PreviewAutomaticConfig):PreviewProject{
+  if(active.has(id)||automaticWorkers.has(id))throw new Error('Já existe uma produção automática em andamento.')
+  const p=syncPreview(id),shared=lead.automation
+  if(p.automation)throw new Error('Esta música já começou.')
+  if(!shared||shared.references.some(j=>j.status!=='ready'||!j.referenceId))throw new Error('O visual da primeira música ainda não está pronto.')
+  const layout=structuredClone(stage(lead,lead.layoutId))
+  const placed=[...layout.entities.flatMap(e=>e.referenceIds),...layout.cameras.map(c=>c.photoRefId),layout.backdropRefId].filter((r):r is string=>!!r)
+  const copies=copySharedReferences(p,lead,[...shared.references.flatMap(j=>[j.referenceId!,...j.sourceIds]),...placed])
+  layout.id=randomUUID()
+  for(const e of layout.entities)e.referenceIds=e.referenceIds.map(r=>copies.get(r)!)
+  for(const c of layout.cameras)if(c.photoRefId)c.photoRefId=copies.get(c.photoRefId)!
+  if(layout.backdropRefId)layout.backdropRefId=copies.get(layout.backdropRefId)!
+  validateLayout(p,layout)
+  p.layouts.push(layout);p.layoutId=layout.id;p.mode='automatic';p.scenes=[]
+  p.imageModel=lead.imageModel;p.aiProvider=lead.aiProvider
+  const references=shared.references.map((j):PreviewReferenceJob=>({
+    key:j.key,title:j.title,role:j.role,prompt:j.prompt,dependencies:[...j.dependencies],sourceIds:j.sourceIds.map(r=>copies.get(r)!),...(j.cameraId?{cameraId:j.cameraId}:{}),
+    status:'ready',referenceId:copies.get(j.referenceId!)!,historyReferenceIds:[copies.get(j.referenceId!)!],
+  }))
+  p.automation={config,status:'analyzing',phase:'analyzing',references,sceneReferences:{},showVisual:Object.fromEntries(shared.references.map(j=>[j.key,j.referenceId!])),
+    ...(config.autoReview===false?{}:{imageReview:{limit:extraImageLimit(p.duration),used:0,references:{},scenes:{}}})}
+  // A conferência já aconteceu na música principal.
+  for(const j of references)acceptReference(p,j)
+  save(p,true);launchAutomatic(id);return p
+}
+/** Traz da música principal só as referências pedidas. Cenas travadas ficam como estão. */
+export function replaceSharedReferences(id:string,lead:PreviewProject,keys:readonly string[]):PreviewProject{
+  const p=syncPreview(id),a=p.automation
+  if(!a||!keys.length)return p
+  if(active.has(id)||automaticWorkers.has(id)||p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??'')))throw new Error('Espere as imagens desta música terminarem para trocar o visual.')
+  assertVideosIdle(id)
+  const from=lead.automation!.references.filter(j=>keys.includes(j.key))
+  const copies=copySharedReferences(p,lead,from.map(j=>j.referenceId!))
+  for(const source of from){
+    const job=a.references.find(j=>j.key===source.key)
+    if(!job)continue
+    recordReferenceHistory(job,job.referenceId)
+    job.referenceId=copies.get(source.referenceId!)!;job.prompt=source.prompt;job.status='ready';job.error=undefined
+    recordReferenceHistory(job,job.referenceId)
+    clearSupersededConceptFields(a.config.concept,job.key)
+    acceptReference(p,job)
+    a.showVisual={...a.showVisual,[job.key]:source.referenceId!}
+  }
+  cleanScenesForChangedReferences(p,keys)
+  if(a.phase!=='frames')return save(p,true)
+  bindGeneratedReferences(p,a.status==='review'?'review':'paused')
+  return p
 }
 
 function recordReferenceHistory(job:PreviewReferenceJob,refId:string|undefined){

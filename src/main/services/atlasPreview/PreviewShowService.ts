@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { projectRepository } from '../../repositories/projectRepository'
 import { musicRepository } from '../../repositories/musicRepository'
 import { automationRunning, type PreviewProject } from '../../../shared/atlasPreview/contracts'
-import { SHOW_MAX_SONGS, SHOW_MIN_SONGS, SHOW_PRESET, type PreviewShow, type PreviewShowView, type ShowSong, type ShowSongState } from '../../../shared/atlasPreview/show'
+import { SHOW_MAX_SONGS, SHOW_MIN_SONGS, SHOW_PRESET, staleShowVisual, type PreviewShow, type PreviewShowView, type ShowSong, type ShowSongState } from '../../../shared/atlasPreview/show'
 import type { PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
 import { assertPreviewRemovable, createPreview, deletePreview, getPreviewProjectDir, readPreviewPlan } from './AtlasPreviewService'
 import { tryReadJsonDurable } from './durableJson'
@@ -33,20 +33,22 @@ function songState(show: PreviewShow, p: PreviewProject, video: PreviewVideoProd
   return video.scenes.filter((s) => s.status !== 'skipped').every((s) => s.status === 'ready') ? 'ready' : 'approved'
 }
 
-export function showSong(show: PreviewShow, previewId: string): ShowSong | null {
+function showSong(show: PreviewShow, previewId: string, lead: PreviewProject | null): ShowSong | null {
   let p: PreviewProject
   try { p = readPreviewPlan(previewId) } catch { return null }
   const video = readVideoState(previewId)
   const scenes = video?.revision === p.revision ? video.scenes.filter((s) => s.status !== 'skipped') : []
   const note = show.notes[previewId] ?? (p.automation?.status === 'failed' ? p.automation.error : video?.revision === p.revision ? video?.error : undefined)
   return {
-    previewId, name: p.name, duration: p.duration, state: songState(show, p, video), staleVisual: false,
+    previewId, name: p.name, duration: p.duration, state: songState(show, p, video), staleVisual: Boolean(lead && staleShowVisual(lead, p).length),
     ...(note ? { note } : {}), scenes: scenes.length || p.scenes.length, readyVideos: scenes.filter((s) => s.status === 'ready').length, flagged: 0,
   }
 }
 
 export function showView(show: PreviewShow): PreviewShowView {
-  const songs = show.songs.flatMap((id) => showSong(show, id) ?? [])
+  let lead: PreviewProject | null = null
+  try { lead = readPreviewPlan(show.leadId) } catch { /* a música principal aparece como ausente na lista */ }
+  const songs = show.songs.flatMap((id) => showSong(show, id, lead) ?? [])
   const missing = songs.filter((s) => s.state !== 'ready').map((s) => s.name)
   return { show, songs, missing, canAssemble: !missing.length && songs.length === show.songs.length }
 }

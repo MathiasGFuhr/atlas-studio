@@ -1,4 +1,5 @@
 import type { ComfyBuiltInPreset } from '../comfyWorkflows'
+import type { PreviewProject } from './contracts'
 import type { PreviewPresentation } from './presentations'
 import type { PreviewVideoFile } from './videoProduction'
 
@@ -67,6 +68,13 @@ export interface PreviewShowView {
   missing: string[]
 }
 
+/** Itens do visual em que esta música ficou com uma versão antiga. */
+export function staleShowVisual(lead: PreviewProject, song: PreviewProject): string[] {
+  const used = song.automation?.showVisual
+  if (!used || !lead.automation) return []
+  return lead.automation.references.filter((j) => j.status === 'ready' && j.referenceId && used[j.key] !== undefined && used[j.key] !== j.referenceId).map((j) => j.key)
+}
+
 export function songOffsets(durations: readonly number[]): number[] {
   let at = 0
   return durations.map((d) => { const start = at; at += d; return start })
@@ -91,6 +99,15 @@ export function showRole(index: number, total: number): ShowRole {
   if (index === total - 1) return 'finale'
   return index === 1 ? 'intimate' : 'lift'
 }
+
+const SHOW_PARTS: Record<ShowRole, string> = {
+  opening: 'é a abertura do show. Começa no escuro, com silhuetas e uma única luz, e explode em luz na entrada da banda. Câmera em movimento, plateia de pé desde o começo.',
+  intimate: 'é o momento íntimo. Pouca luz, uma cor quente, planos próximos de rosto e mãos, câmera calma, plateia quieta e emocionada.',
+  lift: 'levanta o show de novo. A luz cresce a cada refrão, a plateia canta junto e bate palmas, a banda aparece mais, câmera solta.',
+  finale: 'é o encerramento e o maior momento do show. A luz mais aberta de todas, o maior número de planos do palco inteiro com a plateia, braços no alto, e uma última imagem que fecha a noite.',
+}
+/** Papel da música no show, escrito para a IA que cria a ideia. */
+export const showPart = (index: number, total: number) => `Música ${index + 1} de ${total}: ${SHOW_PARTS[showRole(index, total)]}`
 
 const TARGET_LUFS = -14
 const PEAK_LIMIT = -1

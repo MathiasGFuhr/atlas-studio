@@ -202,6 +202,8 @@ export interface PreviewAutomation {
   /** Quantas cenas a IA escreveu; ausente em produções anteriores a isso. */
   direction?: {total:number;written:number;writing?:boolean;provider?:string;memories?:number};
   imageReview?: PreviewAutoReview;
+  /** Música de um show: qual versão do visual da principal está em uso, por item. */
+  showVisual?: Record<string, string>;
 }
 /** Com as referências prontas, a IA já pode mudar cenas: a criação automática lê o plano de novo a cada envio. */
 export const automationBlocksAiEdits = (a: PreviewAutomation|undefined) => !!a && a.status!=='review' && a.phase!=='frames'
