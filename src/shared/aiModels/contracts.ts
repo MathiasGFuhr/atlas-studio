@@ -3,7 +3,7 @@
  * Provedores e modelos aprovados ficam neste arquivo e só mudam com revisão.
  */
 
-export const AI_PROVIDER_IDS = ['groq', 'google', 'sambanova', 'cloudflare', 'mistral', 'openrouter'] as const
+export const AI_PROVIDER_IDS = ['groq', 'google', 'cloudflare', 'mistral', 'openrouter'] as const
 export type AiProviderId = (typeof AI_PROVIDER_IDS)[number]
 export type AiDataClass = 'public' | 'internal' | 'confidential'
 export type AiTaskId = 'provider.test' | 'editor.chat' | 'editor.tool_step'
@@ -12,7 +12,6 @@ export type AiTaskId = 'provider.test' | 'editor.chat' | 'editor.tool_step'
 export const AI_AUTO_ROTATION_ORDER: readonly AiProviderId[] = [
   'groq',
   'google',
-  'sambanova',
   'cloudflare',
   'mistral',
   'openrouter',
@@ -35,6 +34,7 @@ export type AiBlockCode =
 export type AiFailureCode =
   | 'key_refused'
   | 'access_denied'
+  | 'billing_required'
   | 'rate_limited'
   | 'provider_error'
   | 'service_unavailable'
@@ -54,8 +54,6 @@ export interface AiEditorModelSpec {
 export interface AiProviderSpec {
   id: AiProviderId
   name: string
-  /** True para provedores OpenAI-compatible chamados diretamente pelo serviço local (fora do catálogo FreeLLMAPI). */
-  direct?: boolean
   models: readonly string[]
   testModel: string
   defaultEditorModel: string
@@ -86,26 +84,6 @@ export const AI_PROVIDERS: Readonly<Record<AiProviderId, AiProviderSpec>> = {
     privacyUrl: 'https://console.groq.com/settings/data-controls',
     privacyNote: 'Não treina com seus dados por padrão (retenção opcional até 30 dias para falha/abuso).',
     keyHelp: 'No console da Groq, abra API Keys e crie uma chave gratuita (começa com "gsk_").',
-  },
-  sambanova: {
-    id: 'sambanova',
-    name: 'SambaNova',
-    direct: true,
-    models: ['gemma-4-31B-it', 'gpt-oss-120b', 'GLM-5.3', 'MiniMax-M3.1-Flash'],
-    testModel: 'gpt-oss-120b',
-    defaultEditorModel: 'gemma-4-31B-it',
-    visionModels: ['gemma-4-31B-it', 'GLM-5.3', 'MiniMax-M3.1-Flash'],
-    editorModels: [
-      { id: 'gemma-4-31B-it', label: 'Gemma 4 31B (Visão + Ferramentas · Padrão)', supportsTools: true, supportsVision: true, recommended: true },
-      { id: 'GLM-5.3', label: 'GLM 5.3 (1M ctx · Visão + Ferramentas)', supportsTools: true, supportsVision: true },
-      { id: 'MiniMax-M3.1-Flash', label: 'MiniMax M3.1 Flash (1M ctx · Visão + Ferramentas)', supportsTools: true, supportsVision: true },
-      { id: 'gpt-oss-120b', label: 'GPT-OSS 120B (Ferramentas)', supportsTools: true, supportsVision: false },
-    ],
-    allowedClasses: ['public', 'internal'],
-    keyUrl: 'https://cloud.sambanova.ai/apis',
-    privacyUrl: 'https://sambanova.ai/privacy-policy',
-    privacyNote: 'Zero Data Retention para inferência e não usa seus prompts ou respostas para treinamento.',
-    keyHelp: 'No portal SambaNova Cloud (plano gratuito, sem cartão), abra APIs e crie uma API key.',
   },
   cloudflare: {
     id: 'cloudflare',
@@ -167,7 +145,7 @@ export const AI_PROVIDERS: Readonly<Record<AiProviderId, AiProviderSpec>> = {
     keyUrl: 'https://aistudio.google.com/apikey',
     privacyUrl: 'https://ai.google.dev/gemini-api/terms',
     privacyNote: 'Atenção: no plano gratuito do AI Studio, o Google pode usar envios para melhorar produtos.',
-    keyHelp: 'Abra o Google AI Studio sem faturamento ativo e clique em Create API key (começa com "AIza").',
+    keyHelp: 'Abra o Google AI Studio sem faturamento ativo e clique em Create API key (começa com "AQ." ou "AIza").',
   },
   mistral: {
     id: 'mistral',
@@ -177,23 +155,23 @@ export const AI_PROVIDERS: Readonly<Record<AiProviderId, AiProviderSpec>> = {
       'codestral-latest',
       'mistral-code-latest',
       'ministral-14b-2512',
-      'ministral-8b-latest',
+      'ministral-8b-2512',
     ],
-    testModel: 'ministral-8b-latest',
+    testModel: 'ministral-8b-2512',
     defaultEditorModel: 'mistral-large-4',
-    visionModels: ['mistral-large-4', 'ministral-14b-2512'],
+    visionModels: ['mistral-large-4', 'ministral-14b-2512', 'ministral-8b-2512'],
     editorModels: [
       { id: 'mistral-large-4', label: 'Mistral Large 4 (1M ctx · Visão + Ferramentas · Padrão)', supportsTools: true, supportsVision: true, recommended: true },
       { id: 'codestral-latest', label: 'Codestral (256K ctx · Código + Ferramentas)', supportsTools: true, supportsVision: false },
       { id: 'mistral-code-latest', label: 'Mistral Code (Ótimo para Code Lab)', supportsTools: true, supportsVision: false },
       { id: 'ministral-14b-2512', label: 'Ministral 14B (Visão + Ferramentas)', supportsTools: true, supportsVision: true },
-      { id: 'ministral-8b-latest', label: 'Ministral 8B (Rápido)', supportsTools: true, supportsVision: false },
+      { id: 'ministral-8b-2512', label: 'Ministral 8B (Rápido · Visão)', supportsTools: true, supportsVision: true },
     ],
     allowedClasses: ['public', 'internal'],
     keyUrl: 'https://console.mistral.ai/api-keys/',
     privacyUrl: 'https://legal.mistral.ai/terms',
     privacyNote: 'Atenção: no plano gratuito Experiment, a Mistral pode usar envios para treinamento.',
-    keyHelp: 'No console da Mistral, ative o plano gratuito Experiment (sem cartão) e crie uma API key.',
+    keyHelp: 'No console da Mistral, abra Admin → Billing, ative o plano gratuito Experiment (sem cartão) e crie uma API key.',
   },
   openrouter: {
     id: 'openrouter',
@@ -245,7 +223,6 @@ export interface AiUsageEntry {
 
 export type SaveKeyInput =
   | { provider: 'groq'; apiKey: string; noBillingConfirmed: boolean }
-  | { provider: 'sambanova'; apiKey: string; noBillingConfirmed: boolean }
   | { provider: 'cloudflare'; accountId: string; apiKey: string; noBillingConfirmed: boolean }
   | { provider: 'google'; apiKey: string; noBillingConfirmed: boolean }
   | { provider: 'mistral'; apiKey: string; noBillingConfirmed: boolean }
@@ -313,6 +290,7 @@ const REASONS: Readonly<Record<AiReasonCode, string>> = {
   paused: 'provedor em pausa por limite',
   key_refused: 'o provedor recusou a chave',
   access_denied: 'a chave não tem permissão para este modelo',
+  billing_required: 'ative o plano gratuito no painel do provedor ou a conta exige pagamento',
   rate_limited: 'limite do provedor atingido',
   provider_error: 'o provedor não conseguiu responder',
   service_unavailable: 'serviço local indisponível',

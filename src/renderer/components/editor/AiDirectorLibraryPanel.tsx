@@ -88,7 +88,6 @@ const DIRECTOR_PROVIDER_IDS = new Set([
   'antigravity',
   'free_auto',
   'groq',
-  'sambanova',
   'cloudflare',
   'google',
   'mistral',
@@ -245,7 +244,6 @@ const PROVIDER_CARDS: Array<{
   { id: 'free_auto', shortLabel: 'Grátis (Auto)', vendor: 'Rodízio gratuito' },
   { id: 'groq', shortLabel: 'Groq (Grátis)', vendor: 'Groq · Grátis' },
   { id: 'google', shortLabel: 'Gemini (Grátis)', vendor: 'Google · Grátis' },
-  { id: 'sambanova', shortLabel: 'SambaNova (Grátis)', vendor: 'SambaNova · Grátis' },
   { id: 'cloudflare', shortLabel: 'Cloudflare (Grátis)', vendor: 'Cloudflare · Grátis' },
   { id: 'mistral', shortLabel: 'Mistral (Grátis)', vendor: 'Mistral · Grátis' },
   { id: 'openrouter', shortLabel: 'OpenRouter (Grátis)', vendor: 'OpenRouter :free' },
@@ -639,7 +637,6 @@ export function AiDirectorLibraryPanel({
     antigravity: AgentModelInfo[]
     free_auto: AgentModelInfo[]
     groq: AgentModelInfo[]
-    sambanova: AgentModelInfo[]
     cloudflare: AgentModelInfo[]
     google: AgentModelInfo[]
     mistral: AgentModelInfo[]
@@ -650,7 +647,6 @@ export function AiDirectorLibraryPanel({
     antigravity: [],
     free_auto: [],
     groq: buildFreeProviderModels('groq'),
-    sambanova: buildFreeProviderModels('sambanova'),
     cloudflare: buildFreeProviderModels('cloudflare'),
     google: buildFreeProviderModels('google'),
     mistral: buildFreeProviderModels('mistral'),
@@ -861,7 +857,6 @@ export function AiDirectorLibraryPanel({
           antigravity: caps.antigravity?.models ?? [],
           free_auto: [],
           groq: buildFreeProviderModels('groq'),
-          sambanova: buildFreeProviderModels('sambanova'),
           cloudflare: buildFreeProviderModels('cloudflare'),
           google: buildFreeProviderModels('google'),
           mistral: buildFreeProviderModels('mistral'),
@@ -1076,7 +1071,6 @@ export function AiDirectorLibraryPanel({
       },
       free_auto: summarizeFreeAutoReadiness(aiModelsSnapshot),
       groq: summarizeFreeProviderReadiness(aiModelsSnapshot, 'groq'),
-      sambanova: summarizeFreeProviderReadiness(aiModelsSnapshot, 'sambanova'),
       cloudflare: summarizeFreeProviderReadiness(aiModelsSnapshot, 'cloudflare'),
       google: summarizeFreeProviderReadiness(aiModelsSnapshot, 'google'),
       mistral: summarizeFreeProviderReadiness(aiModelsSnapshot, 'mistral'),

@@ -124,25 +124,22 @@ test('falha em um provedor nunca chega ao outro', async () => {
 })
 
 test('sucesso informa quem respondeu e sai só pelo endereço de conversa', async () => {
-  const GOOGLE_KEY = ['AIzaSy', 'FakeGoogleKey', '0000000000000000'].join('')
+  const GOOGLE_KEY = ['AQ.Ab8RN6', 'FakeGoogleAuthKey', '000000000000000000000000000'].join('')
   const MISTRAL_KEY = ['chave', 'falsa', 'teste', 'mistral', '00000000'].join('-')
   const OR_KEY = ['sk-or-v1-', 'fake-openrouter-', '000000000000'].join('')
-  const SAMBANOVA_KEY = ['sambanova', 'fake', 'test', '000000000000'].join('-')
   const service = await start({
     keys: [
       ...KEYS,
       { provider: 'google', key: GOOGLE_KEY },
       { provider: 'mistral', key: MISTRAL_KEY },
       { provider: 'openrouter', key: OR_KEY },
-      { provider: 'sambanova', key: SAMBANOVA_KEY },
     ],
   })
   const cases = [
     [GROQ, 'groq/openai/gpt-oss-20b', 'POST api.groq.com/openai/v1/chat/completions'],
-    ['sambanova:gemma-4-31B-it', 'sambanova/gemma-4-31B-it', 'POST api.sambanova.ai/v1/chat/completions'],
     [CF, 'cloudflare/@cf/openai/gpt-oss-20b', `POST api.cloudflare.com/client/v4/accounts/${'ab12'.repeat(8)}/ai/v1/chat/completions`],
     ['google:gemini-3.5-flash-lite', 'google/gemini-3.5-flash-lite', 'POST generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'],
-    ['mistral:ministral-8b-latest', 'mistral/ministral-8b-latest', 'POST api.mistral.ai/v1/chat/completions'],
+    ['mistral:ministral-8b-2512', 'mistral/ministral-8b-2512', 'POST api.mistral.ai/v1/chat/completions'],
     ['openrouter:nvidia/nemotron-3.5-lightning:free', 'openrouter/nvidia/nemotron-3.5-lightning:free', 'POST openrouter.ai/api/v1/chat/completions'],
   ]
   for (const [model, via, destination] of cases) {
@@ -154,36 +151,6 @@ test('sucesso informa quem respondeu e sai só pelo endereço de conversa', asyn
     assert.deepEqual(service.network(), [destination], model)
   }
   await service.stop()
-})
-
-test('provedor direto (SambaNova) funciona sem catálogo e devolve status real do provedor', async () => {
-  const SAMBANOVA_KEY = ['sambanova', 'direct', 'test', '0000000000'].join('-')
-  const okService = await start({
-    sync: false,
-    keys: [{ provider: 'sambanova', key: SAMBANOVA_KEY }],
-    env: { ATLAS_FAKE_CATALOG: '' },
-  })
-  assert.equal(okService.ready.catalogVersion, null)
-  const r1 = await okService.chat('sambanova:gpt-oss-120b')
-  assert.equal(r1.status, 200)
-  assert.equal(r1.headers.get('x-routed-via'), 'sambanova/gpt-oss-120b')
-  assert.equal(r1.headers.get('x-atlas-upstream'), '200')
-  await okService.stop()
-
-  const errExpected = { 401: [502, 'provider_authentication_failed', '401', null], 429: [429, 'rate_limit_exceeded', '429', '120'], redirect: [502, 'upstream_failed', '302', null] }
-  for (const [mode, [status, code, upstream, retryAfter]] of Object.entries(errExpected)) {
-    const svc = await start({
-      sync: false,
-      keys: [{ provider: 'sambanova', key: SAMBANOVA_KEY }],
-      env: { ATLAS_FAKE_CATALOG: '', ATLAS_FAKE_MODE: mode },
-    })
-    const reply = await svc.chat('sambanova:gpt-oss-120b')
-    assert.equal(reply.status, status, mode)
-    assert.equal((await reply.json()).error.code, code, mode)
-    assert.equal(reply.headers.get('x-atlas-upstream'), upstream, mode)
-    assert.equal(reply.headers.get('retry-after'), retryAfter, mode)
-    await svc.stop()
-  }
 })
 
 test('devolve recusa, limite, rede e estimativa de forma reconhecível', async () => {

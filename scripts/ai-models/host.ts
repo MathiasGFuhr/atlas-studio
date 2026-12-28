@@ -21,21 +21,13 @@ type HostIn =
   | { t: 'sync'; id: string }
   | { t: 'models'; id: string; provider: FencedProvider }
 
-type DirectProvider = 'sambanova'
-const DIRECT_ENDPOINTS: Readonly<Record<DirectProvider, string>> = {
-  sambanova: 'https://api.sambanova.ai/v1/chat/completions',
-}
-const DIRECT_MODELS: Readonly<Record<DirectProvider, readonly string[]>> = {
-  sambanova: ['gemma-4-31B-it', 'gpt-oss-120b', 'GLM-5.3', 'MiniMax-M3.1-Flash'],
-}
-const isDirectProvider = (provider: FencedProvider): provider is DirectProvider => provider === 'sambanova'
-
 const MAX_BODY_BYTES = 6 * 1024 * 1024
 const MAX_MESSAGES = 80
 const MAX_TOOLS = 64
 const MAX_IMAGES_PER_MESSAGE = 4
 const DATA_IMAGE_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/
-const directKeys = new Map<DirectProvider, string>()
+const DEFAULT_PROVIDER_TIMEOUT_MS = '90000'
+const FENCED_PROVIDERS: readonly FencedProvider[] = ['groq', 'cloudflare', 'google', 'mistral', 'openrouter']
 let active: FencedProvider | null = null
 let ready = false
 let upstream: Upstream | null = null
@@ -59,7 +51,6 @@ function forgetTexts(): void {
 }
 
 function replaceKeys(keys: { provider: FencedProvider; key: string }[]): void {
-  directKeys.clear()
   const db = getDb()
   db.exec('BEGIN')
   db.prepare('DELETE FROM api_keys').run()
@@ -67,10 +58,6 @@ function replaceKeys(keys: { provider: FencedProvider; key: string }[]): void {
     "INSERT INTO api_keys (platform, label, encrypted_key, iv, auth_tag, status, enabled) VALUES (?, '', ?, ?, ?, 'unknown', 1)",
   )
   for (const { provider, key } of keys) {
-    if (isDirectProvider(provider)) {
-      directKeys.set(provider, key)
-      continue
-    }
     const sealed = encrypt(key)
     insert.run(provider, sealed.encrypted, sealed.iv, sealed.authTag)
   }
@@ -196,16 +183,14 @@ function cleanTools(raw: unknown): Array<Record<string, unknown>> | null {
 }
 
 /** Corpo refeito só com campos OpenAI permitidos pelo Atlas: texto, imagens data-URI e ferramentas. */
-function cleanBody(raw: unknown): { provider: FencedProvider; rawModel: string; body: Record<string, unknown> } | null {
+function cleanBody(raw: unknown): { provider: FencedProvider; body: Record<string, unknown> } | null {
   if (!isPlainRecord(raw)) return null
   const { model, messages, max_tokens: maxTokens, tools, tool_choice: toolChoice, temperature } = raw
   const provider =
     typeof model === 'string'
-      ? /^(groq|sambanova|cloudflare|google|mistral|openrouter):./.exec(model)?.[1]
+      ? /^(groq|cloudflare|google|mistral|openrouter):./.exec(model)?.[1]
       : undefined
   if (!provider || typeof maxTokens !== 'number' || !Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 32_768) return null
-  const rawModel = (model as string).slice(provider.length + 1)
-  if (!rawModel) return null
   const clean = cleanMessages(messages)
   if (!clean) return null
   const body: Record<string, unknown> = { model, messages: clean, max_tokens: maxTokens, stream: false }
@@ -222,46 +207,7 @@ function cleanBody(raw: unknown): { provider: FencedProvider; rawModel: string; 
     if (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) return null
     body.temperature = temperature
   }
-  return { provider: provider as FencedProvider, rawModel, body }
-}
-
-/** Chamada direta OpenAI-compatible para provedores fora do catálogo FreeLLMAPI, sob a mesma cerca de rede. */
-async function handleDirectChat(
-  res: http.ServerResponse,
-  provider: DirectProvider,
-  rawModel: string,
-  body: Record<string, unknown>,
-): Promise<void> {
-  const apiKey = directKeys.get(provider)
-  if (!apiKey || !DIRECT_MODELS[provider].includes(rawModel)) {
-    return reply(res, 502, 'provider_unavailable')
-  }
-  try {
-    const response = await fetch(DIRECT_ENDPOINTS[provider], {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ ...body, model: rawModel }),
-    })
-    if (response.status === 401) return reply(res, 502, 'provider_authentication_failed')
-    if (response.status === 403) return reply(res, 502, 'provider_forbidden')
-    if (response.status === 429) return reply(res, 429, 'rate_limit_exceeded')
-    if (!response.ok) return reply(res, 502, 'upstream_failed')
-    const data = await response.json().catch(() => null)
-    if (!isPlainRecord(data)) return reply(res, 502, 'invalid_response')
-    const sanitized: Record<string, unknown> = {
-      ...(Array.isArray(data.choices) ? { choices: data.choices } : {}),
-      ...(isPlainRecord(data.usage) ? { usage: data.usage } : {}),
-    }
-    res.writeHead(200, {
-      'content-type': 'application/json',
-      'x-routed-via': `${provider}/${rawModel}`,
-    }).end(JSON.stringify(sanitized))
-  } catch {
-    reply(res, 502, 'upstream_failed')
-  }
+  return { provider: provider as FencedProvider, body }
 }
 
 /** Segundos até liberar, vindos do provedor em número ou data. */
@@ -288,6 +234,10 @@ function reportUpstream(res: http.ServerResponse): void {
 
 async function init(message: Extract<HostIn, { t: 'init' }>): Promise<void> {
   process.env.ENCRYPTION_KEY = message.masterKey
+  for (const provider of FENCED_PROVIDERS) {
+    const envKey = `PROVIDER_TIMEOUT_${provider.toUpperCase()}`
+    if (!process.env[envKey]) process.env[envKey] = DEFAULT_PROVIDER_TIMEOUT_MS
+  }
   initDb(message.dbPath)
   getDb().prepare('PRAGMA secure_delete = ON').all()
   setSetting('keyless_defaults', 'skip')
@@ -306,15 +256,17 @@ async function init(message: Extract<HostIn, { t: 'init' }>): Promise<void> {
     upstream = null
     clearAllCooldowns()
     reportUpstream(res)
-    res.once('close', () => {
+    let released = false
+    const release = (): void => {
+      if (released) return
+      released = true
       active = null
       setImmediate(forgetTexts)
       setTimeout(forgetTexts, 1000).unref() // alcança anotações feitas depois da resposta
-    })
-    if (isDirectProvider(request.provider)) {
-      await handleDirectChat(res, request.provider, request.rawModel, request.body)
-      return
     }
+    // Libera já no finish (HTTP keep-alive pode atrasar close e causar falso 409 no rodízio imediato).
+    res.once('finish', release)
+    res.once('close', release)
     // Cabeçalhos extras ligariam recursos do FreeLLMAPI que guardam a resposta.
     req.headers = { host: '127.0.0.1', 'content-type': 'application/json', authorization: `Bearer ${getUnifiedApiKey()}` }
     Object.assign(req, { body: request.body })
@@ -330,11 +282,6 @@ async function handle(message: HostIn): Promise<void> {
   if (message.t === 'sync') {
     const result = await syncCatalog(false)
     send({ t: 'sync', id: message.id, ok: result.ok, ...catalogState() })
-    return
-  }
-  if (isDirectProvider(message.provider)) {
-    const models = directKeys.has(message.provider) ? [...DIRECT_MODELS[message.provider]] : []
-    send({ t: 'models', id: message.id, models })
     return
   }
   const rows = getDb().prepare('SELECT model_id FROM models WHERE platform = ? AND enabled = 1').all(message.provider) as { model_id: string }[]
@@ -356,7 +303,6 @@ input.on('line', (line) => {
 })
 input.on('close', () => {
   try {
-    directKeys.clear()
     if (ready) {
       forgetTexts()
       getDb().close?.()

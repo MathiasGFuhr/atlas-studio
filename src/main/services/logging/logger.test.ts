@@ -29,10 +29,11 @@ describe('logger — sanitização em disco e console + proteção circular', ()
 
     const fakeSecret = 'rpa_SUPER_SECRET_KEY_1234567890ABCDEF'
     const fakeBearer = 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig'
+    const fakeGoogleAuthKey = 'AQ.Ab8RN6FakeGeminiAuthKey1234567890ABCDEF12345678'
 
     logger.info('auth.test', {
       runpodApiKey: fakeSecret,
-      nested: { header: fakeBearer, safe: 'ok' },
+      nested: { header: fakeBearer, note: `chave ${fakeGoogleAuthKey}`, safe: 'ok' },
       prompt: 'texto sensível do usuário',
     })
     logger.error('auth.fail', {
@@ -47,6 +48,7 @@ describe('logger — sanitização em disco e console + proteção circular', ()
 
     expect(consoleJoined).not.toContain('SUPER_SECRET_KEY')
     expect(consoleJoined).not.toContain('eyJhbGciOi')
+    expect(consoleJoined).not.toContain('FakeGeminiAuthKey')
     expect(consoleJoined).not.toContain('texto sensível do usuário')
     expect(consoleJoined).toContain('[redacted]')
   })

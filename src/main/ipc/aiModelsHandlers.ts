@@ -13,7 +13,6 @@ import { ModelServiceManager } from '../services/aiModels/ModelServiceManager'
 const text = z.string().max(512)
 const saveKeySchema = z.discriminatedUnion('provider', [
   z.object({ provider: z.literal('groq'), apiKey: text, noBillingConfirmed: z.boolean() }),
-  z.object({ provider: z.literal('sambanova'), apiKey: text, noBillingConfirmed: z.boolean() }),
   z.object({ provider: z.literal('cloudflare'), accountId: text, apiKey: text, noBillingConfirmed: z.boolean() }),
   z.object({ provider: z.literal('google'), apiKey: text, noBillingConfirmed: z.boolean() }),
   z.object({ provider: z.literal('mistral'), apiKey: text, noBillingConfirmed: z.boolean() }),

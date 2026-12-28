@@ -246,7 +246,6 @@ export type EditingDirectorProvider =
   | 'antigravity'
   | 'free_auto'
   | 'groq'
-  | 'sambanova'
   | 'cloudflare'
   | 'google'
   | 'mistral'
@@ -256,7 +255,6 @@ export type EditingDirectorProvider =
 export type FreeEditingDirectorProvider =
   | 'free_auto'
   | 'groq'
-  | 'sambanova'
   | 'cloudflare'
   | 'google'
   | 'mistral'
@@ -272,7 +270,6 @@ export function isFreeEditingDirectorProvider(
   return (
     value === 'free_auto' ||
     value === 'groq' ||
-    value === 'sambanova' ||
     value === 'cloudflare' ||
     value === 'google' ||
     value === 'mistral' ||
@@ -286,7 +283,6 @@ export const EDITING_DIRECTOR_PROVIDER_LABELS: Record<EditingDirectorProvider, s
   antigravity: 'Antigravity (Google)',
   free_auto: 'Grátis (Automático)',
   groq: 'Groq (Grátis)',
-  sambanova: 'SambaNova (Grátis)',
   cloudflare: 'Cloudflare (Grátis)',
   google: 'Google Gemini (Grátis)',
   mistral: 'Mistral (Grátis)',
@@ -314,7 +310,6 @@ export interface EditingDirectorReadinessMap {
   antigravity: { ready: boolean; detail: string }
   free_auto?: { ready: boolean; detail: string }
   groq?: { ready: boolean; detail: string }
-  sambanova?: { ready: boolean; detail: string }
   cloudflare?: { ready: boolean; detail: string }
   google?: { ready: boolean; detail: string }
   mistral?: { ready: boolean; detail: string }
@@ -343,7 +338,6 @@ export function normalizeEditingDirectorProvider(
     value === 'antigravity' ||
     value === 'free_auto' ||
     value === 'groq' ||
-    value === 'sambanova' ||
     value === 'cloudflare' ||
     value === 'google' ||
     value === 'mistral' ||
