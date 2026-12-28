@@ -6,6 +6,8 @@ export type ClipState = {
   liveShow: boolean
   /** Há vídeo final exportado em disco. */
   exported: boolean
+  /** Projeto Flow que só guarda os quadros de uma montagem: aponta para o projeto musical dela. */
+  montageOf?: string
 }
 export type ClipStates = Record<string, ClipState>
 

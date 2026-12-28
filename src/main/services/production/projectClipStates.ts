@@ -29,6 +29,10 @@ export function projectClipStates(deps: {
     if (!entry.isDirectory()) continue
     const plan = readJson(path.join(previewRoot, entry.name, 'plan.json'))
     if (typeof plan?.sourceProjectId !== 'string') continue
+    const flowId = plan.flowProjectId
+    if (typeof flowId === 'string' && flowId !== plan.sourceProjectId) {
+      Object.assign(state(flowId), { previewId: entry.name, montageOf: plan.sourceProjectId })
+    }
     const updatedAt = String(plan.updatedAt ?? '')
     if (updatedAt < (newest.get(plan.sourceProjectId) ?? '')) continue
     newest.set(plan.sourceProjectId, updatedAt)

@@ -16,7 +16,7 @@ describe('estado do clipe de cada projeto', () => {
   it('acha a montagem mais recente, o show com conteúdo e o vídeo exportado', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clip-state-'))
     roots.push(root)
-    write(path.join(root, 'atlas-preview', 'velha', 'plan.json'), { id: 'velha', sourceProjectId: 'a', updatedAt: '2026-01-01' })
+    write(path.join(root, 'atlas-preview', 'velha', 'plan.json'), { id: 'velha', sourceProjectId: 'a', flowProjectId: 'f1', updatedAt: '2026-01-01' })
     write(path.join(root, 'atlas-preview', 'nova', 'plan.json'), { id: 'nova', sourceProjectId: 'a', updatedAt: '2026-02-01' })
     write(path.join(root, 'atlas-preview', 'quebrada', 'plan.json'), '{')
     write(path.join(root, 'live-director', 'b.json'), { projectId: 'b', references: [], concept: { title: 'x' } })
@@ -29,6 +29,7 @@ describe('estado do clipe de cada projeto', () => {
     })
 
     expect(states.a).toEqual({ previewId: 'nova', liveShow: false, exported: false })
+    expect(states.f1).toEqual({ previewId: 'velha', liveShow: false, exported: false, montageOf: 'a' })
     expect(states.b).toEqual({ previewId: null, liveShow: true, exported: false })
     expect(states.c).toEqual({ previewId: null, liveShow: false, exported: true })
   })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { liveClipPath, previewClipPath } from './clipPaths'
+import { liveClipPath, montageOfFlowProject, previewClipPath } from './clipPaths'
 
 describe('caminhos do clipe', () => {
   it('abre a montagem que já existe ou o criador com a música escolhida', () => {
@@ -8,5 +8,11 @@ describe('caminhos do clipe', () => {
   })
   it('abre o show do projeto no Live Director', () => {
     expect(liveClipPath({ id: 'a', channelId: 'c1' })).toBe('/live-director?cantor=channel%3Ac1&show=a')
+  })
+
+  it('reconhece o projeto de geração de uma montagem', () => {
+    const states = { 'flow-1': { previewId: 'p1', liveShow: false, exported: false, montageOf: 'a' } }
+    expect(montageOfFlowProject(states, 'flow-1')).toEqual({ sourceProjectId: 'a', previewId: 'p1' })
+    expect(montageOfFlowProject(states, 'outro')).toBeNull()
   })
 })
