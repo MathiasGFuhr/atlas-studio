@@ -8,6 +8,7 @@ import { ffmpegProgressPercent, parseFfmpegProgressTime } from '../media/ffmpegP
 import { logger } from '../logging/logger'
 import { editorRepository } from '../../repositories/editorRepository'
 import { resolveEditorAssetHasAlphaSync } from './editorMediaAlpha'
+import { assertEditorMediaReadable } from './editorMediaIntegrity'
 import { buildEditorExportPlan, type EditorExportAssetInput } from '../../../shared/editor/exportPlan'
 import {
   buildClipCutExportItems,
@@ -156,6 +157,9 @@ export async function exportEditorProject(input: {
   if (missing.length > 0) {
     throw new Error(`Arquivos originais não encontrados: ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? '…' : ''}`)
   }
+  input.onProgress(0, 'Conferindo as mídias...')
+  // Posições da montagem completa: num trecho exportado, o tempo recomeça do zero.
+  await assertEditorMediaReadable(registered.filter((asset) => assets[asset.id]), project.timeline.clips)
 
   const size = editorOutputSize(timeline.aspect, input.resolution)
   const outputPath = path.resolve(input.outputPath)
@@ -315,7 +319,8 @@ export async function exportEditorClipCuts(input: {
 
   const assets: Record<string, ClipCutExportAssetInput> = {}
   const missing: string[] = []
-  for (const asset of editorRepository.listAssets(project.id)) {
+  const registered = editorRepository.listAssets(project.id)
+  for (const asset of registered) {
     if (asset.kind !== 'video' || !neededAssetIds.has(asset.id)) continue
     if (!fs.existsSync(asset.sourcePath)) {
       missing.push(asset.name)
@@ -342,6 +347,8 @@ export async function exportEditorClipCuts(input: {
   if (items.length === 0) {
     throw new Error('Nenhum clipe de vídeo na timeline para exportar.')
   }
+  input.onProgress(0, 'Conferindo as mídias...')
+  await assertEditorMediaReadable(registered.filter((asset) => assets[asset.id]), timeline.clips)
 
   const outputDir = path.resolve(input.outputDir)
   fs.mkdirSync(outputDir, { recursive: true })
