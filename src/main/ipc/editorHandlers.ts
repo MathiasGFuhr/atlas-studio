@@ -4,7 +4,10 @@ import { centerShortWatermark, SHORT_NAME_WATERMARK_SCALE } from '../../shared/e
 import { fitShortCaptions } from '../../shared/shortCaptions'
 import { getUserDataPath } from '../paths'
 import { ensureShortNameWatermarkAsset } from '../services/shorts/shortNameWatermark'
-import { makeWatermark } from '../../shared/editor/timelineOps'
+import { makeWatermark, timelineDuration } from '../../shared/editor/timelineOps'
+import { applyShortCut } from '../../shared/editor/shortCut'
+import { buildShortTextAss, takeShortLyrics } from '../../shared/editor/shortLyrics'
+import { computeCutOutroTiming } from '../../shared/shortsCutOutro'
 import { editorDeliveryChannel, watermarkFolderForChannel, setWatermarkFolderForChannel, randomWatermarkForChannel, ensureEditorWatermark, recordEditorWatermarkChoice, resolveEditorDeliveryFolder, resolveEditorExportFolder, reserveDeliveryPath } from '../services/editor/editorDeliveryStorage'
 import { cinematicDeliveryTimeline, getCinematicAttributions, writeCinematicCompanion } from '../services/editor/cinematicDelivery'
 import { editorExportFileName } from '../services/storage/editorExportStorage'
@@ -19,9 +22,10 @@ import { shortPreviewFolder, toAtlasMediaUrl } from '../services/media/localImag
 import { contentLanguageLabel } from '../../shared/shortsLanguage'
 import type { EditorDirectShortsRequest } from '../../shared/editor/types'
 import type { NeuralChatRuntimeDeps } from '../services/neural/NeuralChatService'
-import { applyShortDirection, normalizeShortDirection, type DirectShortsResult } from '../../shared/editor/shortDirection'
+import { normalizeShortDirection, shortOpeningTaken, type DirectShortsResult } from '../../shared/editor/shortDirection'
 import { directAutomaticShorts, extractShortOutroImage } from '../services/shorts/shortDirectorService'
-import { editorShortFileNames, registerEditorShortPublication } from '../services/shorts/editorShortPublication'
+import { editorShortFileNames, editorShortSong, registerEditorShortPublication } from '../services/shorts/editorShortPublication'
+import { editShort, reviewShort, type ShortEdit } from '../services/shorts/shortCutService'
 import { ensurePublicationProjectForEditor } from '../services/editor/editorPublicationLink'
 import { transcribeLocalAudio } from '../services/shorts/transcribeLocal'
 import {
@@ -935,7 +939,14 @@ export function registerEditorHandlers(
   ipcMain.handle(IPC.editor.directShorts, async (_e, request: EditorDirectShortsRequest): Promise<DirectShortsResult> => {
     const project = requireProject(request?.projectId)
     const timeline = Array.isArray(request.timeline?.clips) && Array.isArray(request.timeline.tracks) ? request.timeline : project.timeline
-    return directAutomaticShorts({ project, timeline, count: request.count === 2 ? 2 : 3, deps: shortDirectorDeps })
+    const { range } = request
+    const total = timelineDuration(timeline)
+    const fixed = range && Number.isFinite(range.start) && Number.isFinite(range.end) ? { start: Math.max(0, range.start), end: Math.min(total, range.end) } : undefined
+    if (range && !(fixed && fixed.end - fixed.start >= 2)) throw new Error('Marque um trecho de pelo menos 2 segundos para o Short.')
+    return directAutomaticShorts({
+      project, timeline, count: fixed ? 1 : request.count === 2 ? 2 : 3, range: fixed,
+      notes: typeof request.notes === 'string' ? request.notes : undefined, deps: shortDirectorDeps,
+    })
   })
 
   ipcMain.handle(IPC.editor.songLanguage, async (_e, projectId: string, choice?: string) => {
@@ -1033,13 +1044,13 @@ export function registerEditorHandlers(
       }
     }
     const direction = request?.direction ? normalizeShortDirection(request.direction) : null
-    if (direction) shortTimeline = applyShortDirection(shortTimeline, direction)
-    shortTimeline = fitShortCaptions(shortTimeline)
+    // O trecho como está no clipe: dá nome ao arquivo, letra ao cadastro e áudio à montagem.
+    const excerpt = shortTimeline
     const resolution = isEditorExportResolution(request?.resolution) ? request.resolution : 1080
     const previewId = request?.preview === true ? randomUUID() : null
     const folder = previewId ? shortPreviewFolder() : path.join(resolveEditorDeliveryFolder(project), 'Shorts')
     fs.mkdirSync(folder, { recursive: true })
-    const targetPath = previewId ? path.join(folder, `${previewId}.mp4`) : reserveNextShortPath(folder, editorShortFileNames(project, shortTimeline))
+    const targetPath = previewId ? path.join(folder, `${previewId}.mp4`) : reserveNextShortPath(folder, editorShortFileNames(project, excerpt))
     const reservedKey = path.resolve(targetPath).toLowerCase()
     const win = getMainWindow()
     const send = (event: Omit<EditorExportProgress, 'projectId' | 'kind'>) => {
@@ -1047,35 +1058,67 @@ export function registerEditorHandlers(
         win.webContents.send(IPC.editor.exportProgress, { projectId: project.id, kind: 'short', ...event })
       }
     }
-    const outro = request?.includeClosingOutro !== false ? resolveEditorCutOutroContext(project, shortTimeline) : null
+    const outro = request?.includeClosingOutro !== false ? resolveEditorCutOutroContext(project, excerpt) : null
     if (outro) assertSongLanguageKnown(outro)
     send({ stage: 'rendering', percent: 0, message: 'Preparando Short 9:16...' })
     const outroLanguage = outro ? { label: contentLanguageLabel(outro.language) } : undefined
     const outroImage = outro && direction?.outro ? path.join(shortPreviewFolder(), `fundo-${randomUUID()}.jpg`) : null
     try {
       if (outro && outroImage && direction?.outro) {
-        const clip = shortTimeline.clips.find((item) => item.id === direction.outro!.clipId)
+        const found = excerpt.clips.find((item) => item.id === direction.outro!.clipId)
+        const clip = found && { ...found, reframe: direction.shots[found.id] }
         const asset = clip ? editorRepository.listAssets(project.id).find((item) => item.id === clip.assetId) : null
         if (clip && asset) await extractShortOutroImage(clip, asset.sourcePath, outroImage).catch((error) => logger.warn('editor.make_short.outro_image_failed', { projectId: project.id, error: String(error) }))
         outro.directed = { outro: direction.outro, imagePath: outroImage }
       }
-      const outputPath = await exportEditorProject({
+      const total = timelineDuration(excerpt)
+      const until = (outro && computeCutOutroTiming(total)?.videoFadeStartSec) || total
+      const lyric = direction ? takeShortLyrics(excerpt, editorShortSong(project, excerpt).transcript) : null
+      const render = (edit: ShortEdit | null, message: string) => exportEditorProject({
         projectId: project.id,
         outputPath: targetPath,
         resolution,
-        timelineOverride: shortTimeline,
+        timelineOverride: fitShortCaptions(edit && direction ? applyShortCut(lyric!.timeline, edit.shots, edit.scenes, direction.look) : excerpt),
+        shortTextAss: edit && direction
+          ? buildShortTextAss({ cues: lyric!.cues, hook: shortOpeningTaken(lyric!.timeline) ? '' : direction.hook, lyrics: edit.lyrics, accent: direction.outro?.accent ?? '#e8b765', until })
+          : null,
         skipSetLastExport: true,
         endingOutro: outro,
-        onProgress: (percent) => send({ stage: 'rendering', percent, message: `Gerando Short... ${percent}%` }),
+        onProgress: (percent) => send({ stage: 'rendering', percent, message: `${message} ${percent}%` }),
       })
+      let edit: ShortEdit | null = null
+      let revised = false
+      if (direction && hasExplicitRange) {
+        send({ stage: 'rendering', percent: null, message: 'A IA está montando os planos na batida da música...' })
+        const start = Math.max(0, request.startSec!)
+        edit = await editShort({ project, timeline: sourceTimeline, range: { start, end: start + total }, direction, notes: request.notes, artist: outro?.artistName, deps: shortDirectorDeps })
+      }
+      const outputPath = await render(edit, 'Gerando Short...')
+      if (edit?.source === 'ai') {
+        // A revisão melhora o que já está pronto: se ela falhar, vale o primeiro vídeo.
+        try {
+          send({ stage: 'rendering', percent: null, message: 'A IA está revisando o Short pronto...' })
+          const better = await reviewShort({ edit, projectId: project.id, videoPath: outputPath, until, deps: shortDirectorDeps })
+          if (better) {
+            await render(better, 'Aplicando a revisão...')
+            edit = better
+            revised = true
+          }
+        } catch (error) {
+          logger.warn('editor.make_short.review_failed', { projectId: project.id, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
       if (previewId) {
-        shortPreviews.set(previewId, { projectId: project.id, timeline: shortTimeline, path: outputPath })
+        shortPreviews.set(previewId, { projectId: project.id, timeline: excerpt, path: outputPath })
         send({ stage: 'done', percent: 100, message: 'Short pronto para assistir.' })
-        return { outputPath: '', publication: null, preview: { id: previewId, url: toAtlasMediaUrl(outputPath) }, outroLanguage }
+        return {
+          outputPath: '', publication: null, preview: { id: previewId, url: toAtlasMediaUrl(outputPath) }, outroLanguage,
+          ...(edit ? { edit: { source: edit.source, shots: edit.shots.length, revised, notice: edit.notice } } : {}),
+        }
       }
       send({ stage: 'done', percent: 100, message: 'Short exportado.', outputPath })
       try {
-        const publication = await registerEditorShortPublication(project, shortTimeline, outputPath)
+        const publication = await registerEditorShortPublication(project, excerpt, outputPath)
         return { outputPath, publication }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)

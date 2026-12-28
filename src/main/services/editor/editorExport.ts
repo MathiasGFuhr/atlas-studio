@@ -75,6 +75,16 @@ export function resolveDrawtextFontFiles(): Record<string, string> {
   return { ...prepared, ...Object.fromEntries(Object.entries(files).map(([family, file]) => [family, path.join(dir, file)]).filter(([, file]) => fs.existsSync(file))) }
 }
 
+/** Fontes da letra animada: iguais em qualquer computador, sem depender das instaladas. */
+export function resolveShortFontsDir(): string | null {
+  const here = path.dirname(fileURLToPath(import.meta.url))
+  return [
+    path.join((process as { resourcesPath?: string }).resourcesPath ?? '', 'short-fonts'),
+    path.join(process.cwd(), 'resources', 'short-fonts'),
+    path.resolve(here, '../resources/short-fonts'),
+  ].find((dir) => fs.existsSync(path.join(dir, 'AtlasShortSans.ttf'))) ?? null
+}
+
 export async function exportEditorProject(input: {
   projectId: string
   outputPath: string
@@ -89,6 +99,8 @@ export async function exportEditorProject(input: {
   allowPlaceholdersForPreview?: boolean
   /** Encerramento automático (fade de música + fade de imagem + cartão único para o canal) em Shorts e cortes. */
   endingOutro?: CutEndingOutroRenderPlan | CutOutroMetadataContext | null
+  /** Letra e abertura animadas do Short, em ASS. */
+  shortTextAss?: string | null
 }): Promise<string> {
   const project = editorRepository.getProject(input.projectId)
   if (!project) throw new Error('Projeto de edição não encontrado.')
@@ -205,6 +217,8 @@ export async function exportEditorProject(input: {
 
     // Grava ao lado e só assume o nome final quando o FFmpeg termina: falha não deixa MP4 incompleto.
     fs.mkdirSync(workDir, { recursive: true })
+    const textOverlay = input.shortTextAss ? { assPath: path.join(workDir, 'letra.ass'), fontsDir: resolveShortFontsDir() } : null
+    if (textOverlay) fs.writeFileSync(textOverlay.assPath, input.shortTextAss!, 'utf8')
     const partialPath = path.join(workDir, `render${path.extname(outputPath)}`)
     const planInput: Parameters<typeof buildEditorExportPlan>[0] = {
       timeline,
@@ -218,6 +232,7 @@ export async function exportEditorProject(input: {
       defaultFontFile: resolveDefaultDrawtextFontFile(),
       drawtextFontFiles: resolveDrawtextFontFiles(),
       endingOutro: resolvedEndingOutro,
+      textOverlay,
     }
     const plan = buildEditorExportPlan(planInput)
     const inParts = exportNeedsParts(plan)

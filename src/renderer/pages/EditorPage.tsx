@@ -1,4 +1,4 @@
-import { useAutomaticShorts } from '../lib/automaticShortsStore'
+import { createShortFromRange, useAutomaticShorts } from '../lib/automaticShortsStore'
 import { AutomaticShortsModal } from '../components/editor/AutomaticShortsModal'
 import { SongLanguageField, useSongLanguage } from '../components/editor/SongLanguageField'
 import { applyCinematicBookends, CinematicBookendPlanSchema } from '@shared/creativeEngine/cinematicBookends'
@@ -15,7 +15,6 @@ import {
 } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { productionPath } from '@shared/productionCenter'
-import { shortPublicationPath } from '@shared/shortsPublication'
 import {
   ArrowLeft,
   AudioLines,
@@ -370,14 +369,14 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [rangeFormat, setRangeFormat] = useState<TimelineRangeExportFormat>('9:16')
   const rangeFormatRef = useRef<TimelineRangeExportFormat>('9:16')
   rangeFormatRef.current = rangeFormat
-  const [manualShortBusy, setShortBusy] = useState(false)
   const autoShorts = useAutomaticShorts(project.id)
-  const shortBusy = manualShortBusy || autoShorts.running
+  const shortBusy = autoShorts.running
   const shortsToReview = autoShorts.items.filter((item) => item.status === 'review').length
   const [automaticShortsOpen,setAutomaticShortsOpen]=useState(false)
   const [askShortLanguage,setAskShortLanguage]=useState(false)
   const shortLanguage=useSongLanguage(project.id,askShortLanguage)
   const [shortPercent, setShortPercent] = useState<number | null>(null)
+  const [shortStage, setShortStage] = useState<string | null>(null)
   const [captionBusy, setCaptionBusy] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [exportModalDefaultScope, setExportModalDefaultScope] = useState<'full' | 'range'>('full')
@@ -1059,6 +1058,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     return api.editor.onExportProgress((event) => {
       if (event.projectId === project.id && event.stage === 'rendering' && (!event.kind || event.kind === 'short')) {
         setShortPercent(event.percent)
+        // A porcentagem já aparece ao lado; repetida aqui, o leitor de tela falaria a cada passo.
+        setShortStage(event.message.replace(/\s*\d+%$/, ''))
       }
     })
   }, [api, project.id, shortBusy])
@@ -1148,39 +1149,33 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     store.seek(next.start)
   }, [shortBusy, store])
 
+  const beginShort = useCallback(async () => {
+    store.pause()
+    store.clearPlayRange()
+    setShortPercent(null)
+    setShortStage(null)
+    await flushForExport()
+  }, [flushForExport, store])
+
+  /** O trecho marcado passa pela mesma edição com IA dos Shorts automáticos, com prévia antes de exportar. */
   const makeShort = useCallback(async () => {
     const activeRange = shortRangeRef.current
     if (!activeRange || activeRange.end - activeRange.start < 0.1 || shortBusy) return
-    store.pause()
-    store.clearPlayRange()
-    setShortBusy(true)
-    setShortPercent(0)
+    if (activeRange.end - activeRange.start < 2) {
+      push('Marque pelo menos 2 segundos para a IA montar o Short.', 'error')
+      return
+    }
     try {
-      await flushForExport()
       if (!(await api.editor.songLanguage(project.id)).source) {
         setAskShortLanguage(true)
         return
       }
-      const result = await api.editor.makeShort({
-        projectId: project.id,
-        startSec: activeRange.start,
-        endSec: activeRange.end,
-        resolution: 1080,
-      })
-      if (result.publication) {
-        push('Short salvo na pasta Shorts do projeto. Escolha a data de publicação.', 'success')
-        navigate(shortPublicationPath(result.publication.jobId, result.publication.clipId, result.publication.channelId))
-      } else {
-        push(`Short salvo em: ${result.outputPath}`, 'success')
-        push(`Não foi possível preparar o agendamento. ${result.publicationError ?? ''} Importe o MP4 no Shorts Studio para agendar.`, 'error')
-      }
+      setAutomaticShortsOpen(true)
+      await createShortFromRange({ projectId: project.id, timeline: timelineRef.current, range: { start: activeRange.start, end: activeRange.end }, begin: beginShort })
     } catch (error) {
       pushError(error, 'Falha ao gerar Short 9:16')
-    } finally {
-      setShortBusy(false)
-      setShortPercent(null)
     }
-  }, [api, flushForExport, navigate, project.id, push, pushError, shortBusy, store])
+  }, [api, beginShort, project.id, push, pushError, shortBusy])
 
   const syncAssetsToMusic = useCallback(
     async (inputAssets: EditorAsset[]): Promise<boolean> => {
@@ -3131,18 +3126,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             disabled={(duration < 0.1 && !shortRange) || shortBusy || busy}
             onClick={() => toggleRangeSelectionMode('9:16')}
           >
-            {manualShortBusy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Smartphone className="h-3.5 w-3.5" />
-            )}
-            <span className="hidden xl:inline">
-              {manualShortBusy
-                ? shortPercent != null
-                  ? `Short ${shortPercent}%`
-                  : 'Gerando Short...'
-                : 'Fazer Shorts'}
-            </span>
+            <Smartphone className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Fazer Shorts</span>
           </button>
 
           <button
@@ -3307,9 +3292,9 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         <Button variant="secondary" onClick={()=>setAskShortLanguage(false)}>Cancelar</Button>
         <Button disabled={shortLanguage.saving||!shortLanguage.value?.code} onClick={()=>{setAskShortLanguage(false);void makeShort()}}>Fazer Short</Button>
       </>}><SongLanguageField {...shortLanguage}/></Modal>
-      <AutomaticShortsModal open={automaticShortsOpen} projectId={project.id} timeline={timeline} percent={shortPercent}
+      <AutomaticShortsModal open={automaticShortsOpen} projectId={project.id} timeline={timeline} percent={shortPercent} stage={shortStage}
         onClose={()=>setAutomaticShortsOpen(false)}
-        onBegin={async()=>{store.pause();store.clearPlayRange();setShortPercent(0);await flushForExport()}}/>
+        onBegin={beginShort}/>
 
 
       <ExportModal

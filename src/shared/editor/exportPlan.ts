@@ -3,7 +3,7 @@ import { transitionMixFilters, transitionPairs, withoutOwnEntrance } from './tra
 import { clipFfmpegEffects } from './effectsCatalog'
 import { buildParametricColorGradeFfmpegFilters } from '../creativeEngine/hyperframesAndExport'
 import { resolveTextPresentation } from './textStyleResolve'
-import { reframeCropFilter, reframeMoveFilter } from './shortDirection'
+import { reframeVisualFilter } from './shortDirection'
 import { SHORT_CAPTION_LINE_HEIGHT } from '../shortCaptions'
 import {
   clipDuration,
@@ -226,7 +226,7 @@ function visualFilter(
   // lanczos melhora o upscale quando a fonte é menor que a resolução de export.
   const fit =
     clip.fit === 'cover'
-      ? `scale=${w}:${h}:force_original_aspect_ratio=increase:flags=lanczos,${reframeCropFilter(clip.reframe, w, h)},format=rgba${reframeMoveFilter(clip.reframe, clipDuration(clip), fps, skipped)}`
+      ? reframeVisualFilter(clip.reframe, w, h, clipDuration(clip), fps, skipped)
       : `scale=${w}:${h}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black@0`
   const scale = Number.isFinite(clip.scale) ? clip.scale : 1
   const opacity = Number.isFinite(clip.opacity) ? clip.opacity : 1
@@ -280,6 +280,8 @@ export function buildEditorExportPlan(input: {
   drawtextFontFiles?: Readonly<Record<string, string>>
   /** Encerramento automático (fade de música + fade de imagem + cartão único para o canal) em Shorts e cortes. */
   endingOutro?: CutEndingOutroRenderPlan | null
+  /** Letra e frase de abertura animadas do Short, já no tempo da timeline. */
+  textOverlay?: { assPath: string; fontsDir: string | null } | null
   part?: EditorExportPart | null
 }): EditorExportPlan {
   const {
@@ -387,8 +389,11 @@ export function buildEditorExportPlan(input: {
       const shown = entersByMix.has(clip.id) ? withoutOwnEntrance(clip) : clip
       filters.push(visualFilter(pair ? { ...shown, transitionOut: null } : shown, inputByClip.get(clip.id)!, label, size, fps, skippedByClip.get(clip.id)))
       const end = clip.start + clipDuration(clip)
+      // Meia tela não cobre o que está embaixo: a troca precisa cair no mesmo quadro nas duas metades.
+      const from = clip.reframe ? clip.start - 0.0005 : clip.start
+      const until = clip.reframe?.panel ? end - 0.5 / fps : end
       filters.push(
-        `[${base}][${label}]overlay=format=auto:eof_action=pass:enable='between(t,${t(clip.start)},${t(end)})'[${out}]`,
+        `[${base}][${label}]overlay=format=auto:eof_action=pass:enable='between(t,${t(from)},${t(until)})'[${out}]`,
       )
       base = out
       visualCount += 1
@@ -400,10 +405,12 @@ export function buildEditorExportPlan(input: {
       const lead = Math.min(pair.duration, Math.max(0, pair.to.inPoint))
       const held = pair.duration - lead
       const still = { start: 0, fadeIn: 0, fadeOut: 0, transitionOut: null }
-      const tail: EditorClip = { ...clip, ...still, id: `${clip.id}:tail`, animation: { ...clip.animation, inId: null, outId: null }, inPoint: clip.outPoint - pair.duration }
+      const phased = (source: EditorClip, offset: number): Partial<EditorClip> =>
+        source.reframe ? { reframe: { ...source.reframe, hit: undefined, phase: { offset, length: clipDuration(source) } } } : {}
+      const tail: EditorClip = { ...clip, ...still, ...phased(clip, clipDuration(clip) - pair.duration), id: `${clip.id}:tail`, animation: { ...clip.animation, inId: null, outId: null }, inPoint: clip.outPoint - pair.duration }
       const headLength = Math.max(lead, 2 / fps)
       const headIn = pair.to.inPoint - lead
-      const head: EditorClip = { ...withoutOwnEntrance(pair.to), ...still, id: `${pair.to.id}:head`, inPoint: headIn, outPoint: headIn + headLength }
+      const head: EditorClip = { ...withoutOwnEntrance(pair.to), ...still, ...phased(pair.to, -lead), id: `${pair.to.id}:head`, inPoint: headIn, outPoint: headIn + headLength }
       for (const [side, source] of [['a', tail], ['b', head]] as const) {
         const index = nextInput
         addInput({ ...source, start: from }, assets[source.assetId]!)
@@ -576,6 +583,13 @@ export function buildEditorExportPlan(input: {
       base = out
       textSpanCount += 1
     }
+  }
+
+  if (input.textOverlay && !audioOnly) {
+    const file = (value: string) => value.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'")
+    const { assPath, fontsDir } = input.textOverlay
+    filters.push(`[${base}]ass=filename='${file(assPath)}'${fontsDir ? `:fontsdir='${file(fontsDir)}'` : ''}[vass]`)
+    base = 'vass'
   }
 
   if (endingOutro && !transparentBackground && !audioOnly) {

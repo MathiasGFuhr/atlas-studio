@@ -1,6 +1,5 @@
 import type { EditorClip, EditorTimeline } from './types'
-import { EDITOR_DEFAULT_CLIP_ANIMATION } from './types'
-import { clipDuration, clipEnd, insertTextClip, isEffectClip, isMotionTextClip, isPlaceholderClip, isTextClip } from './timelineOps'
+import { clipDuration, clipEnd, isEffectClip, isMotionTextClip, isPlaceholderClip, isTextClip } from './timelineOps'
 
 export const SHORT_MOVES = ['still', 'push', 'pull', 'punch'] as const
 export const SHORT_LOOKS = ['natural', 'warm', 'cool', 'rich', 'soft'] as const
@@ -10,7 +9,19 @@ export type ShortLook = (typeof SHORT_LOOKS)[number]
 export type ShortOutroLayout = (typeof SHORT_OUTRO_LAYOUTS)[number]
 
 /** Enquadramento vertical de um clipe: onde está o assunto (0 a 1 na imagem original) e o movimento de câmera. */
-export type ShortReframe = { focusX: number; focusY: number; move: ShortMove }
+export type ShortReframe = {
+  focusX: number
+  focusY: number
+  move: ShortMove
+  /** Aproximação do plano: 1 mostra a altura inteira da cena. */
+  zoom?: number
+  /** Impacto na entrada do plano. */
+  hit?: 'flash' | 'shake'
+  /** Metade da tela quando o plano é dividido. */
+  panel?: 'top' | 'bottom'
+  /** Pedaço usado numa transição: o movimento continua de onde o plano estava, sem recomeçar. */
+  phase?: { offset: number; length: number }
+}
 export type ShortOutroDirection = {
   layout: ShortOutroLayout
   accent: string
@@ -35,7 +46,7 @@ export type ShortDirection = {
 export type DirectedShort = { start: number; end: number; direction: ShortDirection }
 export type DirectShortsResult = { shorts: DirectedShort[]; source: 'ai' | 'local'; provider: string | null; notice: string | null }
 
-const LOOK_GRADE: Record<ShortLook, EditorClip['colorGrade']> = {
+export const LOOK_GRADE: Record<ShortLook, EditorClip['colorGrade']> = {
   natural: null,
   warm: { temperature: 5700, contrast: 1.04, saturation: 1.06 },
   cool: { temperature: 7400, contrast: 1.05, saturation: 0.96 },
@@ -112,68 +123,53 @@ export function shortVisualClips(timeline: EditorTimeline): EditorClip[] {
     .sort((a, b) => a.start - b.start)
 }
 
-/** Aplica a direção só na montagem temporária do Short. A montagem do usuário não muda. */
-export function applyShortDirection(timeline: EditorTimeline, direction: ShortDirection): EditorTimeline {
-  const media = new Set(shortVisualClips(timeline).map((clip) => clip.id))
-  const grade = LOOK_GRADE[direction.look]
-  let next: EditorTimeline = {
-    ...timeline,
-    clips: timeline.clips.map((clip) => {
-      const shot = media.has(clip.id) && clip.fit === 'cover' ? direction.shots[clip.id] : undefined
-      if (!shot) return clip
-      return { ...clip, reframe: shot, ...(grade && !clip.colorGrade ? { colorGrade: { ...grade } } : {}) }
-    }),
-  }
-  const HOOK_END = 3
-  // Um título que o usuário já colocou na abertura vale mais que a frase da IA.
-  const occupied = timeline.clips.some((clip) => isTextClip(clip) && clip.start < HOOK_END && clipEnd(clip) > 0 && (isMotionTextClip(clip) || (clip.text?.yPercent ?? 50) < 62))
-  if (!direction.hook || occupied) return next
-  const inserted = insertTextClip(next, 'classic-minimal', { start: 0.1, duration: HOOK_END - 0.1, exactStart: true, forceNewTrack: true, title: direction.hook, subtitle: '' })
-  if (!inserted.clipId) return next
-  next = {
-    ...inserted.timeline,
-    clips: inserted.timeline.clips.map((clip) =>
-      clip.id === inserted.clipId && clip.text
-        ? {
-            ...clip,
-            fadeIn: 0.2,
-            fadeOut: 0.35,
-            animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
-            text: {
-              ...clip.text,
-              xPercent: 50,
-              yPercent: 18,
-              align: 'center' as const,
-              titleStyle: {
-                fontFamily: direction.outro?.font === 'serif' ? 'Georgia, serif' : '"Segoe UI", Helvetica, sans-serif',
-                fontWeight: 700,
-                color: direction.outro?.accent ?? '#ffffff',
-                letterSpacing: '0em',
-                textTransform: 'none' as const,
-              },
-            },
-          }
-        : clip,
-    ),
-  }
-  return next
-}
+/** Um título que o usuário já colocou na abertura vale mais que a frase da IA. */
+export const shortOpeningTaken = (timeline: EditorTimeline): boolean =>
+  timeline.clips.some((clip) => isTextClip(clip) && clip.start < 3 && clipEnd(clip) > 0 && (isMotionTextClip(clip) || (clip.text?.yPercent ?? 50) < 62))
 
-/** Recorte vertical seguindo o assunto, sem sair da imagem. */
+/** Escala e recorte vertical seguindo o assunto, sem sair da imagem. */
 export function reframeCropFilter(reframe: ShortReframe | undefined, w: number, h: number): string {
-  if (!reframe) return `crop=${w}:${h}`
-  return `crop=${w}:${h}:'clip(iw*${reframe.focusX.toFixed(3)}-ow/2,0,iw-ow)':'clip(ih*${reframe.focusY.toFixed(3)}-oh/2,0,ih-oh)'`
+  const zoom = Math.min(1.6, Math.max(1, reframe?.zoom ?? 1))
+  const scale = `scale=${Math.round(w * zoom)}:${Math.round(h * zoom)}:force_original_aspect_ratio=increase:flags=lanczos`
+  if (!reframe) return `${scale},crop=${w}:${h}`
+  const sharpen = zoom > 1.05 ? ',unsharp=5:5:0.45:5:5:0' : ''
+  return `${scale},crop=${w}:${h}:'clip(iw*${reframe.focusX.toFixed(3)}-ow/2,0,iw-ow)':'clip(ih*${reframe.focusY.toFixed(3)}-oh/2,0,ih-oh)'${sharpen}`
 }
 
-/** Movimento lento com precisão de subpixel. `skipped` são os segundos do clipe já exportados em outra parte. */
+const SHAKE_SECONDS = 0.36
+const FLASH_SECONDS = 0.24
+
+/** Movimento e tremor com precisão de subpixel. `skipped` são os segundos do clipe já exportados em outra parte. */
 export function reframeMoveFilter(reframe: ShortReframe | undefined, length: number, fps: number, skipped = 0): string {
-  if (!reframe || reframe.move === 'still') return ''
-  const frame = `(in+${Math.round(skipped * fps)})`
-  const total = Math.max(1, Math.round(length * fps))
-  const p = `min(1,${frame}/${total})`
-  const margin =
-    reframe.move === 'push' ? `0.075*${p}` : reframe.move === 'pull' ? `0.075*(1-${p})` : `0.09*pow(1-min(1,${frame}/${Math.max(1, Math.round(fps * 0.4))}),3)`
-  const near = (size: string) => `'${size}*${margin}*0.5'`
-  const far = (size: string) => `'${size}-${size}*${margin}*0.5'`
-  return `,format=yuva444p,perspective=eval=frame:x0=${near('W')}:y0=${near('H')}:x1=${far('W')}:y1=${near('H')}:x2=${near('W')}:y2=${far('H')}:x3=${far('W')}:y3=${far('H')},format=rgba`
+  const shaking = reframe?.hit === 'shake'
+  if (!reframe || (reframe.move === 'still' && !shaking)) return ''
+  const frame = `(in+${Math.round((skipped + (reframe.phase?.offset ?? 0)) * fps)})`
+  const total = Math.max(1, Math.round((reframe.phase?.length ?? length) * fps))
+  const p = `clip(${frame}/${total},0,1)`
+  const travel =
+    reframe.move === 'push' ? `0.075*${p}` : reframe.move === 'pull' ? `0.075*(1-${p})`
+      : reframe.move === 'punch' ? `0.09*pow(1-clip(${frame}/${Math.max(1, Math.round(fps * 0.4))},0,1),3)` : '0'
+  const decay = `(1-clip(${frame}/${Math.max(1, Math.round(fps * SHAKE_SECONDS))},0,1))`
+  // A folga da borda acompanha o tremor: a imagem nunca mostra fundo preto.
+  const margin = shaking ? `(${travel}+0.05*${decay})` : travel
+  const sway = (speed: number) => (shaking ? `+0.022*${decay}*sin(${frame}*${speed})` : '')
+  const near = (size: string, speed: number) => `'${size}*(${margin}*0.5${sway(speed)})'`
+  const far = (size: string, speed: number) => `'${size}*(1-${margin}*0.5${sway(speed)})'`
+  const [x, y] = [2.3, 3.1]
+  return `,format=yuva444p,perspective=eval=frame:x0=${near('W', x)}:y0=${near('H', y)}:x1=${far('W', x)}:y1=${near('H', y)}:x2=${near('W', x)}:y2=${far('H', y)}:x3=${far('W', x)}:y3=${far('H', y)},format=rgba`
+}
+
+/** Clarão curto na entrada do plano, no tempo do próprio clipe. */
+function reframeFlashFilter(reframe: ShortReframe | undefined): string {
+  if (reframe?.hit !== 'flash') return ''
+  const k = `(1-clip(t/${FLASH_SECONDS},0,1))`
+  return `,eq=eval=frame:brightness='0.42*${k}':contrast='1+0.15*${k}',format=rgba`
+}
+
+/** Imagem de um clipe que preenche a tela, do recorte ao painel. Sem `reframe`, só escala e centraliza. */
+export function reframeVisualFilter(reframe: ShortReframe | undefined, w: number, h: number, length: number, fps: number, skipped = 0): string {
+  const gap = reframe?.panel ? Math.max(2, Math.round((h * 0.004) / 2) * 2) : 0
+  const height = reframe?.panel ? Math.floor((h - gap) / 4) * 2 : h
+  const place = reframe?.panel ? `,pad=${w}:${h}:0:${reframe.panel === 'top' ? 0 : h - height}:color=black@0` : ''
+  return `${reframeCropFilter(reframe, w, height)},format=rgba${reframeMoveFilter(reframe, length, fps, skipped)}${reframeFlashFilter(reframe)}${place}`
 }

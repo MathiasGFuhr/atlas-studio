@@ -448,14 +448,17 @@ export type EditorMakeShortRequest = {
   preview?: boolean
   /** Montagem do momento do pedido; sem ela, vale a salva no projeto. */
   timeline?: EditorTimeline
-  /** Direção própria deste Short (IA ou local). */
+  /** Direção própria deste Short: com ela, a IA refaz a montagem em vez de recortar o trecho. */
   direction?: ShortDirection
+  /** Pedido do usuário para a montagem. */
+  notes?: string
 }
 
 /** Idioma dos textos dos Shorts. `source` nulo: não deu para saber e o usuário precisa escolher. */
 export type EditorSongLanguage = { code: string | null; label: string; source: 'chosen' | 'channel' | 'lyrics' | null }
 
-export type EditorDirectShortsRequest = { projectId: string; timeline: EditorTimeline; count: 2 | 3 }
+/** Com `range`, dirige um único Short naquele trecho. */
+export type EditorDirectShortsRequest = { projectId: string; timeline: EditorTimeline; count: 1 | 2 | 3; range?: { start: number; end: number }; notes?: string }
 
 export type EditorMakeShortResult = {
   outputPath: string
@@ -465,6 +468,8 @@ export type EditorMakeShortResult = {
   preview?: { id: string; url: string }
   /** Idioma dos textos deste Short. */
   outroLanguage?: { label: string }
+  /** Montagem própria do Short. `notice`: por que a IA não montou. */
+  edit?: { source: 'ai' | 'local'; shots: number; revised: boolean; notice: string | null }
 }
 
 export type EditorExportKind = 'video' | 'clips' | 'short'

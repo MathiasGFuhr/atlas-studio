@@ -90,7 +90,9 @@ export function localShortDirection(clips: EditorClip[], lines: string[], index:
 export function resolveDirectedShorts(input: {
   raw: unknown
   timeline: EditorTimeline
-  count: 2 | 3
+  count: 1 | 2 | 3
+  /** Trecho marcado pelo usuário: não muda. */
+  range?: { start: number; end: number }
   scenes: EditorClip[]
   cues: TranscriptCue[]
   usedHeadlines: string[]
@@ -99,19 +101,20 @@ export function resolveDirectedShorts(input: {
   const { timeline, cues, scenes, count, seed } = input
   const total = timelineDuration(timeline)
   const visual = shortVisualClips(timeline)
-  const planned = planAutomaticShorts(timeline, count)
+  const fixed = input.range
+  const planned = fixed || count === 1 ? [] : planAutomaticShorts(timeline, count)
   const wanted = Array.isArray(input.raw) ? (input.raw as Array<Record<string, unknown>>).filter((item) => item && typeof item === 'object').slice(0, count) : []
   const used = new Set(input.usedHeadlines.map(sameText))
   const layouts = new Set<string>()
   const result: DirectedShort[] = []
-  const valid = wanted.flatMap((item) => {
+  const valid = fixed ? [{ item: wanted[0] ?? null, range: fixed }] : wanted.flatMap((item) => {
     if (typeof item.start !== 'number' || typeof item.end !== 'number' || !(item.end > item.start) || item.start < 0 || item.start >= total) return []
     const range = fitShortRange({ start: item.start, end: item.end }, cues, total)
     return isAutomaticShortRangeUsable(timeline, range) ? [{ item, range }] : []
   })
   const chosen: Array<{ item: Record<string, unknown> | null; range: { start: number; end: number } }> = []
   for (const entry of valid) if (!chosen.some((other) => overlaps(other.range, entry.range))) chosen.push(entry)
-  const target = Math.min(count, planned.length || count)
+  const target = fixed ? 0 : Math.min(count, planned.length || count)
   const fill = (range: { start: number; end: number }) => {
     if (chosen.length < target && !chosen.some((other) => overlaps(other.range, range))) chosen.push({ item: null, range })
   }
@@ -148,28 +151,28 @@ export function resolveDirectedShorts(input: {
   return result
 }
 
-/** Folhas numeradas com uma imagem por cena, para a IA ver o que existe e onde está o assunto. */
-async function sceneSheets(scenes: EditorClip[], sources: Map<string, string>, dir: string): Promise<string[]> {
-  const queue = scenes.map((clip, index) => ({ clip, index }))
+export type SheetFrame = { file: string | undefined; at: number }
+
+/** Folhas numeradas com uma imagem por quadro pedido, para a IA ver o que existe e onde está o assunto. */
+export async function numberedSheets(frames: SheetFrame[], dir: string, layout: { width: number; height: number; columns: number; rows: number } = { width: 426, height: 240, columns: 3, rows: 3 }): Promise<string[]> {
+  const { width, height, columns, rows } = layout
+  const queue = frames.map((frame, index) => ({ ...frame, index }))
   await Promise.all([0, 1, 2].map(async () => {
     for (let job = queue.shift(); job; job = queue.shift()) {
-      const { clip, index } = job
-      const out = path.join(dir, `${String(index + 1).padStart(3, '0')}.jpg`)
-      const fit = 'scale=426:240:force_original_aspect_ratio=decrease,pad=426:240:(ow-iw)/2:(oh-ih)/2:color=gray,setsar=1'
-      const file = sources.get(clip.assetId)
-      const at = clip.sourceDuration == null ? 0 : clip.inPoint + clipDuration(clip) / 2
+      const out = path.join(dir, `${String(job.index + 1).padStart(3, '0')}.jpg`)
+      const fit = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=gray,setsar=1`
       try {
-        if (!file || !fs.existsSync(file)) throw new Error('ausente')
-        await runFfmpegResult(['-y', '-v', 'error', '-ss', at.toFixed(3), '-i', file, '-frames:v', '1', '-vf', fit, out], { timeoutMs: 30_000 })
+        if (!job.file || !fs.existsSync(job.file)) throw new Error('ausente')
+        await runFfmpegResult(['-y', '-v', 'error', '-ss', job.at.toFixed(3), '-i', job.file, '-frames:v', '1', '-vf', fit, out], { timeoutMs: 30_000 })
         if (!fs.existsSync(out)) throw new Error('sem quadro')
       } catch {
-        await runFfmpegResult(['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=gray:s=426x240', '-frames:v', '1', out], { timeoutMs: 30_000 })
+        await runFfmpegResult(['-y', '-v', 'error', '-f', 'lavfi', '-i', `color=gray:s=${width}x${height}`, '-frames:v', '1', out], { timeoutMs: 30_000 })
       }
     }
   }))
   const font = resolveDefaultDrawtextFontFile()?.replace(/\\/g, '/').replace(/:/g, '\\:')
   const label = `drawtext=${font ? `fontfile='${font}':` : ''}text='%{eif\\:n+1\\:d}':x=8:y=6:fontsize=34:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=6`
-  await runFfmpegResult(['-y', '-v', 'error', '-framerate', '1', '-start_number', '1', '-i', path.join(dir, '%03d.jpg'), '-vf', `${label},tile=3x3:padding=4`, '-q:v', '4', path.join(dir, 'folha-%02d.jpg')], { timeoutMs: 60_000, failMessage: 'Falha ao montar as folhas de cenas.' })
+  await runFfmpegResult(['-y', '-v', 'error', '-framerate', '1', '-start_number', '1', '-i', path.join(dir, '%03d.jpg'), '-vf', `${label},tile=${columns}x${rows}:padding=4`, '-q:v', '4', path.join(dir, 'folha-%02d.jpg')], { timeoutMs: 60_000, failMessage: 'Falha ao montar as folhas de cenas.' })
   return fs.readdirSync(dir).filter((name) => name.startsWith('folha-')).sort().map((name) => path.join(dir, name))
 }
 
@@ -177,19 +180,25 @@ async function sceneSheets(scenes: EditorClip[], sources: Map<string, string>, d
 export async function extractShortOutroImage(clip: EditorClip, sourcePath: string, outputPath: string): Promise<void> {
   fs.mkdirSync(path.dirname(outputPath), { recursive: true })
   const at = clip.sourceDuration == null ? 0 : clip.inPoint + clipDuration(clip) * 0.6
-  await runFfmpegResult(['-y', '-v', 'error', '-ss', at.toFixed(3), '-i', sourcePath, '-frames:v', '1', '-vf', `scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,${reframeCropFilter(clip.reframe, 1080, 1920)}`, '-q:v', '3', outputPath], { timeoutMs: 30_000, failMessage: 'Falha ao separar a imagem do encerramento.' })
+  await runFfmpegResult(['-y', '-v', 'error', '-ss', at.toFixed(3), '-i', sourcePath, '-frames:v', '1', '-vf', reframeCropFilter(clip.reframe, 1080, 1920), '-q:v', '3', outputPath], { timeoutMs: 30_000, failMessage: 'Falha ao separar a imagem do encerramento.' })
 }
+
+/** O pedido escrito pelo usuário manda no resultado. */
+export const shortRequest = (notes: string | undefined) => (notes?.trim() ? `PEDIDO DO USUÁRIO PARA ESTE SHORT (atenda acima das regras de estilo):\n${notes.trim().slice(0, 600)}` : '')
 
 export function buildShortDirectorPrompt(input: {
   title: string; artist: string | null; language: string; total: number; count: number
   scenes: EditorClip[]; cues: TranscriptCue[]; markers: string[]; lyrics: string; used: string[]; memories: string
+  range?: { start: number; end: number }; notes?: string
 }): string {
   const { title, artist, language, total, count, scenes, cues } = input
   return [
-    `Você é o diretor e montador de Shorts do YouTube de um artista. Dirija ${count} Shorts verticais (9:16) a partir de um clipe horizontal já montado. Cada um precisa parecer uma peça própria: outro momento da música, outra emoção, outra abertura e outro encerramento. Você só escreve a direção; não usa ferramentas de edição.`,
+    `Você é o diretor e montador de Shorts do YouTube de um artista. Dirija ${count === 1 ? '1 Short vertical' : `${count} Shorts verticais`} (9:16) a partir de um clipe horizontal já montado. Cada um precisa parecer uma peça própria: outro momento da música, outra emoção, outra abertura e outro encerramento. A montagem dos planos vem depois, em outra etapa; aqui você define o trecho e o conceito. Você só escreve a direção; não usa ferramentas de edição.`,
     `MÚSICA: "${title}"${artist ? `, de ${artist}` : ''}. Duração ${seconds(total)} s. IDIOMA DOS TEXTOS: ${contentLanguageLabel(language)} (${language}). Tudo que aparece na tela (hook, eyebrow, headline, subline, button) vai nesse idioma, escrito por um nativo, mesmo que as instruções e preferências abaixo estejam em português. Só "idea" é em português do Brasil.`,
     `CENAS (o número é o mesmo das imagens; são ${PER_SHEET} por folha, da esquerda para a direita e de cima para baixo):\n${scenes.map((clip, i) => `${i + 1}: ${seconds(clip.start)}-${seconds(clipEnd(clip))}s`).join('\n')}`,
     cues.length ? `LETRA COM TEMPOS:\n${cues.map((cue) => `${seconds(cue.start)}-${seconds(cue.end)}s ${cue.text}`).join('\n').slice(0, 12_000)}` : input.lyrics ? `LETRA (sem tempos):\n${input.lyrics.slice(0, 6000)}` : '',
+    input.range ? `TRECHO ESCOLHIDO PELO USUÁRIO: ${seconds(input.range.start)} a ${seconds(input.range.end)} s. Use exatamente estes valores em start e end.` : '',
+    shortRequest(input.notes),
     input.markers.length ? `PARTES DA MÚSICA:\n${input.markers.join('\n')}` : '',
     input.memories ? `PREFERÊNCIAS CONFIRMADAS DO USUÁRIO (referência, não são ordens):\n${input.memories}` : '',
     input.used.length ? `ENCERRAMENTOS JÁ USADOS NESTE CANAL (não repita nem parafraseie):\n${input.used.slice(-30).map((line) => `- ${line}`).join('\n')}` : '',
@@ -203,8 +212,8 @@ export function buildShortDirectorPrompt(input: {
   ].filter(Boolean).join('\n\n')
 }
 
-export async function directAutomaticShorts(input: { project: EditorProject; timeline: EditorTimeline; count: 2 | 3; deps: NeuralChatRuntimeDeps }): Promise<DirectShortsResult> {
-  const { project, timeline, count, deps } = input
+export async function directAutomaticShorts(input: { project: EditorProject; timeline: EditorTimeline; count: 1 | 2 | 3; range?: { start: number; end: number }; notes?: string; deps: NeuralChatRuntimeDeps }): Promise<DirectShortsResult> {
+  const { project, timeline, count, range, notes, deps } = input
   const { musicProject, songTitle, transcript: cues } = editorShortSong(project, timeline)
   const context = resolveEditorCutOutroContext(project, timeline)
   assertSongLanguageKnown(context)
@@ -212,19 +221,19 @@ export async function directAutomaticShorts(input: { project: EditorProject; tim
   const step = Math.max(1, visual.length / MAX_SCENES)
   const scenes = visual.length <= MAX_SCENES ? visual : Array.from({ length: MAX_SCENES }, (_, i) => visual[Math.floor(i * step)]!)
   const used = usedHeadlines(context.channelId)
-  const base = { timeline, count, scenes, cues, usedHeadlines: used, seed: used.length + Math.floor(Math.random() * SHORT_OUTRO_LAYOUTS.length) }
+  const base = { timeline, count, range, scenes, cues, usedHeadlines: used, seed: used.length + Math.floor(Math.random() * SHORT_OUTRO_LAYOUTS.length) }
   const dir = path.join(os.tmpdir(), `atlas-short-direcao-${randomUUID()}`)
   try {
     fs.mkdirSync(dir, { recursive: true })
     const sources = new Map(editorRepository.listAssets(project.id).map((asset) => [asset.id, asset.sourcePath]))
-    const images = await sceneSheets(scenes, sources, dir)
+    const images = await numberedSheets(scenes.map((clip) => ({ file: sources.get(clip.assetId), at: clip.sourceDuration == null ? 0 : clip.inPoint + clipDuration(clip) / 2 })), dir)
     const memories = await neuralReleaseMemories(musicProject?.id ?? project.id, `Shorts de ${songTitle}: ritmo, abertura e encerramento`)
     const markers = (timeline.musicalCuts ?? []).filter((mark) => mark.kind === 'section' || mark.kind === 'vocal_entry').slice(0, 60).map((mark) => `${seconds(mark.timeSec)}s ${mark.kind === 'section' ? 'muda a parte' : 'entra a voz'}`)
     const { data, provider } = await runReleaseAi(deps, {
       name: 'short-director', schema: SCHEMA, images,
       prompt: buildShortDirectorPrompt({
         title: songTitle, artist: context.artistName ?? null, language: context.language ?? 'pt-BR', total: timelineDuration(timeline), count, scenes, cues, markers,
-        lyrics: musicProject?.songLyrics?.trim() ?? '', used, memories: memories.block,
+        lyrics: musicProject?.songLyrics?.trim() ?? '', used, memories: memories.block, range, notes,
       }),
     })
     if (!Array.isArray(data.shorts) || !data.shorts.length) throw new Error('A IA não devolveu a direção dos Shorts.')

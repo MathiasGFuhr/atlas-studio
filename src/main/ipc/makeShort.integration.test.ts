@@ -122,10 +122,79 @@ describe('Fazer Shorts, do projeto ao arquivo', () => {
     // A mesma frase não volta a assinar outro Short do canal.
     const again = (await handlers.get(IPC.editor.directShorts)!({}, { projectId: project.id, timeline, count: 2 })) as typeof plan
     expect(again.shorts[0].direction.outro?.headline).not.toBe('Let every bell answer')
-    expect(ai.run.mock.calls[1][0]).toContain('- Let every bell answer')
+    expect(ai.run.mock.calls.at(-1)![0]).toContain('- Let every bell answer')
     // Sem IA, avisa e ainda entrega.
     ai.run.mockRejectedValue(new Error('IA desconectada'))
     expect(await handlers.get(IPC.editor.directShorts)!({}, { projectId: project.id, timeline, count: 2 })).toMatchObject({ source: 'local', notice: 'IA desconectada' })
+  }, 90_000)
+
+  it('a IA remonta o trecho com cenas do clipe inteiro, na letra e no canto certos, e corrige o que viu no resultado', async () => {
+    const folder = path.join(root, 'montagem'); fs.mkdirSync(folder)
+    const channel = channelRepository.create({ name: 'Daniel de Jesus', channelType: 'music', folderPath: folder, language: 'pt-BR' } as never)
+    const project = editorRepository.createProject({ name: 'Meus passos', channelId: channel.id })
+    // Cinco cenas de cores diferentes, cada uma com um assunto claro na direita.
+    const colors = ['0x802020', '0x208020', '0x202080', '0x808020', '0x208080']
+    let timeline = createEmptyTimeline('16:9', 24)
+    const assets = colors.map((color, i) => {
+      const source = path.join(root, `cor-${i}.mp4`)
+      execFileSync(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', `color=${color}:s=640x360:d=5:r=24`, '-vf', 'drawbox=x=520:y=60:w=80:h=240:color=0xffffff:t=fill', '-pix_fmt', 'yuv420p', source])
+      const asset = editorRepository.createAsset({ projectId: project.id, kind: 'video', origin: 'file', name: `cena ${i}`, sourcePath: source, duration: 5, width: 640, height: 360, fps: 24, hasAudio: false })
+      timeline = insertAssetClip(timeline, asset, { start: i * 5 }).timeline
+      return asset
+    })
+    timeline = insertTextClip(timeline, 'classic-minimal', { start: 6, duration: 6, exactStart: true, title: 'Pois quem firmou meus passos nunca deixa de guardar', subtitle: '' }).timeline
+    timeline = { ...timeline, clips: timeline.clips.map((clip) => (clip.text ? { ...clip, text: { ...clip.text, yPercent: 82 } } : clip)) }
+    const saved = editorRepository.updateProject(project.id, { timeline })!
+    const outro = { scene: 2, layout: 'verse', accent: '#e8b765', font: 'sans', eyebrow: '', headline: 'Ele guarda você', subline: 'Ouça inteira no canal', button: 'Ouvir' }
+    const none = { second: 0, secondFrom: 0, secondX: 0.5, secondY: 0.45 }
+    ai.run.mockReset()
+    ai.run.mockImplementation(async (prompt: string) => {
+      if (prompt.includes('diretor que aprova')) return JSON.stringify({ fixes: [{ shot: 1, focusX: 0.875, focusY: 0.5, framing: 'wide', scene: 0, from: 0 }], lyricsPosition: 'low' })
+      if (prompt.includes('montador premiado')) return JSON.stringify({
+        singing: [2, 3],
+        shots: [
+          { at: 5, scene: 5, from: 1, framing: 'wide', focusX: 0.5, focusY: 0.5, move: 'push', hit: 'none', join: 'cut', ...none },
+          { at: 6.5, scene: 2, from: 0, framing: 'medium', focusX: 0.87, focusY: 0.5, move: 'still', hit: 'flash', join: 'cut', ...none },
+          { at: 8, scene: 1, from: 0, framing: 'wide', focusX: 0.87, focusY: 0.5, move: 'still', hit: 'none', join: 'whip', ...none, second: 4 },
+          { at: 10, scene: 3, from: 0, framing: 'close', focusX: 0.87, focusY: 0.5, move: 'punch', hit: 'shake', join: 'whip', ...none },
+        ],
+        lyrics: { style: 'impact', position: 'low', emphasis: ['passos', 'guardar'] },
+      })
+      return JSON.stringify({ shorts: [{ start: 0, end: 3, idea: 'Passos firmes', hook: 'Ele não te soltou', look: 'rich', shots: [{ scene: 2, focusX: 0.87, focusY: 0.5, move: 'push' }], outro }] })
+    })
+    const range = { start: 5, end: 15 }
+    const plan = (await handlers.get(IPC.editor.directShorts)!({}, { projectId: project.id, timeline, count: 1, range, notes: 'mais closes' })) as { shorts: Array<{ start: number; end: number; direction: object }> }
+    expect(plan.shorts).toMatchObject([range])
+    const made = (await handlers.get(IPC.editor.makeShort)!({}, { projectId: project.id, startSec: 5, endSec: 15, resolution: 720, preview: true, timeline, direction: plan.shorts[0].direction, notes: 'mais closes' })) as { preview: { id: string; url: string }; edit: object }
+    expect(made.edit).toMatchObject({ source: 'ai', revised: true, notice: null })
+    expect(ai.run.mock.calls.filter(([prompt]) => prompt.includes('mais closes'))).toHaveLength(2)
+    expect(editorRepository.getProject(project.id)!.timeline).toEqual(saved.timeline)
+    expect(assets).toHaveLength(5)
+
+    const file = decodeURIComponent(new URL(made.preview.url).searchParams.get('p')!)
+    const frames = process.env.ATLAS_SHORT_FRAMES ?? root
+    for (const at of ['0.7', '1.55', '2.4', '3.9', '6', '8.8']) execFileSync(ffmpeg, ['-y', '-v', 'error', '-ss', at, '-i', file, '-frames:v', '1', '-vf', 'scale=360:-1', path.join(frames, `montagem-${at}.png`)])
+    const pixel = (at: string, x: number, y: number) => [...execFileSync(ffmpeg, ['-v', 'error', '-ss', at, '-i', file, '-frames:v', '1', '-vf', `crop=16:16:${x}:${y},scale=1:1`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])]
+    // Abre com a quinta cena, que no clipe só aparece aos 20 s, e a revisão trouxe o assunto para o meio.
+    expect(Math.min(...pixel('0.7', 340, 700))).toBeGreaterThan(170)
+    const [r, g, b] = pixel('0.7', 40, 700)
+    expect(Math.min(g!, b!)).toBeGreaterThan(r! + 40)
+    // Aos 6,5 s da música, a segunda cena, no lugar dela.
+    const sung = pixel('2.4', 40, 700)
+    expect(sung[1]).toBeGreaterThan(Math.max(sung[0]!, sung[2]!) + 40)
+    // Tela dividida: duas cenas ao mesmo tempo.
+    const top = pixel('3.9', 40, 300), bottom = pixel('3.9', 40, 1150)
+    expect(top[0]).toBeGreaterThan(top[1]! + 40)
+    expect(bottom[1]).toBeGreaterThan(bottom[2]! + 40)
+
+    // Aos 5 s a tela dividida acaba nas duas metades no mesmo quadro.
+    for (const y of [300, 1150]) {
+      const [red, green, blue] = pixel('5', 40, y)
+      expect(blue).toBeGreaterThan(Math.max(red!, green!) + 40)
+    }
+
+    const done = (await handlers.get(IPC.editor.approveShort)!({}, made.preview.id)) as { outputPath: string }
+    expect(path.basename(done.outputPath)).toBe('Pois quem firmou meus passos nunca deixa de guardar.mp4')
   }, 90_000)
 
   it('canal sem idioma: usa o idioma cantado, ignora a etiqueta errada e pergunta quando não há letra', async () => {

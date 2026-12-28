@@ -145,6 +145,10 @@
         "to": "ffmpeg.exe"
       },
       {
+        "from": "resources/short-fonts",
+        "to": "short-fonts"
+      },
+      {
         "from": "resources/lipsync-qc",
         "to": "lipsync-qc",
         "filter": [
