@@ -6,7 +6,7 @@ import type { PreviewVideoProduction } from '../../../shared/atlasPreview/videoP
 /** A fila é testada sobre um estado em memória; cada serviço de baixo tem os próprios testes. */
 const m = vi.hoisted(() => ({
   show: null as unknown as PreviewShow, plans: {} as Record<string, PreviewProject>, videos: {} as Record<string, PreviewVideoProduction>, voices: new Set<string>(),
-  startSong: vi.fn(), pauseAuto: vi.fn(), resumeAuto: vi.fn(), prepare: vi.fn(), control: vi.fn(), adopt: vi.fn(), compareStart: vi.fn(), compareRead: vi.fn(),
+  startSong: vi.fn(), pauseAuto: vi.fn(), resumeAuto: vi.fn(), prepare: vi.fn(), control: vi.fn(), adopt: vi.fn(), compareStart: vi.fn(), compareRead: vi.fn(), unreviewed: vi.fn(), review: vi.fn(),
 }))
 vi.mock('./PreviewShowStore', () => ({
   readShow: () => structuredClone(m.show), writeShow: (s: PreviewShow) => { m.show = structuredClone(s); return s }, listShows: () => [structuredClone(m.show)], showOfPreview: () => structuredClone(m.show),
@@ -14,11 +14,12 @@ vi.mock('./PreviewShowStore', () => ({
 vi.mock('./PreviewShowService', () => ({ showView: (show: PreviewShow): PreviewShowView => ({ show, canAssemble: false, missing: [], songs: show.songs.map((id) => {
   const a = m.plans[id]!.automation, v = m.videos[id]
   const state = !a ? (show.notes[id] ? 'problem' : m.voices.has(id) ? 'needs-voices' : 'waiting') : a.status === 'failed' ? 'problem' : a.status === 'paused' ? 'paused' : a.status !== 'review' ? 'creating' : v?.status === 'complete' ? 'ready' : 'approved'
-  return { previewId: id, name: id, duration: 10, state, staleVisual: false, scenes: 0, readyVideos: 0, flagged: 0 }
+  return { previewId: id, name: id, duration: 10, state, staleVisual: false, scenes: 0, readyVideos: 0, flags: [], unchecked: 0 }
 }) }) }))
 vi.mock('./AtlasPreviewService', () => ({ readPreviewPlan: (id: string) => structuredClone(m.plans[id]), pauseAutomaticPreview: m.pauseAuto, resumeAutomaticPreview: m.resumeAuto }))
 vi.mock('./AtlasPreviewVideoProductionService', () => ({ preparePreviewVideos: m.prepare, controlPreviewVideos: m.control, adoptShowPreset: m.adopt, onShowVideosSettled: vi.fn(), getPreviewVideos: async (id: string) => m.videos[id] ?? null }))
 vi.mock('./showVisual', () => ({ startShowSong: m.startSong, showVisualReady: (p: PreviewProject) => p.automation?.phase === 'frames' }))
+vi.mock('./previewVideoReview', () => ({ unreviewedVideos: m.unreviewed, reviewShowVideos: m.review }))
 vi.mock('./showProof', async (original) => ({ ...(await original<object>()), startComparison: m.compareStart, readComparison: m.compareRead, songRefrain: () => ({ start: 10, end: 20 }) }))
 vi.mock('../comfy', () => ({ comfyQueueService: {} }))
 vi.mock('../comfy/comfyStore', () => ({ sqliteComfyStore: {} }))
@@ -42,6 +43,7 @@ beforeEach(() => {
   m.startSong.mockImplementation(async (_: string, id: string) => { m.plans[id]!.automation = auto('analyzing', 'analyzing') })
   m.pauseAuto.mockImplementation((id: string) => { m.plans[id]!.automation!.status = 'paused' })
   m.resumeAuto.mockImplementation((id: string) => { m.plans[id]!.automation!.status = 'frames' })
+  m.unreviewed.mockReturnValue([])
   m.prepare.mockImplementation(async (id: string) => (m.videos[id] ??= video(id, 'prepared')))
   m.control.mockImplementation(async (id: string, _r: number, action: string) => { m.videos[id]!.status = action === 'pause' ? 'paused' : 'running'; return m.videos[id] })
 })
@@ -123,6 +125,17 @@ describe('vídeos, uma música por vez', () => {
     restoreShows()
     expect(m.show).toMatchObject({ images: 'paused', videos: { status: 'paused' }, proof: { status: 'failed' } })
     for (const fn of [m.control, m.startSong, m.resumeAuto, m.compareStart]) expect(fn).not.toHaveBeenCalled()
+  })
+})
+
+describe('conferência', () => {
+  it('confere os vídeos novos quando a música para de gerar, sem refazer nada sozinha', async () => {
+    m.show.images = 'idle'; m.videos.a = video('a', 'running')
+    const pending: Record<string, string[]> = { a: ['singer0'], b: [] }
+    m.unreviewed.mockImplementation((id: string) => pending[id] ?? []); m.review.mockImplementation(async (id: string) => { pending[id] = []; return [] })
+    await steps(); expect(m.review).not.toHaveBeenCalled()
+    m.videos.a = video('a', 'complete'); await steps(2)
+    expect(m.review.mock.calls.map((c) => [c[0], c[1]])).toEqual([['a', ['singer0']]]); expect(m.control).not.toHaveBeenCalled()
   })
 })
 

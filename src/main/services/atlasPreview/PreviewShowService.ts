@@ -10,6 +10,7 @@ import { assertPreviewRemovable, automaticWorking, createPreview, deletePreview,
 import { tryReadJsonDurable } from './durableJson'
 import { getShowDir, readShow, writeShow } from './PreviewShowStore'
 import { getPreviewConcept } from './previewConceptService'
+import { readVideoFlags } from './previewVideoReview'
 import { readPreviewVoices } from './previewVoiceStore'
 
 export const readVideoState = (previewId: string) => tryReadJsonDurable<PreviewVideoProduction>(path.join(getPreviewProjectDir(previewId), 'video-production', 'state.json'))
@@ -44,7 +45,7 @@ function showSong(show: PreviewShow, previewId: string, lead: PreviewProject | n
   const note = show.notes[previewId] ?? (p.automation?.status === 'failed' ? p.automation.error : video?.revision === p.revision ? video?.error : undefined)
   return {
     previewId, name: p.name, duration: p.duration, state: songState(show, p, video), staleVisual: Boolean(lead && staleShowVisual(lead, p).length),
-    ...(note ? { note } : {}), scenes: scenes.length || p.scenes.length, readyVideos: scenes.filter((s) => s.status === 'ready').length, flagged: 0,
+    ...(note ? { note } : {}), scenes: scenes.length || p.scenes.length, readyVideos: scenes.filter((s) => s.status === 'ready').length, ...(scenes.length ? readVideoFlags(previewId) : { flags: [], unchecked: 0 }),
   }
 }
 

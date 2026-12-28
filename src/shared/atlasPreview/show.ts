@@ -51,6 +51,20 @@ export interface PreviewShow {
   createdAt: string
   updatedAt: string
 }
+/** O que a IA aponta nos vídeos prontos; refazer é sempre escolha da pessoa. */
+export const VIDEO_PROBLEMS = {
+  face: 'Rosto muda no vídeo',
+  hands: 'Mãos com defeito',
+  instrument: 'Instrumento com defeito',
+  mouth: 'Boca com defeito',
+  outfit: 'Roupa muda no vídeo',
+  place: 'Cenário muda no vídeo',
+  morph: 'Algo surge ou se deforma',
+  frozen: 'Vídeo parado',
+} as const
+export type VideoProblem = keyof typeof VIDEO_PROBLEMS
+export interface VideoFlag { sceneId: string; problem: VideoProblem; note: string }
+
 export type ShowSongState = 'waiting' | 'needs-voices' | 'creating' | 'paused' | 'review' | 'approved' | 'videos' | 'ready' | 'problem'
 export interface ShowSong {
   previewId: string
@@ -63,7 +77,9 @@ export interface ShowSong {
   scenes: number
   readyVideos: number
   /** Vídeos que a IA apontou e a pessoa ainda não resolveu. */
-  flagged: number
+  flags: VideoFlag[]
+  /** Vídeos que a IA não conseguiu conferir. */
+  unchecked: number
 }
 export interface PreviewShowView {
   show: PreviewShow

@@ -6,6 +6,7 @@ import { pauseAutomaticPreview, readPreviewPlan, resumeAutomaticPreview } from '
 import { adoptShowPreset, controlPreviewVideos, getPreviewVideos, onShowVideosSettled, preparePreviewVideos } from './AtlasPreviewVideoProductionService'
 import { showView } from './PreviewShowService'
 import { listShows, readShow, showOfPreview, writeShow } from './PreviewShowStore'
+import { reviewShowVideos, unreviewedVideos } from './previewVideoReview'
 import { proofScenes, readComparison, songRefrain, startComparison } from './showProof'
 import { showVisualReady, startShowSong } from './showVisual'
 
@@ -219,6 +220,20 @@ export async function approveShowProof(id: string, preset: ComfyBuiltInPreset): 
   return showView(update(id, (s) => { s.proof!.status = 'approved' }))
 }
 
+/** Confere os vídeos novos de cada música que parou de gerar. Só aponta; nada é refeito aqui. */
+async function stepReview(id: string): Promise<void> {
+  // Uma conferência leva minutos: o que ficar pronto nesse tempo entra na mesma passada.
+  for (;;) {
+    let found: { song: string; scenes: string[] } | null = null
+    for (const song of readShow(id).songs) {
+      const scenes = unreviewedVideos(song)
+      if (scenes.length && (await getPreviewVideos(song))?.status !== 'running') { found = { song, scenes }; break }
+    }
+    if (!found) return
+    await reviewShowVideos(found.song, found.scenes, deps)
+  }
+}
+
 async function guarded(key: string, step: () => Promise<void>): Promise<void> {
   if (busy.has(key)) return
   busy.add(key)
@@ -231,6 +246,7 @@ export async function advanceShow(id: string): Promise<void> {
     guarded(`${id}:images`, () => stepImages(id)),
     guarded(`${id}:proof`, () => stepProof(id)),
     guarded(`${id}:videos`, () => stepVideos(id)),
+    guarded(`${id}:review`, () => stepReview(id)),
   ])
 }
 
