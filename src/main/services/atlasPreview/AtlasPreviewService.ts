@@ -31,10 +31,10 @@ import { isObjectReferenceKey,MAX_SCENE_OBJECTS,objectPrompt } from '../../../sh
 import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
 import { readPreviewVoices } from './previewVoiceStore'
 import { usableVoiceTurns } from '../../../shared/atlasPreview/voices'
-import { ownerStationGate } from '../security/ownerStationGate'
 import { extraImageLimit } from '../../../shared/atlasPreview/imageReview'
 import { REVIEW_BATCH, type PreviewImageReviewer } from './previewImageReview'
 import { acceptReference,prepareReferenceRedos,prepareSceneRedos,recordReferenceReview,recordSceneReview,referencesForPerson,referencesToReview,scenesToReview,settleSceneRedos } from './previewAutoReview'
+import { readJsonDurable, tryReadJsonDurable, writeJsonDurable, writeJsonFsync } from './durableJson'
 import { applyReferenceRevisionNote,backfillDependentParentsBeforeChange,clearSupersededConceptFields,findMatchingHistoricalDependentVersion,isReferenceDependentStale,replaceSupersededReferences,stripConceptClausesForReferenceChange,stripStaleConceptFromScenePrompt,WARDROBE_LOCK_PROMPT } from '../../../shared/atlasPreview/referenceConsistency'
 
 const root=()=>path.join(getUserDataPath(),'atlas-preview')
@@ -64,8 +64,14 @@ function copyTo(id:string,source:string,kind:'images'|'references'|'audio'):stri
 }
 const clampCoord=(v:number,min:number,max:number)=>Math.min(max,Math.max(min,v))
 function read(id:string):PreviewProject {
-  const p=JSON.parse(fs.readFileSync(planFile(id),'utf8')) as PreviewProject
-  if(p.schemaVersion!==1||p.id!==id)throw new Error('Projeto Preview inválido.')
+  const isValid=(v:unknown):v is PreviewProject=>Boolean(v&&typeof v==='object'&&(v as PreviewProject).schemaVersion===1&&(v as PreviewProject).id===id)
+  let p:PreviewProject
+  try{
+    p=readJsonDurable(planFile(id),isValid)
+  }catch(err){
+    if(err instanceof Error&&err.message.includes('Conteúdo JSON inválido'))throw new Error('Projeto Preview inválido.')
+    throw err
+  }
   // Legacy plans keep their approved images and timing; normalize video engine and stage names.
   for(const scene of p.scenes)scene.engine=resolvePreviewVideoEngine(scene)
   if(Array.isArray(p.layouts))p.layouts=p.layouts.map(normalizeStageLayout)
@@ -102,24 +108,21 @@ export function ideasFromOtherPreviews(id:string,limit=12):string[]{
 }
 /** Mudar a montagem invalida a aprovação e abandonaria um lote já pago no meio do caminho. */
 export function assertVideosIdle(id:string){
-  let state:{status?:string;batch?:unknown}
-  try{state=JSON.parse(fs.readFileSync(path.join(projectDir(id),'video-production','state.json'),'utf8'))}catch{return}
+  const state=tryReadJsonDurable<{status?:string;batch?:unknown}>(path.join(projectDir(id),'video-production','state.json'))
+  if(!state)return
   if(state.status==='running'||state.batch)throw new Error('Os vídeos desta montagem estão em produção. Espere o lote terminar ou encerre-o em Produzir vídeos antes de alterar a montagem.')
 }
 /** Vídeo pronto foi pago com o tempo atual da cena. */
 function scenesWithVideo(id:string):Set<string>{
-  try{
-    const state=JSON.parse(fs.readFileSync(path.join(projectDir(id),'video-production','state.json'),'utf8')) as {scenes?:{sceneId:string;video?:unknown}[]}
-    return new Set((state.scenes??[]).filter(s=>s.video).map(s=>s.sceneId))
-  }catch{return new Set()}
+  const state=tryReadJsonDurable<{scenes?:{sceneId:string;video?:unknown}[]}>(path.join(projectDir(id),'video-production','state.json'))
+  return new Set((state?.scenes??[]).filter(s=>s.video).map(s=>s.sceneId))
 }
 function save(p:PreviewProject,bump=false):PreviewProject {
   if(bump)assertVideosIdle(p.id)
   for(const scene of p.scenes)scene.engine=resolvePreviewVideoEngine(scene)
   if(bump){p.revision++;p.approvedRevision=null}
   p.updatedAt=now()
-  const target=planFile(p.id);fs.mkdirSync(path.dirname(target),{recursive:true})
-  const tmp=target+'.'+randomUUID()+'.tmp';fs.writeFileSync(tmp,JSON.stringify(p,null,2));fs.renameSync(tmp,target)
+  writeJsonDurable(planFile(p.id),p)
   return p
 }
 function checkRevision(p:PreviewProject,expected:number) {if(p.revision!==expected)throw new Error('A montagem mudou. Reabra os dados antes de aplicar a alteração.')}
@@ -534,9 +537,8 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     p.approvedRevision=p.revision
     const manifest=productionManifest(p)
     if(!fs.existsSync(manifest.masterPath)||manifest.scenes.some(s=>!fs.existsSync(s.framePath)))throw new Error('Há arquivos faltando no plano. Restaure a mídia antes de aprovar.')
-    const dir=path.join(projectDir(id),'manifests');fs.mkdirSync(dir,{recursive:true})
-    const final=path.join(dir,'revision-'+p.revision+'.json'),temp=final+'.'+randomUUID()+'.tmp'
-    fs.writeFileSync(temp,JSON.stringify(manifest,null,2));fs.renameSync(temp,final)
+    const dir=path.join(projectDir(id),'manifests')
+    writeJsonFsync(path.join(dir,'revision-'+p.revision+'.json'),manifest)
     return save(p)
   }
   return save(p,true)
@@ -1063,7 +1065,6 @@ async function sendReferencesWhileWriting(id:string,writing:Promise<unknown>):Pr
   const end=writing.then(()=>{finished=true},()=>{finished=true})
   try{
     while(!finished&&!pauseRequested.has(id)){
-      await ownerStationGate.assertAllowed()
       if(finished||pauseRequested.has(id))return
       const fixedRules=await savedRules(id)
       if(finished||pauseRequested.has(id))return
@@ -1079,7 +1080,6 @@ async function sendReferencesWhileWriting(id:string,writing:Promise<unknown>):Pr
   }catch{/* o estado de cada referência já foi gravado; a fase de referências trata */}
 }
 async function advanceAutomatic(id:string){
-  await ownerStationGate.assertAllowed()
   // Uma cena pedida pelo usuário está sendo enviada: tenta de novo no próximo ciclo.
   if(active.has(id))return
   let p=syncPreview(id),a=p.automation!

@@ -5,7 +5,6 @@ import { getUserDataPath } from '../../paths'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { getAtlasSupabase } from '../supabase/atlasSupabase'
 import { getActiveElectronCentralBroker } from '../aiStudio/mcp/atlasCentralBroker'
-import { ownerStationGate } from '../security/ownerStationGate'
 import { requireNeuralEnabled } from './NeuralAccessPolicy'
 import { listNeuralEditors } from './NeuralOwnership'
 import { neuralActionSessionGrant as grant, type NeuralActionSession } from './NeuralActionSessionGrant'
@@ -43,7 +42,6 @@ async function resolveActionSession(): Promise<NeuralActionSession | null> {
 }
 
 async function checkedSession(expectedAccountId: string): Promise<NeuralActionSession> {
-  await ownerStationGate.assertAllowed()
   const session = await resolveActionSession()
   grant.observe(session)
   if (!session) throw new Error('Sessão indisponível.')

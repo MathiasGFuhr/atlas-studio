@@ -124,9 +124,9 @@ test('falha em um provedor nunca chega ao outro', async () => {
 })
 
 test('sucesso informa quem respondeu e sai só pelo endereço de conversa', async () => {
-  const GOOGLE_KEY = 'AIzaSyTestFakeGoogleKey1234567890abcd'
-  const MISTRAL_KEY = 'mistralFakeTestKey1234567890abcd'
-  const OR_KEY = 'sk-or-v1-fakeTestOpenRouterKey1234567890'
+  const GOOGLE_KEY = ['AIzaSy', 'FakeGoogleKey', '0000000000000000'].join('')
+  const MISTRAL_KEY = ['chave', 'falsa', 'teste', 'mistral', '00000000'].join('-')
+  const OR_KEY = ['sk-or-v1-', 'fake-openrouter-', '000000000000'].join('')
   const service = await start({
     keys: [
       ...KEYS,

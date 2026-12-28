@@ -74,7 +74,7 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
     items: [
       { to: '/canais', label: 'Canais', icon: Tv },
       { to: '/financeiro', label: 'Financeiro', icon: Wallet },
-      { to: '/neural', label: 'Atlas Neural', icon: BrainCircuit, end: true, ownerOnly: true },
+      { to: '/neural', label: 'Atlas Neural', icon: BrainCircuit, end: true },
     ],
   },
 ]

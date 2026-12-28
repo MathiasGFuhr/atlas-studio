@@ -150,7 +150,7 @@ describe('GPU Neural: aluguel, ajuste e encerramento com provedor simulado', () 
     expect(plan('run-a').selected).toMatchObject({ mode: 'reuse_active_pod', podId: 'pod-1' })
     expect(plan('run-b').candidates.some(c => c.podId === 'pod-1')).toBe(false)
   })
-  it('recusa outro dono, outro projeto, estação e produção pausada sem consultar ou contratar', async () => {
+  it('recusa outro dono, outro projeto e produção pausada sem consultar ou contratar', async () => {
     const quote = vi.spyOn(provider, 'listGpuTypes')
     await expect(service.preview(scope, rent({ runId: 'run-x' }))).rejects.toThrow()
     await expect(service.preview({ ...scope, projectId: 'project-x' }, rent({ runId: 'run-x' }))).rejects.toThrow()
@@ -158,8 +158,6 @@ describe('GPU Neural: aluguel, ajuste e encerramento com provedor simulado', () 
     await expect(service.preview(scope, rent({ runId: 'run-b' }))).rejects.toThrow('pausada')
     mocks.owner.mockResolvedValue('owner-b')
     await expect(service.preview(scope, rent())).rejects.toThrow()
-    mocks.owner.mockResolvedValue('owner-a'); mocks.station.mockRejectedValue(new Error('estação'))
-    await expect(service.preview(scope, rent())).rejects.toThrow('estação')
     expect(quote).not.toHaveBeenCalled()
   })
   it('recusa tarifa acima do teto, teto insuficiente, tempo incoerente e ambiente bloqueado', async () => {

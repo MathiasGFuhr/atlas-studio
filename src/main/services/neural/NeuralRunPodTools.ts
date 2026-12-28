@@ -1,5 +1,4 @@
 import { getDb } from '../../db/database'
-import { ownerStationGate } from '../security/ownerStationGate'
 import { runpodHardDeadlineMs } from '../comfy/runpod/runpodLifecycleSafety'
 import { resolveNeuralOwner } from './NeuralIdentity'
 import { requireNeuralEnabled } from './NeuralAccessPolicy'
@@ -112,7 +111,6 @@ function isOpenEnvironment(row: Row): boolean {
 async function readInventory(scope: NeuralProductionScope): Promise<Inventory | null> {
   if (!scope || !saneId(scope.ownerUserId) || !saneId(scope.projectId)) throw new Error('Escopo RunPod inválido.')
   const { ownerUserId: expectedOwner, projectId: requestedProject } = scope
-  await ownerStationGate.assertAllowed()
   const sessionOwner = await resolveNeuralOwner()
   const owner = requireNeuralEnabled(sessionOwner, expectedOwner)
   const target = resolveNeuralTarget(listNeuralScopeTargets(owner), 'project', requestedProject)

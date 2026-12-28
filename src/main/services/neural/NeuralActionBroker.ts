@@ -5,7 +5,6 @@ import { getDb } from '../../db/database'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import type { ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
 import { classifyKnownOperation } from '../../../shared/costPolicy'
-import { ownerStationGate } from '../security/ownerStationGate'
 import { countEditorExecutions } from '../editor/EditorExecutionFence'
 import { forwardRpcToCentralBroker, getActiveElectronCentralBroker } from '../aiStudio/mcp/atlasCentralBroker'
 import { isNeuralLockId } from '../aiStudio/mcp/neuralTimelineLockAdmission'
@@ -33,7 +32,7 @@ function fail(): never { throw new Error('neural_lock_admission_denied') }
 function assertScope(scope: NeuralActionScope): void {
   if (!isNeuralLockId(scope.ownerUserId) || scope.ownerUserId.toLowerCase() === 'local_default' ||
       !isNeuralLockId(scope.projectId) || !isNeuralLockId(scope.editorProjectId) ||
-      !ownerStationGate.getState().allowed || !isNeuralEnabled(scope.ownerUserId) ||
+      !isNeuralEnabled(scope.ownerUserId) ||
       !listNeuralEditors(scope.ownerUserId).some(e => e.id === scope.editorProjectId && e.musicProjectId === scope.projectId)) fail()
 }
 function canonicalKey(scope: NeuralActionScope, requestId: string): string {
@@ -79,7 +78,6 @@ function onTimeline(scope: NeuralActionScope, input: NeuralTimelineLockInput): b
  */
 export function createNeuralActionBrokerPorts(consent: NeuralActionConsentPorts): NeuralActionMainPorts {
   async function verifyIdentity(scope: NeuralActionScope): Promise<void> {
-    await ownerStationGate.assertAllowed()
     requireNeuralEnabled(await resolveNeuralOwner(), scope.ownerUserId)
     assertScope(scope)
   }
@@ -97,7 +95,7 @@ export function createNeuralActionBrokerPorts(consent: NeuralActionConsentPorts)
   }
 
   return {
-    assertStationAllowed: () => ownerStationGate.assertAllowed(),
+    assertStationAllowed: async () => undefined,
     assertActionsOptIn: owner => consent.assertActionsOptIn(owner),
     assertExplicitConsent: (scope, hash, confirmationId) => consent.assertExplicitConsent(scope, hash, confirmationId),
     async callBroker(suppliedScope, tool, suppliedInput, expectedConsentId, expiresAt) {

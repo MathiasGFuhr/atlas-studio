@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { displayImage, type PreviewReference, type PreviewReferenceJob, type PreviewScene } from '../../../shared/atlasPreview/contracts'
 import type { ProjectCatalogCoverKind } from '../../../shared/projectCatalogCover'
+import { backupPathFor, tryReadJsonDurable } from '../atlasPreview/durableJson'
 
 export type MontageCover = { filePath: string; kind: ProjectCatalogCoverKind }
 type MontagePlan = {
@@ -40,11 +41,14 @@ function montageCovers(plan: MontagePlan): MontageCover[] {
 
 function readMontage(file: string): Montage | null {
   try {
-    const stat = fs.statSync(file)
-    const signature = `${stat.mtimeMs}:${stat.size}`
+    const stat = fs.existsSync(file) ? fs.statSync(file) : fs.existsSync(backupPathFor(file)) ? fs.statSync(backupPathFor(file)) : null
+    if (!stat) { cache.delete(file); return null }
+    const bakStat = fs.existsSync(backupPathFor(file)) ? fs.statSync(backupPathFor(file)) : null
+    const signature = `${stat.mtimeMs}:${stat.size}:${bakStat?.mtimeMs ?? 0}:${bakStat?.size ?? 0}`
     const cached = cache.get(file)
     if (cached?.signature === signature) return cached.montage
-    const plan = JSON.parse(fs.readFileSync(file, 'utf8')) as MontagePlan
+    const plan = tryReadJsonDurable<MontagePlan>(file)
+    if (!plan) { cache.delete(file); return null }
     const montage = typeof plan.sourceProjectId === 'string'
       ? { sourceProjectId: plan.sourceProjectId, updatedAt: String(plan.updatedAt ?? ''), covers: montageCovers(plan) }
       : null

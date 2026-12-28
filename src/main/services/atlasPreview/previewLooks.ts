@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { PreviewConceptIdea, PreviewProject } from '../../../shared/atlasPreview/contracts'
+import { tryReadJsonDurable } from './durableJson'
 
 /** Figurino já usado (ou proposto) em outro clipe do Atlas Preview. */
 export interface PreviewLook {
@@ -15,9 +16,7 @@ export interface PreviewLook {
 }
 
 const MAX_LOOKS = 40
-const readJson = <T>(file: string): T | null => {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')) as T } catch { return null }
-}
+const readJson = <T>(file: string): T | null => tryReadJsonDurable<T>(file)
 
 /** Looks dos outros clipes: primeiro os do mesmo artista, depois os mais recentes. Ideia ainda não aprovada também conta. */
 export function looksFromOtherPreviews(previewDir: string, channelIds: readonly (string | null | undefined)[]): PreviewLook[] {

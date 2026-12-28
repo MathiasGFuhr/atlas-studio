@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto'
 import { getDb } from '../../../db/database'
 import { aiStudioRepository } from '../../../repositories/aiStudioRepository'
 import { defaultRunpodTempPodRegistry } from '../../aiStudio/RunpodTempPodRegistry'
-import { ownerStationGate } from '../../security/ownerStationGate'
 import { requireNeuralEnabled } from '../NeuralAccessPolicy'
 import { resolveNeuralOwner } from '../NeuralIdentity'
 import { listNeuralScopeTargets, resolveNeuralTarget } from '../NeuralOwnership'
@@ -17,7 +16,6 @@ export function deny(message: string): never { throw new QueueDenied(message) }
 export const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 export async function verifyScope(scope: NeuralProductionScope): Promise<string | null> {
-  await ownerStationGate.assertAllowed()
   requireNeuralEnabled(await resolveNeuralOwner(), scope.ownerUserId)
   return resolveNeuralTarget(listNeuralScopeTargets(scope.ownerUserId), 'project', scope.projectId).channelId
 }

@@ -163,13 +163,13 @@ describe('proteções comuns', () => {
     mocks.owner.mockResolvedValue(owner); await expect(studioFamily.preview({ ownerUserId: owner, projectId: 'project-b' }, action)).rejects.toThrow()
     setNeuralEnabled(owner, { expectedAccountId: owner, enabled: false }); await expect(studioFamily.preview(scope, action)).rejects.toThrow()
   })
-  it('estado alterado, autorização revogada ou estação bloqueada após a revisão não têm efeito', async () => {
+  it('estado alterado, autorização revogada ou dono alterado após a revisão não têm efeito', async () => {
     const { fingerprint } = await studioFamily.preview(scope, action)
     musicRepository.update('track-a', { name: 'Mudou na tela' })
     await expect(studioFamily.dispatch(scope, action, fingerprint, request(1), current)).rejects.toBeInstanceOf(NeuralNoEffectError)
     await expect(run(action, 2, async () => { throw new Error('revogado') })).rejects.toBeInstanceOf(NeuralNoEffectError)
-    await expect(run(action, 3, async () => { mocks.allowed.value = false })).rejects.toBeInstanceOf(NeuralNoEffectError)
-    mocks.allowed.value = true
+    await expect(run(action, 3, async () => { setNeuralEnabled(owner, { expectedAccountId: owner, enabled: false }) })).rejects.toBeInstanceOf(NeuralNoEffectError)
+    setNeuralEnabled(owner, { expectedAccountId: owner, enabled: true })
     await expect(run(action, 4, async () => { activeDb.prepare("UPDATE ai_studio_runs SET owner_user_id='owner-b' WHERE id=?").run(runId) })).rejects.toBeInstanceOf(NeuralNoEffectError)
     expect(musicRepository.get('track-a')?.name).toBe('Mudou na tela')
   })

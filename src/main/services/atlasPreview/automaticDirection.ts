@@ -218,7 +218,7 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   const floor:Insert={title:'Luz rasante no piso',shot:'Extreme low-angle macro along the floor of this set, warm light raking across the surface texture, background dissolved into soft bokeh',motion:'Slow lateral slider move at floor height with a gentle light change'}
   const material:Insert={title:'Textura do cenário',shot:'Tight 85mm detail of the scenery material of this set, light grazing its surface and slowly revealing relief and color',motion:'Light slides slowly across the material, camera drifting sideways'}
   const surroundings:Insert={title:'Entorno do cenário',shot:'Quiet detail of the surroundings of this set: architecture, window, foliage or sky, whichever truly belongs to the location in the set photo, in the same light',motion:'Gentle drift with natural movement of air and light'}
-  const sky:Insert={title:'Céu do lugar',shot:'Real sky above this place at the same time of day as the set photo, with rooftops, treetops or hills of the region along the lower edge',motion:'Clouds and leaves move at natural speed, camera locked'}
+  const sky:Insert={title:'Céu do lugar',shot:'Real sky above this place at the same time of day as the set photo, with rooftops, treetops or hills of the region along the lower edge',motion:'Slow crane rise while clouds and leaves move at natural speed'}
   const inserts:Insert[]={show:[place,surroundings,sky],dvd:[place,surroundings,sky],studio:[surroundings,material,sky],acoustic:[surroundings,material,floor,sky],solo:[surroundings,material,sky],clip:[surroundings,material,sky]}[config.presentation]
   // Clipe com história: em duas de cada três coberturas o cantor aparece vivendo a letra, sem cantar.
   const story=tellsStory(config.presentation)
@@ -229,7 +229,7 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   ]
   let storyCount=0
   const stageFar:Insert[]=[
-    {title:'Palco de longe',shot:config.audience?'Extreme wide 24mm shot from the very back of the audience, above a dark sea of heads, the whole lit stage small in the distance with light beams reaching over the crowd':'Extreme wide 24mm shot from far in front of the stage, the whole lit stage small in the surrounding darkness with light beams reaching out',motion:'Camera locked on a tripod'},
+    {title:'Palco de longe',shot:config.audience?'Extreme wide 24mm shot from the very back of the audience, above a dark sea of heads, the whole lit stage small in the distance with light beams reaching over the crowd':'Extreme wide 24mm shot from far in front of the stage, the whole lit stage small in the surrounding darkness with light beams reaching out',motion:'Very slow lateral crane drift'},
     {title:'O palco inteiro aceso',shot:'Distant wide shot from a high side position far from the stage, the complete stage and lighting rig glowing against the dark surroundings, beams crossing in light haze',motion:'Very slow high lateral drift'},
     {title:'Luzes do palco ao longe',shot:'Extreme wide symmetrical view from far away at eye level, the bright stage centered and small, light spilling over everything in front of it',motion:'Barely perceptible slow rise'},
   ]
@@ -294,7 +294,7 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
       baseTrack='singer'
       const solo=soloVoice(voice,layout),duo=singers.length>1&&!solo,who=solo?.name??singers[0].name
       // O plano nasce no fim, quando já se sabe quais falas viraram uma tomada só: antes disso, vizinhas podiam repetir o ângulo.
-      add('singer',section+' · '+(duo?'Dupla':solo?solo.name:'Voz'),start,end,'Chest-up close-up',duo?camera(n).id:closeCamera(layout,who)??camera(n).id,[solo?voice==='secondary'?'singer2':'singer':group,...(story?['stage']:['front','microphone'])],['Slow dolly-in','Subtle lateral slide','Gentle camera hold'][n],section,lyric,false,undefined,false,voice)
+      add('singer',section+' · '+(duo?'Dupla':solo?solo.name:'Voz'),start,end,'Chest-up close-up',duo?camera(n).id:closeCamera(layout,who)??camera(n).id,[solo?voice==='secondary'?'singer2':'singer':group,...(story?['stage']:['front','microphone'])],['Slow arc around the performer','Subtle lateral slide','Slow crane rise beside the performer'][n],section,lyric,false,undefined,false,voice)
       result.at(-1)!.spec.trigger=seg?.trigger??null
     }else if(crowd){
       baseTrack='audience'
@@ -319,7 +319,7 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
       const match=soloPlayer(musicians,cut.editorSubtype)??(seg?.trigger==='drum_fill'?musicians.find(m=>/bater|drum/i.test(m.name)):['solo','riff'].includes(seg?.trigger??'')?musicians.find(m=>/guit|viol|guitar/i.test(m.name)):undefined)
       const m=match??musicians[(seed+i)%musicians.length]
       // Usa apenas BandSheet + cenário vazio para focar no músico/instrumento sem puxar o cantor cantando.
-      add('band',section+' · '+m.name,start,end,`Cinematic ${['low-angle 50mm','three-quarter front 65mm','tight 85mm instrument-and-face'][n]} performance shot focused strictly on ${m.name} playing their exact instrument at the assigned position, excluding the lead singer from the frame`,closeCam(m.id)??camera(n).id,['band','stage'],['Low lateral tracking','Slow push toward instrument','Subtle rack focus'][n],section,'',false,choice?['band']:['band','broll'])
+      add('band',section+' · '+m.name,start,end,`Cinematic ${['low-angle 50mm','three-quarter front 65mm','tight 85mm instrument-and-face'][n]} performance shot focused strictly on ${m.name} playing their exact instrument at the assigned position, excluding the lead singer from the frame`,closeCam(m.id)??camera(n).id,['band','stage'],['Low lateral tracking','Slow push toward instrument','Short arc around the instrument'][n],section,'',false,choice?['band']:['band','broll'])
     }
     baseScene.push(result.at(-1))
     baseMeta.push({track:baseTrack,start,end,vocal,crowd,section,lyric,seg,cutIndex:i,voice,choice})

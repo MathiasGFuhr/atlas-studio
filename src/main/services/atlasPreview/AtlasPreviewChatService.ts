@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import fs from 'node:fs'
 import path from 'node:path'
 import type {
   PreviewAiAction,
@@ -108,6 +107,8 @@ function norm(value: string): string {
     .trim()
 }
 
+import { hasDurableJson, readJsonDurable, writeJsonDurable } from './durableJson'
+
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v))
 }
@@ -119,9 +120,8 @@ function chatFile(previewId: string): string {
 function readMessages(previewId: string): PreviewAiChatMessage[] {
   try {
     const file = chatFile(previewId)
-    if (!fs.existsSync(file)) return []
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown
-    if (!Array.isArray(parsed)) return []
+    if (!hasDurableJson(file)) return []
+    const parsed = readJsonDurable<unknown[]>(file, Array.isArray)
     return parsed
       .filter((item): item is PreviewAiChatMessage => {
         if (!item || typeof item !== 'object') return false
@@ -140,11 +140,7 @@ function readMessages(previewId: string): PreviewAiChatMessage[] {
 }
 
 function writeMessages(previewId: string, messages: PreviewAiChatMessage[]): void {
-  const target = chatFile(previewId)
-  fs.mkdirSync(path.dirname(target), { recursive: true })
-  const tmp = `${target}.${randomUUID()}.tmp`
-  fs.writeFileSync(tmp, JSON.stringify(messages.slice(-MAX_MESSAGES), null, 2), 'utf8')
-  fs.renameSync(tmp, target)
+  writeJsonDurable(chatFile(previewId), messages.slice(-MAX_MESSAGES))
 }
 
 export function listPreviewAiProviders(deps: PreviewChatRuntimeDeps = {}): PreviewAiProviderStatus[] {
@@ -835,7 +831,7 @@ export function executePreviewAiActions(params: {
         const videoPrompt =
           action.videoPrompt?.trim() ||
           (action.track === 'singer'
-            ? 'Subtle cinematic dolly-in. Sing precisely in sync with the original audio; keep mouth clearly visible.'
+            ? 'Slow cinematic slider move, always at the same distance. Sing precisely in sync with the original audio; keep mouth clearly visible.'
             : singing
               ? 'Smooth cinematic camera motion. The crowd sings along naturally with the vocals.'
               : 'Smooth cinematic camera motion. Pure non-vocal cutaway; no singing, no vocal lip movement.')

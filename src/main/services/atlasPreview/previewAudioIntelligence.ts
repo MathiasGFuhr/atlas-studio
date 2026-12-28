@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { PreviewCaption } from '../../../shared/atlasPreview/contracts'
 import { getUserDataPath } from '../../paths'
 import { resolveFfmpegPath, runFfmpegResult } from '../audio/ffmpeg'
+import { tryReadJsonDurable, writeJsonFsync } from './durableJson'
 
 const AUDIO_INTEL_VERSION = 1
 const ANALYSIS_SR = 16_000
@@ -596,15 +597,9 @@ export async function analyzePreviewAudioForAi(params: {
     .slice(0, 12)
   const fileFingerprint = `${AUDIO_INTEL_VERSION}:${path.resolve(targetPath)}:${stat.size}:${Math.round(stat.mtimeMs)}:${captionsHash}`
 
-  if (fs.existsSync(cachePath)) {
-    try {
-      const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8')) as PreviewAudioIntelligence
-      if (cached.schemaVersion === AUDIO_INTEL_VERSION && cached.fileFingerprint === fileFingerprint) {
-        return { intelligence: cached, cachePath, stemsDir: stems.stemsDir }
-      }
-    } catch {
-      /* recria cache */
-    }
+  const cached = tryReadJsonDurable<PreviewAudioIntelligence>(cachePath)
+  if (cached && cached.schemaVersion === AUDIO_INTEL_VERSION && cached.fileFingerprint === fileFingerprint) {
+    return { intelligence: cached, cachePath, stemsDir: stems.stemsDir }
   }
 
   const samples = await decodeAudioToMono16k(targetPath)
@@ -625,8 +620,7 @@ export async function analyzePreviewAudioForAi(params: {
   })
 
   try {
-    fs.mkdirSync(path.dirname(cachePath), { recursive: true })
-    fs.writeFileSync(cachePath, JSON.stringify(intelligence, null, 2), 'utf8')
+    writeJsonFsync(cachePath, intelligence)
   } catch {
     /* não bloqueia resposta se disco estiver protegido */
   }

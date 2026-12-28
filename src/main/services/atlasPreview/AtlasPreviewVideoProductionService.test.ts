@@ -176,6 +176,15 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     expect((await getPreviewVideos('preview'))?.comfyGpu).toEqual({off:true})
     await controlPreviewVideos('preview',1,'pause',false)
   })
+  it('recupera automaticamente state.json zerado por queda usando a cópia .bak',async()=>{
+    await preparePreviewVideos('preview',1)
+    const stateFile=path.join(mock.root,'video-production','state.json')
+    fs.writeFileSync(stateFile,Buffer.alloc(147_320,0))
+    const recovered=await getPreviewVideos('preview')
+    expect(recovered?.previewId).toBe('preview')
+    expect(recovered?.scenes).toHaveLength(2)
+    expect(JSON.parse(fs.readFileSync(stateFile,'utf8')).previewId).toBe('preview')
+  })
   it('libera um vídeo incerto só com clique confirmado e sem reenviar nada',async()=>{
     mock.p.scenes=[mock.p.scenes[1]];Object.assign(mock.p.scenes[0],{start:0,end:4});mock.p.duration=4
     await preparePreviewVideos('preview',1);await controlPreviewVideos('preview',1,'start',true);await tick()
@@ -279,6 +288,40 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     expect(await singer(3)).toMatchObject({status:'ready',prompt:former})
     mock.p.revision=mock.p.approvedRevision=4;mock.p.scenes[0].videoPrompt='Fast orbit'
     expect((await singer(4)).status).toBe('waiting')
+  })
+  it('o texto que causava zoom é trocado nas cenas que falharam e não cobra de novo as prontas',async()=>{
+    const file=path.join(mock.root,'video-production','state.json')
+    const former='VOCAL PERFORMANCE PRIORITY: x.\nSlow dolly.\nFollow only the camera move described, slowly and smoothly. The face stays large and sharp.\nAnimate the exact approved first frame in one continuous shot: same faces.'
+    const save=async(patch:object)=>{
+      const state=(await preparePreviewVideos('preview',1))!
+      Object.assign(state.scenes.find(s=>s.sceneId==='cantor')!,{prompt:former,fingerprint:'antigo',...patch})
+      fs.writeFileSync(file,JSON.stringify(state))
+    }
+    const singer=async(revision:number)=>(await preparePreviewVideos('preview',revision)).scenes.find(s=>s.sceneId==='cantor')!
+    await save({status:'failed'})
+    expect((await singer(1)).prompt).toContain('the same size in the picture')
+    await save({status:'ready',video:{path:sourceVideo,url:'u',duration:8,width:1600,height:896,fps:30}})
+    mock.p.revision=mock.p.approvedRevision=2
+    expect(await singer(2)).toMatchObject({status:'ready',prompt:former})
+    mock.p.revision=mock.p.approvedRevision=3;mock.p.scenes[0].videoPrompt='He turns to the band'
+    expect((await singer(3)).status).toBe('waiting')
+  })
+  it('o texto com câmera parada da 2.0.161 é trocado no que falhou e não cobra de novo as prontas',async()=>{
+    const file=path.join(mock.root,'video-production','state.json')
+    const former='One continuous take that starts on the supplied opening frame and keeps its composition to the end.\nVOCAL PERFORMANCE PRIORITY: x.\nCamera: steady on a tripod, at the same distance from the singer for the whole take.\nBring the supplied opening frame to life in one continuous take: the same faces.'
+    const save=async(patch:object)=>{
+      const state=(await preparePreviewVideos('preview',1))!
+      Object.assign(state.scenes.find(s=>s.sceneId==='cantor')!,{prompt:former,fingerprint:'antigo',...patch})
+      fs.writeFileSync(file,JSON.stringify(state))
+    }
+    const singer=async(revision:number)=>(await preparePreviewVideos('preview',revision)).scenes.find(s=>s.sceneId==='cantor')!
+    await save({status:'failed'})
+    expect((await singer(1)).prompt).not.toContain('tripod')
+    await save({status:'ready',video:{path:sourceVideo,url:'u',duration:8,width:1600,height:896,fps:30}})
+    mock.p.revision=mock.p.approvedRevision=2
+    expect(await singer(2)).toMatchObject({status:'ready',prompt:former})
+    mock.p.revision=mock.p.approvedRevision=3;mock.p.scenes[0].videoPrompt='He turns to the band'
+    expect((await singer(3)).status).toBe('waiting')
   })
   it('does not initiate a second engine when the approved revision changes during production',async()=>{
     await preparePreviewVideos('preview',1)

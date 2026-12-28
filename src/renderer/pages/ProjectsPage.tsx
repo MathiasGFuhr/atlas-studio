@@ -49,7 +49,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
   const [clipStates, setClipStates] = useState<ClipStates>({})
   const [clipFor, setClipFor] = useState<{ id: string; channelId: string; name: string } | null>(null)
   const [importing, setImporting] = useState(false)
-  const { allowed: canMakeClip } = useOptionalOwnerStationAccess()
+  const { allowed: canUseLiveDirector } = useOptionalOwnerStationAccess()
   const loadSeq = useRef(0)
   const titleRef = useRef<HTMLHeadingElement>(null)
 
@@ -240,7 +240,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
       const track = await api.music.import(null, channelId)
       if (!track?.projectId) return
       notifyProjectsChanged()
-      if (canMakeClip) setClipFor({ id: track.projectId, channelId, name: track.name })
+      if (canUseLiveDirector) setClipFor({ id: track.projectId, channelId, name: track.name })
       else navigate(projectPath(projectType, track.projectId))
     } catch (error) {
       pushError(error, 'Não foi possível importar a música.')
@@ -353,7 +353,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
                 {newSongs.length > 0 && (
                   <section aria-labelledby="musicas-novas">
                     <h2 id="musicas-novas" className="mb-2 font-display text-base font-semibold text-text">Músicas novas <span className="tabular-nums text-muted">{newSongs.length}</span></h2>
-                    <NewSongs items={newSongs} canMakeClip={canMakeClip} onChange={applyInbox} />
+                    <NewSongs items={newSongs} canMakeClip onChange={applyInbox} />
                   </section>
                 )}
                 {([['em-andamento', 'Em andamento', lists.inProgress], ['agendados', 'Agendados', lists.scheduled], ['prontos', 'Prontos', lists.done]] as const).map(([id, title, list]) => list.length > 0 && (

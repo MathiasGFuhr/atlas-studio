@@ -10,14 +10,15 @@ describe('caminhos do clipe', () => {
     expect(liveClipPath({ id: 'a', channelId: 'c1' })).toBe('/live-director?cantor=channel%3Ac1&show=a')
   })
 
-  it('usa o clipe como tela inicial do projeto, e os cortes para quem não tem acesso ao clipe', () => {
+  it('usa o Atlas Preview como tela inicial do projeto para qualquer usuário', () => {
     const project = { id: 'a', channelId: 'c1' }
     expect(projectHomePath(project, true, { a: { previewId: 'p1', liveShow: true, exported: false } })).toBe(previewClipPath(project, 'p1'))
     expect(projectHomePath(project, true, {})).toBe(previewClipPath(project, null))
-    expect(projectHomePath(project, false, {})).toBe('/musica/projetos/a?aba=cuts')
+    expect(projectHomePath(project, false, {})).toBe(previewClipPath(project, null))
+    expect(projectHomePath(project, false, { a: { previewId: null, liveShow: true, exported: false } })).toBe(previewClipPath(project, null))
   })
 
-  it('abre no Live Director o projeto que só tem um show', () => {
+  it('abre no Live Director o projeto que só tem um show na estação autorizada', () => {
     const project = { id: 'a', channelId: 'c1' }
     expect(projectHomePath(project, true, { a: { previewId: null, liveShow: true, exported: false } })).toBe(liveClipPath(project))
   })

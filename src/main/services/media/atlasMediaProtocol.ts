@@ -16,7 +16,6 @@ import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { isInsideEditorRoot } from '../editor/editorMedia'
 import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 import { getUserDataPath } from '../../paths'
-import { ownerStationGate } from '../security/ownerStationGate'
 import { ATLAS_MEDIA_SCHEME, isAllowedImagePath } from './localImageUrl'
 import { getImageThumbnail, parseThumbWidth } from './imageThumbnails'
 
@@ -158,7 +157,7 @@ function checkCachedDynamicMedia(resolved: string, isAudio: boolean, cache: Allo
 function isAllowedMediaPath(resolved: string): boolean {
   const previewRoot = path.join(getUserDataPath(), 'atlas-preview')
   if (isInsideRoot(resolved, previewRoot)) {
-    if (!ownerStationGate.getState().allowed || !MEDIA_TYPES[path.extname(resolved).toLowerCase()]) return false
+    if (!MEDIA_TYPES[path.extname(resolved).toLowerCase()]) return false
     try {
       const relative = path.relative(fs.realpathSync(previewRoot), fs.realpathSync(resolved))
       return Boolean(relative) && !relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)

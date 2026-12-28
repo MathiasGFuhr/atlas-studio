@@ -183,12 +183,12 @@ describe('Produção de vídeo do Atlas Preview',()=>{
     expect(fullyCovered(base,[base,a,gap])).toBe(false)
   })
   it('reuses specialized LTX performance with the selected frame and camera; preserves time-coded directions',()=>{
-    const s=scene({videoPrompt:'Slow dolly in',motion:[{start:1,end:3,camera:'Dolly',action:'Tilt upward'}]})
+    const s=scene({videoPrompt:'Slow dolly in',motion:[{start:1,end:3,camera:'Dolly',action:'Raises one hand'}]})
     const p={...project([s]),approvedRevision:1,captions:[{start:2,end:5,text:'Não inserir esta letra'}]}
     const prompt=buildPreviewVideoPrompt(p,s,'ltx-2.3-hq-a')
     expect(prompt).toMatch(/mouth|lip|jaw/i)
-    expect(prompt).toContain('Tilt upward')
-    expect(prompt).toContain('approved first frame')
+    expect(prompt).toContain('1.00–3.00s: Raises one hand')
+    expect(prompt).toContain('supplied opening frame')
     expect(prompt).not.toContain('Não inserir esta letra')
     expect(planPreviewVideos(p).scenes[0]).toMatchObject({framePath:'/i.png',engine:'comfy',status:'waiting'})
     expect(()=>planPreviewVideos({...p,revision:2})).toThrow()

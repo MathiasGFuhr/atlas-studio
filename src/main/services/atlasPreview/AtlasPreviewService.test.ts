@@ -1323,6 +1323,22 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    expect(p.automation?.status).toBe('frames')
  })
 
+ it('recupera automaticamente plan.json preenchido com bytes nulos a partir de plan.json.bak',async()=>{
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
+   p=await patchPreview(p.id,p.revision,{kind:'mode',mode:'assisted'})
+   const planPath=path.join(mocks.root,'atlas-preview',p.id,'plan.json')
+   const bakPath=planPath+'.bak'
+   expect(fs.existsSync(bakPath)).toBe(true)
+
+   // Simula queda repentina no NTFS que zera plan.json mantendo o tamanho
+   fs.writeFileSync(planPath,Buffer.alloc(352_070,0))
+   const recovered=readPreviewPlan(p.id)
+   expect(recovered.id).toBe(p.id)
+   expect(catalogPreview().previews.some(item=>item.id===p.id)).toBe(true)
+   // Arquivo principal restaurado em disco
+   expect(JSON.parse(fs.readFileSync(planPath,'utf8')).id).toBe(p.id)
+ })
+
  it('trocar a referência do cantor no início limpa o figurino antigo da ideia, invalida ângulos dependentes e nunca herda a referência antiga',async()=>{
    vi.useFakeTimers();castFixture()
    const concept={

@@ -448,8 +448,8 @@ export default function App() {
                 <Route path={`${MUSIC_AI_STUDIO_PATH}/:runId`} element={<AiClipRouteGate />} />
                 <Route path="/flow" element={<Navigate to="/musica" replace />} />
 
-                <Route path="/neural" element={<OwnerStationRouteGate><AtlasNeuralPage /></OwnerStationRouteGate>} />
-                <Route path="/atlas-preview" element={<OwnerStationRouteGate><AtlasPreviewPage /></OwnerStationRouteGate>} />
+                <Route path="/neural" element={<AtlasNeuralPage />} />
+                <Route path="/atlas-preview" element={<AtlasPreviewPage />} />
                 <Route path="/live-director" element={<OwnerStationRouteGate><LiveDirectorPage /></OwnerStationRouteGate>} />
                 <Route path="/canais" element={<ChannelsPage />} />
                 <Route path="/canais/agenda" element={<ChannelAgendaPage />} />

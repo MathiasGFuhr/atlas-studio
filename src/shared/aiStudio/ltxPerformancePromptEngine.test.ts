@@ -171,3 +171,15 @@ describe('ltxPerformancePromptEngine — geradores especializados de performance
     expect(plan.arms[4]!.includesLyrics).toBe(true)
   })
 })
+
+describe('sem frases negativas no texto do LTX', () => {
+  const modes = ['singing', 'speech', 'vocalise', 'duet', 'choir', 'vocal_pause', 'drums', 'electric_guitar', 'acoustic_guitar', 'bass', 'violin', 'other_instrument'] as const
+  it.each(modes)('%s', (mode) => {
+    const { prompt } = buildSpecializedLtxPerformancePrompt({
+      mode, workflowPreset: 'ltx-2.3-hq-a', generationDurationSec: 6, vocalIntervals: [],
+      baseVisualPrompt: 'Warm stage light on the wooden wall, no smoke. No cuts, no morphing. The band never stops playing.',
+    })
+    expect(prompt).not.toMatch(/\b(no|not|never|without|avoid|zero)\b/i)
+    expect(prompt).toContain('Warm stage light on the wooden wall')
+  })
+})

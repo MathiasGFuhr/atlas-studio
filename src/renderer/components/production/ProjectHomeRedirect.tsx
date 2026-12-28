@@ -19,7 +19,7 @@ export function ProjectHomeRedirect({ project }: { project: Project }) {
     let live = true
     async function open() {
       try {
-        const states = allowed ? (await api.projects.clipStates?.()) ?? {} : {}
+        const states = (await api.projects.clipStates?.()) ?? {}
         if (live) navigate(projectHomePath(project, allowed, states), { replace: true })
       } catch (error) {
         if (!live) return
