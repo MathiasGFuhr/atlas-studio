@@ -2,8 +2,8 @@ import type { ComfyBuiltInPreset } from '../comfyWorkflows'
 import type { PreviewPresentation } from './presentations'
 import type { PreviewVideoFile } from './videoProduction'
 
-/** Aplauso ou silêncio no fim de cada música. A última também tem: assim a ordem muda sem refazer nada. */
-export const SHOW_BREATH_SECONDS = 5
+/** Entre uma música e outra a imagem apaga e acende, e o som desce e sobe. As músicas não se sobrepõem. */
+export const SHOW_FADE = { imageOut: 1, imageIn: 1, soundOut: 2, soundIn: 0.5 }
 export const SHOW_MIN_SONGS = 2
 export const SHOW_MAX_SONGS = 4
 /** Clipe com história e solo contam uma música só. */
@@ -36,8 +36,6 @@ export interface PreviewShow {
   videos: { status: 'idle' | 'running' | 'paused'; queue: { previewId: string; revision: number }[] }
   preset: ComfyBuiltInPreset
   proof?: ShowProof
-  /** Áudio de aplauso escolhido pela pessoa, dentro da pasta do show. */
-  applausePath?: string
   /** Aviso por música. */
   notes: Record<string, string>
   /** Ordem usada para escrever as ideias: mudar depois não reescreve cenas. */
@@ -47,7 +45,7 @@ export interface PreviewShow {
   createdAt: string
   updatedAt: string
 }
-export type ShowSongState = 'waiting' | 'needs-voices' | 'creating' | 'review' | 'approved' | 'videos' | 'ready' | 'problem'
+export type ShowSongState = 'waiting' | 'needs-voices' | 'creating' | 'paused' | 'review' | 'approved' | 'videos' | 'ready' | 'problem'
 export interface ShowSong {
   previewId: string
   name: string
@@ -68,8 +66,6 @@ export interface PreviewShowView {
   /** Músicas que ainda faltam para montar. */
   missing: string[]
 }
-
-export const songLength = (p: { duration: number; songDuration?: number }) => p.songDuration ?? p.duration
 
 export function songOffsets(durations: readonly number[]): number[] {
   let at = 0
@@ -98,8 +94,10 @@ export function showRole(index: number, total: number): ShowRole {
 
 const TARGET_LUFS = -14
 const PEAK_LIMIT = -1
+/** O volume de um clipe do Editor vai até 2 vezes. */
+const MAX_BOOST = 6
 /** Ganho fixo por música, sem compressão. Se uma não alcança o alvo sem estourar, todas descem até ela. */
 export function showGains(songs: readonly { lufs: number; truePeak: number }[]): number[] {
-  const target = Math.min(TARGET_LUFS, ...songs.map((s) => s.lufs + PEAK_LIMIT - s.truePeak))
+  const target = Math.min(TARGET_LUFS, ...songs.map((s) => s.lufs + Math.min(MAX_BOOST, PEAK_LIMIT - s.truePeak)))
   return songs.map((s) => Math.round((target - s.lufs) * 100) / 100 + 0)
 }

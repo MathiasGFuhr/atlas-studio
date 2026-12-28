@@ -231,8 +231,6 @@ export interface PreviewProject {
   secondaryChannelId?: string|null;
   /** Música de um show: divide o visual com as outras e é montada junto com elas. */
   showId?: string;
-  /** Duração da música sem o respiro do show, que `duration` inclui. */
-  songDuration?: number;
   approvedRevision: number|null; flowProjectId: string|null; flowBatchId: string|null; createdAt: string; updatedAt: string
 }
 /** Projeto criado pela música tem o nome dela: não repete. */

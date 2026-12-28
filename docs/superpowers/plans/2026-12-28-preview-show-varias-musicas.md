@@ -4,7 +4,7 @@
 
 **Goal:** criar, ao lado do clipe de uma música, um show com 2 a 4 músicas no mesmo cenário, montado como um vídeo só no Editor.
 
-**Architecture:** cada música é um `PreviewProject` normal, com `showId` e `songDuration`. Um registro `PreviewShow` guarda a ordem, a música que define o visual (`leadId`) e as filas de imagens e vídeos. Serviços novos ficam em arquivos próprios; os atuais recebem só ganchos que não fazem nada sem `showId`.
+**Architecture:** cada música é um `PreviewProject` normal, com `showId`. Um registro `PreviewShow` guarda a ordem, a música que define o visual (`leadId`) e as filas de imagens e vídeos. Serviços novos ficam em arquivos próprios; os atuais recebem só ganchos que não fazem nada sem `showId`.
 
 **Tech Stack:** TypeScript, Electron IPC, zod, React, ffmpeg (`runFfmpeg`), Vitest. Nenhuma dependência nova.
 
@@ -15,7 +15,7 @@
 - Preview sem `showId` se comporta exatamente como hoje; os testes atuais não mudam.
 - 2 a 4 músicas, todas do mesmo cantor; segundo cantor opcional e igual em todas.
 - Tipos no show: `show`, `dvd`, `studio`, `acoustic`. Sem `autoPresentation`.
-- Respiro de 5 s no fim de toda música, inclusive a última.
+- Entre músicas, só fade (imagem 1 s + 1 s, som 2 s + 0,5 s), aplicado nos clipes do Editor. Sem aplauso e sem respiro.
 - Vídeo só começa com confirmação explícita, uma música por vez.
 - Nunca sobrescrever um projeto do Editor: montar de novo cria outro.
 - Qualidade (seção "Qualidade de DVD" do desenho): Full HD no show, prova antes do lote, vídeo conferido pela IA, volume e cor iguais. Nada disso gera ou refaz vídeo sem clique.
@@ -38,7 +38,7 @@
 
 **Files:**
 - Create: `src/shared/atlasPreview/show.ts`, `src/shared/atlasPreview/show.test.ts`
-- Modify: `src/shared/atlasPreview/contracts.ts` (`PreviewProject`: `showId?: string`, `songDuration?: number`; `PreviewCatalogItem`: `showId?: string`)
+- Modify: `src/shared/atlasPreview/contracts.ts` (`PreviewProject`: `showId?: string`; `PreviewCatalogItem`: `showId?: string`)
 
 **Interfaces — Produces:**
 
@@ -60,7 +60,6 @@ export interface PreviewShow {
 export type ShowSongState = 'waiting' | 'needs-voices' | 'creating' | 'review' | 'approved' | 'videos' | 'ready' | 'problem'
 export interface ShowSong { previewId: string; name: string; duration: number; state: ShowSongState; staleVisual: boolean; note?: string; scenes: number; readyVideos: number }
 export interface PreviewShowView { show: PreviewShow; songs: ShowSong[]; canAssemble: boolean; missing: string[] }
-export const songLength = (p: { duration: number; songDuration?: number }) => p.songDuration ?? p.duration
 export function songOffsets(durations: number[]): number[]
 export function nextImageSong(leadReady: boolean, songs: ShowSong[], leadId: string): string | null
 export function moveSong(songs: string[], from: number, to: number): string[]
@@ -70,8 +69,6 @@ export function moveSong(songs: string[], from: number, to: number): string[]
 
 ```ts
 expect(songOffsets([10, 20, 30])).toEqual([0, 10, 30])
-expect(songLength({ duration: 15, songDuration: 10 })).toBe(10)
-expect(songLength({ duration: 15 })).toBe(15)
 expect(moveSong(['a', 'b', 'c'], 2, 0)).toEqual(['c', 'a', 'b'])
 const song = (previewId: string, state: ShowSongState) => ({ previewId, name: previewId, duration: 10, state, staleVisual: false, scenes: 0, readyVideos: 0 })
 expect(nextImageSong(false, [song('a', 'creating'), song('b', 'waiting')], 'a')).toBeNull()            // visual ainda não pronto
@@ -86,51 +83,19 @@ expect(nextImageSong(true, [song('a', 'review'), song('b', 'needs-voices'), song
 - [ ] **Step 4:** mesmo comando → PASS
 - [ ] **Step 5:** commit `feat(preview): contrato do show com várias músicas`
 
-### Task 2: Áudio da música com respiro e aplauso
+### Task 2: Volume igual entre as músicas
 
-**Files:** Create `src/main/services/atlasPreview/showAudio.ts`, `showAudio.test.ts`
+**Files:** Create `src/main/services/atlasPreview/showLoudness.ts`, `showLoudness.test.ts`
 
-**Interfaces — Produces:**
+**Interfaces — Produces:** `export async function measureLoudness(file: string): Promise<{ lufs: number; truePeak: number }>`
 
-```ts
-export function renderApplause(seconds: number, seed: number, sampleRate?: number): { left: Float32Array; right: Float32Array }
-export async function buildSongWithBreath(input: { source: string; songDuration: number; applause: boolean; applauseFile?: string; gainDb: number; target: string; seed: number }): Promise<void>
-export async function measureLoudness(file: string): Promise<{ lufs: number; truePeak: number }>   // ffmpeg ebur128=peak=true
-export function showGains(songs: { lufs: number; truePeak: number }[]): number[]
-```
+O aplauso e o áudio com respiro foram retirados a pedido do usuário. O ganho de `showGains` vira o volume do clipe da música na montagem (até 2 vezes).
 
-Algoritmo do aplauso (determinístico pela semente): 70 pessoas, cada uma batendo de 3,0 a 4,8 vezes por segundo com variação de ±12%; cada palma é ruído de 8 a 14 ms com queda exponencial, filtrado entre 900 e 2200 Hz, com posição estéreo e volume próprios. Subida de 0,8 s, descida no 1,8 s final, pico normalizado em 0,5.
-
-`buildSongWithBreath`: música em 0 s sem alteração; aplauso entra 1,5 s antes do fim; mistura sem normalizar, com `alimiter=limit=0.95`; saída `pcm_s16le`, 48 kHz, estéreo, exatamente `songDuration + SHOW_BREATH_SECONDS`. Sem plateia, o respiro é silêncio.
-
-`showGains`: ganho fixo por música, sem compressão. Alvo de −14 LUFS; se alguma não chega lá sem passar de −1 dBTP, o alvo de todas desce até o nível que essa alcança. `applauseFile`, quando existe, substitui o aplauso criado.
-
-- [ ] **Step 1: Testes**
-
-```ts
-const a = renderApplause(6.5, 7), b = renderApplause(6.5, 7)
-expect(a.left).toEqual(b.left)
-expect(renderApplause(6.5, 8).left).not.toEqual(a.left)
-expect(a.left.length).toBe(6.5 * 48000)
-const peak = (v: Float32Array) => v.reduce((m, x) => Math.max(m, Math.abs(x)), 0)
-expect(Math.max(peak(a.left), peak(a.right))).toBeCloseTo(0.5, 2)
-expect(peak(a.left.slice(-480))).toBeLessThan(0.02)   // termina em silêncio
-```
-
-`showGains`:
-
-```ts
-expect(showGains([{ lufs: -14, truePeak: -1 }, { lufs: -20, truePeak: -8 }])).toEqual([0, 6])
-expect(showGains([{ lufs: -14, truePeak: -1 }, { lufs: -20, truePeak: -3 }])).toEqual([-4, 2])   // alvo comum de -18
-```
-
-Com ffmpeg disponível (`it.skipIf(!ffmpegAvailable)`): um tom de 10 s gera um WAV de 15,00 s ± 0,02; com `gainDb: 0`, os primeiros 8 s têm diferença máxima de 0,01 em relação ao tom; com `applause: false`, de 10,1 s a 15 s o pico é 0.
-
-- [ ] **Step 2:** `npx vitest run src/main/services/atlasPreview/showAudio.test.ts` → FAIL
-- [ ] **Step 3:** implementar
-- [ ] **Step 4:** mesmo comando → PASS
-- [ ] **Step 5:** gerar uma amostra de 10 s e enviar ao usuário para ele aprovar de ouvido. Se for recusada, só `renderApplause` muda; as tarefas seguintes não esperam.
-- [ ] **Step 6:** commit `feat(preview): respiro com aplauso no fim de cada música do show`
+- [ ] **Step 1: Teste:** um tom gravado 6 dB mais baixo mede 6 LUFS a menos
+- [ ] **Step 2:** `npx vitest run src/main/services/atlasPreview/showLoudness.test.ts` → FAIL
+- [ ] **Step 3:** implementar com o filtro `ebur128`
+- [ ] **Step 4:** mesmo teste → PASS
+- [ ] **Step 5:** commit `feat(preview): mede o volume das músicas do show`
 
 ### Task 3: Criar, guardar, listar e excluir o show
 
@@ -153,7 +118,7 @@ export function reorderShow(id: string, songs: string[]): PreviewShowView
 export async function deleteShow(id: string, trash: (dir: string) => Promise<void>): Promise<void>
 ```
 
-`createPreview` ganha `show?: { id: string }`: grava `showId` e `songDuration`. O áudio com respiro só é gerado em `startShow` (Task 5), quando já se sabe se há plateia; até lá `duration === songDuration`.
+`createPreview` ganha `show?: { id: string; previewId: string }` e grava `showId`.
 
 - [ ] **Step 1: Testes** (mocks no padrão de `AtlasPreviewService.test.ts`)
   - cria 3 Previews com o mesmo `showId`, na ordem pedida, `leadId` igual ao primeiro, `mode: 'automatic'`
@@ -170,29 +135,9 @@ export async function deleteShow(id: string, trash: (dir: string) => Promise<voi
 - [ ] **Step 4:** rodar o novo teste, `AtlasPreviewService.test.ts` e `previewConceptService.test.ts` → PASS
 - [ ] **Step 5:** commit `feat(preview): criar e excluir show com várias músicas`
 
-### Task 4: Cenas do respiro e duração da música
+### Task 4: retirada
 
-**Files:**
-- Create: `src/main/services/atlasPreview/showBreath.ts`, `showBreath.test.ts`
-- Modify: `automaticDirection.ts` (exportar `composeScene`), `AtlasPreviewService.ts` (`advanceAutomatic`, `seedMusicCuts`), `previewConceptService.ts`, `previewSceneDirector.ts`, `previewVoiceService.ts`
-
-**Interfaces — Produces:** `export function showBreathScenes(p: PreviewProject, config: PreviewAutomaticConfig, layout: StageLayout): AutomaticScene[]`
-
-Em `advanceAutomatic`, `automaticScenes` recebe `{ ...p, duration: songLength(p) }`; depois da escrita da IA, as cenas do respiro são somadas. Onde o texto enviado à IA, as legendas e "quem canta" usam `project.duration`, passam a usar `songLength(project)`.
-
-Cenas, com `songDuration = 10` e `duration = 15`:
-
-| Plateia | Faixa | Trecho | Conteúdo |
-|---|---|---|---|
-| sim | `audience`, `singing: false` | 10–12,5 | rostos da plateia aplaudindo; chaves `audience`, `stage` |
-| sim | `audience`, `singing: false` | 12,5–15 | de trás do público, mãos no alto, palco inteiro ao fundo; chaves `front`, `audience` |
-| não | `broll` | 10–15 | lugar em silêncio, luz baixando; chave `stage` |
-
-- [ ] **Step 1: Testes:** a tabela acima (faixa, início, fim, chaves e `resolvePreviewVideoEngine` = `flow`); Preview sem `showId` devolve `[]`; com show e plano musical de 10 s, `previewMontageGaps` do resultado é `[]` e nenhuma cena do cantor passa de 10 s; o escritor de cenas não recebe as cenas do respiro
-- [ ] **Step 2:** `npx vitest run src/main/services/atlasPreview/showBreath.test.ts` → FAIL
-- [ ] **Step 3:** implementar
-- [ ] **Step 4:** novo teste + `automaticDirection.test.ts`, `previewSceneDirector.test.ts`, `previewVoiceService.test.ts`, `AtlasPreviewService.test.ts` → PASS
-- [ ] **Step 5:** commit `feat(preview): cenas de respiro entre as músicas do show`
+As cenas de respiro saíram a pedido do usuário. A numeração das outras tarefas não muda.
 
 ### Task 5: Mesmo visual em todas as músicas
 
@@ -213,7 +158,7 @@ export async function askShowSongConcept(id: string, lead: PreviewAutomaticConfi
 ```
 
 Regras:
-- `startShow` recusa tipo fora de `SHOW_PRESENTATIONS`, gera o áudio com respiro de **todas** as músicas (`applause: config.audience`), atualiza `masterPath`, `masterUrl` e `duration`, marca `images: 'running'` e chama `startAutomaticPreview` na principal.
+- `startShow` recusa tipo fora de `SHOW_PRESENTATIONS`, marca `images: 'running'` e chama `startAutomaticPreview` na principal.
 - Roteiro do show (`showRole(index: number, total: number): 'opening' | 'intimate' | 'lift' | 'finale'`, em `show.ts`): 2 músicas = opening, finale; 3 = opening, intimate, finale; 4 = opening, intimate, lift, finale. O papel entra no pedido da ideia de cada música, inclusive da principal, com instruções concretas de luz, plateia e câmera: `opening` começa no escuro e explode na entrada da banda; `intimate` usa pouca luz e planos próximos; `lift` traz a plateia cantando; `finale` usa a luz mais aberta e o maior número de planos do palco inteiro.
 - Mudar a ordem depois de criada a ideia não reescreve cenas; a tela avisa que o roteiro foi pensado na outra ordem.
 - `askShowSongConcept` mantém da principal `wardrobeSinger`, `wardrobeSecond`, `wardrobeBand`, `scenery`, `props`, `audience`, `palette` e `objects`. A IA escreve `title`, `story`, `mood`, `lighting`, `camera` e `moments` da música nova. Esses campos fixos são sobrescritos no código, mesmo que a IA os mude. Não passa pela regra de figurino repetido.
@@ -224,7 +169,6 @@ Regras:
   - música 2 termina com as mesmas chaves, arquivos de conteúdo idêntico, caminhos dentro da própria pasta e zero `addScene` de referência
   - entidades e câmeras da música 2 têm a mesma posição da principal
   - IA devolve outra roupa e outro cenário → a configuração final traz os da principal e a `lighting` nova
-  - áudio: `duration === songDuration + 5` em todas depois de `startShow`
   - trocar o look na principal → `staleShowVisual` devolve `['singer', …dependentes]`; `applyShowVisual` zera a lista e não altera cena travada
   - `applyShowVisual` com imagem em andamento → `Espere as imagens desta música terminarem para trocar o visual.`
   - `startShow` com `clip` ou `solo` → `Este tipo não funciona em show com várias músicas.`
@@ -281,10 +225,12 @@ export function showTimeline(parts: { project: PreviewProject; videos: ReadonlyM
 export async function assembleShow(id: string): Promise<{ editorProjectId: string }>
 ```
 
-Ids de áudio na timeline: `master-<previewId>`. `syncAnchorSec` recebe o mesmo deslocamento da cena. Nome do projeto: `Atlas Preview · <show> · V<n>`.
+Ids de áudio na timeline: `master-<previewId>`. `syncAnchorSec` recebe o mesmo deslocamento da cena. Nome do projeto: `Atlas Preview · <show> · V<n>`. Os fades de `SHOW_FADE` entram em todo clipe de imagem que encosta no começo ou no fim da música, e no clipe do som.
 
 - [ ] **Step 1: Testes**
   - duas músicas de 15 s: áudios em 0 e 15; cena do cantor em 3 s da segunda aparece em 18, com `syncAnchorSec` 18; legenda em 2 s aparece em 17
+  - no fim da primeira e no começo da segunda, imagem e som têm fade; as cenas do meio não têm
+  - o volume de cada música segue `showGains`
   - uma faixa por tipo, sem duplicar, e uma faixa `captions`; nenhum id de clipe repetido
   - falta um vídeo na música 2 → `Ainda faltam vídeos em: <nome>.` e nenhum projeto criado
   - montar duas vezes → dois projetos, o primeiro sem alteração
@@ -368,7 +314,7 @@ Correção só de `exposure` (limite ±0,35), `saturation` (0,85 a 1,15) e `temp
 - Create: `src/main/ipc/atlasPreviewShowHandlers.ts`, `atlasPreviewShowHandlers.test.ts`
 - Modify: `src/shared/types.ts`, `src/preload/index.ts`, `src/main/ipc/handlers.ts`
 
-**Interfaces — Produces:** grupo `IPC.atlasPreviewShows` e `atlasPreviewShows` no preload, com `list, create, get, reorder, start, pauseImages, resumeImages, applyVisual, startProof, approveProof, startVideos, pauseVideos, setApplause, assemble, remove`. Entradas validadas com zod `.strict()`. `create` inicia a escuta de "quem canta" de cada música, como o clipe comum. O registro chama `setShowRunnerDeps` e `restoreShows`.
+**Interfaces — Produces:** grupo `IPC.atlasPreviewShows` e `atlasPreviewShows` no preload, com `list, create, get, reorder, start, pauseImages, resumeImages, applyVisual, startProof, approveProof, startVideos, pauseVideos, assemble, remove`. Entradas validadas com zod `.strict()`. `create` inicia a escuta de "quem canta" de cada música, como o clipe comum. O registro chama `setShowRunnerDeps` e `restoreShows`.
 
 - [ ] **Step 1: Testes:** todo canal do grupo tem handler; id `../fora` é recusado; `start` e `startVideos` sem confirmação são recusados; falha na escuta não impede a criação
 - [ ] **Step 2:** `npx vitest run src/main/ipc/atlasPreviewShowHandlers.test.ts` → FAIL

@@ -92,6 +92,8 @@ function otherPreviews(id:string):PreviewProject[]{
   const root=path.dirname(projectDir(id))
   return (fs.existsSync(root)?fs.readdirSync(root):[]).filter(v=>v!==id).flatMap(v=>{try{return [read(v)]}catch{return []}}).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))
 }
+/** O show desta montagem, se houver. Plano ausente ou inválido conta como clipe comum. */
+const showIdOf=(id:string)=>{try{return read(id).showId}catch{return undefined}}
 /** A primeira cena de cada outro clipe, de qualquer faixa: nenhuma abertura se repete. */
 export function openingsFromOtherPreviews(id:string,limit=40):{track:PreviewScene['track'];title:string;shot:string}[]{
   return otherPreviews(id).flatMap(p=>{
@@ -101,7 +103,9 @@ export function openingsFromOtherPreviews(id:string,limit=40):{track:PreviewScen
 }
 /** Lugar, luz e história já usados nos outros clipes, para a próxima ideia ser outra. */
 export function ideasFromOtherPreviews(id:string,limit=12):string[]{
-  return otherPreviews(id).flatMap(p=>{
+  // Músicas do mesmo show ficam no mesmo lugar de propósito.
+  const showId=showIdOf(id)
+  return otherPreviews(id).filter(p=>!showId||p.showId!==showId).flatMap(p=>{
     const c=p.automation?.config.concept
     return c?[[c.title,c.story.slice(0,160),c.scenery.slice(0,160),c.lighting.slice(0,100),c.palette.slice(0,80)].filter(Boolean).join(' | ')]:[]
   }).slice(0,limit)
@@ -211,6 +215,7 @@ export function catalogPreview():PreviewCatalog {
         readySceneCount:p.scenes.filter(s=>Boolean(displayImage(s))).length,
         coverUrl:previewCoverUrl(p),
         automationRunning:automationRunning(p.automation),
+        ...(p.showId?{showId:p.showId}:{}),
         duration:p.duration,
         updatedAt:p.updatedAt,
         approvedRevision:p.approvedRevision,
@@ -222,14 +227,14 @@ export function catalogPreview():PreviewCatalog {
     return {id:p.id,name:p.name,...(p.channelId!==undefined?{channelId:p.channelId}:{}),channelName:p.channelName??null,tracks}
   })}
 }
-export async function createPreview(input:{projectId:string;trackId:string;mode:PreviewProject['mode'];importLive:boolean;secondaryChannelId?:string|null}):Promise<PreviewProject>{
+export async function createPreview(input:{projectId:string;trackId:string;mode:PreviewProject['mode'];importLive:boolean;secondaryChannelId?:string|null;/** Música de um show: a montagem nasce com o ID reservado por ele. */show?:{id:string;previewId:string}}):Promise<PreviewProject>{
   const source=projectRepository.get(input.projectId),track=musicRepository.get(input.trackId)
   if(!source||source.workspace==='flow'||!track||track.projectId!==source.id)throw new Error('Escolha música e projeto válidos.')
   if(input.secondaryChannelId&&input.secondaryChannelId===source.channelId)throw new Error('Escolha um segundo cantor diferente do primeiro.')
   if(input.secondaryChannelId&&!readArtistCastForChannel(input.secondaryChannelId))throw new Error('Cadastre o segundo cantor em Canais antes de criar a dupla.')
   const duration=await probeAudioDuration(track.originalPath)
   if(!duration||duration<=0)throw new Error('Não foi possível medir a música original.')
-  const id=randomUUID()
+  const id=input.show?.previewId??randomUUID()
   const cast=readArtistCastForChannel(source.channelId)
   let live:LiveDirectorProjectPlan|null=null
   if(input.importLive){
@@ -243,7 +248,7 @@ export async function createPreview(input:{projectId:string;trackId:string;mode:
   const second=secondaryChannelId?readArtistCastForChannel(secondaryChannelId):null
   const layout=defaultStage(randomUUID,[cast?.stageName??source.channelName??'Cantor',...(second?[second.stageName]:[])],cast?.bandMembers??[])
   const initialCaptions=resolvePreviewCaptions(source.id,track.id,duration)
-  const p:PreviewProject={schemaVersion:1,id,sourceProjectId:source.id,trackId:track.id,name:previewName(source.name,track.name),channelName:source.channelName??null,sourceChannelId:source.channelId,...(second?{secondaryChannelId}:{}),masterPath,masterUrl:toAtlasMediaUrl(masterPath),duration,mode:input.mode,imageModel:DEFAULT_PREVIEW_IMAGE_MODEL,revision:1,layoutId:layout.id,layouts:[layout],references:[],scenes:[],...(initialCaptions.length?{captions:initialCaptions}:{}),approvedRevision:null,flowProjectId:null,flowBatchId:null,createdAt:now(),updatedAt:now()}
+  const p:PreviewProject={schemaVersion:1,id,sourceProjectId:source.id,trackId:track.id,name:previewName(source.name,track.name),channelName:source.channelName??null,sourceChannelId:source.channelId,...(second?{secondaryChannelId}:{}),...(input.show?{showId:input.show.id}:{}),masterPath,masterUrl:toAtlasMediaUrl(masterPath),duration,mode:input.mode,imageModel:DEFAULT_PREVIEW_IMAGE_MODEL,revision:1,layoutId:layout.id,layouts:[layout],references:[],scenes:[],...(initialCaptions.length?{captions:initialCaptions}:{}),approvedRevision:null,flowProjectId:null,flowBatchId:null,createdAt:now(),updatedAt:now()}
   const addIf=(f:string|null|undefined,n:string,r:PreviewReference['role'])=>f&&fs.existsSync(f)?addReference(p,f,n,r):null
   const mainRef=addIf(cast?.characterSheetPath??cast?.primaryPhotoPath,'CharacterSheet · '+(cast?.stageName??'Cantor'),'singer')
   if(mainRef)layout.entities[0].referenceIds.push(mainRef.id)
@@ -292,8 +297,9 @@ export function editorsUsingPreview(id:string){
   return editorRepository.listProjects().filter(e=>editorRepository.listAssets(e.id).some(a=>path.resolve(a.sourcePath).toLowerCase().startsWith(base)))
 }
 /** Só confere, sem apagar nada. `removedEditors` são as edições que saem na mesma exclusão. */
-export function assertPreviewRemovable(id:string,removedEditors:ReadonlySet<string>=new Set()):PreviewProject{
+export function assertPreviewRemovable(id:string,removedEditors:ReadonlySet<string>=new Set(),wholeShow=false):PreviewProject{
   const p=syncPreview(id)
+  if(p.showId&&!wholeShow)throw new Error('Esta música faz parte de um show. Exclua o show inteiro.')
   // O plano pode dizer "gerando" depois de o app reabrir; só há trabalho de verdade com um executor nesta sessão ou cena no Flow.
   if(active.has(id)||automaticWorkers.has(id))throw new Error(`A produção automática de "${p.name}" no Atlas Preview está em andamento. Pause e espere a etapa atual terminar antes de excluir.`)
   const batches=p.flowProjectId&&p.flowProjectId!==p.sourceProjectId?flowVideoRepository.listBatches(p.flowProjectId):[]
@@ -308,8 +314,8 @@ export function assertPreviewRemovable(id:string,removedEditors:ReadonlySet<stri
  * Exclui só a montagem: a pasta dela vai para a Lixeira e o projeto Flow interno some do banco.
  * O projeto musical, a faixa original e a análise da letra não são tocados.
  */
-export async function deletePreview(id:string,trash:(dir:string)=>Promise<void>,removedEditors?:ReadonlySet<string>):Promise<void>{
-  const p=assertPreviewRemovable(id,removedEditors)
+export async function deletePreview(id:string,trash:(dir:string)=>Promise<void>,removedEditors?:ReadonlySet<string>,wholeShow=false):Promise<void>{
+  const p=assertPreviewRemovable(id,removedEditors,wholeShow)
   const flowId=p.flowProjectId&&p.flowProjectId!==p.sourceProjectId?p.flowProjectId:null
   await trash(projectDir(id))
   if(fs.existsSync(planFile(id)))throw new Error('A montagem não pôde ir para a Lixeira. Nada foi excluído.')

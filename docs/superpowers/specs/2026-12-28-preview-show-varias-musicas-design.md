@@ -1,6 +1,8 @@
 # Atlas Preview: show com várias músicas
 
-Desenho aprovado na conversa de 28/12/2026. Pedido do usuário: "criar tipo um show com mais música, tipo 3 4 música no mesmo vídeo, mesmo cenário" e "manter o que já tem e adicionar essa opção de um vídeo mais longo".
+Desenho aprovado na conversa de 28/12/2026. Pedido do usuário: "criar tipo um show com mais música, tipo 3 4 música no mesmo vídeo, mesmo cenário" e "manter o que já tem e adicionar essa opção de um vídeo mais longo". Qualidade e implementação aprovadas no mesmo dia ("pode implementar esse sistema de show/DVD").
+
+**Mudança durante a implementação:** o usuário ouviu o aplauso criado pelo Atlas, achou que parecia fogo de artifício e pediu só fade entre as músicas. O aplauso, os 5 segundos de respiro e as cenas de respiro saíram do desenho.
 
 ## Por quê
 
@@ -12,9 +14,9 @@ O Atlas Preview faz um clipe por música, e a IA é orientada a não repetir cen
 2. No show, ele escolhe o cantor (e o segundo, se houver) e de 2 a 4 músicas do mesmo cantor, importadas ou já existentes, na ordem que quiser.
 3. **Ideia e Visual** são feitos uma vez, na primeira música, e valem para o show: mesmo palco, roupa, banda, microfone e plateia. Nas outras músicas mudam só a luz, o clima e os momentos.
 4. **Cenas e Vídeos** são por música, em abas no topo. Cada aba usa as telas de hoje.
-5. Cada música termina com 5 segundos de respiro: com plateia, aplauso e duas cenas de público; sem plateia, uma cena calma do lugar, em silêncio.
+5. Entre uma música e outra há fade: a imagem apaga em 1 s e acende em 1 s; o som desce em 2 s e sobe em 0,5 s. Dá para ajustar no Editor.
 6. **Gerar todas** produz os vídeos das músicas aprovadas, uma por vez, com uma confirmação que mostra o total.
-7. **Montar o show** cria um único projeto no Editor, com músicas, cenas, legendas e respiros em ordem.
+7. **Montar o show** cria um único projeto no Editor, com músicas, cenas, legendas e fades em ordem.
 
 ## Regras
 
@@ -31,7 +33,7 @@ O Atlas Preview faz um clipe por música, e a IA é orientada a não repetir cen
 
 ## Qualidade de DVD
 
-Pedido do usuário depois do primeiro desenho: "esses show ou DVD precisam ser muito foda, a qualidade precisa ser absurda". Proposta, aguardando o sim dele:
+Pedido do usuário depois do primeiro desenho: "esses show ou DVD precisam ser muito foda, a qualidade precisa ser absurda". Aprovado:
 
 | Hoje | No show |
 |---|---|
@@ -43,8 +45,6 @@ Pedido do usuário depois do primeiro desenho: "esses show ou DVD precisam ser m
 | A pessoa só vê o resultado depois de gerar tudo | **Prova antes de gastar:** 3 cenas do refrão (cantor, banda, plateia). A do cantor sai nos dois presets, para comparar. O resto só gera depois do "ficou bom". |
 
 **Limite honesto:** o modelo de vídeo ainda pode errar mão, boca ou instrumento. A conferência acha e mostra; ela não garante que toda cena saia perfeita de primeira. Também não está provado que o HQ-B fica mais bonito que o HQ-A; a prova existe para decidir isso vendo.
-
-O aplauso criado pelo Atlas pode ser trocado por um arquivo de áudio do usuário.
 
 ## Caminhos considerados
 
@@ -58,10 +58,9 @@ O usuário aprovou o comportamento; a escolha técnica acima é nossa.
 
 ## Decisões de construção (nossas)
 
-- O show vive em `%userData%/atlas-shows/<showId>/show.json`, com gravação durável. Cada música é um Preview normal com dois campos opcionais: `showId` e `songDuration`.
-- O áudio da montagem é a música mais o respiro, por isso todas as músicas têm respiro, inclusive a última, que funciona como encerramento. Assim a ordem muda sem refazer nada.
-- O aplauso é sintetizado no próprio Atlas (palmas aleatórias somadas), sem arquivo de terceiros. **Precisa ser aprovado de ouvido pelo usuário.**
-- As cenas do respiro são da faixa Plateia (ou B-roll) no Flow, com texto fixo, fora da escrita da IA.
+- O show vive em `%userData%/atlas-shows/<showId>/show.json`, com gravação durável. Cada música é um Preview normal com um campo opcional: `showId`.
+- O áudio de cada música não é alterado. Os fades e o volume são ajustes dos clipes no Editor, então a ordem muda sem refazer nada e a pessoa pode mexer depois.
+- As músicas não se sobrepõem: o LipSync não muda de lugar.
 - Músicas do mesmo show não contam como "outros clipes" para lugar, luz e figurino. Para aberturas e ideias de cena, contam: as cenas não se repetem.
 - As músicas do show não criam projeto próprio no Editor.
 
@@ -71,4 +70,4 @@ Mais de 4 músicas; cantor falando entre as músicas; troca de roupa no meio do 
 
 ## Não pode acontecer
 
-Mudar o fluxo de uma música; gerar vídeo sem confirmação; palco ou roupa diferentes entre músicas sem aviso; duas músicas disputando a GPU ao mesmo tempo; LipSync fora de sincronia por causa do respiro.
+Mudar o fluxo de uma música; gerar vídeo sem confirmação; palco ou roupa diferentes entre músicas sem aviso; duas músicas disputando a GPU ao mesmo tempo; LipSync fora de sincronia na segunda música em diante.

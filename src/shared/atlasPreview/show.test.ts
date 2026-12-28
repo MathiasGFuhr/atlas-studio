@@ -1,15 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { moveSong, nextImageSong, showGains, showRole, songLength, songOffsets, type ShowSong, type ShowSongState } from './show'
+import { moveSong, nextImageSong, showGains, showRole, songOffsets, type ShowSong, type ShowSongState } from './show'
 
 const song = (previewId: string, state: ShowSongState): ShowSong => ({ previewId, name: previewId, duration: 10, state, staleVisual: false, scenes: 0, readyVideos: 0, flagged: 0 })
 
 describe('regras do show', () => {
   it('cada música começa onde a anterior termina', () => {
     expect(songOffsets([10, 20, 30])).toEqual([0, 10, 30])
-  })
-  it('a duração da música não conta o respiro', () => {
-    expect(songLength({ duration: 15, songDuration: 10 })).toBe(10)
-    expect(songLength({ duration: 15 })).toBe(15)
   })
   it('muda a ordem sem perder música', () => {
     expect(moveSong(['a', 'b', 'c'], 2, 0)).toEqual(['c', 'a', 'b'])
@@ -37,5 +33,7 @@ describe('regras do show', () => {
     expect(showGains([{ lufs: -14, truePeak: -1 }, { lufs: -20, truePeak: -8 }])).toEqual([0, 6])
     // A segunda só sobe 2 dB sem estourar: o alvo de todas desce para -18.
     expect(showGains([{ lufs: -14, truePeak: -1 }, { lufs: -20, truePeak: -3 }])).toEqual([-4, 2])
+    // O volume do Editor não passa do dobro: música baixa demais também puxa o alvo.
+    expect(showGains([{ lufs: -14, truePeak: -1 }, { lufs: -30, truePeak: -20 }])).toEqual([-10, 6])
   })
 })
