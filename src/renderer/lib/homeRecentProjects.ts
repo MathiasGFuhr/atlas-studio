@@ -1,7 +1,9 @@
 import type { FlowProjectCardSummary } from '@shared/flowVideo'
+import type { ClipStates } from '@shared/projectClipState'
 import type { Project } from '@shared/types'
 import { MUSIC_FLOW_STUDIO_PATH } from '@shared/workspaceCapabilities'
 import { atlasFlowMediaUrl } from '../components/flow/flowDesignHelpers'
+import { montageOfFlowProject, previewClipPath } from './clipPaths'
 
 export type HomeRecentProject = {
   id: string
@@ -19,7 +21,7 @@ function quantity(count: number, singular: string, plural: string) {
   return `${count} ${count === 1 ? singular : plural}`
 }
 
-export function buildHomeRecentProjects(music: Project[], flow: FlowProjectCardSummary[]): HomeRecentProject[] {
+export function buildHomeRecentProjects(music: Project[], flow: FlowProjectCardSummary[], clips: ClipStates = {}): HomeRecentProject[] {
   const flowOnly = flow.filter((project) => project.workspace === 'flow')
   const flowIds = new Set(flowOnly.map((project) => project.projectId))
   const flowCards: HomeRecentProject[] = flowOnly.map((project) => {
@@ -35,11 +37,15 @@ export function buildHomeRecentProjects(music: Project[], flow: FlowProjectCardS
               : project.activeBatchStatus === 'completed'
                 ? { label: 'Lote concluído', tone: 'success' }
                 : null
+    // Projeto que só guarda os quadros de um clipe abre a montagem, não o estúdio do Flow.
+    const montage = montageOfFlowProject(clips, project.projectId)
     return {
       id: project.projectId,
       kind: 'flow',
       name: project.name,
-      href: `${MUSIC_FLOW_STUDIO_PATH}?projeto=${encodeURIComponent(project.projectId)}`,
+      href: montage
+        ? previewClipPath({ id: montage.sourceProjectId, channelId: music.find((item) => item.id === montage.sourceProjectId)?.channelId }, montage.previewId)
+        : `${MUSIC_FLOW_STUDIO_PATH}?projeto=${encodeURIComponent(project.projectId)}`,
       cover: project.coverDataUrl || atlasFlowMediaUrl(project.coverImagePath, 360),
       channel: project.channelName,
       detail: [

@@ -8,6 +8,8 @@
 
 - **Seedance Director removido (26/12/2026, desenvolvimento local):** tela, rota `/seedance`, canais `seedance:*`, serviço e regra de mídia saíram do código. As notas de versão abaixo que o citam são históricas. As produções já gravadas (`<pasta da música>/Seedance/` e `%userData%/seedance-director/`) não são apagadas. O Editor continua sincronizando vídeos feitos no Seedance fora do Atlas.
 
+- **Candidata 2.0.149 (27/12/2026):** construída sobre a base oficial 2.0.148 (`04772be`). Na tela inicial, o projeto Flow de uma montagem abre no Atlas Preview (`buildHomeRecentProjects`, `homeRecentProjects.ts`). Publicação condicionada à validação Windows e aos artefatos do atualizador.
+
 - **Candidata 2.0.148 (27/12/2026):** construída sobre a base oficial 2.0.147 (`6a0e3b3`). Na galeria do Atlas Flow, o projeto Flow que só guarda os quadros de uma montagem (`montageOf` em `projects:clipStates`) abre a montagem no Atlas Preview (`openGalleryProject`, `FlowWorkspacePage.tsx`). Publicação condicionada à validação Windows e aos artefatos do atualizador.
 
 - **Candidata 2.0.143 (27/12/2026):** construída sobre a 2.0.142 (`9aedc3b`). Projetos a fazer: música salva na pasta `A fazer` do cantor vira projeto com player e só sobe para Projetos quando pronta. Publicação condicionada à validação Windows e aos artefatos do atualizador.
