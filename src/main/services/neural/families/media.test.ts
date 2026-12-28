@@ -179,12 +179,10 @@ describe('Flow gratuito', () => {
     setConfig({ flowModality: 'allow_paid' })
     await expect(mediaFamily.preview(scope, batch())).rejects.toThrow('modalidade gratuita')
   })
-  it('recusa outra conta, outro projeto, estação bloqueada, produção autônoma e pausada', async () => {
+  it('recusa outra conta, outro projeto, produção autônoma e pausada', async () => {
     await expect(mediaFamily.preview({ ...scope, projectId: 'project-b' }, batch())).rejects.toThrow()
     mocks.owner.mockResolvedValue('owner-b'); await expect(mediaFamily.preview(scope, batch())).rejects.toThrow()
     mocks.owner.mockResolvedValue(owner)
-    mocks.station.mockRejectedValue(new Error('x')); await expect(mediaFamily.preview(scope, batch())).rejects.toThrow()
-    mocks.station.mockResolvedValue(undefined)
     aiStudioRepository.updateRunStatus(runId, { lastCheckpointStep: 'paused_by_user' }); await expect(mediaFamily.preview(scope, batch())).rejects.toThrow('pausada')
     aiStudioRepository.updateRunStatus(runId, { lastCheckpointStep: 'x', autonomyLevel: 'autonomous_bounded' }); await expect(mediaFamily.preview(scope, batch())).rejects.toThrow('Autônomo')
   })

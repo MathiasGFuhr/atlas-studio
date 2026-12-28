@@ -31,7 +31,6 @@ import { isObjectReferenceKey,MAX_SCENE_OBJECTS,objectPrompt } from '../../../sh
 import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
 import { readPreviewVoices } from './previewVoiceStore'
 import { usableVoiceTurns } from '../../../shared/atlasPreview/voices'
-import { ownerStationGate } from '../security/ownerStationGate'
 import { extraImageLimit } from '../../../shared/atlasPreview/imageReview'
 import { REVIEW_BATCH, type PreviewImageReviewer } from './previewImageReview'
 import { acceptReference,prepareReferenceRedos,prepareSceneRedos,recordReferenceReview,recordSceneReview,referencesForPerson,referencesToReview,scenesToReview,settleSceneRedos } from './previewAutoReview'
@@ -975,7 +974,6 @@ async function sendReferencesWhileWriting(id:string,writing:Promise<unknown>):Pr
   const end=writing.then(()=>{finished=true},()=>{finished=true})
   try{
     while(!finished&&!pauseRequested.has(id)){
-      await ownerStationGate.assertAllowed()
       if(finished||pauseRequested.has(id))return
       const fixedRules=await savedRules(id)
       if(finished||pauseRequested.has(id))return
@@ -991,7 +989,6 @@ async function sendReferencesWhileWriting(id:string,writing:Promise<unknown>):Pr
   }catch{/* o estado de cada referência já foi gravado; a fase de referências trata */}
 }
 async function advanceAutomatic(id:string){
-  await ownerStationGate.assertAllowed()
   // Uma cena pedida pelo usuário está sendo enviada: tenta de novo no próximo ciclo.
   if(active.has(id))return
   let p=syncPreview(id),a=p.automation!

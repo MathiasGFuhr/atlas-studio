@@ -6,7 +6,6 @@ import { getDb } from '../../../db/database'
 import { aiStudioRepository } from '../../../repositories/aiStudioRepository'
 import { defaultAiStudioAsyncJobManager } from '../../aiStudio/AiStudioAsyncJobManager'
 import { getActiveElectronCentralBroker } from '../../aiStudio/mcp/atlasCentralBroker'
-import { ownerStationGate } from '../../security/ownerStationGate'
 import { requireNeuralEnabled } from '../NeuralAccessPolicy'
 import { resolveNeuralOwner } from '../NeuralIdentity'
 import { listNeuralScopeTargets, resolveNeuralTarget } from '../NeuralOwnership'
@@ -27,7 +26,6 @@ export async function sharedOrchestrator() {
 }
 
 export async function verifyMediaScope(scope: NeuralProductionScope) {
-  await ownerStationGate.assertAllowed()
   requireNeuralEnabled(await resolveNeuralOwner(), scope.ownerUserId)
   return resolveNeuralTarget(listNeuralScopeTargets(scope.ownerUserId), 'project', scope.projectId)
 }

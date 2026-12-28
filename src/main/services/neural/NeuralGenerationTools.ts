@@ -9,7 +9,6 @@ import { defaultAiStudioAsyncJobManager } from '../aiStudio/AiStudioAsyncJobMana
 import { defaultFlowReferenceGenerationService } from '../aiStudio/FlowReferenceGenerationService'
 import { withTrackedExternalWait } from '../aiStudio/dbMutationSerializer'
 import { getActiveElectronCentralBroker } from '../aiStudio/mcp/atlasCentralBroker'
-import { ownerStationGate } from '../security/ownerStationGate'
 import { isNeuralEnabled, requireNeuralEnabled } from './NeuralAccessPolicy'
 import { resolveNeuralOwner } from './NeuralIdentity'
 import { listNeuralScopeTargets, resolveNeuralTarget } from './NeuralOwnership'
@@ -43,11 +42,10 @@ function checkedAction(action: unknown): Action {
 }
 function targetNow(scope: NeuralProductionScope) {
   if (!isNeuralProductionId(scope.ownerUserId) || scope.ownerUserId.toLowerCase() === 'local_default' ||
-      !isNeuralProductionId(scope.projectId) || !ownerStationGate.getState().allowed || !isNeuralEnabled(scope.ownerUserId)) deny()
+      !isNeuralProductionId(scope.projectId) || !isNeuralEnabled(scope.ownerUserId)) deny()
   return resolveNeuralTarget(listNeuralScopeTargets(scope.ownerUserId), 'project', scope.projectId)
 }
 async function verify(scope: NeuralProductionScope) {
-  await ownerStationGate.assertAllowed()
   requireNeuralEnabled(await resolveNeuralOwner(), scope.ownerUserId)
   return targetNow(scope)
 }

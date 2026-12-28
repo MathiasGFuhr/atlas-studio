@@ -23,13 +23,10 @@ function barButtons(): string[] {
 }
 
 describe('barra do projeto', () => {
-  it('mostra somente Clipe, Editor, Publicação e Calendário', () => {
+  it('mostra somente Clipe, Editor, Publicação e Calendário para qualquer estação', () => {
     station.canMakeClip = true
     expect(barButtons()).toEqual(['Clipe', 'Editor', 'Publicação', 'Calendário'])
-  })
-
-  it('mantém o passo a passo manual para quem não tem acesso ao Clipe', () => {
     station.canMakeClip = false
-    expect(barButtons()).toEqual(['Cortes', 'LipSync', 'Editor', 'Publicação', 'Calendário', 'Mais'])
+    expect(barButtons()).toEqual(['Clipe', 'Editor', 'Publicação', 'Calendário'])
   })
 })

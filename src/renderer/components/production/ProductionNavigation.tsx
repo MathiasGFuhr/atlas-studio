@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type JSX } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { AudioLines, CalendarDays, CalendarRange, ChevronDown, Clapperboard, FolderOpen, Library, MonitorPlay, Scissors } from 'lucide-react'
+import { AudioLines, CalendarDays, CalendarRange, Clapperboard, FolderOpen, Library, MonitorPlay, Scissors } from 'lucide-react'
 import { PRODUCTION_TABS, productionPath, productionOrigin, productionNavigationContext, projectCalendarPath, type ProductionNavigationTab } from '@shared/productionCenter'
 import { MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
 import { useOptionalActiveProject } from '../../hooks/useActiveProject'
@@ -19,30 +19,25 @@ const items: {id:ToolTab;label:string}[] = [
   ...(PRODUCTION_TABS.slice(0,3) as {id:ToolTab;label:string}[]),
   {id:'publication',label:'Publicação'},
 ]
-// Calendário fica fora de `items`: sem cantor ele pergunta qual é, em vez de sumir.
-const moreItems: typeof items = [
-  {id:'prompts',label:'Biblioteca de prompts'},
-  {id:'files',label:'Arquivos'},
-]
+const shown = items.filter(item=>item.id==='editor'||item.id==='publication')
 
 /** Abas do projeto no topo do conteúdo; o menu lateral não muda. Projeto da rota; no LipSync sem origem explícita, usa a aba ativa, nunca o último projeto nas telas globais. */
 export function ProductionNavigation() {
   const loc=useLocation(),navigate=useNavigate(),api=getAtlasApi(),ctx=useOptionalActiveProject()
   const {pushError}=useToast()
-  const [more,setMore]=useState(false)
   const [singers,setSingers]=useState<Channel[]|null>(null)
-  const {allowed:canMakeClip}=useOptionalOwnerStationAccess()
+  const {allowed:canUseLiveDirector}=useOptionalOwnerStationAccess()
   const root=useRef<HTMLElement>(null)
-  const close=()=>{setMore(false);setSingers(null)}
+  const close=()=>{setSingers(null)}
   useEffect(close,[loc.pathname,loc.search])
   useEffect(()=>{
-    if(!more&&!singers)return
+    if(!singers)return
     const onKey=(event:KeyboardEvent)=>{if(event.key==='Escape')close()}
     const onDown=(event:MouseEvent)=>{if(!root.current?.contains(event.target as Node))close()}
     document.addEventListener('keydown',onKey)
     document.addEventListener('mousedown',onDown)
     return ()=>{document.removeEventListener('keydown',onKey);document.removeEventListener('mousedown',onDown)}
-  },[more,singers])
+  },[singers])
   const routeContext=productionNavigationContext(loc.pathname,loc.search)
   const context=productionNavigationContext(loc.pathname,loc.search,ctx?.activeProjectId)
   const project=ctx?.projects.find(p=>p.id===context?.projectId)
@@ -101,14 +96,10 @@ export function ProductionNavigation() {
     try {
       const states=(await api.projects.clipStates?.())??{}
       if(sequence!==stamp.current)return
-      navigate(projectHomePath(target,true,states))
+      navigate(projectHomePath(target,canUseLiveDirector,states))
     } catch(error){pushError(error,'Não foi possível abrir o clipe.')}
   }
 
-  // Com o Clipe na barra ficam só Clipe, Editor, Publicação e Calendário; o resto segue oculto.
-  // Sem acesso ao Clipe, a barra mantém o passo a passo manual, que é o único caminho.
-  const shown=canMakeClip?items.filter(item=>item.id==='editor'||item.id==='publication'):items
-  const selectedMore=moreItems.find(item=>item.id===context.tab)
   const tabClass=(selected:boolean)=>cn('flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent',
     selected?'bg-text text-bg':'text-muted hover:bg-card hover:text-text')
   const tabButton=(item:{id:keyof typeof icons;label:string},onClick:()=>void)=>{
@@ -126,25 +117,16 @@ export function ProductionNavigation() {
   return (
     <nav ref={root} aria-label={`Ferramentas de ${project.name}`} className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border-soft px-4 py-2">
       <span className="mr-2 max-w-[16rem] truncate text-xs font-semibold text-text" title={project.name}>{project.name}</span>
-      {canMakeClip && tabButton({id:'clip',label:'Clipe'},()=>{close();void openClip()})}
+      {tabButton({id:'clip',label:'Clipe'},()=>{close();void openClip()})}
       {shown.map(item=>tabButton(item,()=>{close();void open(item.id)}))}
       <div className="relative">
-        {tabButton({id:'calendar',label:'Calendário'},()=>{setMore(false);if(singers){setSingers(null)}else{void openCalendar()}})}
+        {tabButton({id:'calendar',label:'Calendário'},()=>{if(singers){setSingers(null)}else{void openCalendar()}})}
         {singers && <div role="group" aria-label="Qual é o cantor?" className={cn(popover,'left-0')}>
           <p className="px-2.5 py-1.5 text-xs font-semibold text-text">Qual é o cantor?</p>
           {singers.length?singers.map(singer=>menuRow(singer.id,singer.name,()=>void chooseSinger(singer.id)))
             :menuRow('novo','Cadastrar cantor',()=>{close();navigate('/canais')})}
         </div>}
       </div>
-      {!canMakeClip && <div className="relative">
-        <button type="button" aria-expanded={more} aria-current={selectedMore?'page':undefined} onClick={()=>{setSingers(null);setMore(!more)}} className={tabClass(Boolean(selectedMore))}>
-          {selectedMore?.label??'Mais'}
-          <ChevronDown className={cn('h-4 w-4 shrink-0 transition-transform',more&&'rotate-180')} aria-hidden/>
-        </button>
-        {more && <div role="group" aria-label="Mais ferramentas do projeto" className={cn(popover,'right-0')}>
-          {moreItems.map(item=>{const Icon=icons[item.id];return menuRow(item.id,item.label,()=>{close();void open(item.id)},<Icon strokeWidth={1.75} className="h-4 w-4 shrink-0" aria-hidden/>,context.tab===item.id)})}
-        </div>}
-      </div>}
     </nav>
   )
 }

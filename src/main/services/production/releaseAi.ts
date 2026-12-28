@@ -6,16 +6,14 @@ import { listNeuralChatProviders, type NeuralChatRuntimeDeps } from '../neural/N
 import { isNeuralEnabled } from '../neural/NeuralAccessPolicy'
 import { resolveNeuralOwner } from '../neural/NeuralIdentity'
 import { retrieveChatNeuralContext } from '../neural/NeuralRetrievalService'
-import { ownerStationGate } from '../security/ownerStationGate'
 import { prepareVisionImageBatch } from '../aiStudio/visionDerivativeHelper'
 import type { ReleaseResearchExample } from '../../../shared/releasePackage'
 
 const TIMEOUT_MS = 8 * 60_000
 
-/** Memórias revisadas do dono. Neural desligado ou sem permissão significa apenas gerar sem elas. */
+/** Memórias revisadas do usuário. Neural desligado significa apenas gerar sem elas. */
 export async function neuralReleaseMemories(projectId: string, userText: string): Promise<{ block: string; count: number }> {
   try {
-    await ownerStationGate.assertAllowed()
     const owner = await resolveNeuralOwner()
     const found = owner && isNeuralEnabled(owner) ? retrieveChatNeuralContext(owner, { scope: 'project', targetId: projectId, userText }) : null
     return { block: found?.block ?? '', count: found?.selected.length ?? 0 }

@@ -18,7 +18,6 @@ import { editorRepository } from '../../repositories/editorRepository'
 import { importEditorMedia, probeEditorMedia } from '../editor/editorMedia'
 import { runFfmpeg } from '../audio/ffmpeg'
 import { toAtlasMediaUrl } from '../media/localImageUrl'
-import { ownerStationGate } from '../security/ownerStationGate'
 import { getPreviewProjectDir, readPreviewPlan, ensurePreviewVideoFlow } from './AtlasPreviewService'
 import { hasDurableJson, readJsonDurable, writeJsonDurable, writeJsonFsync } from './durableJson'
 
@@ -256,7 +255,7 @@ async function startComfy(p:PreviewProject,state:PreviewVideoProduction,targets:
     await runFfmpeg(['-y','-ss',s.start.toFixed(6),'-i',p.masterPath,'-t',(s.end-s.start).toFixed(6),'-vn','-c:a','pcm_s16le',audio])
     plans.push({refId:s.sceneId,sceneNumber:s.number,imagePath:s.framePath,audioPath:audio,prompt:s.prompt,duration:comfyDurationSeconds(s.end-s.start,Math.max(1,cfg.durationPadding))!})
   }
-  await ownerStationGate.assertAllowed();currentApproved(p.id,state.revision)
+  currentApproved(p.id,state.revision)
   if(!sessions.has(p.id))throw new Error('Produção pausada antes do envio.')
   state.batch={engine:'comfy',token:randomUUID(),sceneIds:targets.map(s=>s.sceneId),location:dir}
   write(state)
@@ -289,7 +288,7 @@ async function startFlow(p:PreviewProject,state:PreviewVideoProduction,targets:P
   const durations=model.durations?.length?model.durations:flowDurations(p)
   const durationByScene=new Map(targets.map(s=>[s.sceneId,[...durations].sort((a,b)=>a-b).find(d=>d+1e-6>=s.end-s.start)]))
   if([...durationByScene.values()].some(d=>!d))throw new Error('Há cenas mais longas que o modelo Flow ativo. Divida as cenas na timeline.')
-  await ownerStationGate.assertAllowed();currentApproved(p.id,state.revision)
+  currentApproved(p.id,state.revision)
   if(!sessions.has(p.id))throw new Error('Produção pausada antes do envio.')
   const token=randomUUID(),title='Atlas Preview · Vídeos · revisão '+state.revision+' · '+token.slice(0,8)
   state.batch={engine:'flow',token,sceneIds:targets.map(s=>s.sceneId),flowSceneIds:{},location:title,flowProjectId:frameBatch.projectId}
@@ -307,7 +306,7 @@ async function startFlow(p:PreviewProject,state:PreviewVideoProduction,targets:P
     state.batch.flowSceneIds![s.sceneId]=scene.id
     write(state)
   }
-  await ownerStationGate.assertAllowed();currentApproved(p.id,state.revision)
+  currentApproved(p.id,state.revision)
   if(!sessions.has(p.id))throw new Error('Produção pausada antes do envio.')
   await flowVideoQueueService.startBatch(batch.id,{confirmedPaidRun:true,bulk:true})
   for(const s of targets)s.status='queued'
@@ -359,7 +358,7 @@ async function deliver(p:PreviewProject,state:PreviewVideoProduction){
     const files=[...(first?[p.masterPath]:[]),...fresh.map(s=>s.video!.path)]
     const imported=await importEditorMedia({projectId:editor.id,paths:files,origin:'file'})
     if(imported.errors.length||imported.assets.length!==files.length)throw new Error('Falha ao importar mídias no Editor: '+imported.errors.join('; '))
-    await ownerStationGate.assertAllowed();currentApproved(p.id,state.revision)
+    currentApproved(p.id,state.revision)
     const data=projectTimeline(p,new Map(fresh.map(s=>[s.sceneId,s.video!])))
     const included=new Set(fresh.map(s=>s.sceneId))
     const bySource=new Map(imported.assets.map(a=>[path.resolve(a.sourcePath),a]))
@@ -420,7 +419,6 @@ async function advance(id:string){
   if(!sessions.has(id))return state
   if(state.status!=='running'){stopSession(id);return state}
   try{
-    await ownerStationGate.assertAllowed()
     const p=currentApproved(id,state.revision)
     await deliverProgress(state)
     if(state.batch)return state

@@ -232,13 +232,12 @@ async function main(){
     // Arquivo removido ou nova cena: volta a ficar elegível.
     await evalJs('window.completedProjectIds=[];window.dispatchEvent(new Event("focus"));true')
     await selected('a','O Céu Não Atrasou')
-    // Estação sem acesso ao Clipe: o passo a passo manual continua na barra.
+    // Outras estações também têm acesso ao Atlas Preview (Clipe) e ao Atlas Neural.
     await win.loadFile(html,{query:{manual:'1'}})
     await wait('Boolean(document.querySelector("nav[aria-label^=Ferramentas]"))')
-    assert.deepEqual(await barLabels(),['Cortes','LipSync','Editor','Publicação','Calendário','Mais'])
-    await sidebar('Cortes')
-    await route('/musica/faixas/track-a?producao=a')
-    console.log('[project-sidebar-report] '+JSON.stringify({ok:true,scenarios:['remembered LipSync','top tabs','editor link','project selector','stale asynchronous navigation','clip link','global home','Atlas Neural expandido e recolhido','explicit route','close active','close last','editor preserves expanded and collapsed menu','manual choice in editor persists on exit','viewport resize keeps manual choice','tour temporarily expands and restores preference','reload preserves both saved choices','completed projects excluded from tabs and picker, direct review retained, pending restored','manual station keeps the step by step']}))
+    assert.deepEqual(await barLabels(),['Clipe','Editor','Publicação','Calendário'])
+    await wait('Boolean(document.querySelector('+JSON.stringify(neuralSelector)+'))')
+    console.log('[project-sidebar-report] '+JSON.stringify({ok:true,scenarios:['remembered LipSync','top tabs','editor link','project selector','stale asynchronous navigation','clip link','global home','Atlas Neural expandido e recolhido','explicit route','close active','close last','editor preserves expanded and collapsed menu','manual choice in editor persists on exit','viewport resize keeps manual choice','tour temporarily expands and restores preference','reload preserves both saved choices','completed projects excluded from tabs and picker, direct review retained, pending restored','all stations see Clipe and Atlas Neural']}))
   }catch(error){console.error(error);process.exitCode=1}
   finally{win?.destroy();try{fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3,retryDelay:100})}catch{};app.exit(process.exitCode||0)}
 }

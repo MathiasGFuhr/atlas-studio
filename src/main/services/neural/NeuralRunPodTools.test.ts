@@ -41,12 +41,12 @@ describe('Atlas Neural RunPod — diagnóstico local e plano, nenhum despacho', 
     mocks.owner.mockReset().mockResolvedValue(owner)
     mocks.station.mockReset().mockResolvedValue(undefined)
   })
-  it('somente sessão, estação e produção de propriedade comprovada', async () => {
+  it('somente sessão e produção de propriedade comprovada', async () => {
     await expect(readNeuralRunPodStatus({...scope,projectId:'project-other'})).rejects.toThrow()
     mocks.owner.mockResolvedValue('owner-b')
     await expect(readNeuralRunPodStatus(scope)).rejects.toThrow()
     mocks.owner.mockResolvedValue(owner)
-    mocks.station.mockRejectedValue(new Error('estação'))
+    setNeuralEnabled(owner, { expectedAccountId: owner, enabled: false })
     await expect(readNeuralRunPodStatus(scope)).rejects.toThrow()
   })
   it('expõe só agregados limitados; não revela nomes, IDs, endpoint, linhas de outra conta ou suposto status remoto', async () => {

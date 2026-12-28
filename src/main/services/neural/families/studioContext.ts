@@ -9,7 +9,6 @@ import { isNeuralProductionId } from '../../../../shared/neural/actions/common'
 import type { NeuralStudioAction, NeuralStudioKind } from '../../../../shared/neural/actions/studio'
 import type { NeuralProductionEvidence, NeuralProductionScope } from '../../../../shared/neural/productionActions'
 import type { AiStudioProductionOrchestrator } from '../../aiStudio/AiStudioProductionOrchestrator'
-import { ownerStationGate } from '../../security/ownerStationGate'
 import { isNeuralEnabled, normalizeNeuralOwnerId, requireNeuralEnabled } from '../NeuralAccessPolicy'
 import { resolveNeuralOwner } from '../NeuralIdentity'
 import { listNeuralEditors, listNeuralScopeTargets, resolveNeuralTarget } from '../NeuralOwnership'
@@ -44,7 +43,7 @@ export async function liveOrchestrator(): Promise<AiStudioProductionOrchestrator
 /** Synchronous re-check, safe to run immediately before a synchronous effect. */
 export function studioContextNow(scope: NeuralProductionScope): StudioContext {
   if (!isNeuralProductionId(scope.projectId) || normalizeNeuralOwnerId(scope.ownerUserId) !== scope.ownerUserId ||
-      !ownerStationGate.getState().allowed || !isNeuralEnabled(scope.ownerUserId)) return refuse('Sessão Neural inválida ou desativada.')
+      !isNeuralEnabled(scope.ownerUserId)) return refuse('Sessão Neural inválida ou desativada.')
   const target = resolveNeuralTarget(listNeuralScopeTargets(scope.ownerUserId), 'project', scope.projectId)
   const row = getDb().prepare('SELECT id,name,description,folder_path,channel_id FROM projects WHERE id = ?').get(scope.projectId)
   if (!row || row.id !== scope.projectId || (row.channel_id || null) !== target.channelId) return refuse('Projeto ausente ou com vínculo alterado.')
@@ -53,7 +52,6 @@ export function studioContextNow(scope: NeuralProductionScope): StudioContext {
     folderPath: typeof row.folder_path === 'string' && row.folder_path.trim() ? row.folder_path : null, channelId: target.channelId } }
 }
 export async function verifyStudio(scope: NeuralProductionScope): Promise<StudioContext> {
-  await ownerStationGate.assertAllowed()
   requireNeuralEnabled(await resolveNeuralOwner(), scope.ownerUserId)
   return studioContextNow(scope)
 }

@@ -42,17 +42,18 @@ describe('AppSidebar navigation', () => {
     expect(app).toContain('<Route path="/musica/a-fazer" element={<Navigate to="/musica" replace />} />')
   })
 
-  it('abre Atlas Neural como rota global independente e lazy, restrita à estação autorizada', () => {
+  it('abre Atlas Neural como rota global independente e lazy, liberada para todos os usuários', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
     expect(items.filter(item => item.to === '/neural')).toHaveLength(1)
-    expect(items.find(item => item.to === '/neural')).toMatchObject({
+    const neuralItem = items.find(item => item.to === '/neural')
+    expect(neuralItem).toMatchObject({
       label: 'Atlas Neural',
       end: true,
-      ownerOnly: true,
     })
+    expect(neuralItem?.ownerOnly).toBeFalsy()
     const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
     expect(app).toContain("neural: () => import('./pages/AtlasNeuralPage')")
-    expect(app).toContain('<Route path="/neural" element={<OwnerStationRouteGate><AtlasNeuralPage /></OwnerStationRouteGate>} />')
+    expect(app).toContain('<Route path="/neural" element={<AtlasNeuralPage />} />')
     const page = readFileSync(new URL('../pages/AtlasNeuralPage.tsx', import.meta.url), 'utf8')
     expect(page).toContain('Memória desativada')
     expect(page).toContain('api.neural.getSnapshot()')
@@ -82,12 +83,12 @@ describe('AppSidebar navigation', () => {
     expect(app).toContain('<Route path="/live-director" element={<OwnerStationRouteGate><LiveDirectorPage /></OwnerStationRouteGate>} />')
   })
 
-  it('mantém o Atlas Preview fora do menu, lazy e exclusivo da estação autorizada', () => {
+  it('mantém o Atlas Preview fora do menu, lazy e liberado para todos os usuários', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
     expect(items.find(item => item.to === '/atlas-preview')).toBeUndefined()
     const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
     expect(app).toContain("atlasPreview: () => import('./pages/AtlasPreviewPage')")
-    expect(app).toContain('<Route path="/atlas-preview" element={<OwnerStationRouteGate><AtlasPreviewPage /></OwnerStationRouteGate>} />')
+    expect(app).toContain('<Route path="/atlas-preview" element={<AtlasPreviewPage />} />')
   })
 
   it('oculta Clipe com IA do menu sem excluir a rota protegida nem os projetos antigos', () => {

@@ -1,6 +1,5 @@
 import path from 'node:path'
 import { BrowserWindow, dialog, type IpcMainInvokeEvent } from 'electron'
-import { ownerStationGate } from '../security/ownerStationGate'
 import { getUserDataPath } from '../../paths'
 import { resolveNeuralOwner } from './NeuralIdentity'
 import { requireNeuralEnabled, neuralContextConsentId } from './NeuralAccessPolicy'
@@ -22,7 +21,6 @@ let journal:NeuralProductionJournal|undefined
 let showingConfirmation=false
 function getJournal(){return journal??=new NeuralProductionJournal(path.join(getUserDataPath(),'atlas-neural-production-authorization.sqlite'))}
 async function authorize(input:NeuralProductionProjectQuery):Promise<NeuralProductionScope>{
-  await ownerStationGate.assertAllowed()
   const owner=requireNeuralEnabled(await resolveNeuralOwner(),input.expectedAccountId)
   resolveNeuralTarget(listNeuralScopeTargets(owner),'project',input.projectId)
   return {ownerUserId:owner,projectId:input.projectId}
@@ -76,7 +74,6 @@ export async function readNeuralProductionContext(owner:string,projectId:string,
   return sections
 }
 export async function listNeuralProductionProjects(expectedAccountId:string){
-  await ownerStationGate.assertAllowed()
   const owner=requireNeuralEnabled(await resolveNeuralOwner(),expectedAccountId)
   return listNeuralScopeTargets(owner).filter(x=>x.scope==='project'&&isNeuralProductionId(x.id))
     .slice(0,200).map(x=>({projectId:x.id!,label:clean(x.label,150)}))

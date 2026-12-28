@@ -3,7 +3,6 @@ import { IPC } from '../../shared/types'
 
 const spies = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
-  assertAllowed: vi.fn<() => Promise<void>>(async () => {}),
   service: vi.fn(),
   openDialog: vi.fn(),
   create: vi.fn(),
@@ -15,7 +14,6 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => Promise<unknown>) => spies.handlers.set(channel, handler) },
   dialog: { showOpenDialog: spies.openDialog },
 }))
-vi.mock('../services/security/ownerStationGate', () => ({ ownerStationGate: { assertAllowed: spies.assertAllowed } }))
 vi.mock('../services/atlasPreview/AtlasPreviewService', () => ({
   catalogPreview: spies.service, createPreview: spies.create, deletePreview: spies.remove, setPreviewSceneWriter: vi.fn(), setPreviewImageReviewer: vi.fn(), syncPreview: spies.service,
   patchPreview: spies.service, importPreviewReference: spies.service, seedMusicCuts: spies.service,
@@ -32,25 +30,18 @@ vi.mock('../services/atlasPreview/previewVoiceService', () => ({ getPreviewVoice
 vi.mock('../services/atlasPreview/AtlasPreviewVideoProductionService', () => ({getPreviewVideos:spies.service,preparePreviewVideos:spies.service,controlPreviewVideos:spies.service,onPreviewDelivered:vi.fn(),withPreviewVideoActivity:(catalog:unknown)=>catalog}))
 import { registerAtlasPreviewHandlers } from './atlasPreviewHandlers'
 
-describe('Atlas Preview – todos os IPCs restritos à estação autorizada', () => {
+describe('Atlas Preview – registro de todos os IPCs liberados para todos os usuários', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     spies.handlers.clear()
-    spies.assertAllowed.mockResolvedValue(undefined)
     registerAtlasPreviewHandlers()
   })
-  it('nega todos os canais antes de acessar arquivos, abrir janelas ou chamar o Flow', async () => {
-    spies.assertAllowed.mockRejectedValue(new Error('Estação não autorizada'))
+  it('registra todos os 34 canais do Atlas Preview e valida IDs com segurança', async () => {
     const channels = Object.values(IPC.atlasPreview)
     expect(channels).toHaveLength(34)
     expect([...spies.handlers.keys()].sort()).toEqual([...channels].sort())
-    for (const channel of channels) {
-      await expect(spies.handlers.get(channel)!(null)).rejects.toThrow('Estação não autorizada')
-    }
-    expect(spies.assertAllowed).toHaveBeenCalledTimes(channels.length)
+    await expect(spies.handlers.get(IPC.atlasPreview.get)!(null, '../fora')).rejects.toThrow()
     expect(spies.service).not.toHaveBeenCalled()
-    expect(spies.openDialog).not.toHaveBeenCalled()
-    for (const spy of [spies.create, spies.listen, spies.cancel, spies.remove]) expect(spy).not.toHaveBeenCalled()
   })
   it('criar já começa a ouvir, no solo e na dupla; falha ao ouvir não impede a criação', async () => {
     const create = spies.handlers.get(IPC.atlasPreview.create)!

@@ -15,7 +15,6 @@ import type { RunpodV2Pod } from '../../comfy/runpod/RunpodClientV2'
 import { isDefiniteRunpodCreateRejection, isRunpodNotFound, isRunpodTerminated, runpodHardDeadlineMs,
   terminateRunpodVerified } from '../../comfy/runpod/runpodLifecycleSafety'
 import { logger } from '../../logging/logger'
-import { ownerStationGate } from '../../security/ownerStationGate'
 import { requireNeuralEnabled } from '../NeuralAccessPolicy'
 import { resolveNeuralOwner } from '../NeuralIdentity'
 import { listNeuralScopeTargets, resolveNeuralTarget } from '../NeuralOwnership'
@@ -89,7 +88,6 @@ export class GpuLeaseService {
     return next
   }
   private async verify(scope: NeuralProductionScope) {
-    await ownerStationGate.assertAllowed()
     const owner = requireNeuralEnabled(await resolveNeuralOwner(), scope.ownerUserId)
     return resolveNeuralTarget(listNeuralScopeTargets(owner), 'project', scope.projectId)
   }
