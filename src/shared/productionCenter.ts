@@ -61,7 +61,11 @@ export type ProductionArtwork = {
   width: number; height: number; bytes: number; sha256: string; previewPath: string
   createdAt: string
 }
-export type ProductionArtworkView = ProductionArtwork & { previewUrl: string | null; exists: boolean }
+export type ProductionArtworkView = ProductionArtwork & {
+  previewUrl: string | null; exists: boolean
+  /** Só em capas: outra música que já usa exatamente o mesmo arquivo. */
+  reusedIn?: string
+}
 export type ProductionConversationLink = { id: string; name: string; url: string; provider: string; createdAt: string }
 export type ProductionPublicationDraft = { title: string; description: string; tags: string; notes: string }
 export type ProductionCenterData = {
@@ -69,6 +73,8 @@ export type ProductionCenterData = {
   artworks: ProductionArtwork[]; primaryThumbnailId: string | null; primaryCoverId: string | null
   conversationLinks: ProductionConversationLink[]; publication: ProductionPublicationDraft
   dismissedAutoArtworks?: string[]
+  /** Cópia da arte principal na raiz da pasta da música. `owned`: criada pelo Atlas, que pode trocá-la. */
+  folderChoices?: Partial<Record<ProductionArtworkKind, { artworkId: string; filePath: string; sha256: string; owned: boolean }>>
 }
 export function emptyProductionCenter(): ProductionCenterData {
   return { flowProjectId: null, editorProjectId: null, artworks: [], primaryThumbnailId: null, primaryCoverId: null, conversationLinks: [], publication: { title: '', description: '', tags: '', notes: '' } }

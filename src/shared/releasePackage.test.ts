@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkReleasePair, composeReleaseDescription, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseResearch, normalizeReleaseTexts, releaseImagePrompt, youtubeVideoId } from './releasePackage'
+import { RELEASE_COVER_RULES, buildReleaseArtPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseResearch, normalizeReleaseTexts, releaseImagePrompt, youtubeVideoId } from './releasePackage'
 
 describe('Links do cantor', () => {
   it('aceita nomes livres, completa https e ignora linhas vazias', () => {
@@ -11,20 +11,42 @@ describe('Links do cantor', () => {
   })
   it('entram antes das hashtags e nunca são cortados pelo limite do YouTube', () => {
     const links = [{ name: 'Deezer', url: 'https://deezer.com/a' }]
-    expect(composeReleaseDescription('Texto.\n\n#fe #louvor', 'Daniel', links)).toBe('Texto.\n\nDaniel\nDeezer: https://deezer.com/a\n\n#fe #louvor')
-    const long = composeReleaseDescription('a'.repeat(4990), 'Daniel', links)
-    expect(long.length).toBeLessThanOrEqual(5000)
+    const extra = { artistName: 'Daniel', links, language: 'pt-BR', lyrics: '' }
+    expect(composeReleaseDescription({ description: 'Texto.\n\n#fe #louvor' }, extra)).toBe('Texto.\n\nOUÇA NAS PLATAFORMAS\nDeezer: https://deezer.com/a\n\n#fe #louvor')
+    const long = composeReleaseDescription({ description: 'ã'.repeat(4990) }, extra)
+    expect(new TextEncoder().encode(long).length).toBeLessThanOrEqual(5000)
     expect(long).toContain('https://deezer.com/a')
-    expect(composeReleaseDescription('Texto.', 'Daniel', [])).toBe('Texto.')
+    expect(composeReleaseDescription({ description: 'Texto.' }, { ...extra, links: [] })).toBe('Texto.')
+  })
+})
+describe('Descrição profissional', () => {
+  const texts = { description: 'Linha um.\nLinha dois.', about: 'A história.', invite: 'O que esta estrada lembra você?', hashtags: '#Fe #Folk' }
+  const links = [{ name: 'Instagram', url: 'https://instagram.com/a' }, { name: 'Spotify', url: 'https://open.spotify.com/a' }, { name: 'YouTube Music', url: 'https://music.youtube.com/a' }, { name: 'Site oficial', url: 'https://artur.com/' }]
+  it('sai em seções, com plataformas separadas das redes e a letra sem marcações do Suno', () => {
+    expect(composeReleaseDescription(texts, { artistName: 'Artur', links, language: 'pt-BR', lyrics: '[Verse 1]\nFica com a gente\n\n\n[Chorus: soft]\nQue a tarde caiu (caiu) [pause]' })).toBe([
+      'Linha um.\nLinha dois.', 'SOBRE A MÚSICA\nA história.', 'OUÇA NAS PLATAFORMAS\nSpotify: https://open.spotify.com/a\nYouTube Music: https://music.youtube.com/a',
+      'ACOMPANHE ARTUR\nInstagram: https://instagram.com/a\nSite oficial: https://artur.com/', 'LETRA\nFica com a gente\n\nQue a tarde caiu (caiu)', 'O que esta estrada lembra você?', '#Fe #Folk'].join('\n\n'))
+  })
+  it('usa os títulos no idioma da música e nunca publica a letra pela metade', () => {
+    const german = composeReleaseDescription(texts, { artistName: 'Artur', links: [], language: 'de', lyrics: 'Zeile' })
+    expect(german).toContain('ÜBER DEN SONG'); expect(german).toContain('SONGTEXT\nZeile')
+    const long = composeReleaseDescription(texts, { artistName: 'Artur', links, language: 'pt-BR', lyrics: 'verso\n'.repeat(1200) })
+    expect(long).not.toContain('LETRA'); expect(long).toContain('#Fe #Folk')
+  })
+  it('separa as partes, tira links e aceita de 3 a 5 hashtags válidas', () => {
+    const base = { titles: [{ title: 'T' }], hook: 'Um\nDois', about: 'Ouça em www.falso.com hoje', invite: 'E você?', tags: [] }
+    const result = normalizeReleaseTexts({ ...base, hashtags: ['Música Cristã', '#Fe', '#fe', '', '#a', '#b', '#c', '#d'] })
+    expect(result).toMatchObject({ description: 'Um\nDois', about: 'Ouça em hoje', invite: 'E você?', hashtags: '#MúsicaCristã #Fe #a #b #c' })
+    expect(() => normalizeReleaseTexts({ ...base, about: '' })).toThrow(/descrição/)
   })
 })
 describe('Textos e pesquisa', () => {
   it('descarta títulos longos e repetidos, tira links inventados e respeita o limite das tags', () => {
-    const texts = normalizeReleaseTexts({ titles: [{ title: 'x'.repeat(101) }, { title: 'Bom <título>', angle: 'a', reason: 'b' }, { title: 'bom título' }], description: 'Ouça em https://falso.com/x agora', tags: Array.from({ length: 90 }, (_, i) => 'tag longa ' + i) })
+    const texts = normalizeReleaseTexts({ titles: [{ title: 'x'.repeat(101) }, { title: 'Bom <título>', angle: 'a', reason: 'b' }, { title: 'bom título' }], hook: 'Ouça em https://falso.com/x agora', about: 'Sobre', invite: '', hashtags: [], tags: Array.from({ length: 90 }, (_, i) => 'tag longa ' + i) })
     expect(texts.titles.map(t => t.title)).toEqual(['Bom título'])
     expect(texts.description).not.toContain('http')
     expect(texts.tags.length).toBeLessThanOrEqual(500)
-    expect(() => normalizeReleaseTexts({ titles: [], description: 'x', tags: [] })).toThrow()
+    expect(() => normalizeReleaseTexts({ titles: [], hook: 'x', about: 'x', tags: [] })).toThrow()
   })
   it('só considera endereços de vídeo do YouTube', () => {
     expect(youtubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1')).toBe('dQw4w9WgXcQ')
@@ -61,11 +83,37 @@ describe('Par título e thumb', () => {
 })
 describe('Direções de arte', () => {
   const item = { concept: 'c', lettering: 'FICA AQUI', typography: 'carved wood', palette: 'moss and bone', prompt: 'A scene' }
+  const covers = { portrait: item, scene: item, symbol: item }
   it('exige o conjunto completo e a capa usa o nome oficial', () => {
-    const art = normalizeReleaseArt({ thumbnails: [item, item, item], covers: [item, item] }, 'O Céu Não Atrasou')
-    expect(art.map(a => a.lettering)).toEqual(['FICA AQUI', 'FICA AQUI', 'FICA AQUI', 'O Céu Não Atrasou', 'O Céu Não Atrasou'])
+    const art = normalizeReleaseArt({ thumbnails: [item, item, item], covers }, 'O Céu Não Atrasou')
+    expect(art.map(a => a.lettering)).toEqual(['FICA AQUI', 'FICA AQUI', 'FICA AQUI', 'O Céu Não Atrasou', 'O Céu Não Atrasou', 'O Céu Não Atrasou'])
     expect(releaseImagePrompt(art[3]!, 'Daniel')).toContain('"O Céu Não Atrasou" with the artist name "Daniel"')
     expect(releaseImagePrompt(art[0]!, 'Daniel')).toContain('carved wood')
-    expect(() => normalizeReleaseArt({ thumbnails: [item], covers: [item, item] }, 'X')).toThrow()
+    expect(() => normalizeReleaseArt({ thumbnails: [item], covers }, 'X')).toThrow()
+  })
+  it('só capas: três modelos diferentes, sem pedir nem exigir thumbs', () => {
+    const art = normalizeReleaseArt({ covers }, 'X', 'cover')
+    expect(art.map(a => [a.kind, a.model])).toEqual([['cover', 'portrait'], ['cover', 'scene'], ['cover', 'symbol']])
+    expect(() => normalizeReleaseArt({ covers: { portrait: item, scene: item } }, 'X', 'cover')).toThrow(/direções de arte/)
+    const context = { songName: 'X', artistName: 'Daniel', languageBlock: '', lyrics: 'l', recentTitles: [], artistNotes: '', neuralBlock: '' }
+    const prompt = buildReleaseArtPrompt(context, 'MASTER', { title: '', used: [], hasRecentThumbs: false, scope: 'cover' })
+    for (const part of ['MASTER', 'portrait', 'scene', 'symbol', ...RELEASE_COVER_RULES]) expect(prompt).toContain(part)
+    expect(prompt).not.toContain('- thumbnails:')
+    expect(buildReleaseArtPrompt(context, 'MASTER', { title: '', used: [], hasRecentThumbs: false })).toContain('- thumbnails: 3')
+  })
+  it('a capa leva as regras das plataformas; só a de símbolo dispensa o rosto do artista', () => {
+    const [portrait, , symbol] = normalizeReleaseArt({ covers }, 'X', 'cover').map(a => releaseImagePrompt(a, 'Daniel'))
+    for (const prompt of [portrait!, symbol!]) expect(prompt).toMatch(/website address.*price.*store or streaming logo/)
+    expect(portrait).toContain('exactly the same face')
+    expect(symbol).not.toContain('exactly the same face')
+    expect(symbol).toContain('without any person')
+  })
+})
+describe('Capa para as plataformas', () => {
+  it('avisa sobre formato, tamanho e arte repetida, e aceita a capa correta', () => {
+    expect(coverWarnings({ width: 3000, height: 3000 })).toEqual([])
+    expect(coverWarnings({ width: 4000, height: 3000 })).toEqual([expect.stringContaining('quadrada')])
+    expect(coverWarnings({ width: 1400, height: 1400 })).toEqual([expect.stringContaining('3000 × 3000')])
+    expect(coverWarnings({ width: 3000, height: 3000, reusedIn: 'Outra Música' })).toEqual([expect.stringContaining('“Outra Música”')])
   })
 })

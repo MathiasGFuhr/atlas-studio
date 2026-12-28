@@ -22,6 +22,7 @@ import type {
 import { projectRepository } from '../repositories/projectRepository'
 import { productionCenterRepository, assertProductionFlowCanCreate } from '../repositories/productionCenterRepository'
 import { channelLinksRepository } from '../repositories/channelLinksRepository'
+import { MUSIC_COVER_SIZE, buildCoverOutputFilename } from '../../shared/musicCover'
 import type { ProductionCenterAction, ProductionArtworkKind } from '../../shared/productionCenter'
 import { getFlowProjectPromptDocument } from '../services/storage/flowPromptDocument'
 import { silentProcessManager } from '../services/process/SilentProcessManager'
@@ -1228,9 +1229,9 @@ export function registerIpcHandlers(deps: {
       const sourceDir =
         rawSource && fs.existsSync(path.dirname(rawSource)) ? path.dirname(rawSource) : null
       const defaultDir = sourceDir || settingsRepository.get().musicExportFolder || null
-      const suggested = path.basename(payload.defaultName?.trim() || 'capa-musica-1400x1400.jpg')
+      const suggested = path.basename(payload.defaultName?.trim() || buildCoverOutputFilename(''))
       const result = await dialog.showSaveDialog(win ?? undefined!, {
-        title: 'Salvar capa da música (1400×1400 JPG)',
+        title: `Salvar capa da música (${MUSIC_COVER_SIZE}×${MUSIC_COVER_SIZE} JPG)`,
         defaultPath: defaultDir ? path.join(defaultDir, suggested) : suggested,
         filters: [{ name: 'Imagem JPG', extensions: ['jpg', 'jpeg'] }],
       })

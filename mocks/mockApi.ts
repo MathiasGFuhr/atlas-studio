@@ -1,4 +1,4 @@
-import { normalizeChannelLinks, type ChannelLink, type ReleaseArtRequest, type ReleaseView } from '../src/shared/releasePackage'
+import { normalizeChannelLinks, type ChannelLink, type ReleaseArtRequest, type ReleaseUseResult, type ReleaseView } from '../src/shared/releasePackage'
 import { emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionCenterData, type ProductionArtworkKind } from '../src/shared/productionCenter'
 import { AI_PROVIDERS, type AiModelsSnapshot, type AiProviderId, type AiTestResult, type AiUsageEntry } from '../src/shared/aiModels/contracts'
 import type {
@@ -366,7 +366,7 @@ export const mockApi = {
     releaseTexts:async(_id:string):Promise<ReleaseView>=>{throw new Error('Geração de textos disponível no aplicativo desktop.')},
     releaseReferences:async(_id:string,_paths:string[]):Promise<ReleaseView>=>{throw new Error('Referências disponíveis no aplicativo desktop.')},
     releaseArt:async(_id:string,_request:ReleaseArtRequest):Promise<ReleaseView>=>{throw new Error('Geração de imagens disponível no aplicativo desktop.')},
-    releaseUseArt:async(_id:string,_artId:string):Promise<ProductionCenterSnapshot>=>{throw new Error('Arte disponível no aplicativo desktop.')},
+    releaseUseArt:async(_id:string,_artId:string):Promise<ReleaseUseResult>=>{throw new Error('Arte disponível no aplicativo desktop.')},
     productionCreateFlow:async(_id:string):Promise<ProductionCenterSnapshot>=>{throw new Error('Criação do Flow disponível no aplicativo desktop.')},
 
     list: async (filters?: {

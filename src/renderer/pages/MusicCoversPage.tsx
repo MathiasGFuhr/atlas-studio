@@ -236,7 +236,7 @@ export function MusicCoversPage() {
           sourcePath: preferredSourcePath,
         })
         if (savedPath) {
-          push(`Capa salva em 1400×1400 JPG.`, 'success')
+          push(`Capa salva em ${MUSIC_COVER_SIZE}×${MUSIC_COVER_SIZE} JPG.`, 'success')
         }
         return
       }
@@ -249,7 +249,7 @@ export function MusicCoversPage() {
       anchor.click()
       anchor.remove()
       window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000)
-      push('Capa exportada em 1400×1400 JPG.', 'success')
+      push(`Capa exportada em ${MUSIC_COVER_SIZE}×${MUSIC_COVER_SIZE} JPG.`, 'success')
     } catch (error) {
       pushError(error, 'Não foi possível exportar a capa')
     } finally {
@@ -268,8 +268,8 @@ export function MusicCoversPage() {
         title="Capas"
         subtitle={
           activeProject
-            ? `Projeto ativo: ${activeProject.name}. Envie sua imagem e ajuste o enquadramento para o padrão 1400 × 1400 em JPG.`
-            : 'Envie sua imagem e ajuste o enquadramento para o padrão 1400 × 1400 em JPG.'
+            ? `Projeto ativo: ${activeProject.name}. Envie sua imagem e ajuste o enquadramento para o padrão ${MUSIC_COVER_SIZE} × ${MUSIC_COVER_SIZE} em JPG.`
+            : `Envie sua imagem e ajuste o enquadramento para o padrão ${MUSIC_COVER_SIZE} × ${MUSIC_COVER_SIZE} em JPG.`
         }
       />
 
@@ -444,7 +444,7 @@ export function MusicCoversPage() {
             disabled={!cover || exporting}
             onClick={() => void exportJpg()}
           >
-            {exporting ? 'Exportando...' : 'Baixar JPG 1400×1400'}
+            {exporting ? 'Exportando...' : `Baixar JPG ${MUSIC_COVER_SIZE}×${MUSIC_COVER_SIZE}`}
           </Button>
           <Button
             type="button"
@@ -468,7 +468,7 @@ export function MusicCoversPage() {
             ? 'Pronto para editar.'
             : lowResolution
               ? 'Imagem pequena. Você pode ampliar, mas pode perder qualidade.'
-              : 'Resolução ideal para capa 1400 × 1400.'}
+              : `Resolução ideal para capa ${MUSIC_COVER_SIZE} × ${MUSIC_COVER_SIZE}.`}
         </p>
       </Card>
 
@@ -476,7 +476,7 @@ export function MusicCoversPage() {
         <p className="text-sm font-semibold text-text">Dicas</p>
         <ul className="mt-2.5 list-disc space-y-1.5 pl-5 text-xs leading-relaxed text-muted">
           <li>Edição 100% local (sem upload).</li>
-          <li>Use o zoom para preencher o formato 1400 × 1400.</li>
+          <li>Use o zoom para preencher o formato {MUSIC_COVER_SIZE} × {MUSIC_COVER_SIZE}.</li>
           <li>Exportação em JPG com alta qualidade.</li>
         </ul>
       </Card>

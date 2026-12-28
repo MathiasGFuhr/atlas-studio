@@ -1,4 +1,5 @@
-import type { ProductionArtworkKind } from './productionCenter'
+import type { ProductionArtworkKind, ProductionCenterSnapshot } from './productionCenter'
+import { MUSIC_COVER_SIZE } from './musicCover'
 
 /** Links públicos do cantor, cadastrados na aba do canal e anexados às descrições. */
 export type ChannelLink = { name: string; url: string }
@@ -24,16 +25,24 @@ export function normalizeChannelLinks(input: unknown): ChannelLink[] {
 }
 
 export type ReleaseTitle = { title: string; angle: string; reason: string }
-export type ReleaseTexts = { titles: ReleaseTitle[]; description: string; tags: string; provider: string; memoriesUsed: number; generatedAt: string }
+/** `description` guarda a abertura; na tela, chega já montada em seções. As partes novas faltam em textos antigos. */
+export type ReleaseTexts = { titles: ReleaseTitle[]; description: string; about?: string; invite?: string; hashtags?: string; language?: string; tags: string; provider: string; memoriesUsed: number; generatedAt: string }
 /** Vídeos reais, com título e canal lidos do próprio YouTube, e o que a pesquisa aprendeu com eles. */
 export type ReleaseResearchExample = { title: string; channel: string; url: string; why: string }
 export type ReleaseResearch = { examples: ReleaseResearchExample[]; patterns: string[]; avoid: string[]; provider: string; checkedAt: string }
 export type ReleaseDirection = { concept: string; lettering: string; typography: string; palette: string; prompt: string }
+export type ReleaseCoverModel = 'portrait' | 'scene' | 'symbol'
 /** `held`: a conferência do par achou problema e nada foi enviado ao Flow. */
 export type ReleaseArtStatus = 'held' | 'queued' | 'running' | 'ready' | 'failed' | 'cancelled' | 'uncertain'
 export type ReleaseArt = ReleaseDirection & {
   id: string; kind: ProductionArtworkKind
   flowSceneId: string | null; status: ReleaseArtStatus; error?: string; filePath?: string; createdAt: string
+  /** Só nas capas criadas a partir de 28/12/2026. */
+  model?: ReleaseCoverModel
+  /** Artes criadas juntas; uma nova versão continua no grupo da original. */
+  group?: string
+  /** Arte correspondente na biblioteca do projeto, depois de escolhida. */
+  artworkId?: string
 }
 export type ReleaseReference = { path: string; name: string; url: string | null; source: 'artist' | 'manual' }
 export type ReleaseStage = 'research' | 'texts' | 'direction' | 'sending'
@@ -48,9 +57,33 @@ export type ReleaseView = {
   art: Array<Omit<ReleaseArt, 'filePath' | 'prompt'> & { previewUrl: string | null }>
 }
 /** `title`: título que está na tela, mesmo ainda não salvo. */
-export type ReleaseArtRequest = { retryId?: string; title?: string; confirmedPaidRun: boolean; uploadConsent: boolean }
+export type ReleaseArtRequest = { retryId?: string; scope?: 'cover'; title?: string; confirmedPaidRun: boolean; uploadConsent: boolean }
+/** `sourceEdge`: menor lado da imagem recebida do Flow, antes de ajustar à medida final. */
+export type ReleaseUseResult = { snapshot: ProductionCenterSnapshot; sourceEdge: number | null }
 export const RELEASE_THUMBS = 3
-export const RELEASE_COVERS = 2
+/** Os três modelos entre os quais o usuário escolhe. */
+export const RELEASE_COVER_MODELS: ReadonlyArray<{ id: ReleaseCoverModel; label: string; hint: string; brief: string }> = [
+  { id: 'portrait', label: 'Retrato', hint: 'O artista em destaque', brief: 'o artista domina a capa em retrato próximo; a expressão, a luz e um detalhe da letra contam a história. Rosto reconhecível em miniatura.' },
+  { id: 'scene', label: 'Cena da letra', hint: 'O artista dentro da história', brief: 'plano aberto de um lugar ou acontecimento concreto da letra, com o artista integrado à ação e o ambiente ocupando a maior parte do quadro.' },
+  { id: 'symbol', label: 'Símbolo', hint: 'Um objeto da letra, sem pessoas', brief: 'um único objeto ou forma tirado da letra, em composição gráfica e silhueta forte, sem nenhuma pessoa, rosto ou parte do corpo.' },
+]
+export const RELEASE_COVERS = RELEASE_COVER_MODELS.length
+/** Motivos de recusa informados pela SomVibe. Vão para a tela e para a direção de arte. */
+export const RELEASE_COVER_RULES = [
+  'Sem sites, links ou @perfis na arte',
+  'Sem preços nem logotipos de lojas (iTunes, Spotify, TikTok e outras)',
+  'Sem imagem pixelizada ou de baixa qualidade',
+  'Sem pornografia, propaganda nazista, terrorismo, discurso de ódio, violência, discriminação ou exposição infantil',
+  'Uma arte diferente para cada lançamento',
+] as const
+/** O que dá para conferir pelo arquivo. O conteúdo da imagem continua sendo conferido por quem publica. */
+export function coverWarnings(cover: { width: number; height: number; reusedIn?: string }): string[] {
+  const warnings: string[] = []
+  if (cover.width !== cover.height) warnings.push('A capa não é quadrada. Ajuste em Abrir ferramenta de capas.')
+  if (Math.min(cover.width, cover.height) < MUSIC_COVER_SIZE) warnings.push(`Abaixo do tamanho sugerido, ${MUSIC_COVER_SIZE} × ${MUSIC_COVER_SIZE} px.`)
+  if (cover.reusedIn) warnings.push(`Esta arte já é capa de “${cover.reusedIn}”. As plataformas pedem uma arte para cada lançamento.`)
+  return warnings
+}
 export const isReleaseArtActive = (status: ReleaseArtStatus) => status === 'queued' || status === 'running'
 
 export const MAX_THUMB_WORDS = 4
@@ -99,7 +132,10 @@ export const RELEASE_TEXTS_SCHEMA = object({
     angle: { type: 'string', description: 'Ângulo usado, em poucas palavras, em português' },
     reason: { type: 'string', description: 'Por que alguém clicaria e qual padrão da pesquisa sustenta isso, uma frase em português' },
   }) },
-  description: { type: 'string', description: 'Descrição do vídeo no idioma da música, sem links' },
+  hook: { type: 'string', description: 'As duas linhas de abertura da descrição, no idioma da música, separadas por quebra de linha' },
+  about: { type: 'string', description: 'Texto da seção sobre a música: um ou dois parágrafos curtos, no idioma da música' },
+  invite: { type: 'string', description: 'Uma pergunta curta e específica para os comentários, no idioma da música' },
+  hashtags: strings('De 3 a 5 hashtags, sem espaços'),
   tags: strings('Tags do vídeo'),
 })
 const direction = object({
@@ -109,7 +145,9 @@ const direction = object({
   palette: { type: 'string', description: 'Paleta específica, com as cores nomeadas, em inglês' },
   prompt: { type: 'string', description: 'Prompt completo da imagem, em inglês' },
 })
-export const RELEASE_ART_SCHEMA = object({ thumbnails: { type: 'array', items: direction }, covers: { type: 'array', items: direction } })
+const covers = object(Object.fromEntries(RELEASE_COVER_MODELS.map(m => [m.id, direction])))
+export const RELEASE_ART_SCHEMA = object({ thumbnails: { type: 'array', items: direction }, covers })
+export const RELEASE_COVER_SCHEMA = object({ covers })
 
 export type ReleaseContext = {
   songName: string; artistName: string; languageBlock: string; lyrics: string
@@ -148,12 +186,18 @@ export function buildReleaseTextsPrompt(c: ReleaseContext, master: string, resea
     'ENTREGA:',
     '- Escreva pelo menos 15 candidatos em silêncio, reprove os mornos, descritivos ou parecidos com os exemplos e entregue só os 3 mais fortes, com ângulos realmente diferentes e no máximo 100 caracteres.',
     '- Use os padrões da pesquisa; nunca copie o título de outro vídeo.',
-    '- Descrição de 2 a 4 parágrafos curtos: as duas primeiras linhas precisam prender sozinhas. Termine com 3 a 5 hashtags. Não escreva nenhum link, @perfil ou "link na bio": o Atlas acrescenta os links oficiais.',
+    '- A descrição é a página oficial do lançamento, com acabamento de gravadora. O Atlas monta as seções, os links oficiais e a letra; escreva só as partes pedidas, sem títulos de seção, links, @perfis ou "link na bio".',
+    '- hook: duas linhas curtas, até 150 caracteres no total, que prendem sozinhas antes do "mais". Traga o nome da música ou do artista em uma delas, de forma natural.',
+    '- about: um ou dois parágrafos de 2 a 3 frases. O primeiro conta a história da letra com uma imagem concreta; o segundo diz para quem ela fala. Não repita o hook.',
+    '- invite: uma pergunta que só faria sentido nesta música. Nada de "deixe seu like" ou "inscreva-se".',
+    '- Tom da descrição: profissional, claro e sóbrio, em terceira pessoa. Sem emojis, caixa alta, exclamações, elogios vazios ("emocionante", "imperdível") nem frases feitas. Revise acentos e pontuação.',
+    '- hashtags: de 3 a 5, começando pela música e pelo artista.',
     '- 10 a 20 tags, da mais específica para a mais ampla.',
     '- Só afirme o que está na letra ou nos dados acima. Não invente créditos, datas, prêmios, gravação ao vivo nem fatos da vida do artista.',
   ].filter(Boolean).join('\n')
 }
-export function buildReleaseArtPrompt(c: ReleaseContext, master: string, input: { title: string; used: readonly string[]; hasRecentThumbs: boolean }): string {
+export function buildReleaseArtPrompt(c: ReleaseContext, master: string, input: { title: string; used: readonly string[]; hasRecentThumbs: boolean; scope?: 'cover' }): string {
+  const thumbs = input.scope !== 'cover'
   return [
     'Você é diretor de arte sênior de lançamentos musicais. Crie artes autorais, com acabamento de campanha profissional, que só poderiam pertencer a esta música. Siga o PROMPT MASTER abaixo, com as adaptações da ENTREGA.',
     'Responda somente com o JSON pedido.', '', '=== PROMPT MASTER DE THUMBNAILS ===', master.trim(), '=== FIM DO PROMPT MASTER ===', '',
@@ -162,13 +206,17 @@ export function buildReleaseArtPrompt(c: ReleaseContext, master: string, input: 
     input.hasRecentThumbs ? 'As imagens anexadas a esta conversa são as thumbnails recentes deste canal. Examine todas e fuja delas: outro conceito, outra composição, outra paleta e outro letreiro.' : '',
     input.used.length ? 'DIREÇÕES JÁ USADAS EM OUTRAS MÚSICAS (proibido repetir conceito, paleta ou letreiro):\n' + input.used.map(u => '- ' + u).join('\n') : '',
     'ENTREGA (estas adaptações valem sobre o prompt master):',
-    `- thumbnails: ${RELEASE_THUMBS} artes 16:9 independentes. covers: ${RELEASE_COVERS} capas 1:1 com composição quadrada própria, nunca recorte da thumbnail.`,
+    thumbs ? `- thumbnails: ${RELEASE_THUMBS} artes 16:9 independentes.` : '- Crie somente capas de álbum para lojas e plataformas de streaming. O que o prompt master diz sobre formato 16:9 e texto de thumbnail não vale aqui.',
+    `- covers: ${RELEASE_COVERS} capas 1:1 com composição quadrada própria, nunca recorte de thumbnail, uma em cada modelo:`,
+    ...RELEASE_COVER_MODELS.map(m => `  - ${m.id}: ${m.brief}`),
+    '- As plataformas recusam capas fora destas regras: ' + RELEASE_COVER_RULES.join('; ') + '.',
     '- Cada arte nasce de uma imagem concreta da letra: um objeto, lugar, gesto ou contradição. Rejeite o óbvio do gênero (cantor com microfone e luz ao fundo, brilho dourado, fumaça azul, pôr do sol, coração partido) se a letra não pedir exatamente isso.',
     '- Paletas próprias, com cores nomeadas e uma tensão clara entre elas. Nada de azul com laranja automático nem gradiente roxo.',
     '- O letreiro é desenhado para a música: diga forma, peso, material, textura, imperfeições e como ele ocupa a cena (atrás do artista, gravado, pintado, recortado, projetado). Nunca uma fonte de computador comum apenas pousada sobre a foto.',
-    '- As cinco artes diferem entre si em conceito, enquadramento, luz, paleta e letreiro.',
-    `- lettering das thumbnails: 2 a 4 palavras fortes no idioma da música, legíveis em 160 px de largura e sem repetir o título do vídeo. lettering das capas: exatamente "${c.songName}".`,
-    '- As imagens anexadas depois ao gerador são a identidade do artista. O prompt manda preservar exatamente o mesmo rosto, idade, cabelo e barba, sem descrever outra pessoa.',
+    '- Todas as artes diferem entre si em conceito, enquadramento, luz, paleta e letreiro.',
+    thumbs ? '- lettering das thumbnails: 2 a 4 palavras fortes no idioma da música, legíveis em 160 px de largura e sem repetir o título do vídeo.' : '',
+    `- lettering das capas: exatamente "${c.songName}".`,
+    '- As imagens anexadas depois ao gerador são a identidade do artista (menos na capa symbol, que não recebe nenhuma). O prompt manda preservar exatamente o mesmo rosto, idade, cabelo e barba, sem descrever outra pessoa.',
     '- Prompt em inglês, completo e específico (cena, lente, luz, matéria, composição, letreiro), com instruções afirmativas.',
   ].filter(Boolean).join('\n')
 }
@@ -192,15 +240,18 @@ export function normalizeReleaseResearch(raw: Record<string, unknown>): { candid
   const list = (value: unknown) => (Array.isArray(value) ? value : []).map(v => text(v, 300)).filter(Boolean).slice(0, 8)
   return { candidates: [...candidates].slice(0, 15).map(([id, why]) => ({ id, why })), patterns: list(raw.patterns), avoid: list(raw.avoid) }
 }
-export function normalizeReleaseTexts(raw: Record<string, unknown>): Pick<ReleaseTexts, 'titles' | 'description' | 'tags'> {
+export function normalizeReleaseTexts(raw: Record<string, unknown>): Pick<ReleaseTexts, 'titles' | 'description' | 'about' | 'invite' | 'hashtags' | 'tags'> {
   const seen = new Set<string>(), titles: ReleaseTitle[] = []
   for (const item of records(raw.titles)) {
     const title = youtubeText(text(item.title, 400)).replace(/\s+/g, ' ').trim(), key = title.toLocaleLowerCase()
     if (!title || title.length > 100 || seen.has(key)) continue
     seen.add(key); titles.push({ title, angle: text(item.angle, 120), reason: text(item.reason, 400) })
   }
-  const description = youtubeText(text(raw.description, 4500)).replace(URL_LIKE, '').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim()
-  if (!titles.length || !description) throw new Error('A IA não devolveu títulos e descrição válidos. Tente gerar novamente.')
+  const copy = (value: unknown, max: number) => youtubeText(text(value, max)).replace(URL_LIKE, '').replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim()
+  const description = copy(raw.hook, 400), about = copy(raw.about, 2000), invite = copy(raw.invite, 300)
+  const hashtags = new Map<string, string>()
+  for (const value of Array.isArray(raw.hashtags) ? raw.hashtags : []) { const tag = text(value, 60).replace(/[^\p{L}\p{N}\p{M}_]/gu, ''); if (tag && !hashtags.has(tag.toLowerCase())) hashtags.set(tag.toLowerCase(), '#' + tag) }
+  if (!titles.length || !description || !about) throw new Error('A IA não devolveu títulos e descrição válidos. Tente gerar novamente.')
   const tags: string[] = []
   for (const value of Array.isArray(raw.tags) ? raw.tags : []) {
     const tag = youtubeText(text(value, 60)).replace(/[#,"]/g, '').trim()
@@ -209,10 +260,11 @@ export function normalizeReleaseTexts(raw: Record<string, unknown>): Pick<Releas
     if ([...tags, tag].reduce((n, t) => n + t.length + (t.includes(' ') ? 3 : 1), 0) > 500) break
     tags.push(tag)
   }
-  return { titles: titles.slice(0, 3), description, tags: tags.join(', ') }
+  return { titles: titles.slice(0, 3), description, about, invite, hashtags: [...hashtags.values()].slice(0, 5).join(' '), tags: tags.join(', ') }
 }
-export function normalizeReleaseArt(raw: Record<string, unknown>, songName: string): Array<ReleaseDirection & { kind: ProductionArtworkKind }> {
-  const read = (value: unknown, kind: ProductionArtworkKind, count: number) => {
+type ReleaseArtDirection = ReleaseDirection & { kind: ProductionArtworkKind; model?: ReleaseCoverModel }
+export function normalizeReleaseArt(raw: Record<string, unknown>, songName: string, scope?: 'cover'): ReleaseArtDirection[] {
+  const read = (value: unknown, kind: ProductionArtworkKind, count: number): ReleaseArtDirection[] => {
     const items = records(value).flatMap(item => {
       const prompt = text(item.prompt, 6000)
       // A capa sai com o nome oficial, qualquer que seja a sugestão da IA.
@@ -222,27 +274,58 @@ export function normalizeReleaseArt(raw: Record<string, unknown>, songName: stri
     if (items.length < count) throw new Error('A IA não devolveu todas as direções de arte. Tente novamente.')
     return items
   }
-  return [...read(raw.thumbnails, 'thumbnail', RELEASE_THUMBS), ...read(raw.covers, 'cover', RELEASE_COVERS)]
+  const byModel = (raw.covers && typeof raw.covers === 'object' ? raw.covers : {}) as Record<string, unknown>
+  const covers = RELEASE_COVER_MODELS.flatMap(m => read([byModel[m.id]], 'cover', 1).map(art => ({ ...art, model: m.id })))
+  return [...(scope === 'cover' ? [] : read(raw.thumbnails, 'thumbnail', RELEASE_THUMBS)), ...covers]
 }
-export function releaseImagePrompt(art: ReleaseDirection & { kind: ProductionArtworkKind }, artistName: string): string {
+export function releaseImagePrompt(art: ReleaseArtDirection, artistName: string): string {
   const cover = art.kind === 'cover'
   return [
     art.prompt, `Palette: ${art.palette}`,
     `Lettering designed as part of the artwork, reading exactly "${art.lettering}"${cover ? ` with the artist name "${artistName}" smaller` : ''}, every letter and accent correct. Lettering design: ${art.typography}. ${cover ? 'These are' : 'This is'} the only text in the image.`,
-    cover ? 'Square 1:1 album cover composition.' : 'Wide 16:9 composition, lettering large enough to read on a phone, bottom-right corner free of text and faces.',
-    'One single full-frame image. The attached reference images define the artist: keep exactly the same face, age, hair and facial hair, with the face fully visible.',
+    cover ? 'Square 1:1 album cover composition, sharp and detailed at full size. The artwork carries no website address, social handle, price, store or streaming logo, QR code or watermark.' : 'Wide 16:9 composition, lettering large enough to read on a phone, bottom-right corner free of text and faces.',
+    art.model === 'symbol' ? 'One single full-frame image, without any person, face or body part.' : 'One single full-frame image. The attached reference images define the artist: keep exactly the same face, age, hair and facial hair, with the face fully visible.',
   ].join('\n\n')
 }
 
-/** Links vêm sempre do cadastro, nunca da IA. Se faltar espaço, corta o texto e preserva os links. */
-export function composeReleaseDescription(description: string, artistName: string, links: readonly ChannelLink[]): string {
-  if (!links.length) return description
-  const block = `${artistName}\n${links.map(l => `${l.name}: ${l.url}`).join('\n')}`
-  const hashtags = /\n+((?:#[^\s#]+\s*)+)$/.exec(description)
-  const body = (hashtags ? description.slice(0, hashtags.index) : description).trim()
-  const tail = hashtags ? '\n\n' + hashtags[1]!.trim() : ''
-  const room = Math.max(0, 5000 - block.length - tail.length - 2)
-  return [body.slice(0, room).trim(), block].filter(Boolean).join('\n\n') + tail
+const DESCRIPTION_HEADINGS: Record<string, { about: string; listen: string; follow: string; lyrics: string }> = {
+  pt: { about: 'SOBRE A MÚSICA', listen: 'OUÇA NAS PLATAFORMAS', follow: 'ACOMPANHE', lyrics: 'LETRA' },
+  en: { about: 'ABOUT THE SONG', listen: 'LISTEN NOW', follow: 'FOLLOW', lyrics: 'LYRICS' },
+  es: { about: 'SOBRE LA CANCIÓN', listen: 'ESCÚCHALA EN', follow: 'SIGUE A', lyrics: 'LETRA' },
+  de: { about: 'ÜBER DEN SONG', listen: 'JETZT ANHÖREN', follow: 'FOLGE', lyrics: 'SONGTEXT' },
+  fr: { about: 'À PROPOS DE LA CHANSON', listen: 'ÉCOUTER', follow: 'SUIVRE', lyrics: 'PAROLES' },
+  it: { about: 'IL BRANO', listen: 'ASCOLTA ORA', follow: 'SEGUI', lyrics: 'TESTO' },
+}
+const STREAMING_HOST = /(^|\.)(spotify\.com|spotify\.link|music\.apple\.com|itunes\.apple\.com|music\.youtube\.com|music\.amazon\.[a-z.]+|deezer\.com|deezer\.page\.link|tidal\.com|soundcloud\.com|napster\.com|qobuz\.com|audiomack\.com|bandcamp\.com|lnk\.to|ffm\.to|onerpm\.link|distrokid\.com)$/
+const STREAMING_NAME = /spotify|apple music|amazon music|deezer|youtube music|tidal|soundcloud/i
+const isStreaming = (link: ChannelLink) => { try { return STREAMING_NAME.test(link.name) || STREAMING_HOST.test(new URL(link.url).hostname.toLowerCase()) } catch { return false } }
+/** Letra como o público lê: sem marcações entre colchetes ([Verse], [Chorus]) nem linhas em branco sobrando. */
+function publicLyrics(lyrics: string): string {
+  return youtubeText(lyrics.replace(/\r\n?/g, '\n').replace(/\[[^\]\n]*\]/g, '')).split('\n').map(line => line.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+/** O limite do YouTube é contado em bytes: letra acentuada ocupa dois. */
+const YOUTUBE_DESCRIPTION_BYTES = 5000
+const byteLength = (value: string) => new TextEncoder().encode(value).length
+
+/** Monta a descrição em seções. Links e letra vêm do cadastro, nunca da IA; os links nunca são cortados e a letra só entra inteira. */
+export function composeReleaseDescription(texts: Pick<ReleaseTexts, 'description' | 'about' | 'invite' | 'hashtags'>, input: { artistName: string; links: readonly ChannelLink[]; language: string; lyrics: string }): string {
+  const code = input.language.toLowerCase().split('-')[0]!, heading = DESCRIPTION_HEADINGS[code === 'und' || !code ? 'pt' : code] ?? DESCRIPTION_HEADINGS.en!
+  // Textos gerados antes das seções trazem as hashtags no fim da própria descrição.
+  const old = texts.hashtags === undefined ? /\n+((?:#[^\s#]+\s*)+)$/.exec(texts.description) : null
+  const opening = (old ? texts.description.slice(0, old.index) : texts.description).trim(), hashtags = (old?.[1] ?? texts.hashtags ?? '').trim()
+  const section = (title: string, body: string) => body ? `${title}\n${body}` : ''
+  const list = (links: ChannelLink[]) => links.map(l => `${l.name}: ${l.url}`).join('\n')
+  const links = [section(heading.listen, list(input.links.filter(isStreaming))), section(`${heading.follow} ${input.artistName.toLocaleUpperCase()}`, list(input.links.filter(l => !isStreaming(l))))]
+  const build = (first: string, about: string, lyrics: string) => [first, section(heading.about, about), ...links, section(heading.lyrics, lyrics), texts.invite ?? '', hashtags].filter(Boolean).join('\n\n')
+  const about = texts.about ?? '', full = build(opening, about, publicLyrics(input.lyrics))
+  if (byteLength(full) <= YOUTUBE_DESCRIPTION_BYTES) return full
+  let first = opening, rest = about, result = build(first, rest, '')
+  while (byteLength(result) > YOUTUBE_DESCRIPTION_BYTES && (first || rest)) {
+    const over = Math.max(1, Math.ceil((byteLength(result) - YOUTUBE_DESCRIPTION_BYTES) / 4))
+    if (rest) rest = rest.slice(0, -over).trimEnd(); else first = first.slice(0, -over).trimEnd()
+    result = build(first, rest, '')
+  }
+  return result
 }
 
-export const RELEASE_ART_SIZE = { thumbnail: { width: 1280, height: 720, maxBytes: 2_000_000 }, cover: { width: 1400, height: 1400, maxBytes: 10_000_000 } } as const
+export const RELEASE_ART_SIZE = { thumbnail: { width: 1280, height: 720, maxBytes: 2_000_000 }, cover: { width: MUSIC_COVER_SIZE, height: MUSIC_COVER_SIZE, maxBytes: 10_000_000 } } as const

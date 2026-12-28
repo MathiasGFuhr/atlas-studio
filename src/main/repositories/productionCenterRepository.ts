@@ -7,6 +7,8 @@ import { projectRepository } from './projectRepository'
 import { channelRepository } from './channelRepository'
 import { importChannelImage } from '../services/storage/channelMedia'
 import { localImageThumbUrl } from '../services/media/localImageUrl'
+import { sanitizeWindowsFolderName } from '../services/storage/projectFolders'
+import { logger } from '../services/logging/logger'
 import { emptyProductionCenter, normalizeProductionConversationUrl, detectProductionProvider, nextArtworkSelection, removeProductionArtwork, namedProjectArtworkKind,
   type ProductionCenterData, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionPublicationDraft, type ProductionArtwork, type ProductionArtworkKind, type ProductionEditorCandidate } from '../../shared/productionCenter'
 import type { Project } from '../../shared/types'
@@ -161,8 +163,24 @@ function materialView(a: ProductionArtwork) {
   const exists = fs.existsSync(a.filePath)
   return { ...a, exists, previewUrl: exists ? localImageThumbUrl(a.previewPath, 640) : null }
 }
+/** As plataformas recusam a mesma capa em dois lançamentos. Compara o conteúdo do arquivo, não o nome. */
+function coversUsedElsewhere(id: string, artworks: readonly ProductionArtwork[]): Map<string, string> {
+  const own = new Set(artworks.filter(a => a.kind === 'cover').map(a => a.sha256)), used = new Map<string, string>()
+  if (!own.size) return used
+  const rows = getDb().prepare('SELECT key,value FROM app_settings WHERE key LIKE ? AND key <> ?').all(KEY + '%', KEY + id) as {key:string;value:string}[]
+  for (const row of rows) {
+    try {
+      for (const a of (JSON.parse(row.value) as ProductionCenterData).artworks ?? []) {
+        if (a.kind !== 'cover' || !own.has(a.sha256) || used.has(a.sha256)) continue
+        const other = projectRepository.get(row.key.slice(KEY.length))
+        if (other) used.set(a.sha256, other.name)
+      }
+    } catch { /* um cadastro antigo ilegível não prova repetição */ }
+  }
+  return used
+}
 function snapshot(id: string): ProductionCenterSnapshot {
-  const p = requireMusicProject(id), data = readData(id), linked = readProductionFlowLink(id), editors = editorsFor(id)
+  const p = requireMusicProject(id), data = readData(id), linked = readProductionFlowLink(id), editors = editorsFor(id), reused = coversUsedElsewhere(id, data.artworks)
   const flowProject = linked ? projectRepository.get(linked) : null
   const editorLinks = nativeEditorLinks(id)
   const flowCandidates = projectRepository.list({ workspace:'flow' }).map(f => ({
@@ -174,7 +192,38 @@ function snapshot(id: string): ProductionCenterSnapshot {
   const flow = flowProject ? { id:flowProject.id, name:flowProject.name, total:sum(()=>true), images:sum(r=>r.mode==='image_only'), videos:sum(r=>r.mode!=='image_only'), completed:sum(r=>r.status==='completed'), active:sum(r=>['queued','generating_image','generating_video'].includes(r.status)), failed:sum(r=>r.status==='failed'), waitingApproval:sum(r=>r.status==='waiting_image_approval'), paused:flowProject.flowStatus==='paused' } : null
   const convs = getDb().prepare('SELECT id,title,updated_at FROM chat_conversations WHERE project_id = ? ORDER BY updated_at DESC').all(id) as {id:string;title:string;updated_at:string}[]
   const lipsync = getDb().prepare("SELECT COUNT(*) AS n FROM lipsync_refs WHERE project_id = ? AND COALESCE(NULLIF(TRIM(status),''),'active') = 'active'").get(id) as {n:number}
-  return { projectId:id, data:{ ...data, flowProjectId:linked, editorProjectId:editors.some(e=>e.id===data.editorProjectId)?data.editorProjectId:null, artworks:data.artworks.map(materialView) }, flow, flowCandidates, editors, conversations:convs.map(c=>({id:c.id,title:c.title,updatedAt:c.updated_at})), lipsyncCount:Number(lipsync.n) }
+  const folderChoices = Object.fromEntries(Object.entries(data.folderChoices ?? {}).filter(([, choice]) => fs.existsSync(choice.filePath)))
+  return { projectId:id, data:{ ...data, folderChoices, flowProjectId:linked, editorProjectId:editors.some(e=>e.id===data.editorProjectId)?data.editorProjectId:null, artworks:data.artworks.map(a => { const reusedIn = a.kind === 'cover' ? reused.get(a.sha256) : undefined; return { ...materialView(a), ...(reusedIn ? { reusedIn } : {}) } }) }, flow, flowCandidates, editors, conversations:convs.map(c=>({id:c.id,title:c.title,updatedAt:c.updated_at})), lipsyncCount:Number(lipsync.n) }
+}
+const fileSha256 = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+/** Deixa a arte principal na raiz da pasta da música. Só troca ou apaga a cópia que o próprio Atlas criou e ninguém editou. */
+function saveChoiceToFolder(id: string, data: ProductionCenterData, kind: ProductionArtworkKind): ProductionCenterData {
+  const project = requireMusicProject(id), folder = project.projectFolderPath
+  const art = data.artworks.find(a => a.kind === kind && a.id === (kind === 'thumbnail' ? data.primaryThumbnailId : data.primaryCoverId))
+  if (!art || !folder || !project.folderExists || !path.isAbsolute(folder) || /^[\\/]{2}/.test(folder)) return data
+  try {
+    const previous = data.folderChoices?.[kind], same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+    const replaceable = previous?.owned && same(path.dirname(previous.filePath), folder) && fs.existsSync(previous.filePath) && fileSha256(previous.filePath) === previous.sha256 ? previous.filePath : null
+    const present = fs.readdirSync(folder, { withFileTypes: true }).filter(e => e.isFile() && IMAGE_EXTENSIONS.has(path.extname(e.name).toLowerCase())).map(e => path.join(folder, e.name))
+      .find(file => fs.statSync(file).size === art.bytes && fileSha256(file) === art.sha256)
+    let filePath = present
+    if (!filePath) {
+      const base = `${sanitizeWindowsFolderName(project.name)} - ${kind === 'thumbnail' ? 'thumb' : 'capa'}`, ext = path.extname(art.filePath)
+      for (let n = 1; !filePath; n++) {
+        const candidate = path.join(folder, base + (n > 1 ? ` (${n})` : '') + ext)
+        if (!fs.existsSync(candidate) || (replaceable && same(candidate, replaceable))) filePath = candidate
+      }
+      const staging = path.join(folder, `.atlas-${randomUUID()}.part`)
+      try { fs.copyFileSync(art.filePath, staging, fs.constants.COPYFILE_EXCL); fs.renameSync(staging, filePath) } finally { fs.rmSync(staging, { force: true }) }
+    }
+    if (replaceable && !same(replaceable, filePath)) fs.rmSync(replaceable, { force: true })
+    const owned = !present || Boolean(replaceable && same(replaceable, present))
+    return { ...data, folderChoices: { ...data.folderChoices, [kind]: { artworkId: art.id, filePath, sha256: art.sha256, owned } } }
+  } catch (error) {
+    // A escolha continua valendo; a tela mostra que a cópia falta e permite tentar de novo.
+    logger.warn('production.folder_choice_failed', { projectId: id, kind, error: error instanceof Error ? error.message : String(error) })
+    return data
+  }
 }
 /** Narrow canonical publication mutation for the authenticated Neural bridge. No broad
  * snapshot, Flow candidate enumeration, thumbnail import, or external publication. */
@@ -216,7 +265,7 @@ function mutate(id: string, action: ProductionCenterAction): ProductionCenterSna
     case 'remove_conversation':
       if (!data.conversationLinks.some(c=>c.id===action.id)) throw new Error('Conversa não pertence ao projeto.')
       data = { ...data, conversationLinks:data.conversationLinks.filter(c=>c.id!==action.id) }; break
-    case 'select_artwork': data = nextArtworkSelection(data, action.id); break
+    case 'select_artwork': data = nextArtworkSelection(data, action.id); data = saveChoiceToFolder(id, data, data.artworks.find(a=>a.id===action.id)!.kind); break
     case 'remove_artwork': data = removeProductionArtwork(data,action.id); break
     case 'save_publication': data = { ...data, publication: normalizePublicationDraft(action.publication) }; break
     default: throw new Error('Ação desconhecida.')
@@ -281,9 +330,11 @@ async function importArtworksInternal(id: string, kind: ProductionArtworkKind, p
     if (automaticFolder && latestProject.projectFolderPath !== automaticFolder) return snapshot(id)
     const latest = readData(id)
     if (latest.artworks.length+added.length>MAX_ARTWORKS) throw new Error('Limite de 100 artes por projeto.')
-    const data = {...latest,artworks:[...latest.artworks,...added]}
+    let data: ProductionCenterData = {...latest,artworks:[...latest.artworks,...added]}
+    const becamePrimary = kind==='thumbnail' ? !data.primaryThumbnailId : !data.primaryCoverId
     if(kind==='thumbnail'&&!data.primaryThumbnailId) data.primaryThumbnailId=added[0]?.id??null
     if(kind==='cover'&&!data.primaryCoverId) data.primaryCoverId=added[0]?.id??null
+    if(becamePrimary) data=saveChoiceToFolder(id,data,kind)
     save(id,data)
     return snapshot(id)
   } finally { importing.delete(id) }
