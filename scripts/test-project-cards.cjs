@@ -71,9 +71,13 @@ async function verify({ evaluate, resize, screenshot }) {
   await countCards(0)
   await selectArtist('channel:maggie')
   await countCards(6)
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('[aria-labelledby="agendados"] .project-catalog-title')).map(el => el.textContent.trim())`), ['Próximo lançamento'])
+  assert.equal(await evaluate(`document.querySelector('[aria-labelledby="em-andamento"]').textContent.includes('Próximo lançamento')`), false)
   assert.equal(await evaluate('document.querySelectorAll(".catalog-artist-card").length'),0)
   assert.equal(await evaluate('document.querySelector(".catalog-singer-title h1").textContent'),'Maggie Holloway')
-  assert.equal(await evaluate('document.querySelectorAll(".artist-catalog-workspace select,.project-catalog-card button").length'),0)
+  assert.equal(await evaluate('document.querySelectorAll(".artist-catalog-workspace select").length'),0)
+  assert.equal(await evaluate('document.querySelectorAll(".project-catalog-card button").length'),6)
+  assert.equal(await evaluate('document.querySelectorAll(".project-catalog-card a button").length'),0)
   assert.ok(await evaluate('Array.from(document.querySelectorAll(".project-catalog-card h3")).every(h=>h.textContent!=="Faithful God")'))
   await waitFor('Boolean(document.querySelector(".project-catalog-cover[data-cover-kind=scenario] img"))')
   assert.ok(await evaluate('Boolean(document.querySelector(".project-catalog-cover[data-cover-kind=outfit] img"))'))
@@ -146,6 +150,29 @@ async function verify({ evaluate, resize, screenshot }) {
   await click('[data-testid=detail-back]')
   await countCards(6)
   assert.equal(await evaluate('document.querySelector(".catalog-singer-title h1").textContent'),'Maggie Holloway')
+  // Remover pelo card: só depois da confirmação, e a publicação sai junto quando existe.
+  const removeButton = name => 'button[aria-label="Excluir projeto '+name+'"]'
+  await click(removeButton('Próximo lançamento'))
+  await waitFor('document.querySelector("[role=dialog],[role=alertdialog]")?.textContent.includes("Próximo lançamento")')
+  assert.ok(await evaluate('document.querySelector("[role=dialog],[role=alertdialog]").textContent.includes("25/12/2026")'))
+  await clickText('Cancelar')
+  await waitFor('!document.querySelector("[role=dialog],[role=alertdialog]")')
+  assert.equal(await evaluate('window.testRemoved.length'),0)
+  await countCards(6)
+  await evaluate('window.removeError="Este projeto está gerando vídeos agora.";true')
+  await click(removeButton('Próximo lançamento'))
+  await clickText('Excluir projeto e publicação')
+  await waitFor('document.body.textContent.includes("Este projeto está gerando vídeos agora.")')
+  await countCards(6)
+  await evaluate('window.removeError="";true')
+  await click(removeButton('Próximo lançamento'))
+  await clickText('Excluir projeto e publicação')
+  await countCards(5)
+  assert.equal(await evaluate('document.querySelectorAll(\'[aria-labelledby="agendados"]\').length'),0)
+  await click(removeButton('Fill This Place'))
+  await clickText('Excluir projeto')
+  await countCards(4)
+  assert.deepEqual(await evaluate('window.testRemoved'),[{id:'p10',alsoRemovePublication:true},{id:'p2',alsoRemovePublication:false}])
   await backToArtists()
   await selectArtist('channel:daniel')
   await countCards(7)
@@ -172,7 +199,7 @@ async function verify({ evaluate, resize, screenshot }) {
   await click('[data-testid=detail-back]')
   await countCards(1)
   assert.equal(await evaluate('document.querySelector(".project-catalog-card h3").textContent'),'Primeira música')
-  return {ok:true,widths:checks,actions:['artist gallery only','portrait fallback','empty artist visible','artist search','isolated artist projects','project search','no card options','publication cover','project navigation','back restores singer','legacy publication','unassigned project','orphan project','prefilled creation','project reference covers','selected artist cover requests','automatic thumbnail promotion','activity by project and generation type','simultaneous activity and publication','automatic queue refresh and removal','activity isolated by singer']}
+  return {ok:true,widths:checks,actions:['artist gallery only','portrait fallback','empty artist visible','artist search','isolated artist projects','project search','scheduled list','remove from card','publication cover','project navigation','back restores singer','legacy publication','unassigned project','orphan project','prefilled creation','project reference covers','selected artist cover requests','automatic thumbnail promotion','activity by project and generation type','simultaneous activity and publication','automatic queue refresh and removal','activity isolated by singer']}
 }
 
 async function main() {

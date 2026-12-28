@@ -38,6 +38,7 @@ const channels = [
   { id: 'long', name: 'Um canal com um nome muito extenso para validar a responsividade dos seletores '.repeat(5), avatarDataUrl: 'data:image/png;base64,broken', color:'#ff5a36' }
 ]
 window.testCreated = []
+window.testRemoved = []
 window.catalogRequests = []
 window.catalogThumbnailReady = false
 window.catalogActivityRequests = 0
@@ -72,6 +73,12 @@ window.atlas = {
       }))
     },
 
+    remove: async (id, options) => {
+      if (window.removeError) throw new Error(window.removeError)
+      window.testRemoved.push({ id, ...options })
+      projects.splice(projects.findIndex(p => p.id === id), 1)
+      return true
+    },
     create: async input => {
       window.testCreated.push(input)
       const project = {...input,id:'new-project',songLyrics:'',createdAt:now,updatedAt:now,projectFolderPath:null,channelName:channels.find(c=>c.id===input.channelId)?.name}

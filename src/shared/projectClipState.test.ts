@@ -23,4 +23,17 @@ describe('tela do cantor', () => {
     expect(lists.fresh).toEqual([])
     expect(lists.inProgress).toHaveLength(1)
   })
+
+  it('agendado sai de Em andamento, mesmo já exportado; publicado continua em Prontos', () => {
+    const agenda = (id: string, status: string) => project(id, { scheduledVideoStatus: status })
+    const lists = splitSingerProjects(
+      [agenda('na-agenda', 'agendando'), agenda('exportado', 'agendando'), agenda('editando', 'editando'), agenda('no-ar', 'publicado'), agenda('nova', 'agendando')],
+      [song('nova')],
+      { exportado: state({ exported: true }) },
+    )
+    expect(lists.scheduled.map((p) => p.id)).toEqual(['na-agenda', 'exportado'])
+    expect(lists.inProgress.map((p) => p.id)).toEqual(['editando'])
+    expect(lists.done.map((p) => p.id)).toEqual(['no-ar'])
+    expect(lists.fresh.map((p) => p.id)).toEqual(['nova'])
+  })
 })

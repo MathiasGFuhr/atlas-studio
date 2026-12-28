@@ -49,7 +49,8 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
   const trackCount = project.trackCount ?? 0
   const folder = project.projectFolderPath
   const published = linked && project.scheduledVideoStatus === 'publicado'
-  const progress = done || published ? null
+  const scheduled = linked && project.scheduledVideoStatus === 'agendando'
+  const progress = done || published || (scheduled && !step && !liveShow) ? null
     : !step && liveShow ? { text: 'Show começado no Live Director', alert: false }
     : describeClipStep(step)
   const stageIndex = step ? CLIP_STAGES.findIndex(stage => stage.id === step.stage) : -1
@@ -192,7 +193,7 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
         {(onEdit || onDelete) && <div className="ml-auto flex shrink-0 items-center gap-1">
           {onDelete && <Button
             variant="ghost"
-            className="project-catalog-delete h-9 w-9 hover:text-danger"
+            className="project-catalog-delete -my-1.5 h-7 w-7 hover:text-danger"
             icon={<Trash2 className="h-4 w-4 shrink-0" />}
             title="Excluir projeto"
             aria-label={`Excluir projeto ${project.name}`}
