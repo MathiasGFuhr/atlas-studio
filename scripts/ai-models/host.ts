@@ -21,17 +21,14 @@ type HostIn =
   | { t: 'sync'; id: string }
   | { t: 'models'; id: string; provider: FencedProvider }
 
-type DirectProvider = 'cerebras' | 'sambanova'
+type DirectProvider = 'sambanova'
 const DIRECT_ENDPOINTS: Readonly<Record<DirectProvider, string>> = {
-  cerebras: 'https://api.cerebras.ai/v1/chat/completions',
   sambanova: 'https://api.sambanova.ai/v1/chat/completions',
 }
 const DIRECT_MODELS: Readonly<Record<DirectProvider, readonly string[]>> = {
-  cerebras: ['qwen-3.8-27b', 'gpt-oss-120b'],
   sambanova: ['gemma-4-31B-it', 'gpt-oss-120b', 'GLM-5.3', 'MiniMax-M3.1-Flash'],
 }
-const isDirectProvider = (provider: FencedProvider): provider is DirectProvider =>
-  provider === 'cerebras' || provider === 'sambanova'
+const isDirectProvider = (provider: FencedProvider): provider is DirectProvider => provider === 'sambanova'
 
 const MAX_BODY_BYTES = 6 * 1024 * 1024
 const MAX_MESSAGES = 80
@@ -204,7 +201,7 @@ function cleanBody(raw: unknown): { provider: FencedProvider; rawModel: string; 
   const { model, messages, max_tokens: maxTokens, tools, tool_choice: toolChoice, temperature } = raw
   const provider =
     typeof model === 'string'
-      ? /^(groq|cerebras|sambanova|cloudflare|google|mistral|openrouter):./.exec(model)?.[1]
+      ? /^(groq|sambanova|cloudflare|google|mistral|openrouter):./.exec(model)?.[1]
       : undefined
   if (!provider || typeof maxTokens !== 'number' || !Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 32_768) return null
   const rawModel = (model as string).slice(provider.length + 1)

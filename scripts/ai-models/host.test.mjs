@@ -127,7 +127,6 @@ test('sucesso informa quem respondeu e sai só pelo endereço de conversa', asyn
   const GOOGLE_KEY = ['AIzaSy', 'FakeGoogleKey', '0000000000000000'].join('')
   const MISTRAL_KEY = ['chave', 'falsa', 'teste', 'mistral', '00000000'].join('-')
   const OR_KEY = ['sk-or-v1-', 'fake-openrouter-', '000000000000'].join('')
-  const CEREBRAS_KEY = ['csk-', 'fake-cerebras-test-', '0000000000'].join('')
   const SAMBANOVA_KEY = ['sambanova', 'fake', 'test', '000000000000'].join('-')
   const service = await start({
     keys: [
@@ -135,13 +134,11 @@ test('sucesso informa quem respondeu e sai só pelo endereço de conversa', asyn
       { provider: 'google', key: GOOGLE_KEY },
       { provider: 'mistral', key: MISTRAL_KEY },
       { provider: 'openrouter', key: OR_KEY },
-      { provider: 'cerebras', key: CEREBRAS_KEY },
       { provider: 'sambanova', key: SAMBANOVA_KEY },
     ],
   })
   const cases = [
     [GROQ, 'groq/openai/gpt-oss-20b', 'POST api.groq.com/openai/v1/chat/completions'],
-    ['cerebras:qwen-3.8-27b', 'cerebras/qwen-3.8-27b', 'POST api.cerebras.ai/v1/chat/completions'],
     ['sambanova:gemma-4-31B-it', 'sambanova/gemma-4-31B-it', 'POST api.sambanova.ai/v1/chat/completions'],
     [CF, 'cloudflare/@cf/openai/gpt-oss-20b', `POST api.cloudflare.com/client/v4/accounts/${'ab12'.repeat(8)}/ai/v1/chat/completions`],
     ['google:gemini-3.5-flash-lite', 'google/gemini-3.5-flash-lite', 'POST generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'],
@@ -159,33 +156,28 @@ test('sucesso informa quem respondeu e sai só pelo endereço de conversa', asyn
   await service.stop()
 })
 
-test('provedores diretos funcionam sem catálogo e devolvem status real do provedor', async () => {
-  const CEREBRAS_KEY = ['csk-', 'fake-cerebras-direct-', '00000000'].join('')
+test('provedor direto (SambaNova) funciona sem catálogo e devolve status real do provedor', async () => {
   const SAMBANOVA_KEY = ['sambanova', 'direct', 'test', '0000000000'].join('-')
   const okService = await start({
     sync: false,
-    keys: [{ provider: 'cerebras', key: CEREBRAS_KEY }, { provider: 'sambanova', key: SAMBANOVA_KEY }],
+    keys: [{ provider: 'sambanova', key: SAMBANOVA_KEY }],
     env: { ATLAS_FAKE_CATALOG: '' },
   })
   assert.equal(okService.ready.catalogVersion, null)
-  const r1 = await okService.chat('cerebras:gpt-oss-120b')
+  const r1 = await okService.chat('sambanova:gpt-oss-120b')
   assert.equal(r1.status, 200)
-  assert.equal(r1.headers.get('x-routed-via'), 'cerebras/gpt-oss-120b')
+  assert.equal(r1.headers.get('x-routed-via'), 'sambanova/gpt-oss-120b')
   assert.equal(r1.headers.get('x-atlas-upstream'), '200')
-  const r2 = await okService.chat('sambanova:gpt-oss-120b')
-  assert.equal(r2.status, 200)
-  assert.equal(r2.headers.get('x-routed-via'), 'sambanova/gpt-oss-120b')
-  assert.equal(r2.headers.get('x-atlas-upstream'), '200')
   await okService.stop()
 
   const errExpected = { 401: [502, 'provider_authentication_failed', '401', null], 429: [429, 'rate_limit_exceeded', '429', '120'], redirect: [502, 'upstream_failed', '302', null] }
   for (const [mode, [status, code, upstream, retryAfter]] of Object.entries(errExpected)) {
     const svc = await start({
       sync: false,
-      keys: [{ provider: 'cerebras', key: CEREBRAS_KEY }],
+      keys: [{ provider: 'sambanova', key: SAMBANOVA_KEY }],
       env: { ATLAS_FAKE_CATALOG: '', ATLAS_FAKE_MODE: mode },
     })
-    const reply = await svc.chat('cerebras:gpt-oss-120b')
+    const reply = await svc.chat('sambanova:gpt-oss-120b')
     assert.equal(reply.status, status, mode)
     assert.equal((await reply.json()).error.code, code, mode)
     assert.equal(reply.headers.get('x-atlas-upstream'), upstream, mode)

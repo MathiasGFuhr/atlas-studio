@@ -2,11 +2,10 @@
  * Cerca de rede: o serviço só alcança o catálogo assinado e, durante um pedido,
  * o endereço de conversa do provedor escolhido. Todo o resto falha antes de sair.
  */
-export type FencedProvider = 'groq' | 'cerebras' | 'sambanova' | 'cloudflare' | 'google' | 'mistral' | 'openrouter'
+export type FencedProvider = 'groq' | 'sambanova' | 'cloudflare' | 'google' | 'mistral' | 'openrouter'
 
 const ALLOWED: Readonly<Record<FencedProvider, readonly RegExp[]>> = {
   groq: [/^POST https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/, /^GET https:\/\/api\.groq\.com\/openai\/v1\/models$/],
-  cerebras: [/^POST https:\/\/api\.cerebras\.ai\/v1\/chat\/completions$/],
   sambanova: [/^POST https:\/\/api\.sambanova\.ai\/v1\/chat\/completions$/],
   cloudflare: [/^POST https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-f0-9]{32}\/ai\/v1\/chat\/completions$/],
   google: [/^POST https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/[A-Za-z0-9._-]+:generateContent$/],
