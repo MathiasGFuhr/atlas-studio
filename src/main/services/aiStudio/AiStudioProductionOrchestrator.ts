@@ -2531,7 +2531,8 @@ export class AiStudioProductionOrchestrator {
   }
 
   listHubData(ownerUserId: string): AiStudioIpcHubData {
-    const runsRaw = aiStudioRepository.listAllRuns(ownerUserId)
+    // Produção cujo projeto foi excluído não aparece mais no painel.
+    const runsRaw = aiStudioRepository.listAllRuns(ownerUserId).filter((run) => projectRepository.get(run.projectId))
     const flowSnap = this.flowGovernor.getSnapshot()
     const comfySnap = this.comfyCoordinator.getSnapshot()
     const queuedComfyItems = comfySnap.items.filter((i) => i.status === 'queued' || i.status === 'running' || i.status === 'waiting_retry')
@@ -11568,7 +11569,8 @@ export class AiStudioProductionOrchestrator {
         }
       }
       try {
-        deletedLinkedProject = projectRepository.remove(run.projectId)
+        const { removeProjectEverywhere } = await import('../production/projectRemoval')
+        deletedLinkedProject = await removeProjectEverywhere(run.projectId)
       } catch {
         deletedLinkedProject = false
       }

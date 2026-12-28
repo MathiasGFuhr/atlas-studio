@@ -46,6 +46,7 @@ import type {
   Project,
   ProjectPatch,
   ProjectType,
+  ProjectRemovalItem,
   RemoveProjectOptions,
   ScriptRecord,
   ScriptVersion,
@@ -275,6 +276,8 @@ const api = {
       ipcRenderer.invoke(IPC.projects.update, id, patch) as Promise<Project | null>,
     remove: (id: string, options?: RemoveProjectOptions) =>
       ipcRenderer.invoke(IPC.projects.remove, id, options) as Promise<boolean>,
+    removalItems: (id: string) =>
+      ipcRenderer.invoke(IPC.projects.removalItems, id) as Promise<ProjectRemovalItem[]>,
     /** Cria a pasta física do projeto na raiz configurada. */
     createFolder: (id: string) =>
       ipcRenderer.invoke(IPC.projects.createFolder, id) as Promise<Project | null>,

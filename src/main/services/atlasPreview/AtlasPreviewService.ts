@@ -269,22 +269,41 @@ export async function createPreview(input:{projectId:string;trackId:string;mode:
   }
   return save(p)
 }
+/** Montagens feitas a partir de um projeto de música. Sem `sourceProjectId`, todas. */
+export function listPreviewSources(sourceProjectId?:string):Pick<PreviewProject,'id'|'name'|'sourceProjectId'|'trackId'|'flowProjectId'>[]{
+  if(!fs.existsSync(root()))return []
+  return fs.readdirSync(root(),{withFileTypes:true}).filter(e=>e.isDirectory()).flatMap(e=>{
+    try{
+      const p=read(e.name)
+      return !sourceProjectId||p.sourceProjectId===sourceProjectId?[{id:p.id,name:p.name,sourceProjectId:p.sourceProjectId,trackId:p.trackId,flowProjectId:p.flowProjectId}]:[]
+    }catch{return []/* isolated incomplete project */}
+  })
+}
+export function editorsUsingPreview(id:string){
+  const base=path.resolve(projectDir(id)).toLowerCase()+path.sep
+  return editorRepository.listProjects().filter(e=>editorRepository.listAssets(e.id).some(a=>path.resolve(a.sourcePath).toLowerCase().startsWith(base)))
+}
+/** Só confere, sem apagar nada. `removedEditors` são as edições que saem na mesma exclusão. */
+export function assertPreviewRemovable(id:string,removedEditors:ReadonlySet<string>=new Set()):PreviewProject{
+  const p=syncPreview(id)
+  // O plano pode dizer "gerando" depois de o app reabrir; só há trabalho de verdade com um executor nesta sessão ou cena no Flow.
+  if(active.has(id)||automaticWorkers.has(id))throw new Error(`A produção automática de "${p.name}" no Atlas Preview está em andamento. Pause e espere a etapa atual terminar antes de excluir.`)
+  const batches=p.flowProjectId&&p.flowProjectId!==p.sourceProjectId?flowVideoRepository.listBatches(p.flowProjectId):[]
+  if(batches.some(b=>b.scenes.some(s=>['queued','generating_image','generating_video'].includes(s.status))))throw new Error('Há imagens ou vídeos desta montagem sendo gerados no Flow. Espere terminar antes de excluir.')
+  assertVideosIdle(id)
+  // O Editor lê os vídeos direto desta pasta: excluir deixaria a edição sem mídia.
+  const editor=editorsUsingPreview(id).find(e=>!removedEditors.has(e.id))
+  if(editor)throw new Error(`O projeto "${editor.name}" do Editor usa os vídeos desta montagem. Exclua esse projeto no Editor primeiro.`)
+  return p
+}
 /**
  * Exclui só a montagem: a pasta dela vai para a Lixeira e o projeto Flow interno some do banco.
  * O projeto musical, a faixa original e a análise da letra não são tocados.
  */
-export async function deletePreview(id:string,trash:(dir:string)=>Promise<void>):Promise<void>{
-  const p=syncPreview(id),dir=projectDir(id)
-  if(active.has(id)||automaticWorkers.has(id)||automationRunning(p.automation))throw new Error('A produção automática está em andamento. Pause e espere a etapa atual terminar antes de excluir.')
+export async function deletePreview(id:string,trash:(dir:string)=>Promise<void>,removedEditors?:ReadonlySet<string>):Promise<void>{
+  const p=assertPreviewRemovable(id,removedEditors)
   const flowId=p.flowProjectId&&p.flowProjectId!==p.sourceProjectId?p.flowProjectId:null
-  const batches=flowId?flowVideoRepository.listBatches(flowId):[]
-  if(batches.some(b=>b.scenes.some(s=>['queued','generating_image','generating_video'].includes(s.status))))throw new Error('Há imagens ou vídeos desta montagem sendo gerados no Flow. Espere terminar antes de excluir.')
-  assertVideosIdle(id)
-  // O Editor lê os vídeos direto desta pasta: excluir deixaria a edição sem mídia.
-  const base=path.resolve(dir).toLowerCase()+path.sep
-  const editor=editorRepository.listProjects().find(e=>editorRepository.listAssets(e.id).some(a=>path.resolve(a.sourcePath).toLowerCase().startsWith(base)))
-  if(editor)throw new Error(`O projeto "${editor.name}" do Editor usa os vídeos desta montagem. Exclua esse projeto no Editor primeiro.`)
-  await trash(dir)
+  await trash(projectDir(id))
   if(fs.existsSync(planFile(id)))throw new Error('A montagem não pôde ir para a Lixeira. Nada foi excluído.')
   if(flowId&&projectRepository.get(flowId)?.workspace==='flow')projectRepository.remove(flowId)
 }

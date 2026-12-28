@@ -44,6 +44,7 @@ function reflectPublication() {
 window.atlas = {
   workspace:{getOwnerStationAccess:async()=>({allowed:true})},
   projects:{
+    removalItems:async()=>[{label:'Atlas Preview',value:'Montagem do projeto'}],
     get:async()=>structuredClone(project),
     clipStates:async()=>({'music-1':{previewId:'preview-1',liveShow:false,exported:false}}),
     update:async(id,patch)=>{

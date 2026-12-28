@@ -178,7 +178,8 @@ async function main() {
     await clickText('Abrir pasta')
     await waitFor('window.testOpens.includes("music-1")')
     await clickText('Remover projeto')
-    await waitFor('document.querySelector("[role=dialog]")?.textContent.includes("Os arquivos físicos não serão apagados")')
+    await waitFor('document.querySelector("[role=dialog]")?.textContent.includes("A pasta do projeto não é apagada")')
+    assert.ok(await evaluate('document.querySelector("[role=dialog]").textContent.includes("Montagem do projeto")'))
     await click('[role=dialog] button[aria-label=Fechar]')
     // A letra é cadastrada em Editar projeto e o aviso da Publicação some na hora.
     await openTab('publication')

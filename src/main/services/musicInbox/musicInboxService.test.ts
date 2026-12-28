@@ -157,7 +157,7 @@ describe('pasta "A fazer" do cantor', () => {
     const file = drop('Graça.mp3')
     const inbox = createMusicInbox(deps())
     await inbox.scan()
-    inbox.dismiss(inbox.snapshot().items[0].id)
+    await inbox.dismiss(inbox.snapshot().items[0].id)
     await inbox.scan()
     expect(inbox.snapshot().items).toEqual([])
     expect(projectRepository.list()).toEqual([])

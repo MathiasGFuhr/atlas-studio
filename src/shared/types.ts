@@ -457,6 +457,12 @@ export interface ChannelVideoWriteInput {
 export const MUSIC_PROJECT_HAS_PUBLICATION_ERROR =
   'Este projeto possui uma publicação agendada. Exclua o projeto e a publicação juntos, ou cancele.'
 
+/** Algo que sai do Atlas junto com o projeto: onde aparece e os nomes. */
+export interface ProjectRemovalItem {
+  label: string
+  value: string
+}
+
 export interface RemoveProjectOptions {
   /** Quando o projeto de Música tem publicação, também remove o vídeo do calendário. */
   alsoRemovePublication?: boolean
@@ -829,6 +835,7 @@ export const IPC = {
     create: 'projects:create',
     update: 'projects:update',
     remove: 'projects:remove',
+    removalItems: 'projects:removalItems',
     createFolder: 'projects:createFolder',
     linkFolder: 'projects:linkFolder',
     openFolder: 'projects:openFolder',

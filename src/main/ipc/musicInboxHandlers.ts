@@ -7,7 +7,7 @@ import { musicRepository } from '../repositories/musicRepository'
 import { logger } from '../services/logging/logger'
 import { hasFinalExport } from '../services/musicInbox/exportedVideo'
 import { createMusicInbox } from '../services/musicInbox/musicInboxService'
-import { removeProject } from '../services/videos/musicVideoProjectService'
+import { removeProjectEverywhere } from '../services/production/projectRemoval'
 
 const SCAN_INTERVAL_MS = 8000
 
@@ -18,10 +18,8 @@ const inbox = createMusicInbox({
       previewRoot: path.join(getUserDataPath(), 'atlas-preview'),
       listEditorProjects: () => editorRepository.listProjects(),
     }),
-  // A faixa sai junto: uma faixa solta voltaria a virar projeto no próximo início.
-  removeProject: (projectId) => {
-    const tracks = musicRepository.list({ projectId })
-    if (removeProject(projectId)) for (const track of tracks) musicRepository.remove(track.id)
+  removeProject: async (projectId) => {
+    await removeProjectEverywhere(projectId)
   },
 })
 
@@ -53,8 +51,8 @@ export function registerMusicInboxHandlers(getMainWindow: () => BrowserWindow | 
     notify()
     return inbox.snapshot()
   })
-  ipcMain.handle(IPC.musicInbox.dismiss, (_e, id: string) => {
-    inbox.dismiss(String(id))
+  ipcMain.handle(IPC.musicInbox.dismiss, async (_e, id: string) => {
+    await inbox.dismiss(String(id))
     notify()
     return inbox.snapshot()
   })

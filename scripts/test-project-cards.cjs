@@ -155,6 +155,7 @@ async function verify({ evaluate, resize, screenshot }) {
   await click(removeButton('Próximo lançamento'))
   await waitFor('document.querySelector("[role=dialog],[role=alertdialog]")?.textContent.includes("Próximo lançamento")')
   assert.ok(await evaluate('document.querySelector("[role=dialog],[role=alertdialog]").textContent.includes("25/12/2026")'))
+  assert.ok(await evaluate('document.querySelector("[role=dialog],[role=alertdialog]").textContent.includes("Montagem do lançamento")'))
   await clickText('Cancelar')
   await waitFor('!document.querySelector("[role=dialog],[role=alertdialog]")')
   assert.equal(await evaluate('window.testRemoved.length'),0)

@@ -73,6 +73,7 @@ window.atlas = {
       }))
     },
 
+    removalItems: async id => id === 'p10' ? [{label:'Atlas Preview',value:'Montagem do lançamento'}] : [],
     remove: async (id, options) => {
       if (window.removeError) throw new Error(window.removeError)
       window.testRemoved.push({ id, ...options })

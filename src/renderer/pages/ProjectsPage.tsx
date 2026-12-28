@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, FolderOpen, Music2, Plus, Search, UserRound } from 'lucide-react'
-import type { Channel, Project, ProjectType } from '@shared/types'
+import type { Channel, Project, ProjectRemovalItem, ProjectType } from '@shared/types'
 import type { ProjectCatalogCovers } from '@shared/projectCatalogCover'
 import type { ProjectCatalogActivities } from '@shared/projectCatalogActivity'
 import { PageShell } from '../components/PageShell'
@@ -88,14 +88,22 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
     }
   }, [load])
 
-  function askRemove(project: Project) {
+  async function askRemove(project: Project) {
+    let details: ProjectRemovalItem[]
+    try {
+      details = await api.projects.removalItems(project.id)
+    } catch (error) {
+      pushError(error, 'Não foi possível conferir o que sai junto com o projeto.')
+      return
+    }
     const published = Boolean(project.scheduledVideoId)
     const day = project.scheduledDate ? parseDateKey(project.scheduledDate)?.toLocaleDateString('pt-BR') : null
     ask({
       title: 'Excluir projeto?',
       message: published
-        ? `“${project.name}” sai do Atlas, junto com a publicação${day ? ` de ${day}` : ''} no calendário. Os arquivos da pasta e o vídeo no YouTube não são apagados.`
-        : `“${project.name}” sai do Atlas. Os arquivos da pasta não são apagados.`,
+        ? `“${project.name}” sai do Atlas, junto com a publicação${day ? ` de ${day}` : ''} no calendário e tudo o que foi feito a partir dele. Os arquivos da pasta e o vídeo no YouTube não são apagados.`
+        : `“${project.name}” sai do Atlas com tudo o que foi feito a partir dele. Os arquivos da pasta não são apagados.`,
+      details,
       confirmLabel: published ? 'Excluir projeto e publicação' : 'Excluir projeto',
       tone: 'danger',
       onConfirm: async () => {

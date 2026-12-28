@@ -222,8 +222,8 @@ import { getWorkspaceCapabilities } from '../services/workspace/getWorkspaceCapa
 import {
   createChannelVideo,
   removeChannelVideo,
-  removeProject,
 } from '../services/videos/musicVideoProjectService'
+import { describeProjectRemoval, removeProjectEverywhere } from '../services/production/projectRemoval'
 import {
   checkForAppUpdates,
   downloadAppUpdate,
@@ -408,8 +408,9 @@ export function registerIpcHandlers(deps: {
     return updated
   })
   ipcMain.handle(IPC.projects.remove, (_e, id: string, options?: RemoveProjectOptions) =>
-    removeProject(id, options),
+    removeProjectEverywhere(id, options),
   )
+  ipcMain.handle(IPC.projects.removalItems, (_e, id: string) => describeProjectRemoval(id))
 
   ipcMain.handle(IPC.projects.createFolder, (_e, id: string) => {
     const project = projectRepository.get(id)
