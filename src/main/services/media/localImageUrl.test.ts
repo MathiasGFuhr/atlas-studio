@@ -78,6 +78,13 @@ describe('localImageUrl', () => {
     expect(localImageThumbUrl('', 360)).toBeNull()
   })
 
+  it('gera miniatura das artes do Flow, na prévia e na pasta do pacote de lançamento', () => {
+    for (const parts of [['flow-videos', 'p', 'previews', 'lote-1', 'cena-01', 'v1.jpg'], ['release-packages', 'p', 'flow-videos', 'lote-1', 'cena-01', 'v1.jpg']]) {
+      expect(localImageThumbUrl(writeImage(userData, ...parts), 640)).toMatch(/^atlas-media:.*&w=640$/)
+    }
+    expect(isAllowedImagePath(path.join(userData, 'flow-videos', 'p', 'cena-meta.json'))).toBe(false)
+  })
+
   it('aceita e enquadra larguras de UI nos buckets fechados (360 / 1080), rejeitando valores inválidos ou acima de 1920', () => {
     expect(parseThumbWidth('160')).toBe(360)
     expect(parseThumbWidth('320')).toBe(360)
