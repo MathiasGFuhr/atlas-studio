@@ -1,4 +1,5 @@
 import type { DirectShortsResult } from '../shared/editor/shortDirection'
+import type { MusicInboxSnapshot } from '../shared/musicInbox'
 import type { NeuralProductionProject, NeuralProductionProjectQuery, NeuralProductionWorkspace, NeuralProductionStatusLine, NeuralProductionProposeInput, NeuralProductionConfirmInput, NeuralProductionReconcileInput, NeuralProductionPlanView } from '../shared/neural/productionActions'
 import type { NeuralCheckAllResult, NeuralMissionEndInput, NeuralMissionStartInput, NeuralMissionView, NeuralUnresolvedList } from '../shared/neural/missions'
 import type { NeuralCapabilityCatalog } from '../shared/neural/capabilityCatalog'
@@ -257,6 +258,7 @@ const api = {
     }) => ipcRenderer.invoke(IPC.projects.list, filters) as Promise<Project[]>,
     catalogCovers: (ids: string[]) => ipcRenderer.invoke(IPC.projects.catalogCovers, ids) as Promise<import('../shared/projectCatalogCover').ProjectCatalogCovers>,
     catalogActivity: () => ipcRenderer.invoke(IPC.projects.catalogActivity) as Promise<import('../shared/projectCatalogActivity').ProjectCatalogActivities>,
+    clipStates: () => ipcRenderer.invoke(IPC.projects.clipStates) as Promise<import('../shared/projectClipState').ClipStates>,
     get: (id: string) => ipcRenderer.invoke(IPC.projects.get, id) as Promise<Project | null>,
     create: (input: {
       name: string
@@ -409,6 +411,19 @@ const api = {
       ipcRenderer.on(IPC.claude.authStateChanged, listener)
       return () => {
         ipcRenderer.removeListener(IPC.claude.authStateChanged, listener)
+      }
+    },
+  },
+  musicInbox: {
+    snapshot: () => ipcRenderer.invoke(IPC.musicInbox.snapshot) as Promise<MusicInboxSnapshot>,
+    markDone: (id: string) => ipcRenderer.invoke(IPC.musicInbox.markDone, id) as Promise<MusicInboxSnapshot>,
+    dismiss: (id: string) => ipcRenderer.invoke(IPC.musicInbox.dismiss, id) as Promise<MusicInboxSnapshot>,
+    openFolder: (channelId: string) => ipcRenderer.invoke(IPC.musicInbox.openFolder, channelId) as Promise<boolean>,
+    onChanged: (listener: () => void) => {
+      const handler = () => listener()
+      ipcRenderer.on(IPC.musicInbox.changed, handler)
+      return () => {
+        ipcRenderer.removeListener(IPC.musicInbox.changed, handler)
       }
     },
   },
@@ -730,6 +745,7 @@ const api = {
     videoGet: (id:string) => ipcRenderer.invoke(IPC.atlasPreview.videoGet,id) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction|null>,
     videoPrepare: (id:string,revision:number) => ipcRenderer.invoke(IPC.atlasPreview.videoPrepare,id,revision) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction>,
     videoControl: (id:string,revision:number,action:import('../shared/atlasPreview/videoProduction').PreviewVideoAction,confirmed:boolean,sceneId?:string) => ipcRenderer.invoke(IPC.atlasPreview.videoControl,id,revision,action,confirmed,sceneId) as Promise<import('../shared/atlasPreview/videoProduction').PreviewVideoProduction>,
+    gpuUrl: (id:string,next?:string) => ipcRenderer.invoke(IPC.atlasPreview.gpuUrl,id,next) as Promise<string>,
     chatGet: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.chatGet, id) as Promise<PreviewAiChatSnapshot>,
     chatSend: (input: PreviewAiSendInput) => ipcRenderer.invoke(IPC.atlasPreview.chatSend, input) as Promise<PreviewAiSendResult>,
     chatClear: (id: string) => ipcRenderer.invoke(IPC.atlasPreview.chatClear, id) as Promise<PreviewAiChatSnapshot>,

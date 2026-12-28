@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom'
 import { MessageSquare } from 'lucide-react'
 import { AccountMenu } from './AccountMenu'
 import { GlobalSearch } from './GlobalSearch'
+import { HistoryBackButton } from './HistoryBackButton'
 import { HeaderChannelSwitcher } from './HeaderChannelSwitcher'
 import { NewMenuButton } from './NewMenuButton'
 import { NotificationBell } from './NotificationBell'
@@ -43,6 +44,7 @@ export function TopBar({ settings }: { settings: AppSettings | null }) {
       data-tour="topbar"
       className="relative flex h-[52px] shrink-0 items-center gap-3 bg-topbar px-4 lg:px-7"
     >
+      <HistoryBackButton />
       <div className="min-w-[175px] flex-1 max-w-[16rem]">
         <GlobalSearch />
       </div>

@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, CalendarDays, FolderOpen, ImageOff, Loader2, Clock3, Music2, Pencil, Trash2 } from 'lucide-react'
+import { ArrowUpRight, CalendarDays, Check, FolderOpen, ImageOff, Loader2, Clock3, Music2, Pencil, Trash2 } from 'lucide-react'
 import type { Project } from '@shared/types'
 import type { ProjectCatalogCover, ProjectCatalogCoverKind } from '@shared/projectCatalogCover'
 import { PROJECT_ACTIVITY_KINDS, PROJECT_ACTIVITY_LABELS, type ProjectCatalogActivity } from '@shared/projectCatalogActivity'
+import { CLIP_STAGES, describeClipStep, type ClipStep } from '@shared/projectClipStep'
 import { parseDateKey } from '@shared/channelVideos'
 import { projectPath } from '../lib/environments'
 import { formatRelativeDate } from '../lib/utils'
@@ -20,10 +21,16 @@ interface ProjectCatalogCardProps {
   showChannel?: boolean
   cover?: ProjectCatalogCover | null
   activity?: ProjectCatalogActivity
+  /** Vídeo pronto: exportado, publicado ou marcado como pronto. */
+  done?: boolean
+  /** Onde o clipe deste projeto está. */
+  step?: ClipStep
+  /** O cantor tem outro projeto com o mesmo nome. */
+  sameName?: boolean
 }
 
 /** A compact catalogue entry; the complete publication remains in the project detail. */
-export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true, cover, activity }: ProjectCatalogCardProps) {
+export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true, cover, activity, done = false, step, sameName = false }: ProjectCatalogCardProps) {
   const linked = Boolean(project.scheduledVideoId)
   // Publication images remain visible during the asynchronous initial lookup.
   const thumbnail = cover === undefined && linked ? project.scheduledVideoThumbnailDataUrl : cover?.url
@@ -38,7 +45,10 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
   const summary = publishedTitle && publishedTitle !== project.name ? publishedTitle : description
   const channel = (linked ? project.scheduledVideoChannelName : null) || project.channelName
   const trackCount = project.trackCount ?? 0
-  const folder = project.projectFolderPath || 'Nenhuma pasta vinculada'
+  const folder = project.projectFolderPath
+  const published = linked && project.scheduledVideoStatus === 'publicado'
+  const progress = done || published ? null : describeClipStep(step)
+  const stageIndex = step ? CLIP_STAGES.findIndex(stage => stage.id === step.stage) : -1
   const publicationDate = linked && project.scheduledDate ? formatPublicationDate(project.scheduledDate) : null
   const shortPublicationDate = project.scheduledDate
     ? parseDateKey(project.scheduledDate)?.toLocaleDateString('pt-BR') || project.scheduledDate
@@ -118,12 +128,41 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
             })}
           </div>
         )}
+        {progress && (
+          <div className="project-catalog-step" data-alert={progress.alert}>
+            <p className="project-catalog-step-text" title={step?.error}>{progress.text}</p>
+            {step?.total ? (
+              <div
+                className="project-catalog-step-bar"
+                role="progressbar"
+                aria-label={progress.text}
+                aria-valuemin={0}
+                aria-valuemax={step.total}
+                aria-valuenow={step.done ?? 0}
+              >
+                <span style={{ width: `${((step.done ?? 0) / step.total) * 100}%` }} />
+              </div>
+            ) : null}
+            {step ? (
+              <ol className="project-catalog-stages" aria-label="Etapas do clipe">
+                {CLIP_STAGES.map((stage, index) => (
+                  <li key={stage.id} data-state={index < stageIndex ? 'done' : index === stageIndex ? 'current' : 'next'} aria-current={index === stageIndex ? 'step' : undefined}>
+                    {index < stageIndex && <Check className="h-3 w-3 shrink-0" aria-hidden="true" />}
+                    {stage.label}
+                  </li>
+                ))}
+              </ol>
+            ) : sameName ? (
+              <p className="text-xs text-muted-2">Criado em {new Date(project.createdAt).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} · há outro projeto com este nome</p>
+            ) : null}
+          </div>
+        )}
         <div className="project-catalog-meta text-xs text-muted">
           {linked && project.scheduledVideoStatus ? (
             <StatusBadge status={project.scheduledVideoStatus} />
-          ) : (
-            <StatusBadge status="rascunho" label="Em produção" />
-          )}
+          ) : done ? (
+            <StatusBadge status="publicado" label="Pronto" />
+          ) : null}
           <span className="inline-flex shrink-0 items-center gap-1.5">
             <Music2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {trackCount} {trackCount === 1 ? 'faixa' : 'faixas'}
@@ -136,10 +175,10 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
           ) : null}
         </div>
 
-        <div className="mt-2.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-2">
+        {folder && <div className="mt-2.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-2">
           <FolderOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span title={folder} className="min-w-0 truncate">{folder}</span>
-        </div>
+        </div>}
       </Link>
 
       <div className="project-catalog-footer border-t border-border-soft px-4 py-2">

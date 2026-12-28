@@ -341,6 +341,7 @@ export const mockApi = {
     videoGet: async () => null,
     videoPrepare: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
     videoControl: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
+    gpuUrl: async () => '',
     chatGet: async () => ({ previewId: '', providers: [], messages: [] }),
     chatSend: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
     chatClear: async () => ({ previewId: '', providers: [], messages: [] }),
@@ -355,6 +356,7 @@ export const mockApi = {
     voicesTogether: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
   },
   projects: {
+    clipStates:async()=>({}),
     productionGet:async(id:string,_syncNamedArtworks=false)=>mockProductionSnapshot(id),
     productionMutate:async(id:string,action:ProductionCenterAction)=>mockProductionMutate(id,action),
     productionImportArt:async(_id:string,_kind:ProductionArtworkKind,_paths:string[]):Promise<ProductionCenterSnapshot>=>{throw new Error('Importação de arquivos disponível no aplicativo desktop.')},
@@ -1104,6 +1106,13 @@ export const mockApi = {
     clearApiKey: async () => mockApi.claude.status(),
     setIntegrationMode: async (_mode: string) => mockApi.claude.status(),
     onAuthStateChanged: () => () => undefined,
+  },
+  musicInbox: {
+    snapshot: async () => ({ items: [], folders: [], errors: [] }),
+    markDone: async () => ({ items: [], folders: [], errors: [] }),
+    dismiss: async () => ({ items: [], folders: [], errors: [] }),
+    openFolder: async () => false,
+    onChanged: () => () => undefined,
   },
   music: {
     list: async (filters?: { projectId?: string; channelId?: string }) =>

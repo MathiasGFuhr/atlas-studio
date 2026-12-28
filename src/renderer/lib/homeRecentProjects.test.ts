@@ -34,6 +34,15 @@ describe('buildHomeRecentProjects', () => {
     expect(result[1]).toMatchObject({ href: '/musica/projetos/music%20one', detail: '1 faixa' })
   })
 
+  it('abre no Atlas Preview o projeto Flow que só guarda os quadros de um clipe', () => {
+    const [card] = buildHomeRecentProjects(
+      [music('song', { channelId: 'c1' })],
+      [flow('frames', { updatedAt: '2026-12-17T12:00:00Z' })],
+      { frames: { previewId: 'p1', exported: false, montageOf: 'song' } },
+    )
+    expect(card).toMatchObject({ id: 'frames', href: '/atlas-preview?cantor=channel%3Ac1&preview=p1&producao=song' })
+  })
+
   it('never duplicates or mislabels a music project returned by the mock Flow summaries', () => {
     const result = buildHomeRecentProjects(
       [music('regular'), music('flow-one', { workspace: 'flow' })],

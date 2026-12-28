@@ -118,7 +118,7 @@ export function buildPreviewConceptPrompt(params: {
 - title: nome curto da ideia. story: o que acontece do começo ao fim. mood: sentimento e energia.
 - wardrobeSinger: roupa completa do cantor (peças, tecido, cor, calçado, acessórios), um único figurino do começo ao fim. wardrobeSecond: do segundo cantor, vazio se for solo. wardrobeBand: da banda, vazio se não houver.
 - scenery: lugar, hora do dia, arquitetura, materiais, um único cenário. props: microfone e objetos de cena. lighting, palette e camera: luz, cores e linguagem de câmera. audience: quem é e como reage, vazio se não houver plateia. O público canta junto só em um ou outro refrão; no resto, escuta e reage.
-- moments: de 5 a 12 trechos em ordem, com start e end em segundos dentro da duração, seguindo as partes reais da música. Cada um diz o que se vê ali. Nos trechos cantados o cantor aparece de perto; nos instrumentais, sem canto.
+- moments: de 5 a 12 trechos em ordem, com start e end em segundos dentro da duração, seguindo as partes reais da música. Cada um diz o que se vê ali. Nos trechos cantados o cantor aparece de perto; nos instrumentais, sem canto. O primeiro trecho é a abertura e decide se o espectador fica: a imagem mais forte do clipe, com o artista em cena num instante marcante. Nunca comece por palco vazio, instrumentos parados, fachada ou paisagem sem ninguém.
 - Não mude rosto, idade nem corpo dos artistas. Não coloque textos, letreiros ou logotipos.`,
   ].filter(Boolean).join('\n\n')
 }

@@ -124,7 +124,7 @@ async function verify({ evaluate, resize, screenshot }) {
     })()`)
     assert.equal(result.cols,expectedColumns,JSON.stringify({width,...result}))
     assert.equal(result.overflow,false,JSON.stringify({width,...result}))
-    assert.ok(result.tallest<285,JSON.stringify({width,...result}))
+    assert.ok(result.tallest<(width<400?380:340),JSON.stringify({width,...result}))
     assert.ok(Math.abs(result.cover[0]/result.cover[1]-16/9)<.05,'Invalid cover aspect ratio')
     checks.find(check=>check.width===width).projects=result
     if(screenshot)await screenshot('projects-'+width)
@@ -167,9 +167,6 @@ async function verify({ evaluate, resize, screenshot }) {
   await selectArtist('channel:long')
   await waitFor('document.querySelector(".artist-catalog-workspace").textContent.includes("Nenhum projeto ainda")')
   await clickText('Novo projeto')
-  await waitFor('Boolean(document.querySelector("[role=dialog]"))')
-  await evaluate(`(() => {const el=document.querySelector('[role=dialog] input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'Primeira música');el.dispatchEvent(new Event('input',{bubbles:true}));return true})()`)
-  await clickText('Criar projeto')
   await waitFor('document.querySelector("[data-testid=detail]")?.textContent==="new-project"')
   assert.equal(await evaluate('window.testCreated[0]?.channelId'),'long')
   await click('[data-testid=detail-back]')

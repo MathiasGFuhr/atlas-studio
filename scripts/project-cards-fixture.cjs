@@ -53,6 +53,12 @@ const concept = 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www
 window.atlas = {
   projects: {
     list: async () => [...projects],
+    clipStates: async () => ({
+      p0: {previewId:'a',exported:false,step:{stage:'images',done:11,total:59}},
+      p2: {previewId:'b',exported:false,step:{stage:'references',done:1,total:4}},
+      p4: {previewId:'c',exported:false,step:{stage:'images',done:37,total:37,halt:'review'}},
+      p6: {previewId:'d',exported:false,step:{stage:'videos',done:59,total:60,halt:'paused'}},
+    }),
     catalogActivity: async () => { window.catalogActivityRequests++; return window.catalogActivityState },
     catalogCovers: async ids => {
       window.catalogRequests.push(ids)
@@ -73,7 +79,15 @@ window.atlas = {
       return project
     }
   },
-  channels: { list: async () => channels }
+  channels: { list: async () => channels },
+  // Novo projeto de música é só escolher o arquivo: o nome dele vira o do projeto.
+  music: {
+    import: async (_projectId, channelId) => {
+      window.testCreated.push({ channelId })
+      projects.push({ id:'new-project', name:'Primeira música', description:'', projectType:'music', songLyrics:'', channelId, channelName:channels.find(c=>c.id===channelId)?.name, projectFolderPath:null, trackCount:1, createdAt:now, updatedAt:now })
+      return { id:'new-track', projectId:'new-project', name:'Primeira música', duration:200 }
+    }
+  }
 }
 function Detail() { const navigate=useNavigate();return <><main data-testid="detail">{useParams().id}</main><button data-testid="detail-back" onClick={()=>navigate(-1)}>Voltar</button></> }
 createRoot(document.getElementById('root')).render(<MemoryRouter initialEntries={['/musica']}><ToastProvider><Routes>

@@ -985,7 +985,7 @@ describe('registro dos modelos gratuitos (versão 79)', () => {
     const db = await createLegacyDatabase()
     seedLegacyContent(db)
     migrateSchema(db)
-    db.exec('DROP TABLE ai_model_usage; DELETE FROM schema_migrations WHERE version = 79')
+    db.exec('DROP TABLE ai_model_usage; DELETE FROM schema_migrations WHERE version >= 79')
     const before = db.prepare('SELECT * FROM scripts ORDER BY id').all()
     migrateSchema(db)
     migrateSchema(db)

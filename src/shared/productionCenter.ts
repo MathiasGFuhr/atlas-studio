@@ -1,12 +1,15 @@
 /** Navigation and portable, local metadata for a music project. Never a parallel generation queue. */
-export type ProductionTab = 'overview' | 'cuts' | 'lipsync' | 'flow' | 'editor' | 'materials' | 'publication' | 'conversations' | 'files'
+/** `overview` é o endereço do projeto sem aba: não tem tela e redireciona para o clipe. */
+export type ProductionTab = 'overview' | 'cuts' | 'lipsync' | 'flow' | 'editor' | 'publication' | 'files'
 export const PRODUCTION_TABS: readonly { id: ProductionTab; label: string }[] = [
-  { id: 'overview', label: 'Visão geral' }, { id: 'cuts', label: 'Cortes' },
+  { id: 'cuts', label: 'Cortes' },
   { id: 'lipsync', label: 'LipSync' }, { id: 'flow', label: 'Atlas Flow' },
-  { id: 'editor', label: 'Editor' }, { id: 'materials', label: 'Artes e capas' },
-  { id: 'publication', label: 'Publicação' }, { id: 'conversations', label: 'Conversas IA' }, { id: 'files', label: 'Arquivos' },
+  { id: 'editor', label: 'Editor' },
+  { id: 'publication', label: 'Publicação' }, { id: 'files', label: 'Arquivos' },
 ]
 export function productionTab(value: string | null | undefined): ProductionTab {
+  // As artes passaram a morar só na Publicação.
+  if (value === 'materials') return 'publication'
   return PRODUCTION_TABS.find(t => t.id === value)?.id ?? 'overview'
 }
 export function productionPath(id: string, tab: ProductionTab = 'overview'): string {
@@ -18,8 +21,13 @@ export function productionOrigin(path: string, id: string): string {
 export function productionFlowPath(musicId: string, flowId: string, tab: 'images' | 'videos' | 'references' = 'images'): string {
   return productionOrigin('/musica/flow/estudio?projeto=' + encodeURIComponent(flowId) + '&aba=' + tab, musicId)
 }
+/** Calendário do cantor do projeto, mantendo as abas dele à vista. `null` quando falta escolher o cantor. */
+export function projectCalendarPath(project: { id: string; channelId?: string | null; scheduledVideoChannelId?: string | null }): string | null {
+  const channelId = project.scheduledVideoChannelId || project.channelId
+  return channelId ? productionOrigin('/canais/' + channelId, project.id) : null
+}
 /** Explicit route context, or the selected LipSync tab on that screen only. Global entries stay independent. */
-export type ProductionNavigationTab = ProductionTab | 'prompts' | 'shorts'
+export type ProductionNavigationTab = ProductionTab | 'prompts' | 'shorts' | 'calendar' | 'clip'
 export function productionNavigationContext(pathname: string, search: string, activeLipsyncProjectId = ''): { projectId: string; tab: ProductionNavigationTab } | null {
   const params = new URLSearchParams(search)
   const hub = /^\/musica\/projetos\/([^/]+)$/.exec(pathname)
@@ -32,10 +40,11 @@ export function productionNavigationContext(pathname: string, search: string, ac
   else if (pathname === '/musica/lipsync') tab = 'lipsync'
   else if (pathname === '/musica/flow/estudio' && params.get('projeto')) tab = 'flow'
   else if (/^\/editor\/[^/]+$/.test(pathname)) tab = 'editor'
-  else if (pathname === '/musica/capas') tab = 'materials'
+  else if (pathname === '/musica/capas') tab = 'publication'
   else if (pathname === '/musica/prompts') tab = 'prompts'
   else if (pathname === '/shorts' || pathname.startsWith('/shorts/')) tab = 'shorts'
-  else if (pathname.startsWith('/canais/')) tab = 'publication'
+  else if (pathname.startsWith('/canais/')) tab = 'calendar'
+  else if (pathname === '/atlas-preview') tab = 'clip'
   const projectId = (params.get('producao') || (tab === 'shorts' ? params.get('projectId') : '') || (tab === 'lipsync' ? activeLipsyncProjectId : '') || '').trim()
   return tab && projectId ? { projectId, tab } : null
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { productionOrigin } from '@shared/productionCenter'
 import {
   ArrowLeft,
@@ -35,8 +35,9 @@ import { ConfirmDialog, Modal } from '../components/Modal'
 import { useToast } from '../components/Toast'
 import { getAtlasApi } from '../lib/api'
 import { cn, formatRelativeDate } from '../lib/utils'
+import { EDITOR_OTHER_GROUP_ID, editorGalleryPath } from '../lib/editorNavigation'
 
-const OTHER_GROUP_ID = '__outros__'
+const OTHER_GROUP_ID = EDITOR_OTHER_GROUP_ID
 
 type SingerGroup = {
   id: string
@@ -145,7 +146,8 @@ export function EditorProjectsPage() {
   const [projects, setProjects] = useState<EditorProject[] | null>(null)
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
-  const [groupId, setGroupId] = useState<string | null>(null)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const groupId = searchParams.get('cantor')
 
   const [creating, setCreating] = useState(false)
   const [createName, setCreateName] = useState('')
@@ -239,11 +241,19 @@ export function EditorProjectsPage() {
   )
 
   useEffect(() => {
-    if (groupId && projects && !groups.some((group) => group.id === groupId)) {
-      setGroupId(null)
+    // Confere contra todos os projetos: uma busca sem resultado não pode tirar você do cantor.
+    if (groupId && projects && !projects.some((item) => (item.channelId?.trim() || OTHER_GROUP_ID) === groupId)) {
+      setSearchParams({}, { replace: true })
     }
     setSelectedIds([])
-  }, [groupId, groups, projects])
+  }, [groupId, groups, projects, setSearchParams])
+
+  function openProject(project: EditorProject) {
+    const path = `/editor/${project.id}`
+    navigate(project.musicProjectId ? productionOrigin(path, project.musicProjectId) : path, {
+      state: { voltar: editorGalleryPath(project.channelId?.trim() || OTHER_GROUP_ID) },
+    })
+  }
 
   function openCreate() {
     setCreateName('')
@@ -297,7 +307,7 @@ export function EditorProjectsPage() {
       })
       setCreating(false)
       push('Projeto criado.', 'success')
-      navigate(project.musicProjectId ? productionOrigin(`/editor/${project.id}`, project.musicProjectId) : `/editor/${project.id}`)
+      openProject(project)
     } catch (error) {
       pushError(error, 'Falha ao criar o projeto')
     } finally {
@@ -383,7 +393,6 @@ export function EditorProjectsPage() {
       const removed = new Set(targets.map((item) => item.id))
       setProjects((current) => (current ?? []).filter((item) => !removed.has(item.id)))
       setDeletingGroup(null)
-      if (groupId === deletingGroup.id) setGroupId(null)
       push(
         targets.length === 1 ? 'Projeto excluído.' : `${targets.length} projetos excluídos.`,
         'success',
@@ -415,7 +424,7 @@ export function EditorProjectsPage() {
           <Button
             variant="secondary"
             icon={<ArrowLeft className="h-4 w-4" />}
-            onClick={() => setGroupId(null)}
+            onClick={() => navigate('/editor')}
           >
             Cantores
           </Button>
@@ -471,7 +480,7 @@ export function EditorProjectsPage() {
               >
                 <button
                   type="button"
-                  onClick={() => setGroupId(group.id)}
+                  onClick={() => navigate(editorGalleryPath(group.id))}
                   className="block w-full text-left"
                 >
                   <div className="relative aspect-[16/10] overflow-hidden bg-cinema-stage">
@@ -655,7 +664,7 @@ export function EditorProjectsPage() {
                   <div className="relative">
                     <button
                       type="button"
-                      onClick={() => navigate(project.musicProjectId ? productionOrigin(`/editor/${project.id}`, project.musicProjectId) : `/editor/${project.id}`)}
+                      onClick={() => openProject(project)}
                       className="block w-full text-left"
                     >
                       <div className="relative aspect-video overflow-hidden bg-cinema-stage">
@@ -724,7 +733,7 @@ export function EditorProjectsPage() {
                   <div className="flex items-start gap-2 px-3 py-3">
                     <button
                       type="button"
-                      onClick={() => navigate(project.musicProjectId ? productionOrigin(`/editor/${project.id}`, project.musicProjectId) : `/editor/${project.id}`)}
+                      onClick={() => openProject(project)}
                       className="min-w-0 flex-1 text-left"
                     >
                       <p className="truncate text-sm font-semibold text-ivory">{displayName(project)}</p>

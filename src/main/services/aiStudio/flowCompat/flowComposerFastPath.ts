@@ -85,8 +85,6 @@ export function patchFastReferenceLookup(source: string): { source: string; matc
   next = next.replace('    const count = await loc.count().catch(() => 0);\n    let items = null;', '    let items = null;')
   next = next.replace('    const keys = [];\n    const keyCounts = new Map();',
     '    const count = Array.isArray(items) && items.length > 0 ? items.length : await loc.count().catch(() => 0);\n    const keys = [];\n    const keyCounts = new Map();')
-  next = next.replace('    await optionLocator.scrollIntoViewIfNeeded?.().catch(() => undefined);\n    const deadline',
-    '    await optionLocator.scrollIntoViewIfNeeded?.({ timeout: Math.min(timeoutMs, 1200) }).catch(() => undefined);\n    const deadline')
   next = next.replace('    }).catch(() => undefined);\n    if (!raw || typeof raw !== "object") {',
     '    }, undefined, { timeout: 1000 }).catch(() => undefined);\n    if (!raw || typeof raw !== "object") {')
   return { source: next + '\n' + FAST_REFERENCE_HELPERS, matched: true }

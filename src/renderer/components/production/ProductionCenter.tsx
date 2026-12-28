@@ -13,14 +13,12 @@ import { ProjectFolderPanel } from '../ProjectFolderPanel'
 import { getAtlasApi } from '../../lib/api'
 import { useToast } from '../Toast'
 import { useOptionalActiveProject } from '../../hooks/useActiveProject'
-import { openAtlasChat } from '../../lib/chatEvents'
 import { notifyVideosChanged } from '../../lib/videoEvents'
 import { notifyProjectsChanged } from '../../lib/projectEvents'
 import { cn } from '../../lib/utils'
-import { ProductionOverview } from './ProductionOverview'
+import '../../styles/productionCenter.css'
 import { PublicationDatePicker } from './PublicationDatePicker'
 import { ReleasePackage, type ReleaseFill } from './ReleasePackage'
-import { buildProductionOverview } from './productionOverviewModel'
 import { saveProjectPublication } from './saveProjectPublication'
 import { findThumbnailLibraryPrompt } from '@shared/libraryPromptLookup'
 
@@ -41,7 +39,6 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   const busyRef = useRef(false), seq = useRef(0)
   const mounted = useRef(true)
   const [flowId,setFlowId] = useState('')
-  const [linkName,setLinkName] = useState(''), [linkUrl,setLinkUrl] = useState('')
   const [fill,setFill] = useState<ReleaseFill|null>(null)
   const [draftTitle,setDraftTitle] = useState('')
   const [thumbPromptBusy,setThumbPromptBusy] = useState(false)
@@ -50,7 +47,7 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   useEffect(() => () => {
     if (thumbPromptTimerRef.current !== null) window.clearTimeout(thumbPromptTimerRef.current)
   }, [])
-  const shouldSyncArtworks = tab === 'publication' || tab === 'materials'
+  const shouldSyncArtworks = tab === 'publication'
   const refresh = useCallback(async () => {
     if(busyRef.current) return
     const run=++seq.current
@@ -89,8 +86,6 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   const cutCount=tracks.reduce((n,t)=>n+t.cuts.length,0)
   const data=snapshot?.data
   const flow=snapshot?.flow
-  const editor=snapshot?.editors.find(e=>e.id===data?.editorProjectId) ?? (snapshot?.editors.length===1?snapshot.editors[0]:null)
-  const overview = snapshot ? buildProductionOverview(project, tracks, snapshot, comfy) : null
   const duration = tracks.reduce((n,t)=>n+t.duration,0)
 
   async function importArtwork(kind:ProductionArtworkKind,paths?:string[]){
@@ -147,12 +142,6 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
     const created=await run(()=>api.editor.create({name:project.name,aspect:'16:9',channelId:project.channelId!,musicProjectId:project.id,musicTrackId:tracks.length===1?tracks[0]!.id:null}))
     if(created&&mounted.current)goTo('/editor/'+encodeURIComponent(created.id))
   }
-  function openStage(next:ProductionTab) {
-    if(next==='lipsync'){goTo(MUSIC_LIPSYNC_PATH);return}
-    if(next==='flow'&&flow){goFlow();return}
-    if(next==='editor'&&editor){goTo('/editor/'+encodeURIComponent(editor.id));return}
-    go(next)
-  }
   function renderArtworks(s:ProductionCenterSnapshot,compact:boolean) {
     return <>{(['thumbnail','cover'] as const).map(kind=>{
         const selected=kind==='thumbnail'?s.data.primaryThumbnailId:s.data.primaryCoverId
@@ -173,11 +162,11 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
         </Card>
       })}</>
   }
-  return <div className={cn("production-workspace space-y-5",tab!=='overview'&&"production-workspace-detail")}>
+  return <div className="production-workspace space-y-5">
     <header>
       <nav aria-label="Localização no projeto" className="flex flex-wrap items-center gap-2 text-xs">
         <button type="button" onClick={onBack} className="inline-flex items-center gap-2 text-muted hover:text-text"><ArrowLeft className="h-4 w-4" aria-hidden/>Projetos</button>
-        {tab!=='overview'&&<><span aria-hidden className="text-muted-2">/</span><button type="button" onClick={()=>go('overview')} className="text-muted hover:text-text">Visão geral</button><span aria-hidden className="text-muted-2">/</span><span aria-current="page" className="font-medium text-text">{PRODUCTION_TABS.find(t=>t.id===tab)?.label}</span></>}
+        <span aria-hidden className="text-muted-2">/</span><span aria-current="page" className="font-medium text-text">{PRODUCTION_TABS.find(t=>t.id===tab)?.label}</span>
       </nav>
       <div className="production-header">
         <div className="min-w-0 flex-1">
@@ -205,7 +194,7 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
         <Button variant="danger" icon={<Trash2 className="h-4 w-4"/>} onClick={onDelete}>Remover projeto</Button>
       </Card>
     </div> : !snapshot ? <Card className="flex items-center gap-3 p-8 text-muted"><Loader2 className={cn('h-5 w-5',!error&&'animate-spin')}/>{error?'Dados indisponíveis.':'Carregando central...'}</Card> :
-    tab==='overview'&&overview ? <ProductionOverview model={overview} project={project} open={openStage} go={go}/> : tab==='lipsync' ? <Card className="space-y-5">
+    tab==='lipsync' ? <Card className="space-y-5">
       <div className="flex items-start gap-3"><AudioLines className="h-7 w-7 shrink-0 text-accent"/><div><h2 className={sectionTitle}>LipSync de {project.name}</h2><p className="mt-1 text-sm text-muted">{cutCount} cortes · {snapshot.lipsyncCount} referências · {comfy?.total?comfy.done+' de '+comfy.total+' tarefas':'Nenhuma fila ativa'}</p></div></div>
       <Button onClick={()=>goTo(MUSIC_LIPSYNC_PATH)} icon={<ArrowRight className="h-4 w-4"/>}>Abrir LipSync</Button>
     </Card> : tab==='flow' ? <Card className="space-y-5">
@@ -216,20 +205,7 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
       <div className="flex items-center justify-between gap-3"><h2 className={sectionTitle}>Montagens do projeto</h2>{!snapshot.editors.length&&<Button disabled={busy} onClick={()=>void createEditor()} icon={<Plus className="h-4 w-4"/>}>Criar montagem</Button>}</div>
       {!snapshot.editors.length?<p className="text-sm text-muted">Crie uma montagem para esta música ou abra o Editor para vincular uma montagem existente.{!project.channelId?' Primeiro vincule o cantor em Editar projeto.':''}</p>:snapshot.editors.map(e=><div key={e.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-border-soft bg-bg p-4"><Clapperboard className="h-5 w-5 text-accent"/><div className="min-w-0 flex-1"><p className="truncate font-semibold text-text">{e.name}</p><p className="text-xs text-muted">Revisão {e.timelineVersion} · {e.exported?'Exportado':'Em edição'} · {formatDate(e.updatedAt)}</p></div><Button variant="ghost" disabled={busy||data?.editorProjectId===e.id} onClick={()=>void mutate({kind:'choose_editor',editorProjectId:e.id},'Montagem principal selecionada.')} icon={<Star className="h-4 w-4"/>}>{data?.editorProjectId===e.id?'Principal':'Definir principal'}</Button><Button onClick={()=>goTo('/editor/'+encodeURIComponent(e.id))}>Abrir editor</Button></div>)}
       <Button variant="secondary" onClick={()=>navigate('/editor')}>Todas as montagens</Button>
-    </Card> : tab==='materials' ? <div className="space-y-5">{renderArtworks(snapshot,false)}
-    </div> : tab==='conversations' ? <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(300px,0.85fr)]">
-      <Card className="space-y-4">
-        <h2 className={sectionTitle}>Conversas externas</h2>
-        <form className="space-y-3" onSubmit={e=>{e.preventDefault();void mutate({kind:'add_conversation',name:linkName,url:linkUrl,provider:''},'Conversa vinculada.').then(ok=>{if(ok){setLinkName('');setLinkUrl('')}})}}>
-          <label className="block text-xs text-muted">Nome da conversa<input className={cn(field,'mt-1')} value={linkName} onChange={e=>setLinkName(e.target.value)} required placeholder="Ex.: Direção criativa e títulos" maxLength={180}/></label>
-          <label className="block text-xs text-muted">Link da conversa<input className={cn(field,'mt-1')} value={linkUrl} onChange={e=>setLinkUrl(e.target.value)} required type="url" placeholder="https://chatgpt.com/c/..." maxLength={4096}/></label>
-          <Button type="submit" disabled={busy||!linkName.trim()||!linkUrl.trim()} icon={<Link2 className="h-4 w-4"/>}>Vincular conversa</Button>
-        </form>
-        <p className="text-xs leading-relaxed text-muted">O Atlas guarda apenas o link. A conversa é aberta no seu navegador, na conta original.</p>
-        {snapshot.data.conversationLinks.map(c=><div key={c.id} className="flex items-center gap-2 rounded-xl border border-border-soft bg-bg p-3"><Link2 className="h-5 w-5 shrink-0 text-accent"/><div className="min-w-0 flex-1"><button className="block max-w-full truncate text-left text-sm font-semibold text-text hover:text-accent" onClick={()=>void openPath(c.url)}>{c.name}</button><span className="text-xs text-muted">{c.provider} · {formatDate(c.createdAt)}</span></div><Button variant="ghost" className="px-2" title="Copiar link" aria-label="Copiar link" onClick={()=>void copy(c.url)} icon={<Copy className="h-4 w-4"/>}/><Button variant="ghost" className="px-2" title="Abrir conversa" aria-label="Abrir conversa" onClick={()=>void openPath(c.url)} icon={<ExternalLink className="h-4 w-4"/>}/><Button variant="ghost" className="px-2" title="Desvincular conversa" aria-label="Desvincular conversa" disabled={busy} onClick={()=>void mutate({kind:'remove_conversation',id:c.id},'Link removido.') } icon={<Trash2 className="h-4 w-4"/>}/></div>)}
-      </Card>
-      <Card className="space-y-3"><h2 className={sectionTitle}>IA do Atlas</h2><p className="text-sm text-muted">Conversas salvas com o contexto desta produção.</p><Button disabled={busy} icon={<Plus className="h-4 w-4"/>} onClick={()=>void run(()=>api.chat.createConversation({title:project.name+' · Produção',projectId:project.id,useProjectContext:true})).then(c=>{if(c&&mounted.current)openAtlasChat({projectId:project.id,conversationId:c.id})})}>Nova conversa</Button>{snapshot.conversations.map(c=><button type="button" key={c.id} className="flex w-full items-center gap-3 rounded-xl border border-border-soft bg-bg p-3 text-left hover:bg-hover" onClick={()=>openAtlasChat({projectId:project.id,conversationId:c.id})}><MessageSquare className="h-5 w-5 shrink-0 text-accent"/><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold text-text">{c.title}</span><span className="text-xs text-muted">{formatDate(c.updatedAt)}</span></span><ArrowRight className="h-4 w-4 text-muted"/></button>)}</Card>
-    </div> : <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.65fr)]">
+    </Card> : <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.65fr)]">
       <div className="min-w-0 space-y-5">
       <ReleasePackage key={'release-'+project.id} projectId={project.id} title={draftTitle} onSnapshot={s=>{++seq.current;setSnapshot(s)}} onUse={next=>{setFill({...next});push('Campos preenchidos. Confira e salve a publicação.','success')}}/>
       <PublicationDraft key={project.id} fill={fill} onTitle={setDraftTitle} initial={snapshot.data.publication} project={project} busy={busy} onOpenFolder={()=>void run(()=>api.projects.openFolder(project.id))} onManageFolder={()=>go('files')} onSave={d=>mutate({kind:'save_publication',publication:d},'Rascunho salvo.')} onCopy={copy} onApply={async (d,date)=>{
@@ -248,7 +224,6 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
               goTo(path+(project.scheduledDate?(path.includes('?')?'&':'?')+'data='+encodeURIComponent(project.scheduledDate):''))
             }
           }}>Abrir calendário</Button>
-          <Button variant="secondary" icon={<Clapperboard className="h-4 w-4"/>} onClick={()=>goTo('/shorts?projectId='+encodeURIComponent(project.id))}>Abrir Shorts Studio</Button>
           <Button
             variant="secondary"
             disabled={thumbPromptBusy}

@@ -28,6 +28,7 @@ const SCHEMA = {
 
 const PEOPLE = /\b(singers?|vocalists?|musicians?|guitarists?|drummers?|bassists?|the band|bandmates?|crowds?|audiences?|people|persons?|man|men|woman|women|child|children|hands?(?!-)|fingers?|silhouettes?|figures?|faces|performers?|fans)\b/i
 const FAR = /\b(wide shot|long shot|full[- ]body|full[- ]length|silhouettes?|from behind|back to (the )?camera|rear view)\b/i
+const EMPTY_PLACE = /\b(empty|deserted|vacant|unoccupied)\s+(?:[\w-]+\s+){0,2}(stage|set|venue|hall|theat(?:er|re)|arena|room|studio|stools?|chairs?|seats?)\b/i
 const words = (s: string) => new Set(s.toLowerCase().match(/[a-zà-ú]{4,}/g) ?? [])
 function similar(a: string, b: string): boolean {
   const x = words(a), y = words(b)
@@ -42,7 +43,11 @@ export function rejectWrittenScene(scene: AutomaticScene, written: WrittenScene,
   if (!scene.spec.choices.includes(written.track)) return `a faixa precisa ser uma destas: ${scene.spec.choices.join(', ')}`
   if (written.shot.trim().length < 40 || !written.motion.trim() || !written.title.trim()) return 'faltou descrever o plano, o movimento ou o título'
   const namesSinger = singers.some((name) => name.trim() && all.toLowerCase().includes(name.trim().toLowerCase()))
-  if (written.track === 'broll' && (PEOPLE.test(body) || namesSinger)) return 'B-roll não pode citar pessoas, mãos, silhuetas, banda nem plateia, nem para dizer que não aparecem'
+  if (scene.spec.opening) {
+    if (!namesSinger && !PEOPLE.test(body)) return 'a abertura precisa mostrar o artista em cena, num momento forte; nunca só o lugar ou os objetos'
+    if (EMPTY_PLACE.test(body)) return 'a abertura não pode ter palco, cenário ou cadeiras vazias'
+    if (/\b(sing|sings|singing)\b/i.test(body)) return 'na abertura ainda ninguém canta: boca fechada'
+  } else if (written.track === 'broll' && (PEOPLE.test(body) || namesSinger)) return 'B-roll não pode citar pessoas, mãos, silhuetas, banda nem plateia, nem para dizer que não aparecem'
   if (written.track === 'band' && (/\b(lead singer|vocalist|singing|sings)\b/i.test(body) || namesSinger)) return 'cena de banda mostra só o músico, sem o cantor'
   if (written.track === 'band' && !findMusician(musicians, written.musician)) return `"musician" precisa ser um destes: ${musicians.join(', ')}`
   if (written.track === 'singer' && singers.length > 1 && scene.spec.voice && scene.spec.voice !== 'both') {
@@ -59,6 +64,7 @@ function describeScene(scene: AutomaticScene, n: number, singers: readonly strin
   const { spec } = scene
   return [
     `${n}. ${spec.start.toFixed(2)}-${spec.end.toFixed(2)}s | faixa sugerida: ${spec.track}${spec.choices.length > 1 ? ` (pode trocar por: ${spec.choices.filter((c) => c !== spec.track).join(', ')})` : ' (fixa)'} | ${spec.section}`,
+    spec.start < 0.05 ? `CENA DE ABERTURA: a cena mais forte do clipe${spec.opening ? ', com o artista em cena e sem cantar' : ''}` : '',
     spec.overlay ? 'entra por cima da troca entre dois cortes' : '',
     spec.voice ? `quem canta: ${spec.voice === 'both' ? 'os dois juntos' : singers[spec.voice === 'primary' ? 0 : 1]}` : '',
     spec.lyric ? `canta: "${spec.lyric.slice(0, 260)}"` : '',
@@ -119,7 +125,8 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
 - audience: plateia de frente para o palco, com uma pequena história humana concreta, vista de dentro do público: a câmera fica entre as pessoas, nunca em cima do palco, e quem está em destaque aparece cercado pelos vizinhos, no mesmo tamanho deles. Só canta quando a cena diz que canta.
 - Tudo precisa parecer filmado de verdade: gente comum, gesto espontâneo, luz que vem de uma fonte do lugar, pequenas imperfeições. Nada de pose, sorriso de propaganda ou imagem genérica de banco.
 - broll é onde o clipe impressiona. Cada um tem UMA ideia visual forte, nascida desta letra ou deste lugar, com escala surpreendente (macro extremo ou plano imenso), contraste de luz, profundidade, textura e algo acontecendo dentro do plano. Evite os clichês: microfone sozinho, palco vazio, feixe de luz na névoa, cabos, monitores, mesa de som e poeira na contraluz, a não ser que a letra peça.
-- broll: o lugar, a paisagem, o cenário, objetos e luz, SEM NINGUÉM. Não cite pessoas, mãos, silhuetas, banda ou plateia, nem para dizer que não aparecem.
+- broll (fora da abertura): o lugar, a paisagem, o cenário, objetos e luz, SEM NINGUÉM. Não cite pessoas, mãos, silhuetas, banda ou plateia, nem para dizer que não aparecem.
+- CENA DE ABERTURA (a primeira): é a cena principal, a que faz o espectador ficar. Precisa ser a cena mais forte do clipe: ${singers.join(' e ')} em cena num instante decisivo, já acontecendo, com luz marcante, profundidade e uma pergunta no ar que dê vontade de ver o próximo segundo. Nasça do coração desta música, não de uma fórmula.${musicians.length ? ' A banda pode aparecer, tocando.' : ''} Nunca palco vazio, instrumento parado sem músico, fachada, paisagem ou objeto sozinho, mesmo que um momento aprovado comece assim: nesse caso, leve a ideia dele para o artista. Quando a faixa sugerida for broll, esta cena é a única exceção à regra de broll sem ninguém: cite ${singers.join(' e ')} pelo nome, de boca fechada, com a câmera voltada para o palco. Quando for singer, vale o enquadramento de singer, com a expressão mais intensa.
 - Mantenha a faixa sugerida; troque só quando a cena permitir e a troca contar melhor o trecho.
 - O lugar é um só, o da foto de cenário: nunca descreva outra locação, paisagem ou hora do dia em cenas de singer, band e audience. Havendo palco, cantor e músicos ficam sempre em cima dele; a plateia, à frente e fora dele. Prefira câmera voltada para o palco; evite "over-the-shoulder" de músico.${config.audience ? ' Cantor e músicos tocam de frente para a plateia: nunca ponha plateia atrás deles; atrás fica só o fundo do palco. Se a área do público aparecer, mesmo desfocada, ela está lotada, de frente para o palco; nunca cadeiras vazias.' : ''}
 - Não descreva rosto, idade, corpo nem troque roupa ou instrumento: isso vem das imagens de referência. Sem textos, letreiros ou logotipos.`,

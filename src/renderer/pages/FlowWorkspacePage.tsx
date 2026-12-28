@@ -11,6 +11,7 @@ import type {
 import type { Project } from '@shared/types'
 import { useToast } from '../components/Toast'
 import type { FlowEditorRailTab } from '../components/flow/FlowLeftRail'
+import { montageOfFlowProject, previewClipPath } from '../lib/clipPaths'
 import { ProjectGallery } from '../components/flow/ProjectGallery'
 import { getAtlasApi } from '../lib/api'
 
@@ -302,6 +303,21 @@ export function FlowWorkspacePage() {
     setSearchParams({ projeto: projectId, aba: tab })
   }
 
+  /** Clique na galeria: o projeto de uma montagem volta para o Atlas Preview. */
+  async function openGalleryProject(projectId: string) {
+    // Sem esta leitura, o projeto continua abrindo no Flow.
+    const states = await Promise.resolve(api.projects.clipStates?.()).catch(() => undefined)
+    const montage = states ? montageOfFlowProject(states, projectId) : null
+    if (montage) {
+      const source = await api.projects.get(montage.sourceProjectId).catch(() => null)
+      if (source) {
+        navigate(previewClipPath(source, montage.previewId))
+        return
+      }
+    }
+    openProjectInEditor(projectId, railTab === 'preparation' ? 'preparation' : 'videos')
+  }
+
   function backToProjectsHome() {
     const origin=searchParams.get('producao')
     if(origin){navigate(productionPath(origin,'flow'));return}
@@ -430,7 +446,7 @@ export function FlowWorkspacePage() {
             capabilities={capabilities}
             onRetry={() => void loadProjectsHome()}
             onNewProject={() => setNewProjectOpen(true)}
-            onOpenProject={(pid) => openProjectInEditor(pid, railTab === 'preparation' ? 'preparation' : 'videos')}
+            onOpenProject={(pid) => void openGalleryProject(pid)}
             onRenameProject={handleRenameProject}
             onDuplicateProject={handleDuplicateProject}
             onTogglePauseProject={handleTogglePauseProject}

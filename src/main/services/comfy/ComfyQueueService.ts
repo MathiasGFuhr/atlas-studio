@@ -87,6 +87,18 @@ function errorMessage(error: unknown): string {
 }
 
 /**
+ * De quem é o lote. Sem projeto (Atlas Preview), o dono é a pasta de vídeos daquele Preview:
+ * Previews diferentes geram ao mesmo tempo, cada um na sua GPU.
+ */
+function batchOwner(batch: { projectId: string | null; outputDir: string }): string {
+  if (batch.projectId !== null) return batch.projectId
+  const dir = path.resolve(batch.outputDir)
+  const marker = `${path.sep}video-production${path.sep}`
+  const at = dir.indexOf(marker)
+  return at < 0 ? dir : dir.slice(0, at)
+}
+
+/**
  * Janela deslizante sobre a fila do ComfyUI: mantém até `queueSize` cenas enviadas, baixa cada
  * vídeo assim que termina e envia a próxima. O estado vive no SQLite, então sobrevive a reinícios
  * do Atlas e do pod.
@@ -112,7 +124,7 @@ export class ComfyQueueService {
   private readonly verifiedLtx25Pods = new Set<string>()
   private readonly clientId = randomUUID()
   private readonly downloads = new Map<string, Promise<void>>()
-  private readonly downloadingProjects = new Map<string, string | null>()
+  private readonly downloadingProjects = new Map<string, string>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private ticking: Promise<void> | null = null
   private unreachableStreak = 0
@@ -162,13 +174,14 @@ export class ComfyQueueService {
     this.timer = null
   }
 
-  startBatch(input: { projectId: string | null; outputDir: string; scenes: ComfyScenePlan[]; reuseExistingOutputs?: boolean; queueSizeLimit?: number }): ComfyBatchView {
+  startBatch(input: { projectId: string | null; outputDir: string; scenes: ComfyScenePlan[]; reuseExistingOutputs?: boolean; queueSizeLimit?: number; baseUrl?: string }): ComfyBatchView {
     if (input.scenes.length === 0) throw new Error('Nenhuma cena pronta para enviar.')
     const active = this.store.activeBatches()
-    if (active.some((batch) => batch.projectId === input.projectId)) {
+    const owner = batchOwner(input)
+    if (active.some((batch) => batchOwner(batch) === owner)) {
       throw new Error('Este projeto já está gerando. Minimize o painel e abra outro projeto para o próximo vídeo.')
     }
-    if ([...this.downloadingProjects.values()].includes(input.projectId)) {
+    if ([...this.downloadingProjects.values()].includes(owner)) {
       throw new Error('Aguarde o download da sessão anterior deste projeto terminar antes de iniciar outro lote.')
     }
     const reuseExistingOutputs = input.reuseExistingOutputs !== false
@@ -184,7 +197,7 @@ export class ComfyQueueService {
         const workflow = this.store.getWorkflow()
         if (!workflow || !config.workflowMapping || config.workflowPreset === 'custom') throw new Error('Selecione um workflow LTX oficial para GPU automática.')
         setup = { workflow, mapping: config.workflowMapping, baseUrl: '', queueSize: config.queueSize, trimToAudio: config.trimToAudio, cropTo1080p: Boolean(config.cropTo1080p), managedRunpod: { preset: config.workflowPreset } }
-      } else setup = this.requireSetup()
+      } else setup = this.requireSetup(undefined, input.baseUrl)
       setup = { ...setup, reuseExistingOutputs, ...(input.queueSizeLimit ? { queueSize: Math.min(setup.queueSize, Math.max(1, Math.floor(input.queueSizeLimit))) } : {}) }
     }
 
@@ -302,7 +315,7 @@ export class ComfyQueueService {
   retryFailed(batchId: string): ComfyBatchView | null {
     const batch = this.store.getBatch(batchId)
     if (!batch) return null
-    if (this.store.activeBatches().some(other => other.id !== batchId && other.projectId === batch.projectId)) {
+    if (this.store.activeBatches().some(other => other.id !== batchId && batchOwner(other) === batchOwner(batch))) {
       throw new Error('Este projeto já possui outro lote em andamento.')
     }
     this.reconcileSavedVideos(batch)
@@ -310,6 +323,8 @@ export class ComfyQueueService {
     const setup = this.store.getBatchSetup?.(batchId)
     const missing = this.store.listJobs(batchId).some(job => job.status !== 'done')
     if (setup?.podReleased && missing) {
+      // Sem projeto é Atlas Preview: o endereço geral pode ser a GPU de outro trabalho.
+      if (batch.projectId === null) throw new Error('A GPU deste clipe já foi apagada. Na tela do Preview, informe a nova GPU e gere as cenas que faltam.')
       // A GPU deste lote já foi apagada: as cenas que faltam vão para o ComfyUI conectado agora.
       const baseUrl = this.store.getConfig().baseUrl
       if (!baseUrl || baseUrl === setup.baseUrl) throw new Error('A GPU deste clipe já foi apagada. Conecte outra GPU na aba LipSync e retome as cenas que faltam.')
@@ -406,14 +421,16 @@ export class ComfyQueueService {
     this.timer.unref?.()
   }
 
-  private requireSetup(batchId?: string): ComfyBatchSetup {
+  /** `ownUrl`: endereço do próprio projeto, usado no lugar do endereço geral. */
+  private requireSetup(batchId?: string, ownUrl?: string): ComfyBatchSetup {
     const pinned = batchId ? this.store.getBatchSetup?.(batchId) : null
     if (pinned) return pinned
     const config = this.store.getConfig()
     const workflow = this.store.getWorkflow()
-    if (!config.baseUrl) throw new Error('Informe a URL do ComfyUI em Configurações.')
+    const baseUrl = ownUrl || config.baseUrl
+    if (!baseUrl) throw new Error('Informe a URL do ComfyUI em Configurações.')
     if (!workflow || !config.workflowMapping) throw new Error('Importe o workflow (formato API) em Configurações.')
-    return { workflow, mapping: config.workflowMapping, baseUrl: config.baseUrl, queueSize: config.queueSize, trimToAudio: config.trimToAudio, cropTo1080p: Boolean(config.cropTo1080p) }
+    return { workflow, mapping: config.workflowMapping, baseUrl, queueSize: config.queueSize, trimToAudio: config.trimToAudio, cropTo1080p: Boolean(config.cropTo1080p) }
   }
 
   private async runTick() {
@@ -854,6 +871,6 @@ export class ComfyQueueService {
         this.downloadingProjects.delete(job.id)
       })
     this.downloads.set(job.id, task)
-    this.downloadingProjects.set(job.id, batch.projectId)
+    this.downloadingProjects.set(job.id, batchOwner(batch))
   }
 }

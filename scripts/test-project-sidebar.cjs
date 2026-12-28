@@ -23,6 +23,7 @@ import { ActiveProjectProvider,useActiveProject } from './src/renderer/hooks/use
 import { ComfyQueueProvider } from './src/renderer/hooks/useComfyQueue'
 import { ActiveProjectsBar } from './src/renderer/components/ActiveProjectsBar'
 import { AppSidebar } from './src/renderer/components/AppSidebar'
+import { ProductionNavigation } from './src/renderer/components/production/ProductionNavigation'
 import { AtlasNeuralPage } from './src/renderer/pages/AtlasNeuralPage'
 import { MusicCaptionGenerationProvider } from './src/renderer/hooks/useMusicCaptionGeneration'
 import { AppUpdateProvider } from './src/renderer/hooks/useAppUpdate'
@@ -63,7 +64,7 @@ function Probe(){
   </main>
 }
 createRoot(document.getElementById('root')).render(<MemoryRouter initialEntries={['/musica/lipsync']}><ToastProvider><AppUpdateProvider><OwnerStationAccessProvider><MusicCaptionGenerationProvider><ComfyQueueProvider><ActiveProjectProvider>
-  <AppSidebar codexStatus={null} appVersion='2.0.74'/><ActiveProjectsBar/><Probe/>
+  <AppSidebar codexStatus={null} appVersion='2.0.74'/><ActiveProjectsBar/><ProductionNavigation/><Probe/>
 </ActiveProjectProvider></ComfyQueueProvider></MusicCaptionGenerationProvider></OwnerStationAccessProvider></AppUpdateProvider></ToastProvider></MemoryRouter>)
 `
 
@@ -95,12 +96,12 @@ async function main(){
     const route=target=>wait('document.querySelector("main")?.dataset.route==='+JSON.stringify(target))
     const selected=async(id,name)=>{
       await wait('document.querySelector("main")?.dataset.active==='+JSON.stringify(id))
-      await wait('document.querySelector("[role=group][aria-label^=Ferramentas]")?.getAttribute("aria-label")==='+JSON.stringify('Ferramentas de '+name))
+      await wait('document.querySelector("nav[aria-label^=Ferramentas]")?.getAttribute("aria-label")==='+JSON.stringify('Ferramentas de '+name))
       await wait('document.querySelector("[role=tab][aria-selected=true]")?.textContent.trim()==='+JSON.stringify(name))
       assert.equal(await evalJs('document.querySelector("select[aria-label=Projeto]").value'),id)
-      assert.equal(await evalJs('document.querySelector("[role=group][aria-label^=Ferramentas] [aria-current=page]").getAttribute("aria-label")'),'LipSync')
+      assert.equal(await evalJs('document.querySelector("nav[aria-label^=Ferramentas] [aria-current=page]").textContent'),'LipSync')
     }
-    const sidebar=label=>click('[role=group][aria-label^=Ferramentas] button[aria-label="'+label+'"]')
+    const sidebar=async label=>{if(label!=='Editor')await evalJs('Array.from(document.querySelectorAll("nav[aria-label^=Ferramentas] button")).find(b=>b.textContent.trim()==="Mais"||b.getAttribute("aria-expanded")!==null).click();true');await new Promise(r=>setTimeout(r,50));return evalJs('Array.from(document.querySelectorAll("nav[aria-label^=Ferramentas] button")).find(b=>b.textContent.trim()==='+JSON.stringify(label)+').click();true')}
     const choose=id=>evalJs('(()=>{const s=document.querySelector("select[aria-label=Projeto]");s.value='+JSON.stringify(id)+';s.dispatchEvent(new Event("change",{bubbles:true}));return true})()')
     const expanded=async expected=>{
       await wait('document.querySelector(\'aside[data-tour="sidebar"] button[aria-expanded]\')?.getAttribute("aria-expanded")==='+JSON.stringify(String(expected)))
@@ -122,7 +123,7 @@ async function main(){
     await toggle()
     await expanded(false)
     await stored('1')
-    await wait('document.querySelector("[role=group][aria-label^=Ferramentas]")?.getAttribute("aria-label")==="Ferramentas de O Deus de Milagres"')
+    await wait('document.querySelector("nav[aria-label^=Ferramentas]")?.getAttribute("aria-label")==="Ferramentas de O Deus de Milagres"')
     await sidebar('LipSync')
     await selected('b','O Deus de Milagres')
     await expanded(false)
@@ -168,7 +169,7 @@ async function main(){
     await expanded(true)
     await click('#home')
     await route('/')
-    await wait('!document.querySelector("[role=group][aria-label^=Ferramentas]")&&!document.querySelector("[role=tablist]")')
+    await wait('!document.querySelector("nav[aria-label^=Ferramentas]")&&!document.querySelector("[role=tablist]")')
     await click('#lipsync')
     await selected('b','O Deus de Milagres')
     await click('#direct-a')
@@ -178,7 +179,7 @@ async function main(){
     await route('/musica/lipsync?producao=b')
     await click('button[aria-label="Fechar aba O Deus de Milagres"]')
     await route('/musica/lipsync')
-    await wait('document.querySelector("main").dataset.active===""&&!document.querySelector("[role=group][aria-label^=Ferramentas]")')
+    await wait('document.querySelector("main").dataset.active===""&&!document.querySelector("nav[aria-label^=Ferramentas]")')
     await expanded(true)
     win.webContents.debugger.attach('1.3')
     await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width:900,height:800,deviceScaleFactor:1,mobile:false})
@@ -222,7 +223,7 @@ async function main(){
     // A entrada explícita na central de um projeto pronto continua disponível.
     await click('#direct-a')
     await wait('document.querySelector("main").dataset.active==="a"')
-    await wait('document.querySelector("[role=group][aria-label^=Ferramentas]")?.getAttribute("aria-label")==="Ferramentas de O Céu Não Atrasou"')
+    await wait('document.querySelector("nav[aria-label^=Ferramentas]")?.getAttribute("aria-label")==="Ferramentas de O Céu Não Atrasou"')
     await wait('!Array.from(document.querySelectorAll("[role=tab]")).some(n=>n.textContent.includes("O Céu Não Atrasou"))')
     // Arquivo removido ou nova cena: volta a ficar elegível.
     await evalJs('window.completedProjectIds=[];window.dispatchEvent(new Event("focus"));true')

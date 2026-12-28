@@ -10,7 +10,7 @@ import type { PreviewAiChatSession } from './usePreviewAiChat'
 const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`
 
 /** Pedido em palavras simples, na mesma conversa do Chat IA. `stay` mantém o painel aberto para mostrar o resultado nele. */
-export function SceneRequest({ chat, disabled, label, stay = false, onOpenChat }: { chat: PreviewAiChatSession; disabled: boolean; label: string; stay?: boolean; onOpenChat: () => void }) {
+export function SceneRequest({ chat, project, disabled, label, stay = false, onOpenChat }: { chat: PreviewAiChatSession; project: PreviewProject; disabled: boolean; label: string; stay?: boolean; onOpenChat: () => void }) {
   const noAi = !chat.loading && !chat.effectiveProvider
   const locked = disabled || chat.loading || noAi
   const send = () => {
@@ -27,6 +27,7 @@ export function SceneRequest({ chat, disabled, label, stay = false, onOpenChat }
       {stay && chat.error && <p role="alert" className="ap-error">{chat.error}</p>}
       <div className="ap-stage-toolbar">
         <Button secondary type="submit" disabled={locked || !chat.input.trim()}><Send size={14} /> Pedir mudança</Button>
+        {chat.input.trim() && <RememberRule text={chat.input.trim()} project={project} />}
         <button type="button" className="ap-link" onClick={onOpenChat}><MessageSquare size={13} /> {chat.messages.length ? 'Ver a conversa' : 'Falar por voz'}</button>
       </div>
     </form>
@@ -93,7 +94,7 @@ export function SceneInspector({ project, draft, scene, busy, generateBusy, chat
       </> : <>
         {locked
           ? <div className="ap-notice-line"><p><strong>Cena travada.</strong> Destrave para mudar.</p><Button secondary disabled={busy} onClick={onUnlock}>Destravar</Button></div>
-          : <SceneRequest chat={chat} disabled={chatDisabled} label="O que mudar nesta cena?" stay onOpenChat={onOpenChat} />}
+          : <SceneRequest chat={chat} project={project} disabled={chatDisabled} label="O que mudar nesta cena?" stay onOpenChat={onOpenChat} />}
         {jobs.map((job) => <div key={job.id} className="ap-request-state"><p className="ap-request-reply">{job.text}</p><ChatRequestStatus job={job} chat={chat} /></div>)}
         {!locked && !working && <div className={'ap-request-state ap-request-' + phase} role="status">
           {phase === 'writing' ? <p>Pode pedir mudanças em outras cenas enquanto espera.</p>

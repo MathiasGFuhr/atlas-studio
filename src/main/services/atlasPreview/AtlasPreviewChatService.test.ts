@@ -448,6 +448,25 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
     expect(res.appliedCount).toBe(6)
   })
 
+  it('a conversa põe o artista na abertura; nos outros B-rolls a foto dele continua fora', async () => {
+    let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+    for (const role of ['stage', 'singer'] as const) {
+      const file = path.join(mocks.root, `${role}.png`)
+      fs.writeFileSync(file, role)
+      p = importPreviewReference(p.id, p.revision, file, role)
+    }
+    const ref = (role: string) => p.references.find((r) => r.role === role)!.id
+    const base = { track: 'broll' as const, imagePrompt: 'antes', videoPrompt: '', engine: 'flow' as const, layoutId: p.layoutId, cameraId: p.layouts[0]!.cameras[0]!.id, referenceIds: [ref('stage')], motion: [], locked: false }
+    for (const [title, start] of [['Abertura', 0], ['Meio', 8]] as const) p = await patchPreview(p.id, p.revision, { kind: 'addScene', scene: { ...base, title, start, end: start + 4 } })
+    const refsAfter = async (title: string) => {
+      const id = p.scenes.find((s) => s.title === title)!.id
+      p = (await sendPreviewChat({ previewId: p.id, revision: p.revision, text: 'põe o cantor', provider: 'codex', selectedSceneId: id }, makeDeps(() => JSON.stringify({ reply: 'Pronto.', actions: [{ kind: 'update_scene', sceneId: id, imagePrompt: 'The artist lifts his eyes.', referenceRoles: ['singer', 'stage'] }] })))).project
+      return p.scenes.find((s) => s.id === id)!.referenceIds
+    }
+    expect(await refsAfter('Abertura')).toEqual([ref('singer'), ref('stage')])
+    expect(await refsAfter('Meio')).toEqual([ref('stage')])
+  })
+
   it('pedido sem citar a cena vale para a cena clicada, mesmo com títulos repetidos', async () => {
     let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
     const base = {

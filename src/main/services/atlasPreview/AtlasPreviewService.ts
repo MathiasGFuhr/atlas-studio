@@ -18,7 +18,7 @@ import { getFlowMusicSnapshot,analyzeFlowMusic } from '../flow/FlowMusicPlanServ
 import { previewName, StageLayoutSchema,automationBlocksAiEdits,automaticFrameQueue, automationRunning,dependentReferenceJobs,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,type PreviewAutomaticConfig,type PreviewAutomation,type PreviewCaption,type PreviewReferenceJob,type PreviewReferenceRegenerateInput,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
-import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt,cameraFacesHouse,bandPrompt, spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
+import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt,brollShowsCast,cameraFacesHouse,bandPrompt, spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { ensureSceneTiming,inspectPreviewMontage,planGapClose,planHiddenTrims,planShortGapRepairs,previewMontageGaps,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
 import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
@@ -574,13 +574,14 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       const broll=s.track==='broll'
       // B-roll nunca puxa sozinho o cantor, a banda ou a foto da câmera (que mostra os dois): só o que foi escolhido, ou o cenário.
       const explicitRefs=new Set(s.exactReferences||broll&&s.referenceIds.length?s.referenceIds:broll?[...(layout.backdropRefId?[layout.backdropRefId]:[])]:[...s.referenceIds,...(camera.photoRefId?[camera.photoRefId]:[]),...(layout.backdropRefId?[layout.backdropRefId]:[]),...projectEntities(layout,camera).flatMap(e=>e.entity.referenceIds)])
+      const castShot=brollShowsCast(s.track,p.references.filter(r=>explicitRefs.has(r.id)))
       // A foto do palco vazio só mostra um lado do lugar; na banda vista por trás, a vista da plateia mostra o outro. Com a câmera virada para o palco, ela punha o público atrás dos músicos.
       const jobRef=(key:string)=>p.automation?.references.find(r=>r.key===key)?.referenceId
       const setRef=jobRef('stage'),houseRef=jobRef('audience')
       if(s.track==='band'&&cameraFacesHouse(camera)&&setRef&&houseRef&&explicitRefs.has(setRef)&&explicitRefs.size<3)explicitRefs.add(houseRef)
       // A banda aparece atrás do cantor: sem a prancha e a foto do palco completo, o gerador inventa outros músicos.
       const bandRef=p.automation?.config.withBand===false?undefined:jobRef('band')??p.references.find(r=>r.role==='band')?.id
-      const withBand=!!bandRef&&(s.track==='singer'||s.track==='band')&&layout.entities.some(e=>e.kind==='musician')
+      const withBand=!!bandRef&&(s.track==='singer'||s.track==='band'||castShot)&&layout.entities.some(e=>e.kind==='musician')
       if(withBand){
         explicitRefs.add(bandRef)
         const cast=jobRef(cameraFacesHouse(camera)?'rear':'front')
@@ -589,10 +590,11 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       // A foto do palco vazio e o guia (câmera em cima do palco) punham o fã, gigante, no vão entre o palco e a grade.
       if(s.track==='audience'&&setRef&&houseRef&&explicitRefs.has(houseRef))explicitRefs.delete(setRef)
       const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
-      const place=hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience'),cameraFacesHouse(camera)):''
+      const place=hasSet?locationPrompt(castShot?'singer':s.track,!!houseRef&&explicitRefs.has(houseRef),p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience'),cameraFacesHouse(camera)):''
       const shown=stageForScene(layout,s,p.references.filter(r=>explicitRefs.has(r.id)))
       // B-roll automático mostra o lugar, não o palco marcado: a foto do cenário basta, e o guia puxaria de volta o plano aberto.
-      const useGuide=!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)
+      // Com o elenco, a foto do palco completo já dá as posições e o enquadramento fica livre.
+      const useGuide=!castShot&&!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)
       const registeredGuide=useGuide?flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:guideFile(p,shown.layout,camera),name:'Guia espacial · '+camera.name,type:'cenario',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true}):null
       const ids:string[]=registeredGuide?[registeredGuide.id]:[]
       for(const rid of explicitRefs){

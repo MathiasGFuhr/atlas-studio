@@ -469,12 +469,16 @@ function resolveReferenceIds(
   roles?: Array<'singer' | 'band' | 'stage' | 'object' | 'camera' | 'audience'>,
   fallbackIds?: string[],
   cameraId?: string,
+  start?: number,
 ): string[] {
+  // A cena que abre o clipe é o único B-roll que mostra o artista.
+  const opening = track === 'broll' && start !== undefined && start < 0.05
   const validSet = new Set(project.references.map((r) => r.id))
   const isForbiddenForNonVocal = (refId: string) => {
     if (track === 'singer') return false
     const ref = project.references.find((r) => r.id === refId)
     if (!ref) return true
+    if (opening && ref.role !== 'object') return false
     if (ref.role === 'singer' || ref.role === 'object' || ref.role === 'camera') return true
     return /character\s*sheet|cantor|dupla|microfone|palco completo/i.test(ref.name)
   }
@@ -772,7 +776,7 @@ export function executePreviewAiActions(params: {
         }
         const singing = action.track === 'audience' && action.singing === true
         const cameraId = resolveCameraId(layout, action.track, action.cameraId, action.cameraName)
-        const referenceIds = resolveReferenceIds(project, action.track, action.referenceIds, action.referenceRoles, undefined, cameraId)
+        const referenceIds = resolveReferenceIds(project, action.track, action.referenceIds, action.referenceRoles, undefined, cameraId, fitted.start)
         const imagePrompt = enforceVocalPromptSafety(action.track, action.imagePrompt, singing)
         const videoPrompt =
           action.videoPrompt?.trim() ||
@@ -857,7 +861,7 @@ export function executePreviewAiActions(params: {
             : target.cameraId
         const nextRefIds =
           action.referenceIds || action.referenceRoles || nextTrack !== target.track
-            ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId)
+            ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId, fitted.start)
             : target.referenceIds
         const wasSinging = crowdSinging(target)
         const singing = nextTrack === 'audience' && (action.singing ?? wasSinging)
@@ -958,7 +962,7 @@ export function executePreviewAiActions(params: {
               : target.cameraId
           const nextRefIds =
             action.referenceIds || action.referenceRoles || nextTrack !== target.track
-              ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId)
+              ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId, target.start)
               : target.referenceIds
           const rawImgPrompt =
             action.imagePrompt != null

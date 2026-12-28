@@ -172,6 +172,17 @@ describe('Etapa 8B — startChatTurn (Optimistic UI no backend)', () => {
     expect(messages[1]!.text).toBe('Olá! Tudo ótimo.')
   })
 
+  it('pede esforço máximo ao Claude nos turnos de edição', async () => {
+    const requests: Array<{ effort?: string | null }> = []
+    const { service, events } = makeService(async (req) => {
+      requests.push(req as { effort?: string | null })
+      return { text: 'Pronto.' }
+    })
+    service.startChatTurn({ projectId: 'p1', clientMessageId: 'cm_1', userText: 'Corte os silêncios e coloque transições no clipe', provider: 'claude' })
+    await waitFor(() => events.some((e) => e.phase === 'completed'))
+    expect(requests.map((r) => r.effort)).toEqual(['max'])
+  })
+
   it('inventário inequívoco é respondido localmente, sem carregar produção ou consumir IA', async () => {
     const { service, events, claudeService } = makeService(async () => ({ text: 'Não deveria chamar o provedor.' }))
     service.startChatTurn({ projectId: 'p1', clientMessageId: 'cm_1', userText: 'Quantos clipes tem a timeline?', provider: 'claude' })

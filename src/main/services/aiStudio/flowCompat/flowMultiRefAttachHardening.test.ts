@@ -81,6 +81,8 @@ function makeRichFlowPage(cfg = {}) {
     wrongChipTokenFor = {},
     autoAttachOnUploadFor = new Set(),
     corruptChipAfterCount = null,
+    hiddenTabFor = new Set(),
+    vanishingConfirm = false,
   } = cfg;
 
   const library = new Map(Object.entries(existingMap)); // base -> asbToken
@@ -96,11 +98,13 @@ function makeRichFlowPage(cfg = {}) {
     domClicks: 0,
     uploads: [],
     reopens: 0,
+    unboundedWaits: [],
     attemptedSearchBases: [],
   };
   const pollCounter = new Map();
   const swallowedOnce = new Set();
   const closedOnce = new Set();
+  let pendingConfirm = null;
 
   const findMatchingBase = (re) => {
     for (const base of library.keys()) {
@@ -172,7 +176,7 @@ function makeRichFlowPage(cfg = {}) {
         if (kind === "dialog_role_textbox") return mode === "dialog" && containerOpen;
         if (kind === "panel_loc_filtered" && extra.hasText === "Uploads") return mode === "panel" && containerOpen;
         if ((kind === "panel_role_button" || kind === "dialog_role_button") && extra.roleOpts?.name?.test?.("Upload media")) return containerOpen;
-        if ((kind === "panel_role_button" || kind === "dialog_role_button") && extra.roleOpts?.name?.test?.("Add to prompt")) return false;
+        if ((kind === "panel_role_button" || kind === "dialog_role_button") && extra.roleOpts?.name?.test?.("Add to prompt")) return Boolean(pendingConfirm) && containerOpen;
         if (kind === "panel_role_option") return mode === "panel" && containerOpen && Boolean(resolveMatchedBase());
         if (kind === "dialog_role_option") return mode === "dialog" && containerOpen && Boolean(resolveMatchedBase());
         if (kind === "add_btn") return true;
@@ -188,14 +192,22 @@ function makeRichFlowPage(cfg = {}) {
         }
         if ((await loc.isVisible()) !== want) throw new Error("waitFor_timeout:" + kind);
       },
-      scrollIntoViewIfNeeded: async () => {},
+      scrollIntoViewIfNeeded: async (opts) => {
+        // Sem timeout o Playwright espera o padrão de 30 s quando a aba está sem renderizar.
+        if (kind.endsWith("role_option") && !opts?.timeout) log.unboundedWaits.push("scroll");
+      },
       fill: async (val) => {
         searchText = String(val ?? "");
         if (searchText) log.attemptedSearchBases.push(searchText);
       },
-      boundingBox: async () => {
+      boundingBox: async (opts) => {
+        if (kind.endsWith("role_option") && !opts?.timeout) log.unboundedWaits.push("box");
         const base = resolveMatchedBase();
         if (!base) return null;
+        if (hiddenTabFor.has(base) && !swallowedOnce.has("box:" + base)) {
+          swallowedOnce.add("box:" + base);
+          throw new Error("boundingBox_timeout");
+        }
         const idx = [...library.keys()].indexOf(base);
         return { x: 380, y: 45 + idx * 48, width: 240, height: 48 };
       },
@@ -222,9 +234,23 @@ function makeRichFlowPage(cfg = {}) {
           containerOpen = false;
           return;
         }
+        if (pendingConfirm && extra.roleOpts?.name?.test?.("Add to prompt")) {
+          // A janela fecha sozinha enquanto o clique no botão ainda espera: o botão some e o Playwright estoura o prazo.
+          const base = pendingConfirm;
+          pendingConfirm = null;
+          containerOpen = false;
+          attachTokenForBase(base);
+          await new Promise((r) => setTimeout(r, opts?.timeout ?? 30000));
+          throw new Error("confirm_detached");
+        }
         if (kind === "panel_role_option" || kind === "dialog_role_option") {
           const base = resolveMatchedBase();
           if (!base) throw new Error("option_not_found");
+          if (!opts?.timeout || opts.timeout > 2500) log.unboundedWaits.push("click");
+          if (hiddenTabFor.has(base) && !swallowedOnce.has("click:" + base)) {
+            swallowedOnce.add("click:" + base);
+            throw new Error("click_timeout_element_not_stable");
+          }
           if (opts?.force) log.forceClicks.push(base);
           else log.primaryClicks.push(base);
           if (neverAttachFor.has(base)) {
@@ -238,6 +264,10 @@ function makeRichFlowPage(cfg = {}) {
           if (swallowPrimaryClickFor.has(base) && !swallowedOnce.has(base)) {
             swallowedOnce.add(base);
             // Simula clique primário engolido pelo Angular (painel continua aberto, 0 chips adicionados)
+            return;
+          }
+          if (vanishingConfirm) {
+            pendingConfirm = base;
             return;
           }
           attachTokenForBase(base);
@@ -425,6 +455,54 @@ describe('BUG-FLOW-MULTIREF-ATTACH-01 (hook 6.19.0) — anexação determinísti
       expect(events.every((e) => e.attachedConfirmed && Boolean(e.assetKey))).toBe(true)
       expect(events.find((e) => e.file === 'ref-scene-subject-a-look_v2')?.attempts).toBe(2)
       expect(events.find((e) => e.file === 'perm-subject-d')?.attempts).toBe(2)
+    },
+  )
+
+  it.runIf(hasFlowPilot)(
+    '2b. Aba sem renderizar: nenhuma espera do clique fica sem limite curto, e a falha do primeiro clique só repete a tentativa',
+    () => {
+      const root = patchedFlowPilotCopy()
+      const res = runNode(
+        root,
+        `
+        ${SIMULATOR_HELPER_JS}
+        const { attachReferences } = await import("./dist/flow/references.js");
+        const events = [];
+        globalThis.__atlasFlowPilotStage = { recordRef: (e) => events.push(e) };
+        const page = makeRichFlowPage({
+          existingMap: { "ref-a": "ASB_A", "ref-b": "ASB_B" },
+          hiddenTabFor: new Set(["ref-b"]),
+        });
+        await attachReferences(page, { frames: [], ingredients: ["/tmp/ref-a.jpg", "/tmp/ref-b.jpg"], characters: [] }, { acceptUploadRights: true });
+        const st = page.getState();
+        console.log(JSON.stringify({ chips: st.chips.length, unbounded: st.log.unboundedWaits, attempts: events.map((e) => e.attempts) }));
+        `,
+      )
+      expect(res.unbounded).toEqual([])
+      expect(res.chips).toBe(2)
+      expect(res.attempts).toEqual([1, 2])
+    },
+  )
+
+  it.runIf(hasFlowPilot)(
+    '2c. Botão de confirmar que some junto com a janela não segura a referência nem gasta uma segunda tentativa',
+    () => {
+      const root = patchedFlowPilotCopy()
+      const res = runNode(
+        root,
+        `
+        ${SIMULATOR_HELPER_JS}
+        const { attachReferences } = await import("./dist/flow/references.js");
+        const events = [];
+        globalThis.__atlasFlowPilotStage = { recordRef: (e) => events.push(e) };
+        const page = makeRichFlowPage({ existingMap: { "ref-a": "ASB_A" }, vanishingConfirm: true });
+        await attachReferences(page, { frames: [], ingredients: ["/tmp/ref-a.jpg"], characters: [] }, { acceptUploadRights: true });
+        console.log(JSON.stringify({ chips: page.getState().chips.length, attempts: events.map((e) => e.attempts), totalMs: events[0].totalMs }));
+        `,
+      )
+      expect(res.chips).toBe(1)
+      expect(res.attempts).toEqual([1])
+      expect(res.totalMs as number).toBeLessThan(2000)
     },
   )
 

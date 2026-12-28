@@ -10,6 +10,9 @@ import {
 import { displayImage, resolvePreviewVideoEngine, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
+import { getAtlasApi } from '../../lib/api'
+import { toUserFacingError } from '../../../shared/userFacingError'
+import { useToast } from '../Toast'
 import { ComfyRunpodBar } from '../lipsync/ComfyRunpodBar'
 import { useConfirm } from '../../hooks/useConfirm'
 import type { ConfirmDetail } from '../Modal'
@@ -31,6 +34,19 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
   const [expanded,setExpanded]=useState(false)
   const [advanced,setAdvanced]=useState(false)
   const [now,setNow]=useState(()=>Date.now())
+  const {pushError}=useToast()
+  const [gpu,setGpu]=useState<{id:string;url:string}|null>(null)
+  const gpuUrl=gpu?.id===p.id?gpu.url:''
+  useEffect(()=>{
+    let alive=true
+    void getAtlasApi().atlasPreview.gpuUrl(p.id).then(url=>{if(alive)setGpu({id:p.id,url})}).catch(e=>pushError(e,toUserFacingError(e,'Não foi possível ler a GPU deste projeto.')))
+    return()=>{alive=false}
+  },[p.id,pushError])
+  const saveGpuUrl=async(next:string)=>{
+    const url=await getAtlasApi().atlasPreview.gpuUrl(p.id,next)
+    setGpu({id:p.id,url})
+    return url
+  }
   const current=state?.revision===p.revision?state:null
   const approved=p.approvedRevision===p.revision
   const ready=current?.scenes.filter(s=>s.status==='ready').length??0
@@ -58,7 +74,7 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
       !comfyConfig.workflowMapping||
       (comfyConfig.lipsyncRunpodAutomatic
         ?!comfyConfig.hasRunpodApiKey||comfyConfig.workflowPreset==='custom'
-        :!comfyConfig.baseUrl.trim())
+        :gpu?.id===p.id&&!gpuUrl)
     ),
   )
   const presetChangedAfterReady=Boolean(
@@ -96,7 +112,7 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
     if(usesComfy&&comfyConfig){
       details.push({label:'Execução do ComfyUI',value:comfyConfig.lipsyncRunpodAutomatic?'GPU automática (RunPod)':'URL manual'})
       if(comfyConfig.lipsyncRunpodAutomatic)details.push({label:'Preço máximo da GPU',value:`US$ ${comfyConfig.runpodMaxUsdPerHour.toFixed(2)} por hora`})
-      else if(comfyConfig.baseUrl)details.push({label:'Servidor',value:comfyConfig.baseUrl.replace(/^https?:\/\//,'').replace(/\/+$/,'')})
+      else if(gpuUrl)details.push({label:'Servidor',value:gpuUrl.replace(/^https?:\/\//,'').replace(/\/+$/,'')})
       details.push({label:'Ao terminar',value:comfyConfig.lipsyncRunpodAutomatic||comfyConfig.runpodAutoStopManualPod!==false?'Desliga e apaga o Pod':'Mantém o Pod ligado'})
     }
     ask({
@@ -184,7 +200,7 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
       {comfyBatchId&&<Button secondary onClick={()=>comfyQueue.expand(comfyBatchId)}><Film size={14}/> Acompanhar fila</Button>}
     </footer>
     {videoStep&&<details className="ap-advanced" open={advanced} onToggle={e=>setAdvanced(e.currentTarget.open)}><summary>Opções avançadas: modelo, GPU e plano</summary><div>
-      {hasComfyScenes&&<ComfyRunpodBar embedded locked={comfyBatchActive} onConfigChange={handleComfyConfigChange}/>}
+      {hasComfyScenes&&gpu?.id===p.id&&<ComfyRunpodBar key={p.id} embedded projectUrl={{value:gpuUrl,save:saveGpuUrl}} locked={comfyBatchActive} onConfigChange={handleComfyConfigChange}/>}
       {current&&<div className="ap-stage-toolbar">
         {current.scenes.some(s=>s.engine==='comfy'&&s.status!=='skipped')&&current.comfyPreset&&<span className="ap-tag">ComfyUI · {comfyPresetLabel(current.comfyPreset,comfyConfig?.workflowName)} · {comfyModeLabel}</span>}
         {running&&!comfyProgress?.managedRunpod&&comfyTimingText&&<span className="ap-hint">{comfyTimingText}</span>}

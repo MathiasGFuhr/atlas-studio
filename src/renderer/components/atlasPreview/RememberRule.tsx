@@ -11,10 +11,12 @@ const MAX_RULE = 280
 export function RememberRule({ text, project }: { text: string; project: PreviewProject }) {
   const [draft, setDraft] = useState<string | null>(null)
   const [scope, setScope] = useState<'artist' | 'project'>(project.sourceChannelId ? 'artist' : 'project')
-  const [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle')
+  const [saving, setSaving] = useState(false)
+  // Guarda o texto salvo: se o pedido mudar, o botão volta.
+  const [savedText, setSavedText] = useState<string | null>(null)
   const [error, setError] = useState('')
 
-  if (state === 'saved') return <p className="ap-chat-memory" role="status"><Check size={12} /> Guardado no Atlas Neural</p>
+  if (draft === null && savedText === text) return <p className="ap-chat-memory" role="status"><Check size={12} /> Guardado no Atlas Neural</p>
   if (draft === null) {
     return (
       <button type="button" className="ap-chat-remember" onClick={() => setDraft(text.slice(0, MAX_RULE))}>
@@ -25,7 +27,7 @@ export function RememberRule({ text, project }: { text: string; project: Preview
 
   const rule = draft.trim()
   async function save() {
-    setState('saving')
+    setSaving(true)
     setError('')
     try {
       await getAtlasApi().liveDirector.saveNeuralRule({
@@ -36,10 +38,12 @@ export function RememberRule({ text, project }: { text: string; project: Preview
         text: rule,
         confirmImmediately: true,
       })
-      setState('saved')
+      setSavedText(text)
+      setDraft(null)
     } catch (err) {
       setError(formatPreviewError(err))
-      setState('idle')
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -47,21 +51,21 @@ export function RememberRule({ text, project }: { text: string; project: Preview
     <div className="ap-chat-remember-form">
       <label>
         Regra que a IA vai seguir
-        <textarea rows={3} maxLength={MAX_RULE} value={draft} disabled={state === 'saving'} onChange={(e) => setDraft(e.target.value)} />
+        <textarea rows={3} maxLength={MAX_RULE} value={draft} disabled={saving} onChange={(e) => setDraft(e.target.value)} />
       </label>
       <label>
         Vale para
-        <select value={scope} disabled={state === 'saving'} onChange={(e) => setScope(e.target.value as 'artist' | 'project')}>
+        <select value={scope} disabled={saving} onChange={(e) => setScope(e.target.value as 'artist' | 'project')}>
           {project.sourceChannelId && <option value="artist">Todos os clipes de {project.channelName ?? 'este cantor'}</option>}
           <option value="project">Só esta música</option>
         </select>
       </label>
       {error && <p role="alert" className="ap-chat-error">{error}</p>}
       <div>
-        <Button disabled={state === 'saving' || rule.length < 3} onClick={() => void save()}>
-          {state === 'saving' && <Loader2 size={13} className="ap-spin" />} Salvar regra
+        <Button disabled={saving || rule.length < 3} onClick={() => void save()}>
+          {saving && <Loader2 size={13} className="ap-spin" />} Salvar regra
         </Button>
-        <Button secondary disabled={state === 'saving'} onClick={() => { setDraft(null); setError('') }}>Cancelar</Button>
+        <Button secondary disabled={saving} onClick={() => { setDraft(null); setError('') }}>Cancelar</Button>
       </div>
     </div>
   )

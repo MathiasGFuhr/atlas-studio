@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { projectCatalogPath } from '../lib/projectCatalogGroups'
 import { Check, Clapperboard, Loader2, Map as MapIcon, Maximize2, Minus, Pause, Play, Plus, RefreshCw, Rows3 } from 'lucide-react'
 import { getAtlasApi } from '../lib/api'
 import { useComfyQueue } from '../hooks/useComfyQueue'
 import { useConfirm } from '../hooks/useConfirm'
 import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
 import { importPreviewSourceTrack,importSongAsSource, upsertPreviewSource } from '../lib/atlasPreviewSources'
+import { useMusicInbox } from '../hooks/useMusicInbox'
 import { groupPreviewCatalog, previewCatalogGroupKey } from '../lib/atlasPreviewCatalogGroups'
 import type { Channel } from '../../shared/types'
 import { voiceLabel } from '../../shared/atlasPreview/voices'
@@ -127,7 +129,7 @@ function sceneSinger(p:PreviewProject,draft:SceneDraft):string|undefined{
   const [first,second]=(p.layouts.find(l=>l.id===draft.layoutId)??p.layouts[0]).entities.filter(e=>e.kind==='singer').map(e=>e.name)
   return voiceLabel(draft.voice,{primary:first??'Cantor',secondary:second??'Segundo cantor'})
 }
-function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
+function Workspace({initial,onBack,backLabel}:{initial:PreviewProject;onBack:()=>void;backLabel?:string}){
   const comfyQueue=useComfyQueue()
   const {ask,dialog}=useConfirm()
   const [p,setP]=useState(initial)
@@ -319,7 +321,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
   const openChat=()=>setSideMode('chat')
   const openStage=()=>setStageOpen(true)
   return <div className="ap-workspace">{dialog}
-    <StepHeader title={shortName(p.name)} subtitle={`${p.scenes.length?`${p.scenes.length} ${p.scenes.length===1?'cena':'cenas'} · `:''}${minutes(p.duration)}`} step={step} done={finishedSteps(p,videoProduction)} backDisabled={busy} onBack={onBack} onStep={setStep} actionRef={setSlot}/>
+    <StepHeader backLabel={backLabel} title={shortName(p.name)} subtitle={`${p.scenes.length?`${p.scenes.length} ${p.scenes.length===1?'cena':'cenas'} · `:''}${minutes(p.duration)}`} step={step} done={finishedSteps(p,videoProduction)} backDisabled={busy} onBack={onBack} onStep={setStep} actionRef={setSlot}/>
     {error&&<div role="alert" className="ap-error ap-error-sticky">{error} <button type="button" onClick={()=>setError('')}>Fechar</button></div>}
     {step==='idea'&&<IdeaStep p={p} busy={busy} concept={concept} slot={slot} modelField={modelField} stageDirty={stageDirty} onOpenStage={openStage} onSecondSinger={setSecondSinger} onStart={startAuto} onStep={setStep}/>}
     {step==='visual'&&<VisualStep p={p} busy={busy} slot={slot} modelField={modelField} onOpenStage={openStage} onPause={pauseAuto} onResume={resumeAuto} onFinish={askFinish} onReconcile={release=>release?askRelease():void reconcileFlow(false)} onRegenerateReference={input=>run(()=>api().regenerateReference(p.id,p.revision,input))} onSelectReferenceVersion={(key,refId)=>run(()=>api().selectReferenceVersion(p.id,p.revision,key,refId))} onImportReference={key=>run(()=>api().importAutomaticReference(p.id,p.revision,key))} onStep={setStep}/>}
@@ -348,7 +350,7 @@ function Workspace({initial,onBack}:{initial:PreviewProject;onBack:()=>void}){
       <div className="ap-side-stack">
         {sideMode==='chat'?<aside className="ap-side ap-chat-panel" aria-label="Conversa com a IA"><div className="ap-side-head"><h2>Conversa com a IA</h2><button type="button" className="ap-link" onClick={()=>setSideMode('inspector')}>{draft?'Voltar para a cena':'Fechar'}</button></div><PreviewAiChatPanel chat={chat} project={p} store={store} selectedScene={scene} disabled={busy} generateDisabled={generateBusy} unsavedScene={!!scene&&!!edits[scene.id]} readOnlyReason={readOnlyReason} onFocusScene={(sceneId,startSec)=>{if(sceneId){const target=p.scenes.find(s=>s.id===sceneId);if(target){pick(target);store.seek(target.start);return}};if(typeof startSec==='number')store.seek(startSec)}} onClearScene={closeScene} onGenerateScenes={generate} onRegenerateReference={askRegenerateReference}/></aside>
           :draft?<SceneInspector key={selected??'new'} project={p} singing={sceneSinger(p,draft)} draft={draft} scene={scene} busy={editBusy} generateBusy={generateBusy||(!!scene&&autoRunning&&!scene.images.length&&!!p.automation?.sceneReferences[scene.id])} chat={chat} chatDisabled={busy} onOpenChat={openChat} onChange={changeDraft} onSave={()=>void saveScene()} onDiscard={()=>scene?setEdits(all=>dropSceneEdits(all,scene.id)):setNewDraft(null)} onCancel={closeScene} onGenerate={()=>selected&&generate([selected],edits[selected]?saveScene:undefined)} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onUnlock={()=>scene&&void patch({kind:'updateScene',sceneId:scene.id,scene:{...sceneDraft(scene),locked:false}})} onReconcile={()=>void reconcileFlow(false)} onRelease={askRelease} reconcileBusy={busy} gap={draftGap&&{possible:!!gapClose,onClose:()=>gapClose&&askCloseGap(draftGap,gapClose)}}/>
-          :<aside className="ap-side" aria-label="Clipe inteiro"><div className="ap-side-head"><div><h2>Clipe inteiro</h2><p>Clique numa cena para mudar só ela.</p></div></div><SceneRequest chat={chat} disabled={busy} label="O que mudar no clipe?" onOpenChat={openChat}/></aside>}
+          :<aside className="ap-side" aria-label="Clipe inteiro"><div className="ap-side-head"><div><h2>Clipe inteiro</h2><p>Clique numa cena para mudar só ela.</p></div></div><SceneRequest chat={chat} project={p} disabled={busy} label="O que mudar no clipe?" onOpenChat={openChat}/></aside>}
       </div></div>
       {timelineOpen&&p.scenes.length>0?<PreviewTimeline playButton={false} asking={asking} creating={productionLocked} onFillGap={fillGap} p={p} unsaved={edits} videoProduction={videoProduction} focusRequest={focusRequest} store={store} selected={selected} editBusy={editBusy} onRetime={retime} onPick={s=>{pick(s);if(sideMode!=='chat')setSideMode('inspector')}} onCreate={create}/>
         :p.scenes.length>0&&<SceneStrip asking={asking} p={p} gaps={gaps} store={store} selected={selected} unsaved={edits} gapDisabled={editBusy} creating={productionLocked} onPick={s=>{store.seek(s.start);pick(s)}} onFillGap={fillGap}/>}
@@ -371,6 +373,7 @@ export function AtlasPreviewPage(){
   const [singer,setSinger]=useState(''),[second,setSecond]=useState<string|null>(null),[existing,setExisting]=useState(false)
   const active=useRef(false)
   const loadSeq=useRef(0)
+  const {snapshot:inbox}=useMusicInbox()
 
   const groups=useMemo(()=>groupPreviewCatalog(catalog,channels),[catalog,channels])
   const selectedGroup=useMemo(
@@ -404,6 +407,13 @@ export function AtlasPreviewPage(){
     const stopProjects=onProjectsChanged(()=>void load())
     return()=>{++loadSeq.current;stopProjects()}
   },[load])
+  // Com algo sendo gerado, o catálogo se atualiza sozinho até o aviso sumir.
+  const generating=!p&&!!catalog?.previews.some(item=>item.videoRun||item.automationRunning)
+  useEffect(()=>{
+    if(!generating)return
+    const timer=setInterval(()=>void load(),5000)
+    return()=>clearInterval(timer)
+  },[generating,load])
 
   async function run(action:()=>Promise<void>){
     if(active.current)return
@@ -436,6 +446,18 @@ export function AtlasPreviewPage(){
     })
     return()=>{current=false}
   },[previewId,setSearchParams])
+  // "Criar clipe" em Projetos a fazer chega aqui com a música já escolhida.
+  const requestedSong=searchParams.get('musica')
+  useEffect(()=>{
+    if(!requestedSong||!catalog)return
+    const chosen=catalog.sources.find(s=>s.id===requestedSong)
+    if(chosen){
+      setExisting(false);setImportLive(false);setMode('automatic');setSecond(null)
+      setSource(chosen.id);setTrack(chosen.tracks[0]?.id??'');setSinger(chosen.channelId??'')
+      setCreatorOpen(true)
+    }
+    setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('musica');return next},{replace:true})
+  },[requestedSong,catalog,setSearchParams])
   function resetCreatorState(){
     setCreatorOpen(false);setSource('');setTrack('');setImportLive(false);setMode('automatic');setSinger('');setSecond(null);setExisting(false)
   }
@@ -463,6 +485,8 @@ export function AtlasPreviewPage(){
   }
   function chooseSource(id:string){
     const chosen=availableSources.find(s=>s.id===id)??catalog?.sources.find(s=>s.id===id)
+    // Música escolhida em Projetos a fazer já diz quem canta.
+    if(!existing&&chosen?.channelId)setSinger(chosen.channelId)
     setSource(id)
     setTrack(chosen?.tracks[0]?.id??'')
     setImportLive(false)
@@ -487,13 +511,14 @@ export function AtlasPreviewPage(){
       const targetKey=previewCatalogGroupKey(created.sourceChannelId??currentSource.channelId??null)
       resetCreatorState()
       setP(created)
-      setSearchParams({cantor:targetKey,preview:created.id})
+      const producao=searchParams.get('producao')
+      setSearchParams({cantor:targetKey,preview:created.id,...(producao?{producao}:{})})
     })
   }
 
   if(p){
     return <PageShell className="ap-shell">
-      <Workspace key={p.id} initial={p} onBack={()=>{setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
+      <Workspace key={p.id} initial={p} backLabel={searchParams.get('producao')?'Voltar aos projetos':undefined} onBack={()=>{if(searchParams.get('producao')){navigate(projectCatalogPath(searchParams.get('cantor')??undefined));return}setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
     </PageShell>
   }
 
@@ -518,6 +543,7 @@ export function AtlasPreviewPage(){
         mode,
         importLive,
         existing,
+        inbox:inbox.items,
         busy,
         onClose:()=>setCreatorOpen(false),
         onChangeSinger:chooseSinger,

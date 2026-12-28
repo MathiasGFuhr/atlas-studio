@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -25,6 +25,9 @@ import { matchesCatalogSearch } from '../../lib/projectCatalogGroups'
 import type { PreviewCatalogArtistGroup } from '../../lib/atlasPreviewCatalogGroups'
 import { formatRelativeDate } from '../../lib/utils'
 import '../../styles/projectCatalog.css'
+import type { MusicInboxItem } from '@shared/musicInbox'
+import { useSongPlayer } from '../../hooks/useSongPlayer'
+import { SongPreview } from '../musicInbox/SongPreview'
 
 const MODES = [
   ['manual', 'Manual'],
@@ -75,7 +78,7 @@ function PreviewCatalogCard({
     <Card
       padding="none"
       className={`project-catalog-card flex min-w-0 flex-col transition-colors hover:border-border-strong${
-        preview.automationRunning ? ' project-catalog-card-active' : ''
+        preview.automationRunning || preview.videoRun ? ' project-catalog-card-active' : ''
       }`}
     >
       <button
@@ -131,6 +134,14 @@ function PreviewCatalogCard({
             <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-accent/15 px-2.5 py-0.5 text-xs font-medium text-accent">
               <Loader2 className="h-3 w-3 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
               <span>Gerando prévia</span>
+            </span>
+          )}
+          {preview.videoRun && (
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-accent/15 px-2.5 py-0.5 text-xs font-medium text-accent tabular-nums">
+              <Loader2 className="h-3 w-3 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+              <span>
+                Gerando vídeos {preview.videoRun.ready}/{preview.videoRun.total}
+              </span>
             </span>
           )}
           <span
@@ -191,6 +202,8 @@ export interface AtlasPreviewCreatorProps {
   importLive: boolean
   /** Usar uma música que já está em um projeto. */
   existing: boolean
+  /** Músicas esperando clipe, para escolher sem procurar o arquivo. */
+  inbox: MusicInboxItem[]
   busy: boolean
   onClose: () => void
   onChangeSinger: (id: string) => void
@@ -218,6 +231,7 @@ function PreviewCreatorPanel({
   mode,
   importLive,
   existing,
+  inbox,
   busy,
   onClose,
   onChangeSinger,
@@ -241,6 +255,7 @@ function PreviewCreatorPanel({
 
   if (!open) return null
 
+  const waiting = inbox.filter((item) => item.status === 'todo' && (!singerId || item.channelId === singerId))
   const currentSource = sources.find((s) => s.id === sourceId)
   const imported = !existing && Boolean(currentSource)
   const canSubmit = Boolean(currentSource?.tracks.some((t) => t.id === trackId)) && secondId !== ''
@@ -343,6 +358,10 @@ function PreviewCreatorPanel({
         )}
       </div>
 
+      {!existing && waiting.length > 0 && (
+        <InboxPicker items={waiting} selectedId={sourceId} busy={busy} onPick={onChangeSource} />
+      )}
+
       {existing ? (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
           {currentSource && (
@@ -393,6 +412,27 @@ function PreviewCreatorPanel({
         </Button>
       </div>
     </Card>
+  )
+}
+
+function InboxPicker({ items, selectedId, busy, onPick }: { items: MusicInboxItem[]; selectedId: string; busy: boolean; onPick: (projectId: string) => void }) {
+  const [failed, setFailed] = useState(false)
+  const player = useSongPlayer(useCallback(() => setFailed(true), []))
+  return (
+    <section className="space-y-2">
+      <h3 className="text-xs font-medium text-muted">Projetos a fazer</h3>
+      {failed && <p role="alert" className="text-xs text-danger">Não foi possível tocar a música.</p>}
+      <ul className="max-h-72 divide-y divide-border-soft overflow-y-auto rounded-lg border border-border-soft px-3">
+        {items.map((item) => (
+          <li key={item.id} className="flex items-center gap-3 py-2">
+            <SongPreview player={player} trackId={item.trackId} name={`${item.name} · ${item.channelName}`} duration={item.duration} />
+            <Button type="button" variant={selectedId === item.projectId ? 'primary' : 'secondary'} disabled={busy} aria-pressed={selectedId === item.projectId} onClick={() => onPick(item.projectId)}>
+              {selectedId === item.projectId ? 'Escolhida' : 'Usar'}
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -603,6 +643,7 @@ export function AtlasPreviewCatalog({
             <div className="catalog-artist-grid" aria-label="Cantores do Atlas Preview">
               {visibleArtists.map((group) => {
                 const count = group.previews.length
+                const generating = group.previews.some((preview) => preview.videoRun)
                 return (
                   <button
                     key={group.key}
@@ -610,7 +651,7 @@ export function AtlasPreviewCatalog({
                     onClick={() => onSelectArtist(group.key)}
                     className="catalog-artist-card text-left"
                     data-channel-key={group.key}
-                    aria-label={`Abrir montagens de ${group.name} — ${count} ${count === 1 ? 'montagem' : 'montagens'}`}
+                    aria-label={`Abrir montagens de ${group.name} — ${count} ${count === 1 ? 'montagem' : 'montagens'}${generating ? ', gerando vídeos' : ''}`}
                   >
                     <CatalogArtistPortrait group={group} />
                     <div className="catalog-artist-info">
@@ -618,6 +659,12 @@ export function AtlasPreviewCatalog({
                         <h2 title={group.name}>{group.name}</h2>
                         <p>
                           {count} {count === 1 ? 'montagem' : 'montagens'}
+                          {generating && (
+                            <span className="ml-2 inline-flex items-center gap-1 text-accent">
+                              <Loader2 className="h-3 w-3 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+                              Gerando vídeos
+                            </span>
+                          )}
                         </p>
                       </div>
                       <ArrowRight className="catalog-artist-arrow" aria-hidden="true" />

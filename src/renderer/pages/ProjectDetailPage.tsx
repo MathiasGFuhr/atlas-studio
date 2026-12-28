@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Music2, Plus, Scissors } from 'lucide-react'
 import type { Channel, Project, ProjectType } from '@shared/types'
 import type { MusicTrack } from '@shared/musicAnalysis'
@@ -23,13 +23,15 @@ import { useToast } from '../components/Toast'
 import { ENVIRONMENTS } from '../lib/environments'
 import { projectCatalogGroupKey, projectCatalogPath } from '../lib/projectCatalogGroups'
 import { ProductionCenter } from '../components/production/ProductionCenter'
-import { productionOrigin } from '@shared/productionCenter'
+import { ProjectHomeRedirect } from '../components/production/ProjectHomeRedirect'
+import { productionOrigin, productionTab } from '@shared/productionCenter'
 import { useOptionalActiveProject } from '../hooks/useActiveProject'
 
 /** Tela de um projeto musical: faixas do cortador e publicação vinculada. */
 export function ProjectDetailPage({ projectType }: { projectType: ProjectType }) {
   const api = getAtlasApi()
   const navigate = useNavigate()
+  const [params] = useSearchParams()
   const { id } = useParams<{ id: string }>()
   const { push, pushError } = useToast()
   const env = ENVIRONMENTS.music
@@ -204,6 +206,8 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
   if (!project || project.id !== id) {
     return <AtlasErrorState title="Não foi possível abrir o projeto" onRetry={() => void load()} />
   }
+
+  if (productionTab(params.get('aba')) === 'overview') return <ProjectHomeRedirect project={project} />
 
   return (
     <PageShell>

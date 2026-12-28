@@ -457,6 +457,26 @@ describe('ComfyQueueService', () => {
     expect(fs.existsSync(path.join(outputDir, '1.mp4'))).toBe(true)
   })
 
+  it('dois Previews usam cada um a sua GPU; o mesmo Preview não entra duas vezes', async () => {
+    const preview = (id: string, run: string) => path.join(outputDir, id, 'video-production', 'revision-1', run, 'lipsync')
+    const a = new FakeComfy()
+    const b = new FakeComfy()
+    const urlA = store.config.baseUrl
+    const urlB = 'https://otherpod-8188.proxy.runpod.net'
+    service.stop()
+    service = new ComfyQueueService({ store, createClient: (url) => url === urlA ? a : b })
+    const input = { projectId: null, scenes: scenes(3), reuseExistingOutputs: false, queueSizeLimit: 3 }
+    const first = service.startBatch({ ...input, outputDir: preview('a', 'comfy-1') })
+    await cycle()
+    store.config = { ...store.config, baseUrl: '' }
+    service.startBatch({ ...input, outputDir: preview('b', 'comfy-1'), baseUrl: urlB })
+    await cycle()
+    expect(a.submitted).toHaveLength(3)
+    expect(b.submitted).toHaveLength(3)
+    service.pause(first.batch.id)
+    expect(() => service.startBatch({ ...input, outputDir: preview('a', 'comfy-2') })).toThrow('já está gerando')
+  })
+
   it('o mesmo projeto não entra duas vezes; outro projeto entra na mesma fila de 5', async () => {
     const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-comfy-b-'))
     service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(3) })

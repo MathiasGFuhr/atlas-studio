@@ -1683,8 +1683,12 @@ globalThis.__atlasFlowPilotStage = {
             totalMs: Math.max(0, Number(entry?.totalMs) || 0),
             uploadMs,
             attachedConfirmed: Boolean(entry?.attachedConfirmed),
+            findMs: Math.max(0, Number(entry?.findMs) || 0),
+            attempts: Math.max(0, Number(entry?.attempts) || 0),
+            clickTrace: entry?.clickTrace ? String(entry.clickTrace) : null,
         });
         if (ctx.timings) {
+            ctx.timings.references = ctx.refStats.perRef;
             ctx.timings.referencesReusedCount = ctx.refStats.reusedCount;
             ctx.timings.referencesUploadedCount = ctx.refStats.uploadedCount;
             ctx.timings.referenceUploadMs = ctx.refStats.uploadMs;
@@ -2699,6 +2703,7 @@ function __atlasInLane(driver, key, fn, opts = {}) {
             lane.waiters.push({ wantExclusive, video: wantPipelinedVideo, resolve });
         });
     };
+    const laneQueuedAtMs = Date.now();
     return enterLane().then(async () => {
         lane.active += 1;
         if (wantExclusive) lane.exclusive = true;
@@ -2728,6 +2733,8 @@ function __atlasInLane(driver, key, fn, opts = {}) {
             __atlasWakeLaneWaiters(lane);
         };
         await __atlasAcquireLaneSubmitLock(lane);
+        // Espera pela vez no mesmo projeto: não entra em totalMs e explica o tempo "sumido" entre imagens.
+        const laneWaitMs = Date.now() - laneQueuedAtMs;
         let submitLockReleased = false;
         const releaseSameProjectSubmitLock = () => {
             if (submitLockReleased) return;
@@ -2743,6 +2750,7 @@ function __atlasInLane(driver, key, fn, opts = {}) {
             page: lane.page && !lane.page.isClosed?.() ? lane.page : null,
             startedAtMs: Date.now(),
             timings: {
+                laneWaitMs,
                 gateWaitMs: 0,
                 focusAcquireMs: 0,
                 focusReady: true,

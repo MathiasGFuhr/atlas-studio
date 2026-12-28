@@ -82,6 +82,14 @@ describe('clipe em dupla',()=>{
   expect((await createPreview(input)).name).toBe('Joelhos da Minha Mãe')
  })
 })
+describe('montagem e aba Projetos',()=>{
+ it('a montagem aponta para o projeto da música e não cria outro projeto de música',async()=>{
+  const p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
+  expect(p.sourceProjectId).toBe('source')
+  expect(mocks.created).toBe(0)
+  expect(mocks.removeProject).not.toHaveBeenCalled()
+ })
+})
 describe('isolated Preview integration with mocked Flow',()=>{
  it('includes newly created music projects before importing a track and keeps existing project tracks',()=>{
   mocks.projects.mockReturnValue([
@@ -544,6 +552,8 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    for(const nonVocal of p.scenes.filter(s=>s.track!=='singer')){
      expect(nonVocal.imagePrompt).toContain('STRICT NON-VOCAL SHOT')
      const refKeys=p.automation!.sceneReferences[nonVocal.id]??[]
+     // A abertura mostra o artista, sem cantar.
+     if(nonVocal.start===0){expect(refKeys).toEqual(['singer','front','stage']);continue}
      expect(refKeys).not.toContain('singer')
      expect(refKeys).not.toContain('duo')
      expect(refKeys).not.toContain('front')
@@ -883,7 +893,15 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    const other=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
    expect(shotsFromOtherPreviews(other.id).map(s=>s.title)).toContain(p.scenes.find(s=>s.track==='audience')!.title)
    expect(shotsFromOtherPreviews(p.id)).toEqual([])
-   for(const o of sent('broll'))expect(o.imagePrompt).not.toContain('stand ON the stage floor')
+   const opening=p.scenes.find(s=>s.start===0)!
+   for(const o of sent('broll').filter(o=>!o.imagePrompt.startsWith(opening.imagePrompt)))expect(o.imagePrompt).not.toContain('stand ON the stage floor')
+   if(opening.track==='broll'){
+     const o=sent('broll').find(o=>o.imagePrompt.startsWith(opening.imagePrompt))!
+     expect(o.refOverrides.includeIds).toEqual([path_('singer'),path_('front'),path_('stage'),path_('band')])
+     expect(o.imagePrompt).toContain('BAND LOCK')
+     expect(o.imagePrompt).toContain('stand ON the stage floor')
+     expect(o.imagePrompt).not.toMatch(/do not add any singer|Never show the audience area|Spatial layout reference/)
+   }
    expect(p.automation!.references.find(r=>r.key==='band')!.prompt).toContain('Remove any place shown in the attached sheet')
  })
  it('cena do cantor que perdeu fotos na conversa ainda leva a banda e o palco',async()=>{

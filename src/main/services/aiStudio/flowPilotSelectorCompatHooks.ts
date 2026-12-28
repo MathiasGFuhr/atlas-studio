@@ -1475,7 +1475,7 @@ async function __atlasReadOptionAssetMeta(optionLocator) {
 }
 async function __atlasWaitOptionStable(page, optionLocator, timeoutMs = 4000) {
     await optionLocator.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 3000) }).catch(() => undefined);
-    await optionLocator.scrollIntoViewIfNeeded?.().catch(() => undefined);
+    await optionLocator.scrollIntoViewIfNeeded?.({ timeout: 1200 }).catch(() => undefined);
     const deadline = Date.now() + timeoutMs;
     let prevRect = null;
     let lastMeta = { isMockFallback: true, connected: true, disabled: false, hasProgress: false, imgComplete: true, canonicalKey: null, rect: null, label: "" };
@@ -1526,11 +1526,12 @@ async function __atlasTriggerFileChooser(page, uploadButtonLocator, timeoutMs = 
     throw lastErr;
 }
 async function __atlasRealPointerClickOption(page, optionLocator, { preferMouseCenter = false } = {}) {
-    await optionLocator.scrollIntoViewIfNeeded?.().catch(() => undefined);
+    // Toda espera aqui é curta: numa aba sem renderizar, o padrão do Playwright (30 s) travava cada referência por 36 a 66 s.
+    await optionLocator.scrollIntoViewIfNeeded?.({ timeout: 800 }).catch(() => undefined);
     const clickByMouseCenter = async () => {
         if (typeof page?.mouse?.click !== "function") return false;
         const box = typeof optionLocator.boundingBox === "function"
-            ? await optionLocator.boundingBox().catch(() => null)
+            ? await optionLocator.boundingBox({ timeout: 1000 }).catch(() => null)
             : null;
         if (!box || box.width <= 2 || box.height <= 2) return false;
         const cx = box.x + box.width / 2;
@@ -1543,11 +1544,11 @@ async function __atlasRealPointerClickOption(page, optionLocator, { preferMouseC
     };
     if (preferMouseCenter) {
         if (await clickByMouseCenter()) return;
-        await optionLocator.click({ timeout: 6000, noWaitAfter: true });
+        await optionLocator.click({ timeout: 2500, noWaitAfter: true });
         return;
     }
     try {
-        await optionLocator.click({ timeout: 6000, noWaitAfter: true });
+        await optionLocator.click({ timeout: 2500, noWaitAfter: true });
         return;
     } catch (primaryErr) {
         if (await clickByMouseCenter()) return;
@@ -1799,7 +1800,7 @@ const UPLOAD_AND_CONFIRM_PATCHED = `async function uploadAndConfirm(page, d, fil
             confirmedKey = preClickCheck.confirmedKey;
             break;
         }
-        await __atlasRealPointerClickOption(page, asset, { preferMouseCenter: attempt >= 2 });
+        await __atlasRealPointerClickOption(page, asset, { preferMouseCenter: attempt >= 2 }).catch(() => undefined);
         const settleDeadline = Date.now() + 2500;
         while (Date.now() < settleDeadline) {
             const curSnap = await __atlasReadAttachedRefSnapshot(page);
@@ -1819,7 +1820,11 @@ const UPLOAD_AND_CONFIRM_PATCHED = `async function uploadAndConfirm(page, d, fil
             if (await d.isVisible().catch(() => false)) {
                 const confirm = selectors.mediaDialogConfirm.locate(page).first();
                 if (await confirm.isVisible().catch(() => false)) {
-                    await __atlasRealPointerClickOption(page, confirm).catch(() => undefined);
+                    // Em geral a janela já está fechando e o botão some: esperar por ele custava ~3,6 s por referência.
+                    await confirm.click({ timeout: 500, noWaitAfter: true }).catch(async () => {
+                        if (!(await panel.isVisible().catch(() => false))) return;
+                        await __atlasRealPointerClickOption(page, confirm, { preferMouseCenter: true }).catch(() => undefined);
+                    });
                 }
             }
             await page.waitForTimeout(100);
@@ -1954,11 +1959,14 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
         }
     }
     knownRefs.add(base);
+    const findMs = Math.max(0, Date.now() - tRef0);
     const MAX_ATTACH_ATTEMPTS = 3;
     let attachedConfirmed = false;
     let expectedAssetKey = null;
     let confirmedKey = null;
     let attemptsUsed = 0;
+    let clickTrace = null;
+    const trace = [];
     for (let attempt = 1; attempt <= MAX_ATTACH_ATTEMPTS && !attachedConfirmed; attempt += 1) {
         attemptsUsed = attempt;
         const preSnap = await __atlasReadAttachedRefSnapshot(page);
@@ -1971,6 +1979,7 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
             enforceUnique,
         });
         if (preCheck.confirmed) {
+            trace.push("late");
             attachedConfirmed = true;
             confirmedKey = preCheck.confirmedKey;
             break;
@@ -2032,7 +2041,11 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
             confirmedKey = preClickCheck.confirmedKey;
             break;
         }
-        await __atlasRealPointerClickOption(page, chosenAsset, { preferMouseCenter: attempt >= 2 });
+        // Clique que não saiu vira nova tentativa; a conferência do anexo abaixo continua obrigatória.
+        const tClick = Date.now();
+        await __atlasRealPointerClickOption(page, chosenAsset, { preferMouseCenter: attempt >= 2 }).catch((e) => { clickTrace = String(e?.message ?? e).slice(0, 600); });
+        trace.push("click" + (Date.now() - tClick));
+        const tSettle = Date.now();
         const settleDeadline = Date.now() + 2500;
         let confirmClickedThisAttempt = false;
         while (Date.now() < settleDeadline) {
@@ -2076,11 +2089,16 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
                 const confirm = framePanelConfirm(page).first();
                 if (await confirm.isVisible().catch(() => false)) {
                     confirmClickedThisAttempt = true;
-                    await __atlasRealPointerClickOption(page, confirm).catch(() => undefined);
+                    // Em geral a janela já está fechando e o botão some: esperar por ele custava ~3,6 s por referência.
+                    await confirm.click({ timeout: 500, noWaitAfter: true }).catch(async () => {
+                        if (!(await panel.isVisible().catch(() => false))) return;
+                        await __atlasRealPointerClickOption(page, confirm, { preferMouseCenter: true }).catch(() => undefined);
+                    });
                 }
             }
             await page.waitForTimeout(35);
         }
+        trace.push("settle" + (Date.now() - tSettle) + (attachedConfirmed ? "ok" : "no") + ((await panel.isVisible().catch(() => false)) ? "-open" : "-closed"));
         if (!attachedConfirmed && attempt < MAX_ATTACH_ATTEMPTS) {
             await page.waitForTimeout(150);
         }
@@ -2113,8 +2131,10 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
         uploaded: didUpload,
         totalMs: Math.max(0, Date.now() - tRef0),
         uploadMs,
+        findMs,
         attachedConfirmed,
         attempts: attemptsUsed,
+        clickTrace: clickTrace ?? trace.join(" "),
         assetKey: confirmedKey ?? expectedAssetKey ?? null,
     });
     if (!attachedConfirmed) {

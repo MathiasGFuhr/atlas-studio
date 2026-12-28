@@ -18,21 +18,28 @@ describe('AppSidebar navigation', () => {
     expect(sidebar).toContain('localStorage.setItem(SIDEBAR_COLLAPSED_KEY')
   })
 
-  it('mantém Projetos e Editor como entradas globais de produção e não redireciona pelo último projeto', () => {
+  it('mantém Projetos como entrada global de produção, com o Editor dentro do projeto e não redireciona pelo último projeto', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
-    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Atlas Preview','Live Director','Editor','Canais','Atlas Neural'])
+    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Canais','Atlas Neural'])
     expect(items.find(item=>item.label==='Projetos')).toMatchObject({to:'/musica',end:true})
-    expect(items.find(item=>item.label==='Editor')).toMatchObject({to:'/editor'})
+    expect(items.find(item=>item.to==='/editor')).toBeUndefined()
     const sidebar=readFileSync(new URL('./AppSidebar.tsx',import.meta.url),'utf8')
     expect(sidebar).not.toContain('navigateToActiveTrack')
     expect(sidebar).not.toContain('navigateToActiveEditor')
-    expect(sidebar).toContain('<ProductionNavigation collapsed={collapsed}')
+    // As ferramentas do projeto ficam no topo do conteúdo: o menu lateral não muda ao abrir um projeto.
+    expect(sidebar).not.toContain('ProductionNavigation')
+    const app=readFileSync(new URL('../App.tsx',import.meta.url),'utf8')
+    expect(app).toContain('<ProductionNavigation />')
+    const tools=readFileSync(new URL('./production/ProductionNavigation.tsx',import.meta.url),'utf8')
+    expect(tools).toContain("{id:'calendar',label:'Calendário'}")
+    expect(tools).toContain('Qual é o cantor?')
     const bar=readFileSync(new URL('./ActiveProjectsBar.tsx',import.meta.url),'utf8')
     expect(bar).not.toContain('<ProductionNavigation')
     const projects=readFileSync(new URL('../pages/ProjectsPage.tsx',import.meta.url),'utf8')
     expect(projects).toContain("params.get('cantor')")
     expect(projects).not.toContain('Filtrar projetos por status ou tipo')
     expect(projects).toContain('<ProjectCatalogGroups groups={visibleArtists}')
+    expect(app).toContain('<Route path="/musica/a-fazer" element={<Navigate to="/musica" replace />} />')
   })
 
   it('abre Atlas Neural como rota global independente e lazy, restrita à estação autorizada', () => {
@@ -68,28 +75,18 @@ describe('AppSidebar navigation', () => {
     expect(app).toContain("flowWorkspace: () => import('./pages/FlowWorkspacePage')")
   })
 
-  it('abre Live Director como aba global isolada e lazy restrita à estação autorizada', () => {
-    const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
-    expect(items.filter(item => item.to === '/live-director')).toHaveLength(1)
-    expect(items.find(item => item.to === '/live-director')).toMatchObject({
-      label: 'Live Director',
-      end: true,
-      ownerOnly: true,
-    })
+  it('não tem mais a tela do Live Director e restringe itens à estação autorizada', () => {
     const sidebar = readFileSync(new URL('./AppSidebar.tsx', import.meta.url), 'utf8')
     expect(sidebar).toContain('useOptionalOwnerStationAccess')
     expect(sidebar).toContain('!item.ownerOnly || ownerStationAllowed')
     const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
-    expect(app).toContain("liveDirector: () => import('./pages/LiveDirectorPage')")
-    expect(app).toContain('<Route path="/live-director" element={<OwnerStationRouteGate><LiveDirectorPage /></OwnerStationRouteGate>} />')
+    expect(app).not.toContain('LiveDirectorPage')
+    expect(app).not.toContain('/live-director')
   })
 
-  it('mantém Atlas Preview lazy, isolado e exclusivo da estação autorizada', () => {
+  it('mantém o Atlas Preview fora do menu, lazy e exclusivo da estação autorizada', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
-    expect(items.filter(item => item.to === '/atlas-preview')).toHaveLength(1)
-    expect(items.find(item => item.to === '/atlas-preview')).toMatchObject({
-      label: 'Atlas Preview', ownerOnly: true, end: true,
-    })
+    expect(items.find(item => item.to === '/atlas-preview')).toBeUndefined()
     const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
     expect(app).toContain("atlasPreview: () => import('./pages/AtlasPreviewPage')")
     expect(app).toContain('<Route path="/atlas-preview" element={<OwnerStationRouteGate><AtlasPreviewPage /></OwnerStationRouteGate>} />')

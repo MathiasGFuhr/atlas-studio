@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { Activity, ChevronDown, Plus } from 'lucide-react'
 import type { AtlasTask, Channel, ChannelVideo, Project, ProjectType } from '@shared/types'
 import type { FlowProjectCardSummary } from '@shared/flowVideo'
+import type { ClipStates } from '@shared/projectClipState'
 import type { MusicTrack } from '@shared/musicAnalysis'
 import { dueDateState, pendingDueTodayCount, pendingTasksForHome } from '@shared/tasks'
 import { buildHomeActivity } from '@shared/homeActivity'
@@ -62,6 +63,7 @@ export function HomePage() {
 
   const [projects, setProjects] = useState<Project[]>([])
   const [flowProjects, setFlowProjects] = useState<FlowProjectCardSummary[]>([])
+  const [clipStates, setClipStates] = useState<ClipStates>({})
   const [homeLoading, setHomeLoading] = useState(true)
   const [loadErrors, setLoadErrors] = useState<string[]>([])
   const [activityOpen, setActivityOpen] = useState(false)
@@ -78,7 +80,7 @@ export function HomePage() {
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
-    const [music, flow, taskList, channelList, trackList, videoList, publishedTotal, settings] =
+    const [music, flow, taskList, channelList, trackList, videoList, publishedTotal, settings, clips] =
       await Promise.allSettled([
         api.projects.list({ projectType: 'music' }),
         api.flowVideo.listProjectSummaries(),
@@ -92,6 +94,7 @@ export function HomePage() {
         }),
         api.videos.count({ status: 'publicado' }),
         getCachedSettings(api),
+        Promise.resolve(api.projects.clipStates?.()),
       ])
     if (seq !== loadSeq.current) return
     const errors: string[] = []
@@ -99,6 +102,7 @@ export function HomePage() {
     else errors.push('Música')
     if (flow.status === 'fulfilled') setFlowProjects(flow.value)
     else errors.push('Atlas Flow')
+    if (clips.status === 'fulfilled') setClipStates(clips.value ?? {})
     if (taskList.status === 'fulfilled') setTasks(taskList.value)
     else errors.push('Tarefas')
     if (channelList.status === 'fulfilled') setChannels(channelList.value)
@@ -157,7 +161,7 @@ export function HomePage() {
   const pendingHome = pendingTasksForHome(tasks, 4)
   const todayCount = pendingDueTodayCount(tasks)
   const overdueCount = pending.filter((task) => dueDateState(task.dueDate) === 'overdue').length
-  const recentProjects = useMemo(() => buildHomeRecentProjects(projects, flowProjects), [projects, flowProjects])
+  const recentProjects = useMemo(() => buildHomeRecentProjects(projects, flowProjects, clipStates), [projects, flowProjects, clipStates])
   const moduleStats = useMemo(
     () => buildHomeModuleStats({ projects, tracks, upcomingVideos }),
     [projects, tracks, upcomingVideos],

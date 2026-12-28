@@ -47,6 +47,8 @@ export interface AutomaticSceneSpec {
   /** Quem canta, quando a dupla tem a lista confirmada. */
   voice?:PreviewVoice
   written?:boolean
+  /** Primeira cena sem canto: mostra o artista e prende o espectador. É o único B-roll com o elenco. */
+  opening?:boolean
 }
 export interface AutomaticScene {draft:SceneDraft;keys:string[];spec:AutomaticSceneSpec}
 export interface WrittenScene {track:SceneDraft['track'];title:string;shot:string;motion:string;musician:string}
@@ -84,6 +86,8 @@ function composeScene(spec:AutomaticSceneSpec,config:PreviewAutomaticConfig,layo
       ? 'Close-up LipSync framing (chest/shoulders up, face and mouth large and sharply readable at the microphone; never a distant wide shot).'
       : singing
       ? 'AUDIENCE SINGING SHOT: the crowd sings along with open mouths; DO NOT depict the lead singer at a vocal microphone and no oversized floating props.'
+      : spec.opening
+      ? `STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone in this frame; lips closed and no oversized floating props. OPENING HOOK: this is the very first image of the video and must be its most striking frame, one that makes the viewer stay. ${singerNames(layout).join(' and ')} physically present as the clear subject, with the exact face and outfit of the attached references. Strong depth, bold contrast of light, a decisive moment already happening. Never an empty stage, never instruments without their players.`
       : track==='broll'
       ? 'STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone in this frame; no singing lips and no oversized floating props. EMPTY FRAME: absolutely no people, no musicians, no hands, no silhouettes, no figures seen from behind.'
       : 'STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone in this frame; no singing lips and no oversized floating props.'
@@ -91,8 +95,8 @@ function composeScene(spec:AutomaticSceneSpec,config:PreviewAutomaticConfig,layo
     const mid=(start+end)/2
     const moment=config.concept?.moments.find(m=>mid>=m.start&&mid<m.end)
     const direction=config.concept?`${conceptWorld(config)}${spec.written?'':line('Camera language',config.concept.camera)}${line('Direction for this moment, only where compatible with the framing rule above',moment&&!spec.written?[moment.title,moment.idea].filter(Boolean).join(' - '):'')}`:''
-    const imagePrompt=`Photorealistic cinematic single music-video frame, ${setting[config.presentation]}. ${shot}. ${vocalRule} Musical section: ${section}. ${lyric&&track==='singer'?'Emotional context of the exact sung lyric: '+lyric.slice(0,260)+'. ':''} ${config.brief}.${direction} ${track==='broll'?'Match the attached set photo in materials, colors, light and design; it is a style reference only: do not repeat its framing and do not show the full stage.':'Match the attached generated project-specific visual references exactly: identities, wardrobe, equipment, light, set geometry, fixed world positions.'} ${config.audience&&track==='broll'?'No audience in frame.':config.audience?'Audience only where the camera can physically see it; all audience faces orient toward the stage.':'No audience anywhere.'} Do not include captions, sheet panels, logos, diagrams or invented musicians.`.slice(0,8000)
-    const draft:SceneDraft={track,title:short(title),start,end,imagePrompt,videoPrompt:`${motion}.${track==='singer'||spec.written?'':line('Camera language',config.concept?.camera)} ${track==='broll'?'Nobody enters the frame at any moment. Keep the composition of the frame.':'Preserve the exact position, identity and appearance in the frame.'} ${track==='singer'?'Sing or speak precisely in sync with the original audio; keep mouth clearly visible.'+(solo?` Only ${solo.name} sings; anyone else in the frame keeps the mouth closed.`:''):singing?'The crowd sings along naturally with the vocals.':'Pure non-vocal instrumental or reaction cutaway; no singing, no vocal lip movement.'}`,engine:resolvePreviewVideoEngine({track,singing}),...(track==='audience'?{singing}:{}),...(track==='singer'&&spec.voice?{voice:spec.voice}:{}),layoutId:layout.id,cameraId:spec.cameraId,referenceIds:[],motion:[{start:0,end:end-start,camera:motion.slice(0,200),action:shot.slice(0,1000)}],locked:false}
+    const imagePrompt=`Photorealistic cinematic single music-video frame, ${setting[config.presentation]}. ${shot}. ${vocalRule} Musical section: ${section}. ${lyric&&track==='singer'?'Emotional context of the exact sung lyric: '+lyric.slice(0,260)+'. ':''} ${config.brief}.${direction} ${track==='broll'&&!spec.opening?'Match the attached set photo in materials, colors, light and design; it is a style reference only: do not repeat its framing and do not show the full stage.':'Match the attached generated project-specific visual references exactly: identities, wardrobe, equipment, light, set geometry, fixed world positions.'} ${config.audience&&track==='broll'&&!spec.opening?'No audience in frame.':config.audience?'Audience only where the camera can physically see it; all audience faces orient toward the stage.':'No audience anywhere.'} Do not include captions, sheet panels, logos, diagrams or invented musicians.`.slice(0,8000)
+    const draft:SceneDraft={track,title:short(title),start,end,imagePrompt,videoPrompt:`${motion}.${track==='singer'||spec.written?'':line('Camera language',config.concept?.camera)} ${track==='broll'&&!spec.opening?'Nobody enters the frame at any moment. Keep the composition of the frame.':'Preserve the exact position, identity and appearance in the frame.'} ${track==='singer'?'Sing or speak precisely in sync with the original audio; keep mouth clearly visible.'+(solo?` Only ${solo.name} sings; anyone else in the frame keeps the mouth closed.`:''):singing?'The crowd sings along naturally with the vocals.':'Pure non-vocal instrumental or reaction cutaway; no singing, no vocal lip movement.'}`,engine:resolvePreviewVideoEngine({track,singing}),...(track==='audience'?{singing}:{}),...(track==='singer'&&spec.voice?{voice:spec.voice}:{}),layoutId:layout.id,cameraId:spec.cameraId,referenceIds:[],motion:[{start:0,end:end-start,camera:motion.slice(0,200),action:shot.slice(0,1000)}],locked:false}
     return {draft,keys:[...new Set(spec.keys)].slice(0,3),spec}
 }
 
@@ -118,7 +122,7 @@ export function directAutomaticScene(scene:AutomaticScene,written:WrittenScene,c
     next.cameraId=closeCamera(layout,m.name)??base.cameraId;next.keys=['band','stage']
   }
   if(track==='audience'){next.shot+=`. Actual audience from the reference, facing stage; ${audienceCue(base.singing)}`;next.cameraId=audienceCamera(layout);next.keys=['audience','stage']}
-  if(track==='broll')next.keys=['stage']
+  if(track==='broll'&&!base.opening)next.keys=['stage']
   return composeScene(next,config,layout)
 }
 
@@ -156,15 +160,23 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   const backstage:Insert={title:'Bastidor vazio',shot:'Deserted backstage passage with flight cases and coiled cables, colored light from the set leaking in through a gap at the end',motion:'Slow forward dolly toward the light'}
   const surroundings:Insert={title:'Entorno do cenário',shot:'Quiet detail of the surroundings of this set: architecture, window, foliage or sky, whichever truly belongs to the location in the set photo, in the same light',motion:'Gentle drift with natural movement of air and light'}
   const inserts:Insert[]={show:[place,lights,backstage,floor,desk,dust],studio:[desk,lights,material,dust,surroundings],acoustic:[surroundings,dust,material,place,lights],clip:[place,surroundings,lights,material,dust,floor]}[config.presentation]
+  // A abertura decide se o espectador fica: é o artista em cena, com as fotos do elenco, e nunca o lugar vazio.
+  const stars=singers.map(s=>s.name).join(' and '),many=singers.length>1
+  const behind=config.withBand&&musicians.length?', the band already playing at their positions behind':''
+  const hooks:Insert[]=[
+    {title:'O olhar antes da primeira nota',shot:`Low-angle 35mm hero frame close to ${stars}, ${many?'heads':'head'} just lifting and eyes meeting the lens, a hard backlight carving the outline against deep shadow${behind}`,motion:'Slow push-in from low angle while the backlight swells'},
+    {title:'A entrada',shot:`Three-quarter front 50mm frame of ${stars} striding forward out of the backlight toward the camera, clothing in motion, sharp foreground and glowing depth${behind}`,motion:'Camera glides backward ahead of the walk as the light opens'},
+    {title:'O instante antes da voz',shot:`Dramatic 40mm waist-up frame of ${stars} standing still in one narrow blade of light, breathing in, intense closed-mouth expression, darkness breaking into color around${behind}`,motion:'Slow arc around the subject as the lights ignite'},
+  ]
   let insertCount=seed
   const addInsert=(prefix:string,start:number,end:number,camId:string,section:string,choices:SceneDraft['track'][]=['broll'],overlay=false)=>{
     const v=inserts[insertCount++%inserts.length]
     add('broll',prefix+v.title,start,end,v.shot,camId,['stage'],v.motion,section,'',false,choices,overlay)
   }
   let cursor=0
-  const add=(track:SceneDraft['track'],title:string,start:number,end:number,shot:string,cameraId:string,keys:string[],motion:string,section:string,lyric:string,singing=false,choices:SceneDraft['track'][]=[track],overlay=false,voice?:PreviewVoice)=>{
+  const add=(track:SceneDraft['track'],title:string,start:number,end:number,shot:string,cameraId:string,keys:string[],motion:string,section:string,lyric:string,singing=false,choices:SceneDraft['track'][]=[track],overlay=false,voice?:PreviewVoice,opening=false)=>{
     if(end-start<.05)return
-    result.push(composeScene({track,title,start,end,shot,cameraId,keys,motion,section,lyric,singing,choices,overlay,...(voice?{voice}:{})},config,layout))
+    result.push(composeScene({track,title,start,end,shot,cameraId,keys,motion,section,lyric,singing,choices,overlay,...(voice?{voice}:{}),...(opening?{opening}:{})},config,layout))
   }
   const baseScene:(AutomaticScene|undefined)[]=[]
   const baseMeta:{track:SceneDraft['track'];start:number;end:number;vocal:boolean;section:string;lyric:string;seg:typeof segments[number];cutIndex:number;voice?:PreviewVoice}[]=[]
@@ -189,10 +201,14 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
         ? `Intimate cinematic medium-close two-shot (chest-up, 75mm-85mm) of ${singers.map(s=>s.name).join(' and ')}, both remaining at their assigned microphones; show both faces and mouths large and clearly readable, no invented attribution of which voice sings`
         : `Expressive ${['70mm chest-up close-up','85mm face close-up','three-quarter 75mm close portrait'][n]} of ${who}, face and mouth large and clearly visible at their exact microphone${solo?'. '+soloCue(solo):''}`
       add('singer',section+' · '+(duo?'Dupla':solo?solo.name:'Voz'),start,end,shot,duo?camera(n).id:closeCamera(layout,who)??camera(n).id,[solo?voice==='secondary'?'singer2':'singer':group,photo(n),'microphone'],['Slow dolly-in','Subtle lateral slide','Gentle camera hold'][n],section,lyric,false,undefined,false,voice)
-    }else if(i===0||!config.withBand||!musicians.length){
+    }else if(i===0){
+      baseTrack='broll'
+      const hook=hooks[seed%hooks.length]
+      add('broll','Abertura · '+hook.title,start,end,hook.shot,camera(0).id,[group,'front','stage'],hook.motion,section,'',false,['broll'],false,undefined,true)
+    }else if(!config.withBand||!musicians.length){
       baseTrack='broll'
       // Nunca anexar photo(n) (com cantor no microfone) nem prancha solta de microfone em B-roll instrumental.
-      addInsert(i===0?'Abertura · ':section+' · ',start,end,camera(n).id,section)
+      addInsert(section+' · ',start,end,camera(n).id,section)
     }else{
       baseTrack='band'
       // Select only registered performers, with section-specific prioritization.

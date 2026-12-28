@@ -216,6 +216,8 @@ export interface PreviewCatalogItem
   extends Pick<PreviewProject, 'id' | 'name' | 'channelName' | 'duration' | 'updatedAt' | 'approvedRevision'> {
   sourceProjectId?: string; sourceChannelId?: string | null; mode?: PreviewProject['mode'];
   sceneCount?: number; readySceneCount?: number; coverUrl?: string | null; automationRunning?: boolean
+  /** Presente só enquanto há vídeos desta montagem sendo gerados. */
+  videoRun?: { ready: number; total: number }
 }
 export interface PreviewCatalog {
   sources: PreviewCatalogSource[];

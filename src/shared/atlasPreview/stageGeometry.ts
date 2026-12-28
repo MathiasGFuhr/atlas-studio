@@ -94,6 +94,8 @@ export function stageForScene(layout:StageLayout,scene:Pick<PreviewScene,'track'
   if(entities.length===layout.entities.length)return{layout,note:''}
   return{layout:{...layout,entities},note:'\nThe singer and band members without an attached photo are NOT in this shot: do not add any singer, musician, stand-in, silhouette or back view of them.'}
 }
+/** B-roll com a foto do cantor escolhida (a abertura do clipe) é cena de elenco, não do lugar vazio. */
+export const brollShowsCast=(track:PreviewScene['track'],attached:Pick<PreviewReference,'role'>[])=>track==='broll'&&attached.some(r=>r.role==='singer')
 /** A frente do palco é o Y menor: a câmera que aponta para lá vê o público; as outras veem o fundo do palco. */
 export const cameraFacesHouse=(camera:Pick<StageCamera,'position'|'target'>)=>camera.target.y<camera.position.y
 /** As fotos da banda e do cantor podem ter outro lugar ao fundo, que o gerador copia para a cena. Diz qual foto manda no lugar e mantém o elenco no palco. */

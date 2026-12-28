@@ -3,6 +3,7 @@ import { HashRouter, Navigate, Route, Routes, useParams, useSearchParams } from 
 import type { AtlasSession } from '@shared/account'
 import type { AppSettings } from '@shared/types'
 import { AppSidebar } from './components/AppSidebar'
+import { ProductionNavigation } from './components/production/ProductionNavigation'
 import { ActiveProjectsBar } from './components/ActiveProjectsBar'
 import { TopBar } from './components/TopBar'
 import { ToastProvider } from './components/Toast'
@@ -69,7 +70,6 @@ const pageLoaders = {
   channels: () => import('./pages/ChannelsPage'),
   neural: () => import('./pages/AtlasNeuralPage'),
   atlasPreview: () => import('./pages/AtlasPreviewPage'),
-  liveDirector: () => import('./pages/LiveDirectorPage'),
   artistIdentity: () => import('./pages/ArtistIdentityPage'),
   channelCalendar: () => import('./pages/ChannelCalendarPage'),
   channelAgenda: () => import('./pages/ChannelAgendaPage'),
@@ -148,7 +148,6 @@ const ProjectDetailPage = lazy(() =>
 const ChannelsPage = lazy(() => pageLoaders.channels().then((m) => ({ default: m.ChannelsPage })))
 const AtlasNeuralPage = lazy(() => pageLoaders.neural().then((m) => ({ default: m.AtlasNeuralPage })))
 const AtlasPreviewPage = lazy(() => pageLoaders.atlasPreview().then((m) => ({ default: m.AtlasPreviewPage })))
-const LiveDirectorPage = lazy(() => pageLoaders.liveDirector().then((m) => ({ default: m.LiveDirectorPage })))
 const ArtistIdentityPage = lazy(() =>
   pageLoaders.artistIdentity().then((m) => ({ default: m.ArtistIdentityPage })),
 )
@@ -433,6 +432,7 @@ export default function App() {
           <div className="flex min-w-0 flex-1 flex-col bg-transparent">
             <TopBar settings={settings} />
             <ActiveProjectsBar />
+            <ProductionNavigation />
             <main className="min-h-0 flex-1 overflow-hidden bg-transparent">
               <RouteTransition>
               <Suspense fallback={<RouteFallback />}>
@@ -440,6 +440,7 @@ export default function App() {
                 <Route path="/" element={<HomePage />} />
 
                 <Route path="/musica" element={<ProjectsPage projectType="music" />} />
+                <Route path="/musica/a-fazer" element={<Navigate to="/musica" replace />} />
                 <Route path="/musica/projetos/:id" element={<ProjectDetailPage projectType="music" />} />
                 <Route path="/musica/faixas" element={<MusicPage />} />
                 <Route path="/musica/faixas/:id" element={<MusicEditorPage />} />
@@ -454,7 +455,6 @@ export default function App() {
 
                 <Route path="/neural" element={<OwnerStationRouteGate><AtlasNeuralPage /></OwnerStationRouteGate>} />
                 <Route path="/atlas-preview" element={<OwnerStationRouteGate><AtlasPreviewPage /></OwnerStationRouteGate>} />
-                <Route path="/live-director" element={<OwnerStationRouteGate><LiveDirectorPage /></OwnerStationRouteGate>} />
                 <Route path="/canais" element={<ChannelsPage />} />
                 <Route path="/canais/agenda" element={<ChannelAgendaPage />} />
                 <Route path="/canais/publicados" element={<ChannelPublishedVideosPage />} />

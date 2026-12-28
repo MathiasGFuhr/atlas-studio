@@ -12,6 +12,11 @@ function directionText(d:NonNullable<NonNullable<PreviewProject['automation']>['
   const rest=d.total-d.written,rules=d.memories?` com ${d.memories} ${d.memories===1?'regra':'regras'} do Atlas Neural`:''
   return `${d.provider??'A IA'} escreveu ${d.written} de ${d.total} cenas${rules}.${rest?` ${rest===1?'1 cena ficou':rest+' cenas ficaram'} com o texto de proteção do Atlas.`:''}`
 }
+function adjustmentExample(job:PreviewReferenceJob):string{
+  if(job.role==='singer'||job.role==='band')return 'Ex.: colocar um chapéu ou boné, look mais natural, mais sensual…'
+  if(job.role==='object')return 'Ex.: microfone vintage prateado, pedestal preto, sem cabo aparente…'
+  return 'Ex.: iluminação mais quente, mais madeira no cenário…'
+}
 function jobVersions(job:PreviewReferenceJob,references:PreviewReference[]):PreviewReference[]{
   const seen=new Set<string>()
   const ids=[...(job.historyReferenceIds??[]),...(job.referenceId?[job.referenceId]:[])]
@@ -141,21 +146,9 @@ export function VisualStep({p,busy,slot,modelField,onOpenStage,onPause,onResume,
             </div>
           </div>
           {activeJob.error&&<p className="ap-error">{activeJob.error}</p>}
-          {viewedRef&&<div className="ap-ref-dialog-stage"><img src={viewedRef.url} alt={activeJob.title}/></div>}
-          {activeVersions.length>1&&<div className="ap-ref-versions">
-            <div className="ap-ref-versions-list">{activeVersions.map((ver,idx)=>{
-              const isCurrent=ver.id===activeJob.referenceId
-              const isViewed=ver.id===viewedRef?.id
-              return <button type="button" key={ver.id} className={'ap-ref-ver-thumb'+(isViewed?' active':'')+(isCurrent?' current':'')} onClick={()=>setPreviewRefId(ver.id)}>
-                <img src={ver.url} alt={`${activeJob.title} versão ${idx+1}`}/>
-                <span>v{idx+1}{isCurrent?' · em uso':''}</span>
-              </button>
-            })}</div>
-            {viewedRef&&viewedRef.id!==activeJob.referenceId&&<Button secondary disabled={!!lockReason} onClick={()=>{const targetId=viewedRef.id;const targetKey=activeJob.key;setModalKey(null);void onSelectReferenceVersion(targetKey,targetId)}}><Check size={14}/> Usar versão v{activeVersions.findIndex(v=>v.id===viewedRef.id)+1}</Button>}
-          </div>}
           {regenMode&&<div className="ap-ref-regen-form">
-            <Field label="O que ajustar na nova imagem (opcional)">
-              <textarea rows={2} maxLength={1500} disabled={busy} placeholder="Ex.: sem chapéu, jaqueta escura, iluminação mais quente, manter violão visível…" value={adjustment} onChange={e=>setRegenText({adjustment:e.target.value})}/>
+            <Field label="O que você quer mudar? (opcional)">
+              <textarea autoFocus rows={2} maxLength={1500} disabled={busy} placeholder={adjustmentExample(activeJob)} value={adjustment} onChange={e=>setRegenText({adjustment:e.target.value})}/>
             </Field>
             <details className="ap-ref-prompt-details">
               <summary>Editar o texto completo (avançado)</summary>
@@ -170,6 +163,18 @@ export function VisualStep({p,busy,slot,modelField,onOpenStage,onPause,onResume,
               <Button secondary disabled={busy} onClick={()=>setRegenMode(false)}>Cancelar</Button>
               <Button disabled={!!lockReason} onClick={()=>void submitRegenerate()}><RefreshCw size={14}/> Criar no Flow</Button>
             </div>
+          </div>}
+          {viewedRef&&<div className={'ap-ref-dialog-stage'+(regenMode?' ap-ref-dialog-compact':'')}><img src={viewedRef.url} alt={activeJob.title}/></div>}
+          {activeVersions.length>1&&<div className="ap-ref-versions">
+            <div className="ap-ref-versions-list">{activeVersions.map((ver,idx)=>{
+              const isCurrent=ver.id===activeJob.referenceId
+              const isViewed=ver.id===viewedRef?.id
+              return <button type="button" key={ver.id} className={'ap-ref-ver-thumb'+(isViewed?' active':'')+(isCurrent?' current':'')} onClick={()=>setPreviewRefId(ver.id)}>
+                <img src={ver.url} alt={`${activeJob.title} versão ${idx+1}`}/>
+                <span>v{idx+1}{isCurrent?' · em uso':''}</span>
+              </button>
+            })}</div>
+            {viewedRef&&viewedRef.id!==activeJob.referenceId&&<Button secondary disabled={!!lockReason} onClick={()=>{const targetId=viewedRef.id;const targetKey=activeJob.key;setModalKey(null);void onSelectReferenceVersion(targetKey,targetId)}}><Check size={14}/> Usar versão v{activeVersions.findIndex(v=>v.id===viewedRef.id)+1}</Button>}
           </div>}
         </div>
       </Modal>}

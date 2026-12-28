@@ -404,6 +404,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyAiModelUsage,
   },
+  {
+    version: 80,
+    name: 'music-inbox',
+    backup: true,
+    up: applyMusicInbox,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -1769,6 +1775,25 @@ function applyChannelLanguage(database: AppDatabase): SchemaStepResult {
   if (database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'channels'").get()) {
     ensureColumn(database, 'channels', 'language', "TEXT NOT NULL DEFAULT ''")
   }
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/** Projetos a fazer: músicas baixadas na pasta "A fazer" de cada cantor. */
+function applyMusicInbox(database: AppDatabase): SchemaStepResult {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS music_inbox (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      track_id TEXT NOT NULL,
+      duration REAL NOT NULL DEFAULT 0,
+      file_path TEXT NOT NULL,
+      file_size INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('todo', 'done', 'dismissed')),
+      created_at TEXT NOT NULL,
+      done_at TEXT
+    );
+  `)
   return { historyCreated: 0, musicCreated: 0 }
 }
 

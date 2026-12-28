@@ -10,6 +10,10 @@ const mockTracks = new Map<string, MusicTrack>()
 const mockAssets = new Map<string, EditorAsset[]>()
 const mockRefine = vi.hoisted(() => vi.fn())
 
+const mockInbox = vi.hoisted(() => [] as Array<{ projectId: string; status: string }>)
+
+vi.mock('../../repositories/musicInboxRepository', () => ({ musicInboxRepository: { list: () => mockInbox } }))
+
 vi.mock('../../repositories/projectRepository', () => ({
   projectRepository: {
     get: (id: string) => mockProjects.get(id) ?? null,
@@ -202,6 +206,14 @@ describe('syncEditorProjectWithMusicProject', () => {
     const unlinked = await syncEditorProjectWithMusicProject('p1')
     expect(unlinked?.id).toBe(created?.id)
     expect(unlinked?.channelId).toBeNull()
+  })
+
+  it('não cria edição para projeto a fazer só por salvar o cadastro', async () => {
+    mockProjects.set('p1', makeMusicProject({ channelId: 'ch-1' }))
+    mockInbox.push({ projectId: 'p1', status: 'todo' })
+    expect(await syncEditorProjectWithMusicProject('p1')).toBeNull()
+    expect(mockEditorProjects.size).toBe(0)
+    mockInbox.length = 0
   })
 
   it('não cria projeto no Editor quando o projeto não tem cantor e ainda não existia no Editor', async () => {

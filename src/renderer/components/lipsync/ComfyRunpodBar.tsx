@@ -23,6 +23,8 @@ interface ComfyRunpodBarProps {
   locked?: boolean
   /** Notifica o painel pai quando a configuração ComfyUI é salva. */
   onConfigChange?: (next: ComfyConfig) => void
+  /** Endereço só deste projeto (Atlas Preview). Sem isto, vale o endereço geral das Configurações. */
+  projectUrl?: { value: string; save: (url: string) => Promise<string> }
   /** Ação opcional no lado direito quando `onGenerate` não é usado. */
   trailingAction?: ReactNode
 }
@@ -36,27 +38,43 @@ export function ComfyRunpodBar({
   locked = false,
   onConfigChange,
   trailingAction,
+  projectUrl,
 }: ComfyRunpodBarProps) {
   const api = getAtlasApi()
   const { push, pushError } = useToast()
   const queue = useComfyQueue()
   const [config, setConfig] = useState<ComfyConfig>(queue.config ?? DEFAULT_COMFY_CONFIG)
-  const [baseUrl, setBaseUrl] = useState(queue.config?.baseUrl ?? '')
+  const scoped = Boolean(projectUrl)
+  const [baseUrl, setBaseUrl] = useState(projectUrl ? projectUrl.value : queue.config?.baseUrl ?? '')
   const [connection, setConnection] = useState<ComfyConnectionInfo | null>(null)
   const [comfyAuthToken, setComfyAuthToken] = useState('')
   const [showAuthInput, setShowAuthInput] = useState(false)
   const [busy, setBusy] = useState(false)
-  const dirty = baseUrl.trim() !== config.baseUrl
+  const savedUrl = projectUrl ? projectUrl.value : config.baseUrl
+  const dirty = baseUrl.trim() !== savedUrl
+  /** O endereço geral nunca entra no campo de um projeto que tem o seu. */
+  const showGlobalUrl = (url: string) => { if (!scoped) setBaseUrl(url) }
   const autoTried = useRef(false)
 
   useEffect(() => {
     if (!queue.config) return
     setConfig(queue.config)
-    if (!dirty) setBaseUrl(queue.config.baseUrl)
+    if (!dirty) showGlobalUrl(queue.config.baseUrl)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queue.config, dirty])
+
+  useEffect(() => {
+    if (projectUrl) setBaseUrl(projectUrl.value)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectUrl?.value])
 
   async function saveUrl(nextUrl = baseUrl): Promise<ComfyConfig | null> {
     try {
+      if (projectUrl) {
+        const url = await projectUrl.save(nextUrl)
+        setBaseUrl(url)
+        return { ...config, baseUrl: url }
+      }
       const next = await api.comfy.saveConfig({
         baseUrl: nextUrl,
         queueSize: config.queueSize,
@@ -81,7 +99,7 @@ export function ComfyRunpodBar({
       const result = await api.comfy.discoverUrl()
       const next = await api.comfy.getConfig()
       setConfig(next)
-      setBaseUrl(next.baseUrl)
+      showGlobalUrl(next.baseUrl)
       queue.setConfig(next)
       onConfigChange?.(next)
       setConnection(result.connection)
@@ -97,7 +115,7 @@ export function ComfyRunpodBar({
   }
 
   useEffect(() => {
-    if (locked || autoTried.current || dirty || queue.config?.lipsyncRunpodAutomatic || !queue.config?.hasRunpodApiKey) return
+    if (scoped || locked || autoTried.current || dirty || queue.config?.lipsyncRunpodAutomatic || !queue.config?.hasRunpodApiKey) return
     autoTried.current = true
     void discoverUrl(true)
     // Só na primeira carga da aba, quando a chave já está salva.
@@ -108,7 +126,7 @@ export function ComfyRunpodBar({
     setBusy(true)
     setConnection(null)
     try {
-      const saved = dirty ? await saveUrl() : config
+      const saved = dirty ? await saveUrl() : { ...config, baseUrl: savedUrl }
       if (!saved) return
       const result = await api.comfy.testConnection(saved.baseUrl)
       setConnection(result)
@@ -123,8 +141,9 @@ export function ComfyRunpodBar({
     setBusy(true)
     setConnection(null)
     try {
+      if (scoped && dirty) await saveUrl()
       const next = await api.comfy.saveConfig({
-        baseUrl,
+        ...(scoped ? {} : { baseUrl }),
         queueSize: config.queueSize,
         durationPadding: config.durationPadding,
         trimToAudio: config.trimToAudio,
@@ -132,10 +151,10 @@ export function ComfyRunpodBar({
       })
       setComfyAuthToken('')
       setConfig(next)
-      setBaseUrl(next.baseUrl)
+      showGlobalUrl(next.baseUrl)
       queue.setConfig(next)
       onConfigChange?.(next)
-      const result = await api.comfy.testConnection(next.baseUrl)
+      const result = await api.comfy.testConnection(scoped ? baseUrl.trim() : next.baseUrl)
       setConnection(result)
       if (result.ok) {
         setShowAuthInput(false)
@@ -170,7 +189,7 @@ export function ComfyRunpodBar({
       const next = await api.comfy.importWorkflow()
       if (!next) return
       setConfig(next)
-      setBaseUrl(next.baseUrl)
+      showGlobalUrl(next.baseUrl)
       queue.setConfig(next)
       onConfigChange?.(next)
       push(`Workflow ${next.workflowName} importado.`, 'success')
@@ -187,7 +206,7 @@ export function ComfyRunpodBar({
     try {
       const next = await api.comfy.saveConfig({ workflowPreset: preset })
       setConfig(next)
-      if (!dirty) setBaseUrl(next.baseUrl)
+      if (!dirty) showGlobalUrl(next.baseUrl)
       queue.setConfig(next)
       onConfigChange?.(next)
       push(`Workflow ${COMFY_WORKFLOW_PRESET_LABELS[preset]} selecionado.`, 'success')
@@ -257,6 +276,8 @@ export function ComfyRunpodBar({
           .filter(Boolean)
           .join(' · ')
       : connection.message
+    : scoped
+      ? `Endereço só deste projeto. Modelo ativo: ${activeWorkflowLabel}${autoStopManual ? ' · Desliga e apaga o Pod ao concluir.' : ''}`
     : config.hasRunpodApiKey
       ? `A URL é puxada sozinha quando o pod liga. Modelo ativo: ${activeWorkflowLabel}${autoStopManual ? ' · Desliga e apaga o Pod ao concluir.' : ''}`
       : `Modelo ativo: ${activeWorkflowLabel} · Cole a chave da API do RunPod nas Configurações (uma vez) para puxar a URL e desligar o Pod sozinho.`
@@ -363,7 +384,7 @@ export function ComfyRunpodBar({
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {
                   event.preventDefault()
-                  void (config.hasRunpodApiKey ? discoverUrl() : testConnection())
+                  void (config.hasRunpodApiKey && !scoped ? discoverUrl() : testConnection())
                 }
               }}
               placeholder="https://<id-do-pod>-8188.proxy.runpod.net"
@@ -371,7 +392,7 @@ export function ComfyRunpodBar({
               className="h-9 min-w-0 flex-1 rounded-lg border border-border-soft bg-input px-3 font-mono text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none disabled:opacity-50"
             />
           </label>
-          {config.hasRunpodApiKey ? (
+          {config.hasRunpodApiKey && !scoped ? (
             <Button
               variant="secondary"
               className="h-9 px-3 py-0 text-xs"

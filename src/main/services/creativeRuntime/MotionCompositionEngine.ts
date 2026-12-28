@@ -39,8 +39,8 @@ export const MOTION_RENDER_LIMITS = {
   minDurationSec: 0.05,
   maxDurationSec: 30,
   maxFrameCount: 1800,
-  maxRenderTimeoutMs: 90_000,
-  maxFramesDiskBytes: 256 * 1024 * 1024,
+  maxRenderTimeoutMs: 240_000, // abaixo do limite de 6 min do broker MCP
+  maxFramesDiskBytes: 1024 * 1024 * 1024,
   maxV8OldSpaceMb: 512,
 } as const
 

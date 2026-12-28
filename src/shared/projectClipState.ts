@@ -1,0 +1,31 @@
+import type { ClipStep } from './projectClipStep'
+
+/** O que já existe de clipe em cada projeto, para separar as listas na tela do cantor. */
+export type ClipState = {
+  /** Montagem mais recente do Atlas Preview. */
+  previewId: string | null
+  /** Há vídeo final exportado em disco. */
+  exported: boolean
+  /** Projeto Flow que só guarda os quadros de uma montagem: aponta para o projeto musical dela. */
+  montageOf?: string
+  /** Onde a montagem mais recente está. */
+  step?: ClipStep
+}
+export type ClipStates = Record<string, ClipState>
+
+export function splitSingerProjects<T extends { id: string; scheduledVideoStatus?: string | null }>(
+  projects: T[],
+  inbox: { projectId: string; status: string }[],
+  states: ClipStates,
+): { fresh: T[]; inProgress: T[]; done: T[] } {
+  const inboxStatus = new Map(inbox.map((item) => [item.projectId, item.status]))
+  const lists = { fresh: [] as T[], inProgress: [] as T[], done: [] as T[] }
+  for (const project of projects) {
+    const state = states[project.id]
+    const status = inboxStatus.get(project.id)
+    if (status === 'done' || state?.exported || project.scheduledVideoStatus === 'publicado') lists.done.push(project)
+    else if (status === 'todo' && !state?.previewId) lists.fresh.push(project)
+    else lists.inProgress.push(project)
+  }
+  return lists
+}
