@@ -28,7 +28,7 @@ function Texts({ release, onUse }: { release: Release; onUse: (fill: ReleaseFill
         </label> })}
       </fieldset>
       <details className="text-sm"><summary className="cursor-pointer text-muted hover:text-text">Ver descrição e tags</summary><p className="mt-2 whitespace-pre-wrap break-words text-text">{texts.description}</p><p className="mt-3 break-words text-xs text-muted">{texts.tags}</p></details>
-      {!view.links.length && <p className="text-xs text-muted">Sem links na descrição. Cadastre Spotify, Deezer e outros na aba Links do canal do cantor.</p>}
+      {!view.links.length && <p className="text-xs text-muted">Sem links na descrição. Cadastre Spotify, Deezer e outros em Canais, no Editar canal do cantor.</p>}
     </>}
     {view.research && <details className="text-sm"><summary className="cursor-pointer text-muted hover:text-text">Pesquisa no YouTube: {view.research.examples.length} vídeos conferidos</summary>
       <ul className="mt-2 space-y-2">{view.research.examples.map(e => <li key={e.url}><button type="button" className="inline-flex max-w-full items-start gap-1.5 text-left font-medium text-text hover:text-accent" onClick={() => void api.system.openPath(e.url)}><span className="min-w-0">{e.title}</span><ExternalLink className="mt-1 h-3 w-3 shrink-0" aria-hidden /></button><span className="block text-xs text-muted">{e.channel}. {e.why}</span></li>)}</ul>

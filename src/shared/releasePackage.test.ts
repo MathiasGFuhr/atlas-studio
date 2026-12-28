@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { RELEASE_COVER_RULES, buildReleaseArtPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseResearch, normalizeReleaseTexts, releaseImagePrompt, youtubeVideoId } from './releasePackage'
+import { RELEASE_COVER_RULES, buildReleaseArtPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, filledChannelLinks, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseResearch, normalizeReleaseTexts, releaseImagePrompt, youtubeVideoId } from './releasePackage'
 
 describe('Links do cantor', () => {
   it('aceita nomes livres, completa https e ignora linhas vazias', () => {
@@ -8,6 +8,10 @@ describe('Links do cantor', () => {
   })
   it.each([[{ name: 'X', url: 'javascript:alert(1)' }], [{ name: 'X', url: 'file:///c:/a' }], [{ name: 'X', url: '' }], [{ name: '', url: 'https://a.com' }], [{ name: 'X', url: 'https://u:p@a.com' }]])('recusa %o', link => {
     expect(() => normalizeChannelLinks([link])).toThrow()
+  })
+  it('o formulário descarta a sugestão sem endereço, mas avisa quando falta o endereço de um nome próprio', () => {
+    expect(filledChannelLinks([{ name: 'Spotify', url: ' ' }, { name: 'Deezer', url: 'deezer.com/a' }])).toEqual([{ name: 'Deezer', url: 'https://deezer.com/a' }])
+    expect(() => filledChannelLinks([{ name: 'Loja do cantor', url: '' }])).toThrow('Cole o endereço do link Loja do cantor.')
   })
   it('entram antes das hashtags e nunca são cortados pelo limite do YouTube', () => {
     const links = [{ name: 'Deezer', url: 'https://deezer.com/a' }]

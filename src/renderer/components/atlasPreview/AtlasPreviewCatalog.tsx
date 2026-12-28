@@ -78,7 +78,7 @@ function PreviewCatalogCard({
     <Card
       padding="none"
       className={`project-catalog-card flex min-w-0 flex-col transition-colors hover:border-border-strong${
-        preview.automationRunning ? ' project-catalog-card-active' : ''
+        preview.automationRunning || preview.videoRun ? ' project-catalog-card-active' : ''
       }`}
     >
       <button
@@ -134,6 +134,14 @@ function PreviewCatalogCard({
             <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-accent/15 px-2.5 py-0.5 text-xs font-medium text-accent">
               <Loader2 className="h-3 w-3 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
               <span>Gerando prévia</span>
+            </span>
+          )}
+          {preview.videoRun && (
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-accent/15 px-2.5 py-0.5 text-xs font-medium text-accent tabular-nums">
+              <Loader2 className="h-3 w-3 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+              <span>
+                Gerando vídeos {preview.videoRun.ready}/{preview.videoRun.total}
+              </span>
             </span>
           )}
           <span
@@ -649,6 +657,7 @@ export function AtlasPreviewCatalog({
             <div className="catalog-artist-grid" aria-label="Cantores do Atlas Preview">
               {visibleArtists.map((group) => {
                 const count = group.previews.length
+                const generating = group.previews.some((preview) => preview.videoRun)
                 return (
                   <button
                     key={group.key}
@@ -656,7 +665,7 @@ export function AtlasPreviewCatalog({
                     onClick={() => onSelectArtist(group.key)}
                     className="catalog-artist-card text-left"
                     data-channel-key={group.key}
-                    aria-label={`Abrir montagens de ${group.name} — ${count} ${count === 1 ? 'montagem' : 'montagens'}`}
+                    aria-label={`Abrir montagens de ${group.name} — ${count} ${count === 1 ? 'montagem' : 'montagens'}${generating ? ', gerando vídeos' : ''}`}
                   >
                     <CatalogArtistPortrait group={group} />
                     <div className="catalog-artist-info">
@@ -664,6 +673,12 @@ export function AtlasPreviewCatalog({
                         <h2 title={group.name}>{group.name}</h2>
                         <p>
                           {count} {count === 1 ? 'montagem' : 'montagens'}
+                          {generating && (
+                            <span className="ml-2 inline-flex items-center gap-1 text-accent">
+                              <Loader2 className="h-3 w-3 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+                              Gerando vídeos
+                            </span>
+                          )}
                         </p>
                       </div>
                       <ArrowRight className="catalog-artist-arrow" aria-hidden="true" />

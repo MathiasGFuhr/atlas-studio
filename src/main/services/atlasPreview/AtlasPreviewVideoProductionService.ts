@@ -8,7 +8,7 @@ import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
 import { createExactReferenceSelection, toRefSnapshot, DEFAULT_VIDEO_GENERATION_SETTINGS, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS } from '../../../shared/flowVideo'
 import type { EditorClip, EditorTimeline } from '../../../shared/editor/types'
 import { insertTextClip } from '../../../shared/editor/timelineOps'
-import { automationRunning, type PreviewProject } from '../../../shared/atlasPreview/contracts'
+import { automationRunning, type PreviewCatalog, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { comfyQueueService } from '../comfy'
 import { sqliteComfyStore } from '../comfy/comfyStore'
 import { flowVideoQueueService } from '../flow/video/FlowVideoQueueService'
@@ -435,6 +435,20 @@ function schedule(id:string){
     for(const id of sessions)if(!locks.has(id))void exclusive(id,()=>advance(id)).catch(()=>stopSession(id))
     if(!sessions.size&&timer){clearInterval(timer);timer=undefined}
   },2000);timer.unref()}
+}
+/** Vídeos sendo gerados agora: esta sessão está produzindo ou a fila do provedor ainda roda o lote. */
+function videoRun(id:string){
+  try{
+    const state=read(id);if(!state)return
+    const {batch}=state
+    const queued=batch?.id?(batch.engine==='comfy'?comfyQueueService.view(batch.id)?.batch.status:flowVideoRepository.getBatch(batch.id)?.status):undefined
+    if(!sessions.has(id)&&queued!=='running')return
+    const scenes=visibleScenes(state)
+    return {ready:scenes.filter(s=>s.status==='ready').length,total:scenes.length}
+  }catch{return}
+}
+export function withPreviewVideoActivity(catalog:PreviewCatalog):PreviewCatalog{
+  return {...catalog,previews:catalog.previews.map(item=>{const run=videoRun(item.id);return run?{...item,videoRun:run}:item})}
 }
 export async function getPreviewVideos(id:string){
   if(locks.has(id))return read(id)

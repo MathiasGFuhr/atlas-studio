@@ -24,6 +24,12 @@ export function normalizeChannelLinks(input: unknown): ChannelLink[] {
   return links
 }
 
+/** O formulário sugere nomes; uma sugestão sem endereço não é um link. */
+export function filledChannelLinks(links: readonly ChannelLink[]): ChannelLink[] {
+  const suggestions: readonly string[] = CHANNEL_LINK_SUGGESTIONS
+  return normalizeChannelLinks(links.filter(l => l.url.trim() || !suggestions.includes(l.name.trim())))
+}
+
 export type ReleaseTitle = { title: string; angle: string; reason: string }
 /** `description` guarda a abertura; na tela, chega já montada em seções. As partes novas faltam em textos antigos. */
 export type ReleaseTexts = { titles: ReleaseTitle[]; description: string; about?: string; invite?: string; hashtags?: string; language?: string; tags: string; provider: string; memoriesUsed: number; generatedAt: string }

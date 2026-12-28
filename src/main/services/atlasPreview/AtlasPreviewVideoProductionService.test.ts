@@ -28,7 +28,7 @@ vi.mock('../audio/ffmpeg',()=>({runFfmpeg:mock.ffmpeg}))
 vi.mock('../editor/editorMedia',()=>({probeEditorMedia:mock.probe,importEditorMedia:mock.importMedia}))
 vi.mock('../../repositories/editorRepository',()=>({editorRepository:{createProject:mock.editorCreate,getProject:mock.editorGet,listProjects:mock.editorList,updateProject:mock.editorUpdate,recordAiAssembledTimeline:mock.editorRecord,getAiOriginalTimeline:mock.editorOriginal}}))
 vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>'atlas-media://'+f}))
-import { getPreviewVideos,preparePreviewVideos,controlPreviewVideos,onPreviewDelivered } from './AtlasPreviewVideoProductionService'
+import { getPreviewVideos,preparePreviewVideos,controlPreviewVideos,onPreviewDelivered,withPreviewVideoActivity } from './AtlasPreviewVideoProductionService'
 
 let comfy:any,flow:any,editor:any,sourceVideo:string
 const tick=()=>vi.advanceTimersByTimeAsync(2000)
@@ -76,6 +76,19 @@ beforeEach(()=>{
 afterEach(()=>{vi.useRealTimers();fs.rmSync(mock.root,{recursive:true,force:true})})
 
 describe('Atlas Preview - produção isolada até o Editor',()=>{
+  it('avisa no catálogo que há vídeos sendo gerados, só enquanto a geração anda',async()=>{
+    const run=()=>withPreviewVideoActivity({sources:[],previews:[{id:'preview'} as never]}).previews[0].videoRun
+    await preparePreviewVideos('preview',1)
+    expect(run()).toBeUndefined()
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    expect(run()).toEqual({ready:0,total:2})
+    comfy.jobs[0]={...comfy.jobs[0],status:'done',outputPath:sourceVideo};comfy.batch.status='done'
+    await tick()
+    expect(run()).toEqual({ready:1,total:2})
+    mock.flowPause.mockImplementation(()=>{flow.status='paused'})
+    await controlPreviewVideos('preview',1,'pause',false)
+    expect(run()).toBeUndefined()
+  })
   it('requires approval and explicit cost consent, then sends exact cuts, uses the selected frame and delivers a muted synchronized edit just once',async()=>{
     mock.p.approvedRevision=null
     await expect(preparePreviewVideos('preview',1)).rejects.toThrow(/Aprove/)

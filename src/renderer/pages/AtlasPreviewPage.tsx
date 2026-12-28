@@ -411,6 +411,13 @@ export function AtlasPreviewPage(){
     const stopProjects=onProjectsChanged(()=>void load())
     return()=>{++loadSeq.current;stopProjects()}
   },[load])
+  // Com algo sendo gerado, o catálogo se atualiza sozinho até o aviso sumir.
+  const generating=!p&&!!catalog?.previews.some(item=>item.videoRun||item.automationRunning)
+  useEffect(()=>{
+    if(!generating)return
+    const timer=setInterval(()=>void load(),5000)
+    return()=>clearInterval(timer)
+  },[generating,load])
 
   async function run(action:()=>Promise<void>){
     if(active.current)return

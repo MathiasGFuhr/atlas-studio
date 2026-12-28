@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, Copy, FolderOpen, FolderSearch, GripVertical, ImagePlus, Link2, Music2, Plus, Sparkles, Trash2, UserCheck } from 'lucide-react'
+import { CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, Copy, FolderOpen, FolderSearch, GripVertical, ImagePlus, Music2, Plus, Sparkles, Trash2, UserCheck } from 'lucide-react'
 import type { Channel, ChannelVideo, ChannelVideoStatus, TitleStrengthAnalysis } from '@shared/types'
 import { channelCalendarPath, channelVideoPath, sortPublishedChannelVideos, parseDateKey, toDateKey, todayDateKey } from '@shared/channelVideos'
 import { PageHeader } from '../components/PageHeader'
@@ -17,7 +17,6 @@ import { useToast } from '../components/Toast'
 import { TitleScoreBadge, TitleScorePanel } from '../components/TitleScore'
 import { ShortPublicationRoute } from '../components/shorts/ShortPublicationRoute'
 import { ReleaseTextsBox } from '../components/production/ReleasePackage'
-import { ChannelLinksPanel } from '../components/channels/ChannelLinksPanel'
 import { PublicationDatePicker } from '../components/production/PublicationDatePicker'
 import { formatBrazilianDate } from '../components/production/publicationDateCalendar'
 import { applyOptimisticVideoMove, resolveCalendarDropDecision } from '../lib/channelCalendarDrag'
@@ -99,7 +98,6 @@ export function ChannelCalendarPage() {
   const now = parseDateKey(searchParams.get('data') ?? '') ?? new Date()
   const openedFromRoute = useRef<string | null>(null)
   const publishedTab = searchParams.get('aba') === 'publicados'
-  const linksTab = searchParams.get('aba') === 'links'
   const [channel, setChannel] = useState<Channel | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [videos, setVideos] = useState<ChannelVideo[]>([])
@@ -689,10 +687,10 @@ export function ChannelCalendarPage() {
           <button
             type="button"
             role="tab"
-            aria-selected={!publishedTab && !linksTab}
+            aria-selected={!publishedTab}
             className={cn(
               'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
-              !publishedTab && !linksTab ? 'bg-accent/15 text-ivory' : 'text-muted hover:text-text',
+              !publishedTab ? 'bg-accent/15 text-ivory' : 'text-muted hover:text-text',
             )}
             onClick={() => setPublishedTab(false)}
           >
@@ -717,21 +715,6 @@ export function ChannelCalendarPage() {
               </span>
             ) : null}
           </button>
-          {channel.channelType === 'music' ? (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={linksTab}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
-                linksTab ? 'bg-accent/15 text-ivory' : 'text-muted hover:text-text',
-              )}
-              onClick={() => setSearchParams({ aba: 'links' })}
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              Links
-            </button>
-          ) : null}
           <button
             type="button"
             role="tab"
@@ -743,7 +726,7 @@ export function ChannelCalendarPage() {
             Identidade Visual
           </button>
         </div>
-        {publishedTab || linksTab ? null : (
+        {publishedTab ? null : (
           <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="secondary"
@@ -802,7 +785,7 @@ export function ChannelCalendarPage() {
         )}
       </div>
 
-      {linksTab ? <ChannelLinksPanel channelId={channel.id} artistName={channel.name} /> : publishedTab ? (
+      {publishedTab ? (
         <div className="space-y-6">
           {([{title:'Vídeos publicados',items:publishedVideos.filter(video=>video.publicationKind!=='short')},{title:'Shorts publicados',items:publishedVideos.filter(video=>video.publicationKind==='short')}]).map(group=><section key={group.title}>
             <h2 className="mb-3 text-sm font-semibold text-text">{group.title} <span className="ml-1 font-normal text-muted">{group.items.length}</span></h2>

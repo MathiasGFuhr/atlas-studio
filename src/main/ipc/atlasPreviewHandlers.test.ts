@@ -29,7 +29,7 @@ vi.mock('../services/atlasPreview/AtlasPreviewChatService', () => ({
 }))
 vi.mock('../services/atlasPreview/previewConceptService', () => ({ getPreviewConcept: spies.service, savePreviewConcept: spies.service, askPreviewConcept: spies.service, assertPreviewConceptIdle: spies.service }))
 vi.mock('../services/atlasPreview/previewVoiceService', () => ({ getPreviewVoices: spies.service, savePreviewVoices: spies.service, startManualVoices: spies.service, allTogether: spies.service, listenPreviewVoices: spies.listen, cancelPreviewVoices: spies.cancel }))
-vi.mock('../services/atlasPreview/AtlasPreviewVideoProductionService', () => ({getPreviewVideos:spies.service,preparePreviewVideos:spies.service,controlPreviewVideos:spies.service,onPreviewDelivered:vi.fn()}))
+vi.mock('../services/atlasPreview/AtlasPreviewVideoProductionService', () => ({getPreviewVideos:spies.service,preparePreviewVideos:spies.service,controlPreviewVideos:spies.service,onPreviewDelivered:vi.fn(),withPreviewVideoActivity:(catalog:unknown)=>catalog}))
 import { registerAtlasPreviewHandlers } from './atlasPreviewHandlers'
 
 describe('Atlas Preview – todos os IPCs restritos à estação autorizada', () => {

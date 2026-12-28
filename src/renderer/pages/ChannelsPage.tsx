@@ -4,6 +4,7 @@ import { CalendarDays, CheckCircle2, FolderOpen, Layers, MessageSquareText, Penc
 import type { Channel } from '@shared/types'
 import type { ArtistIdentitySummaryCard } from '@shared/aiStudio/ipcTypes'
 import { LocalImageThumb } from '../components/aiStudio/AiStudioMediaPreview'
+import { filledChannelLinks } from '@shared/releasePackage'
 import { channelAgendaPath, channelPublishedPath } from '@shared/channelVideos'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
@@ -74,7 +75,8 @@ export function ChannelsPage() {
     setModalOpen(true)
   }
 
-  function openEdit(channel: Channel) {
+  async function openEdit(channel: Channel) {
+    const links = await api.channels.linksGet(channel.id).catch(() => null)
     setEditing(channel)
     setPendingAvatar(null)
     setForm({
@@ -87,6 +89,7 @@ export function ChannelsPage() {
       channelType: 'music',
       active: channel.active,
       folderPath: channel.folderPath ?? null,
+      links,
     })
     setModalOpen(true)
   }
@@ -123,6 +126,8 @@ export function ChannelsPage() {
     }
     savingRef.current = true
     try {
+      // Conferidos antes de gravar o canal: um endereço errado não deixa o cadastro pela metade.
+      const links = form.channelType === 'music' && form.links ? filledChannelLinks(form.links) : null
       const payload = {
         name: form.name.trim(),
         description: form.description,
@@ -140,11 +145,11 @@ export function ChannelsPage() {
         const updated = await api.channels.update(editing.id, payload)
         if (!updated) throw new Error('Canal não encontrado')
         saved = updated
-        push('Canal atualizado.', 'success')
       } else {
         saved = await api.channels.create(payload)
-        push('Canal criado.', 'success')
       }
+      if (links) await api.channels.linksSave(saved.id, links)
+      push(editing ? 'Canal atualizado.' : 'Canal criado.', 'success')
       if (pendingAvatar) {
         await api.channels.setAvatar(saved.id, pendingAvatar)
       }
@@ -387,7 +392,7 @@ export function ChannelsPage() {
                     type="button"
                     title="Editar canal"
                     aria-label={`Editar ${channel.name}`}
-                    onClick={() => openEdit(channel)}
+                    onClick={() => void openEdit(channel)}
                     className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     <Pencil aria-hidden className="h-4 w-4" />

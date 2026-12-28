@@ -15,7 +15,7 @@ import { writePreviewScenes } from '../services/atlasPreview/previewSceneDirecto
 import { resolveProjectDialogPath } from '../services/storage/projectDialogPath'
 import { clearPreviewChat, getPreviewChat, sendPreviewChat, type PreviewChatRuntimeDeps } from '../services/atlasPreview/AtlasPreviewChatService'
 
-import { getPreviewVideos, preparePreviewVideos, controlPreviewVideos, onPreviewDelivered } from '../services/atlasPreview/AtlasPreviewVideoProductionService'
+import { getPreviewVideos, preparePreviewVideos, controlPreviewVideos, onPreviewDelivered, withPreviewVideoActivity } from '../services/atlasPreview/AtlasPreviewVideoProductionService'
 
 const id=z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/)
 const rev=z.number().int().positive()
@@ -25,7 +25,7 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps & Prev
   setPreviewImageReviewer(createPreviewImageReviewer(deps))
   // Editor aberto recebe as cenas novas na hora, sem perder o que está sendo editado.
   onPreviewDelivered(event=>{for(const win of BrowserWindow.getAllWindows())if(!win.isDestroyed())win.webContents.send(IPC.editor.projectChanged,event)})
-  ipcMain.handle(IPC.atlasPreview.catalog,async()=>{await ownerStationGate.assertAllowed();return catalogPreview()})
+  ipcMain.handle(IPC.atlasPreview.catalog,async()=>{await ownerStationGate.assertAllowed();return withPreviewVideoActivity(catalogPreview())})
   ipcMain.handle(IPC.atlasPreview.create,async(_e,input)=>{
     await ownerStationGate.assertAllowed()
     const data=z.object({projectId:id,trackId:id,mode:PreviewModeSchema,importLive:z.boolean(),secondaryChannelId:id.nullable().optional()}).strict().parse(input)
