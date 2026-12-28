@@ -277,6 +277,10 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
       expect(rt.referencesUploadedCount).toBe(0)
       expect(rt.gridSettleMs).toBe(0)
       expect(rt.submitConfirmed).toBe(true)
+      // Diagnóstico da demora: tempo de cada referência e da espera pela vez na raia do projeto.
+      expect(typeof rt.laneWaitMs).toBe('number')
+      expect(rt.references).toHaveLength(6)
+      expect((rt.references as Array<Record<string, unknown>>)[0]).toMatchObject({ file: 'r1.jpg', reused: true, totalMs: 8 })
     },
   )
 
