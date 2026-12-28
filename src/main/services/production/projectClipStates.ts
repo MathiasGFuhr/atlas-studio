@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ClipStates } from '../../../shared/projectClipState'
+import { clipStep, type ClipStepPlan, type ClipStepVideo } from '../../../shared/projectClipStep'
 import { exportedProjectIds, type ExportedVideoDeps } from '../musicInbox/exportedVideo'
 
 function readJson(file: string): Record<string, any> | null {
@@ -36,7 +37,8 @@ export function projectClipStates(deps: {
     const updatedAt = String(plan.updatedAt ?? '')
     if (updatedAt < (newest.get(plan.sourceProjectId) ?? '')) continue
     newest.set(plan.sourceProjectId, updatedAt)
-    state(plan.sourceProjectId).previewId = entry.name
+    const video = readJson(path.join(previewRoot, entry.name, 'video-production', 'state.json'))
+    Object.assign(state(plan.sourceProjectId), { previewId: entry.name, step: clipStep(plan as ClipStepPlan, video as ClipStepVideo | null) })
   }
 
   const liveRoot = path.join(deps.userData, 'live-director')

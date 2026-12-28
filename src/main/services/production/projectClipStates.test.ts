@@ -28,9 +28,20 @@ describe('estado do clipe de cada projeto', () => {
       listEditorProjects: () => [{ id: 'e1', musicProjectId: 'c', lastExportPath: path.join(root, 'final.mp4') }],
     })
 
-    expect(states.a).toEqual({ previewId: 'nova', liveShow: false, exported: false })
+    expect(states.a).toEqual({ previewId: 'nova', liveShow: false, exported: false, step: { stage: 'scenes', manual: true } })
     expect(states.f1).toEqual({ previewId: 'velha', liveShow: false, exported: false, montageOf: 'a' })
     expect(states.b).toEqual({ previewId: null, liveShow: true, exported: false })
     expect(states.c).toEqual({ previewId: null, liveShow: false, exported: true })
+  })
+
+  it('diz a etapa da montagem mais recente, com os vídeos dela', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clip-state-'))
+    roots.push(root)
+    write(path.join(root, 'atlas-preview', 'm', 'plan.json'), { sourceProjectId: 'a', approvedRevision: 2, scenes: [{ images: [{}] }], updatedAt: '2026-01-01' })
+    write(path.join(root, 'atlas-preview', 'm', 'video-production', 'state.json'), { revision: 2, status: 'running', scenes: [{ status: 'ready' }, { status: 'queued' }] })
+
+    const states = projectClipStates({ userData: root, listEditorProjects: () => [] })
+
+    expect(states.a.step).toEqual({ stage: 'videos', done: 1, total: 2 })
   })
 })

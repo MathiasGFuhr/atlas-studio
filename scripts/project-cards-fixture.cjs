@@ -53,6 +53,12 @@ const concept = 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www
 window.atlas = {
   projects: {
     list: async () => [...projects],
+    clipStates: async () => ({
+      p0: {previewId:'a',liveShow:false,exported:false,step:{stage:'images',done:11,total:59}},
+      p2: {previewId:'b',liveShow:false,exported:false,step:{stage:'references',done:1,total:4}},
+      p4: {previewId:'c',liveShow:false,exported:false,step:{stage:'images',done:37,total:37,halt:'review'}},
+      p6: {previewId:'d',liveShow:false,exported:false,step:{stage:'videos',done:59,total:60,halt:'paused'}},
+    }),
     catalogActivity: async () => { window.catalogActivityRequests++; return window.catalogActivityState },
     catalogCovers: async ids => {
       window.catalogRequests.push(ids)

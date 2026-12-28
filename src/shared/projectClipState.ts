@@ -1,3 +1,5 @@
+import type { ClipStep } from './projectClipStep'
+
 /** O que já existe de clipe em cada projeto, para separar as listas na tela do cantor. */
 export type ClipState = {
   /** Montagem mais recente do Atlas Preview. */
@@ -8,6 +10,8 @@ export type ClipState = {
   exported: boolean
   /** Projeto Flow que só guarda os quadros de uma montagem: aponta para o projeto musical dela. */
   montageOf?: string
+  /** Onde a montagem mais recente está. */
+  step?: ClipStep
 }
 export type ClipStates = Record<string, ClipState>
 

@@ -16,6 +16,7 @@ import { onVideosChanged } from '../lib/videoEvents'
 import { useToast } from '../components/Toast'
 import { projectPath } from '../lib/environments'
 import { splitSingerProjects, type ClipStates } from '@shared/projectClipState'
+import { clipStepRank } from '@shared/projectClipStep'
 import { useMusicInbox } from '../hooks/useMusicInbox'
 import { NewSongs } from '../components/musicInbox/NewSongs'
 import { ClipChoice } from '../components/ClipChoice'
@@ -97,6 +98,13 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
     ? channels.some(channel => channel.id === selected.channelId)
     : selected.channelId === null || channels.some(channel => channel.id === selected.channelId))
   const lists = splitSingerProjects(visibleProjects, inbox.items, clipStates)
+  lists.inProgress.sort((a, b) => clipStepRank(clipStates[a.id]?.step) - clipStepRank(clipStates[b.id]?.step))
+  const sameNames = useMemo(() => {
+    const seen = new Map<string, number>()
+    const key = (name: string) => name.trim().toLocaleLowerCase('pt-BR')
+    for (const project of selectedProjects ?? []) seen.set(key(project.name), (seen.get(key(project.name)) ?? 0) + 1)
+    return new Set((selectedProjects ?? []).filter(project => seen.get(key(project.name))! > 1).map(project => project.id))
+  }, [selectedProjects])
   const newSongs = lists.fresh.flatMap(project => inbox.items.filter(item => item.projectId === project.id))
   const inboxFolder = inbox.folders.find(folder => folder.channelId === selected?.channelId)?.inboxPath
   const newByGroup = useMemo(() => {
@@ -117,6 +125,9 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
       if (cancelled || inFlight) return
       inFlight = true
       try {
+        // A etapa de cada clipe anda sozinha enquanto a tela está aberta.
+        const states = await Promise.resolve(api.projects.clipStates?.()).catch(() => undefined)
+        if (states && !cancelled) setClipStates(states)
         for (let i = 0; i < ids.length; i += 12) {
           if (cancelled) break
           const covers = await api.projects.catalogCovers(ids.slice(i, i + 12))
@@ -315,7 +326,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
                   <section key={id} aria-labelledby={id} className="mb-6">
                     <h2 id={id} className="mb-2 font-display text-base font-semibold text-text">{title} <span className="tabular-nums text-muted">{list.length}</span></h2>
                     <div className="project-catalog-grid" aria-label={`${title} de ${selected.name}`}>
-                      {list.map(project => <ProjectCatalogCard key={project.id} project={project} done={id === 'prontos'} showChannel={false} cover={coverResults.scope === scope ? coverResults.byId[project.id] : undefined} activity={activityResults.scope === scope ? activityResults.byId[project.id] : undefined} />)}
+                      {list.map(project => <ProjectCatalogCard key={project.id} project={project} done={id === 'prontos'} showChannel={false} step={clipStates[project.id]?.step} liveShow={clipStates[project.id]?.liveShow} sameName={sameNames.has(project.id)} cover={coverResults.scope === scope ? coverResults.byId[project.id] : undefined} activity={activityResults.scope === scope ? activityResults.byId[project.id] : undefined} />)}
                     </div>
                   </section>
                 ))}

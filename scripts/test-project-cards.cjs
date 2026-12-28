@@ -124,7 +124,7 @@ async function verify({ evaluate, resize, screenshot }) {
     })()`)
     assert.equal(result.cols,expectedColumns,JSON.stringify({width,...result}))
     assert.equal(result.overflow,false,JSON.stringify({width,...result}))
-    assert.ok(result.tallest<285,JSON.stringify({width,...result}))
+    assert.ok(result.tallest<(width<400?380:340),JSON.stringify({width,...result}))
     assert.ok(Math.abs(result.cover[0]/result.cover[1]-16/9)<.05,'Invalid cover aspect ratio')
     checks.find(check=>check.width===width).projects=result
     if(screenshot)await screenshot('projects-'+width)

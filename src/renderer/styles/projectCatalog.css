@@ -52,6 +52,40 @@
   margin-top: auto;
 }
 
+/* Onde o clipe está: texto, quanto falta e as etapas. */
+.project-catalog-step {
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  margin-bottom: .75rem;
+  min-width: 0;
+}
+.project-catalog-step-text {
+  font-size: .8125rem;
+  font-weight: 600;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+.project-catalog-step[data-alert='true'] .project-catalog-step-text { color: var(--color-caution); }
+.project-catalog-step-bar {
+  height: .25rem;
+  border-radius: 999px;
+  background: var(--color-elevated);
+  overflow: hidden;
+}
+.project-catalog-step-bar span { display: block; height: 100%; background: var(--color-accent); }
+.project-catalog-step[data-alert='true'] .project-catalog-step-bar span { background: var(--color-caution); }
+.project-catalog-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .2rem .6rem;
+  font-size: .75rem;
+  color: var(--color-muted-2);
+}
+.project-catalog-stages li { display: inline-flex; align-items: center; gap: .15rem; }
+.project-catalog-stages li[data-state='done'] { color: var(--color-muted); }
+.project-catalog-stages li[data-state='current'] { color: var(--color-ivory); font-weight: 700; }
+
 /* Generation is a live, separate signal from the publication status. No layout overlay. */
 .project-catalog-card-active {
   border-color: color-mix(in srgb, var(--color-accent) 38%, var(--color-border-soft));
