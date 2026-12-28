@@ -46,4 +46,18 @@ describe('vídeo final de um projeto a fazer', () => {
     preview('a', 'outro', 'e9')
     expect(check([{ id: 'e9', musicProjectId: null, lastExportPath: finalVideo }])).toBe(false)
   })
+
+  it('vídeo movido à mão para "Prontos" continua contando, junto com a pasta ou dentro de outra', () => {
+    const singer = path.join(root, 'Cantor')
+    const direct = path.join('Música', 'Exportação', 'Música.mp4')
+    const nested = path.join('Atlas Preview · Outra', 'Exportação', 'Outra.mp4')
+    for (const file of [path.join(singer, 'Prontos', direct), path.join(singer, 'Prontos', 'Outra', nested)]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, 'video')
+    }
+    expect(check([{ id: 'e1', musicProjectId: 'p1', lastExportPath: path.join(singer, direct) }])).toBe(true)
+    preview('a', 'p1', 'e9')
+    expect(check([{ id: 'e9', musicProjectId: 'copia', lastExportPath: path.join(singer, nested) }])).toBe(true)
+    expect(check([{ id: 'e1', musicProjectId: 'p1', lastExportPath: path.join(singer, 'Sumiu', 'Exportação', 'Sumiu.mp4') }])).toBe(false)
+  })
 })
