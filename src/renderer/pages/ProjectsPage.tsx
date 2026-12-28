@@ -22,7 +22,6 @@ import { useConfirm } from '../hooks/useConfirm'
 import { useMusicInbox } from '../hooks/useMusicInbox'
 import { NewSongs } from '../components/musicInbox/NewSongs'
 import { ClipChoice } from '../components/ClipChoice'
-import { previewClipPath } from '../lib/clipPaths'
 import { Modal } from '../components/Modal'
 import { useOptionalOwnerStationAccess } from '../hooks/useOwnerStationAccess'
 import { groupProjectCatalog, matchesCatalogSearch, projectCatalogPath } from '../lib/projectCatalogGroups'
@@ -242,7 +241,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
       if (!track?.projectId) return
       notifyProjectsChanged()
       if (canUseLiveDirector) setClipFor({ id: track.projectId, channelId, name: track.name })
-      else navigate(previewClipPath({ id: track.projectId, channelId }, null))
+      else navigate(projectPath(projectType, track.projectId))
     } catch (error) {
       pushError(error, 'Não foi possível importar a música.')
     } finally {
