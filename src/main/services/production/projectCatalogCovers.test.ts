@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getDb, initDatabase } from '../../db/database'
 import { projectRepository } from '../../repositories/projectRepository'
 import { productionCenterRepository } from '../../repositories/productionCenterRepository'
@@ -14,8 +14,9 @@ let root: string
 beforeAll(async () => {
   await initDatabase(process.env.ATLAS_WORKSPACE_ROOT!)
   root = fs.mkdtempSync(path.join(os.tmpdir(),'atlas-project-covers-'))
+  vi.stubEnv('ATLAS_USER_DATA_DIR',path.join(root,'user-data'))
 })
-afterAll(()=>{ if(root) fs.rmSync(root,{recursive:true,force:true}) })
+afterAll(()=>{ vi.unstubAllEnvs(); if(root) fs.rmSync(root,{recursive:true,force:true}) })
 function folder(name:string) { const dir=path.join(root,name);fs.mkdirSync(dir,{recursive:true});return dir }
 function image(dir:string,name:string) { const p=path.join(dir,name);fs.writeFileSync(p,'fixture-preview');return p }
 function create(name:string,dir:string|null=null,workspace:'music'|'flow'='music') {
@@ -88,5 +89,34 @@ describe('Capas do catálogo — seleção exclusivamente por projeto',()=>{
     image(thumbs,'arte escolhida.png')
     expect(await cover(p.id)).toEqual({kind:'thumbnail',url:'preview:arte escolhida.png'})
     await expect(getProjectCatalogCovers(Array.from({length:25},(_,i)=>String(i)),preview)).rejects.toThrow()
+  })
+  it('usa a montagem do Atlas Preview: cena do cantor, depois cenário, depois look',async()=>{
+    const p=create('Montagem',folder('music-g'))
+    const dir=folder('user-data/atlas-preview/m1')
+    const ref=(id:string,role:string,name:string)=>({id,role,name,path:image(dir,id+'.jpg')})
+    const sheet=ref('sheet','singer','CharacterSheet · STONEHOUND')
+    const look=ref('look','singer','Look · STONEHOUND'), oldStage=ref('old-stage','stage','Palco / cenário vazio')
+    const stage=ref('stage','stage','Palco / cenário vazio'), crowd=ref('crowd','stage','Plateia · vista do palco')
+    const scene=(track:string,name:string)=>({track,inputRevision:1,chosenImageId:name,images:[{id:name,inputRevision:1,path:image(dir,name+'.jpg')}]})
+    let tick=0
+    const save=(references:unknown[],scenes:unknown[],folderName='m1',updatedAt='2026-12-28T10:00:00.000Z')=>{
+      const file=path.join(folder('user-data/atlas-preview/'+folderName),'plan.json')
+      fs.writeFileSync(file,JSON.stringify({sourceProjectId:p.id,updatedAt,references,scenes,automation:{references:[{key:'stage',referenceId:'stage'},{key:'audience',referenceId:'crowd'}]}}))
+      fs.utimesSync(file,++tick,tick)
+    }
+    // A ficha do cantor é igual em todos os vídeos dele: não identifica nenhum.
+    save([sheet],[])
+    expect(await cover(p.id)).toBeNull()
+    save([sheet,look],[])
+    expect(await cover(p.id)).toEqual({kind:'outfit',url:'preview:look.jpg'})
+    save([sheet,look,stage,crowd,oldStage],[scene('broll','detalhe')])
+    expect(await cover(p.id)).toEqual({kind:'scenario',url:'preview:stage.jpg'})
+    save([sheet,look,stage],[scene('broll','detalhe'),scene('singer','cantando')])
+    expect(await cover(p.id)).toEqual({kind:'scene',url:'preview:cantando.jpg'})
+    save([],[scene('singer','antiga')],'m0','2026-12-01T10:00:00.000Z')
+    expect(await cover(p.id)).toEqual({kind:'scene',url:'preview:cantando.jpg'})
+    expect(await cover(create('Sem montagem',folder('music-h')).id)).toBeNull()
+    image(p.projectFolderPath!,'thumbnail.png')
+    expect(await cover(p.id)).toEqual({kind:'thumbnail',url:'preview:thumbnail.png'})
   })
 })

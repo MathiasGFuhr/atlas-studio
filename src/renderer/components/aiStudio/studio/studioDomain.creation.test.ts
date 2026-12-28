@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   ARTISTIC_DIRECTION_PRESETS,
   DEFAULT_CREATION_PREFERENCES,
+  loadCreationDefaults,
   buildCreateRunPayload,
   fileDirname,
   resolveNewProductionDestinationState,
@@ -74,6 +75,13 @@ describe('studioDomain — Nova produção (formatos, LTX-2.3/2.5 e distribuiç�
     expect(fileDirname('/Users/produtor/musicas/demo.wav')).toBe('/Users/produtor/musicas')
     expect(fileDirname('/demo.wav')).toBe('/')
     expect(fileDirname('demo.wav')).toBe('')
+  })
+
+  it('começa com Nano Banana 2.1 nas referências e nas cenas quando nada foi salvo', () => {
+    const prefs = loadCreationDefaults()
+    expect(prefs.imageModel).toBe('Nano Banana 2.1')
+    expect(prefs.referenceImageModel).toBe('Nano Banana 2.1')
+    expect(prefs.sceneImageModel).toBe('Nano Banana 2.1')
   })
 
   it('sincroniza pasta de destino com o áudio, respeita personalização, restaura pasta do áudio e preserva projetos existentes', () => {

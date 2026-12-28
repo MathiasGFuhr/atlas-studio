@@ -37,7 +37,7 @@ describe('Experimento de prompt vocal LTX-2.5 (fora da produção)', () => {
       lyricExcerpt: 'qualquer letra',
     })
     expect(v.map((x) => x.id)).toEqual(['A_current', 'B_performance_specialized'])
-    expect(v[1]!.prompt).toMatch(/mouth closed/)
+    expect(v[1]!.prompt).toMatch(/closed mouth/)
     expect(v[1]!.prompt).not.toMatch(/qualquer letra/)
   })
 

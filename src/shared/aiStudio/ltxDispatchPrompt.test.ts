@@ -111,7 +111,7 @@ describe('resolveLtxDispatchPrompt', () => {
     expect(r.mode).toBe('bass')
     expect(r.workflowPreset).toBe('ltx-2.3')
     expect(r.prompt.startsWith('BASS INSTRUMENTAL PRIORITY')).toBe(true)
-    expect(r.prompt).toContain('No one sings')
+    expect(r.prompt).toContain('plays with a relaxed, closed mouth')
     expect(r.vocalIntervals).toEqual([])
   })
 

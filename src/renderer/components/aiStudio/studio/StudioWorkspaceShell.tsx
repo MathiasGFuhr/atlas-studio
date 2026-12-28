@@ -15,6 +15,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react'
+import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '@shared/aiStudio/flowImageModels'
 import { MUSIC_AI_STUDIO_PATH } from '@shared/workspaceCapabilities'
 import type {
   AiStudioIpcProvidersHealth,
@@ -1326,8 +1327,8 @@ export function StudioWorkspaceShell({
                     ))}
                   </>
                 ) : (
-                  <option value={cfgRefImageModel || 'Nano Banana 3'}>
-                    {cfgRefImageModel || 'Nano Banana 3'}
+                  <option value={cfgRefImageModel || DEFAULT_AI_STUDIO_IMAGE_MODEL}>
+                    {cfgRefImageModel || DEFAULT_AI_STUDIO_IMAGE_MODEL}
                   </option>
                 )}
               </select>
@@ -1375,8 +1376,8 @@ export function StudioWorkspaceShell({
                     ))}
                   </>
                 ) : (
-                  <option value={cfgSceneImageModel || 'Nano Banana 3'}>
-                    {cfgSceneImageModel || 'Nano Banana 3'}
+                  <option value={cfgSceneImageModel || DEFAULT_AI_STUDIO_IMAGE_MODEL}>
+                    {cfgSceneImageModel || DEFAULT_AI_STUDIO_IMAGE_MODEL}
                   </option>
                 )}
               </select>

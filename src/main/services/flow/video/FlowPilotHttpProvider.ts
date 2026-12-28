@@ -477,9 +477,8 @@ export function translateFlowPilotError(
         ? `Tempo limite excedido aguardando a geração no Google Flow (generation_timeout): ${message.trim()}`
         : 'Tempo limite excedido aguardando a geração no Google Flow (generation_timeout).'
     case 'rate_limited':
-      return message?.trim()
-        ? `Limite temporário de requisições no Google Flow (rate_limited): ${message.trim()}`
-        : 'Limite temporário de requisições no Google Flow (rate_limited). Aguarde antes de tentar novamente.'
+      // O FlowPilot acrescenta "credits were spent" a toda falha pós-envio; numa recusa o Flow não gera nem cobra.
+      return 'O Google Flow recusou o pedido por atividade incomum ou excesso de requisições (rate_limited). Nada foi gerado, e o Flow informa que não cobra por pedidos recusados. Aguarde alguns minutos antes de tentar novamente.'
     case 'post_submit_uncertain':
       return 'O envio pode ter gerado mídia no Flow, mas o resultado exato não foi confirmado. Reconcilie antes de repetir.'
     case 'video_lane_uncertain':

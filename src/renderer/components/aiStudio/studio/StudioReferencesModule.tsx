@@ -16,6 +16,7 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react'
+import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '@shared/aiStudio/flowImageModels'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import { resolveRunReferenceImageModel } from '@shared/aiStudio/types'
 import { canonicalizeFlowModelName } from '@shared/aiStudio/flowAccountCapabilities'
@@ -596,8 +597,8 @@ export function StudioReferencesModule({
                   </option>
                 ))
               ) : (
-                <option value={activeRefImageModel || 'Nano Banana 3'}>
-                  {activeRefImageModel || 'Nano Banana 3'}
+                <option value={activeRefImageModel || DEFAULT_AI_STUDIO_IMAGE_MODEL}>
+                  {activeRefImageModel || DEFAULT_AI_STUDIO_IMAGE_MODEL}
                 </option>
               )}
             </select>

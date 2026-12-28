@@ -1136,6 +1136,18 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=selectAutomaticReferenceVersion(p.id,p.revision,'band',prevRefId)
    expect(p.automation!.references.find(r=>r.key==='band')!.referenceId).toBe(prevRefId)
  })
+ it('usa Nano Banana 2.1 quando ninguém escolheu o modelo e respeita quem escolheu o padrão do Flow',async()=>{
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
+   expect(p.imageModel).toBe('Nano Banana 2.1')
+   // Montagem antiga, gravada antes de existir a escolha
+   const file=path.join(getPreviewProjectDir(p.id),'plan.json')
+   const {imageModel:_unused,...old}=JSON.parse(fs.readFileSync(file,'utf8'))
+   fs.writeFileSync(file,JSON.stringify(old))
+   p=syncPreview(p.id)
+   expect(p.imageModel).toBe('Nano Banana 2.1')
+   p=await patchPreview(p.id,p.revision,{kind:'imageModel',imageModel:null})
+   expect(syncPreview(p.id).imageModel).toBeNull()
+ })
  it('allows switching Flow image model to Nano Banana 2.1 while paused/failed and sends it to subsequent reference and frame jobs',async()=>{
    vi.useFakeTimers();castFixture()
    let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})

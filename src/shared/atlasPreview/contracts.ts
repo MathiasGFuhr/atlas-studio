@@ -205,11 +205,14 @@ export function automaticFrameQueue(p: Pick<PreviewProject,'scenes'|'automation'
   return p.scenes.filter(s => p.automation?.sceneReferences?.[s.id] && !s.images.length && !s.locked && s.imagePrompt.trim() && s.generation?.status!=='uncertain')
 }
 export const automationRunning = (a: PreviewAutomation|undefined) => !!a && ['analyzing','references','frames'].includes(a.status)
+/** Modelo de imagem do Flow numa montagem em que ninguém escolheu outro. */
+export const DEFAULT_PREVIEW_IMAGE_MODEL = 'Nano Banana 2.1'
 export interface PreviewProject {
   schemaVersion: 1; id: string; sourceProjectId: string; trackId: string; name: string; channelName: string|null;
   masterPath: string; masterUrl: string; duration: number; mode: z.infer<typeof PreviewModeSchema>;
   revision: number; layoutId: string; layouts: StageLayout[]; references: PreviewReference[]; scenes: PreviewScene[];
   captions?: PreviewCaption[];
+  /** `null` é escolha explícita: usa o modelo ativo no Flow. */
   imageModel?: string|null;
   /** O usuário deixou a IA criar, mover e remover câmeras do palco. Sem isso, só ele mexe. */
   aiCameras?: boolean;

@@ -1,5 +1,5 @@
 import { REALISM_MOTION } from './sceneRealism'
-import { buildPreviewComfyPrompt } from './comfyPrompt'
+import { buildPreviewComfyPrompt, formerSceneDirection } from './comfyPrompt'
 import type { ComfyBatchStatus, ComfyBatchView, ComfyJobStatus, ComfyTiming } from '../comfy'
 import { PREVIEW_TRACKS, selectedImage, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
 import { productionManifest } from './timeline'
@@ -56,13 +56,15 @@ export function buildPreviewVideoPrompt(p:PreviewProject,s:PreviewScene,preset?:
   return [direction,continuity,s.track==='audience'?'Natural audience reactions timed to the musical energy; no invented dialogue.':s.track==='broll'?'Natural cinematic motion; no invented dialogue.':'',camera?`Starting camera: ${camera.name}.`:''].filter(Boolean).join('\n')
 }
 
-/** Marca dos textos do ComfyUI anteriores à revisão que os encurtou. */
-const FORMER_COMFY_PROMPT='Animate the exact approved first frame. Preserve every visible identity'
-export const formerComfyPrompt=(prompt:string)=>prompt.includes(FORMER_COMFY_PROMPT)
+/** Marcas dos textos do ComfyUI anteriores: o longo, até a 2.0.139, e o que levava a câmera até a boca do cantor, até a 2.0.160. */
+const LONG_COMFY_PROMPT='Animate the exact approved first frame. Preserve every visible identity'
+const ZOOM_COMFY_PROMPT='Animate the exact approved first frame in one continuous shot'
+export const formerComfyPrompt=(prompt:string)=>prompt.includes(LONG_COMFY_PROMPT)||prompt.includes(ZOOM_COMFY_PROMPT)
 /** O vídeo foi feito com o texto antigo desta mesma cena? Então a mudança é só do Atlas e não justifica pagar outra geração. */
-export function sameSceneInFormerPrompt(prompt:string,s:PreviewScene):boolean {
+export function sameSceneInFormerPrompt(p:PreviewProject,prompt:string,s:PreviewScene):boolean {
+  if(prompt.includes(ZOOM_COMFY_PROMPT))return prompt.includes(formerSceneDirection(p,s))
   const motion=s.motion.map(m=>`${m.start.toFixed(2)}–${m.end.toFixed(2)}s: ${m.camera}; ${m.action}`).join('\n')
-  return formerComfyPrompt(prompt)&&prompt.includes([s.videoPrompt.trim()||s.imagePrompt.trim()||s.title,motion].filter(Boolean).join('\n')+'\n'+FORMER_COMFY_PROMPT)
+  return prompt.includes([s.videoPrompt.trim()||s.imagePrompt.trim()||s.title,motion].filter(Boolean).join('\n')+'\n'+LONG_COMFY_PROMPT)
 }
 
 export function planPreviewVideos(p:PreviewProject,preset?:string):PreviewVideoProduction {

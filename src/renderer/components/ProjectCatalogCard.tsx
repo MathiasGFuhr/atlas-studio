@@ -39,7 +39,7 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
   const coverKind: ProjectCatalogCoverKind = cover?.kind ?? 'thumbnail'
   const [failedThumbnail, setFailedThumbnail] = useState<string | null>(null)
   const coverLabels: Record<ProjectCatalogCoverKind,string> = {
-    thumbnail: 'Thumbnail do projeto', scenario: 'Cenário do projeto',
+    thumbnail: 'Thumbnail do projeto', scene: 'Cena do clipe', scenario: 'Cenário do projeto',
     outfit: 'Figurino do projeto', singer: 'Referência do cantor neste projeto',
   }
   const publishedTitle = linked ? project.scheduledVideoTitle?.trim() : ''

@@ -118,7 +118,7 @@ export async function preparePreviewVideos(id:string,revision:number){
     const state=Object.assign(planPreviewVideos(p,keys.comfyPreset),keys)
     if(old?.revision===revision)state.deliveryNumber=old.deliveryNumber+1
     // Texto reescrito pelo Atlas não é mudança do usuário: o vídeo pronto continua valendo, sem gerar de novo.
-    const sameAsBefore=(x:PreviewVideoScene,s:PreviewVideoScene)=>x.engine==='comfy'&&s.engine==='comfy'&&old?.comfySettingsKey===keys.comfySettingsKey&&x.track===s.track&&x.start===s.start&&x.end===s.end&&x.framePath===s.framePath&&sameSceneInFormerPrompt(x.prompt,p.scenes.find(v=>v.id===s.sceneId)!)
+    const sameAsBefore=(x:PreviewVideoScene,s:PreviewVideoScene)=>x.engine==='comfy'&&s.engine==='comfy'&&old?.comfySettingsKey===keys.comfySettingsKey&&x.track===s.track&&x.start===s.start&&x.end===s.end&&x.framePath===s.framePath&&sameSceneInFormerPrompt(p,x.prompt,p.scenes.find(v=>v.id===s.sceneId)!)
     // Reuse only exact unchanged generated inputs with verified files from the old revision.
     for(const s of state.scenes){
       s.fingerprint=fingerprint(s,s.engine==='comfy'?keys.comfySettingsKey:keys.flowSettingsKey)

@@ -106,7 +106,7 @@ export function buildPerformanceBlock(input: LtxVocalPromptExperimentInput, with
         .join(' ')
     }
     case 'instrumental':
-      return 'No one sings in this shot: every performer keeps the mouth closed and relaxed; the motion is in the hands, arms and instrument, locked to the rhythm of the audio.'
+      return 'Instrumental shot: every performer plays with a relaxed, closed mouth; the motion is in the hands, arms and instrument, locked to the rhythm of the audio.'
   }
 }
 

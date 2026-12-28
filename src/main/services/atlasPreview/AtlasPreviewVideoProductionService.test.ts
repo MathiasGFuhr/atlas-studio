@@ -257,6 +257,23 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     mock.p.revision=mock.p.approvedRevision=4;mock.p.scenes[0].videoPrompt='Fast orbit'
     expect((await singer(4)).status).toBe('waiting')
   })
+  it('o texto que causava zoom é trocado nas cenas que falharam e não cobra de novo as prontas',async()=>{
+    const file=path.join(mock.root,'video-production','state.json')
+    const former='VOCAL PERFORMANCE PRIORITY: x.\nSlow dolly.\nFollow only the camera move described, slowly and smoothly. The face stays large and sharp.\nAnimate the exact approved first frame in one continuous shot: same faces.'
+    const save=async(patch:object)=>{
+      const state=(await preparePreviewVideos('preview',1))!
+      Object.assign(state.scenes.find(s=>s.sceneId==='cantor')!,{prompt:former,fingerprint:'antigo',...patch})
+      fs.writeFileSync(file,JSON.stringify(state))
+    }
+    const singer=async(revision:number)=>(await preparePreviewVideos('preview',revision)).scenes.find(s=>s.sceneId==='cantor')!
+    await save({status:'failed'})
+    expect((await singer(1)).prompt).toContain('the same size in the picture')
+    await save({status:'ready',video:{path:sourceVideo,url:'u',duration:8,width:1600,height:896,fps:30}})
+    mock.p.revision=mock.p.approvedRevision=2
+    expect(await singer(2)).toMatchObject({status:'ready',prompt:former})
+    mock.p.revision=mock.p.approvedRevision=3;mock.p.scenes[0].videoPrompt='He turns to the band'
+    expect((await singer(3)).status).toBe('waiting')
+  })
   it('does not initiate a second engine when the approved revision changes during production',async()=>{
     await preparePreviewVideos('preview',1)
     await controlPreviewVideos('preview',1,'start',true);await tick()

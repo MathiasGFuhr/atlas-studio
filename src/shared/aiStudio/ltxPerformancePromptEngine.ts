@@ -14,6 +14,7 @@
 
 import type { AiStudioIntervalClass } from './types'
 import type { StoryboardEmotionalIntensity, StoryboardSceneCategory } from './storyboardEngine'
+import { withoutNegatives } from './affirmativePrompt'
 import { resolveProductionLtxPreset } from './ltxVersionCatalog'
 import { hasDistantOrBackLipSyncFraming, hasIdentityDriftCameraRisk } from './promptValidators'
 
@@ -401,7 +402,7 @@ const V2_ENGINE_SECTION_RX =
   /\b(?:VOCAL PERFORMANCE PRIORITY|SPOKEN DELIVERY PRIORITY|VOCALISE \/ MELISMA PRIORITY|DUET VOCAL PRIORITY|CHOIR \/ ENSEMBLE VOCAL PRIORITY|VOCAL PAUSE \/ BREATH MOMENT|[A-Z_ ]*INSTRUMENTAL(?: PERFORMANCE)? PRIORITY(?:\s*\([^)]*\))?)\s*:/gi
 
 const V2_BOILERPLATE_CLAUSE_RX =
-  /^(?:Audio conditioning|Vocal interpretation|Instrumental interpretation|Model constraints|Emotional tone|Delivery|Exact sung(?: lyric)? phrasing[^:]*|Exact spoken phrasing[^:]*|Continuity|LTX-2\.3(?:\s+HQ-[ABC])?)\s*:|^(?:The singer is actively singing|In a locked-off (?:wide full-stage )?concert shot|The jaw drops smoothly|Clear stage-scale singing performance|Visible lip, cheek and jaw shapes|The artist speaks on camera|Natural jaw cadence|Natural stage-scale spoken jaw|The singer sings the audible wordless|Hold a readable open or rounded vowel|Each vocalist articulates|The visible choir sings|Coordinate vowel openings|The singer listens through|Let the lips relax|No one sings —|Authentic (?:percussion|electric guitar|acoustic guitar|bass guitar|string|musical) biomechanics|During (?:the |confirmed )?vocal rests? at |Any audible vowel or vocalization outside|Preserve the performer[’']s facial identity|Preserve the lead singer and all live band musicians|Keep the setting and its motivated light consistent|Keep the full stage architecture, motivated theater lighting|Keep an organic posture, with natural breathing|Natural live stage posture at the microphone stand|Let natural weight shifts support accurate playing|Let the vocal line lead the posture and gestures|Keep gestures below the face|Hold a steady camera axis in one continuous take|Hold a stationary locked-off tripod camera in one uninterrupted (?:wide )?take|Use one smooth camera move with a stable lens|Preserve the (?:initial|opening) frame[’']s exact shot scale|Lock the stationary tripod camera to the exact opening(?:-frame| wide full-stage) shot scale|Keep the lead singer centered on stage with the entire live band|Keep the lead singer at the exact opening foreground size|Keep the mouth unobstructed|Keep the microphone below or lateral to the lip line|Preserve facial proportions, anatomical asymmetries|Maintain the exact opening-frame (?:wide )?stage geometry)/i
+  /^(?:Audio conditioning|Vocal interpretation|Instrumental interpretation|Model constraints|Emotional tone|Delivery|Exact sung(?: lyric)? phrasing[^:]*|Exact spoken phrasing[^:]*|Continuity|LTX-2\.3(?:\s+HQ-[ABC])?)\s*:|^(?:The singer is actively singing|In a locked-off (?:wide full-stage )?concert shot|The jaw drops smoothly|Clear stage-scale singing performance|Visible lip, cheek and jaw shapes|The artist speaks on camera|Natural jaw cadence|Natural stage-scale spoken jaw|The singer sings the audible wordless|Hold a readable open or rounded vowel|Each vocalist articulates|The visible choir sings|Coordinate vowel openings|The singer listens through|Let the lips relax|No one sings —|Instrumental passage: the |Authentic (?:percussion|electric guitar|acoustic guitar|bass guitar|string|musical) biomechanics|During (?:the |confirmed )?vocal rests? at |Any audible vowel or vocalization outside|Preserve the performer[’']s facial identity|Preserve the lead singer and all live band musicians|Keep the setting and its motivated light consistent|Keep the full stage architecture, motivated theater lighting|Keep an organic posture, with natural breathing|Natural live stage posture at the microphone stand|Let natural weight shifts support accurate playing|Let the vocal line lead the posture and gestures|Keep gestures below the face|Hold a steady camera axis in one continuous take|Hold a stationary locked-off tripod camera in one uninterrupted (?:wide )?take|Use one smooth camera move with a stable lens|Preserve the (?:initial|opening) frame[’']s exact shot scale|Lock the stationary tripod camera to the exact opening(?:-frame| wide full-stage) shot scale|Keep the lead singer centered on stage with the entire live band|Keep the lead singer at the exact opening foreground size|Keep the mouth unobstructed|Keep the microphone below or lateral to the lip line|Preserve facial proportions, anatomical asymmetries|Maintain the exact opening-frame (?:wide )?stage geometry)/i
 
 const PORTUGUESE_DIACRITIC_OR_WORD_RX =
   /[ãõçáéíóúâêôà]|(?:\b(?:plano|m[ée]dio|fechado|aberto|c[âa]mera|lenta|suave|est[áa]vel|ilumina[çc][ãa]o|palco|quente|acolhedor|sereno|emocionado|cantor|banda|m[úu]sicos?|bateria|viol[ãa]o|guitarra|baixo|teclado|olhar|enquadramento|rosto|peito|cintura|dire[çc][ãa]o|movimento|est[áa]tico|leve|firme|frontal|lateral|altura|olhos|contra-?plong[ée]e|plong[ée]e|equivalente|lente|eixo|recuo|avan[çc]o|com|para|sem|entre|pela|pelo|dos|das|uma|mais|muito)\b)/i
@@ -517,7 +518,7 @@ function reconstructVisualDirection(
         !VOCAL_MOTION_CONFLICT.test(normalized) && !hasLtxVocalSilenceConflict(clause))
   }
   const clean = (text: string | undefined) => visualClauses(text)
-    .map((clause) => withoutLtxLiteralLyric(clause, input.lyricExcerpt).trim())
+    .map((clause) => withoutNegatives(withoutLtxLiteralLyric(clause, input.lyricExcerpt).trim()))
     .filter((clause) => /\p{L}/u.test(clause) && isSafe(clause))
   // O motor LTX-2.3 sempre produz prompts em inglês; metadados de UI em PT-BR nunca devem vazar no prompt final (OBS-P07-LTX-COMPACT-01).
   const cleanMeta = (text: string | undefined) => {
@@ -687,7 +688,7 @@ export function buildSpecializedLtxPerformancePrompt(
           ]
         : [
             'SPOKEN DELIVERY PRIORITY: The artist speaks on camera in time with the audible voice.',
-            'Natural jaw cadence, subtle eyebrow and eye engagement, clear mouth visibility without microphone obstruction.',
+            'Natural jaw cadence, subtle eyebrow and eye engagement, mouth fully visible above the microphone.',
             restClause,
             sanitizedLyric ? `Exact spoken phrasing for articulation alignment: "${sanitizedLyric}".` : '',
           ]
@@ -731,35 +732,35 @@ export function buildSpecializedLtxPerformancePrompt(
 
     case 'drums':
       directives = [
-        `DRUMS INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'acoustic drum kit'}): No one sings — the drummer keeps the mouth naturally closed and focused.`,
+        `DRUMS INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'acoustic drum kit'}): Instrumental passage: the drummer plays with a relaxed, closed mouth.`,
         'Authentic percussion biomechanics locked to the audio rhythm: wrists snap cleanly with stick rebound across snare, hi-hat, toms, and shimmering cymbals; shoulders and torso lean into accents while kick pedal footwork drives the tempo.',
       ]
       break
 
     case 'electric_guitar':
       directives = [
-        `ELECTRIC GUITAR INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'electric guitar'}): No one sings — the guitarist keeps the mouth closed and focused.`,
+        `ELECTRIC GUITAR INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'electric guitar'}): Instrumental passage: the guitarist plays with a relaxed, closed mouth.`,
         'Authentic electric guitar biomechanics locked to the groove: fretting hand fingers press strings cleanly along the neck with subtle vibrato and slides; picking hand executes crisp strumming/alternate picking in exact rhythm with the audio transients.',
       ]
       break
 
     case 'acoustic_guitar':
       directives = [
-        `ACOUSTIC GUITAR INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'acoustic guitar'}): No one sings — the musician keeps the mouth closed and focused.`,
+        `ACOUSTIC GUITAR INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'acoustic guitar'}): Instrumental passage: the musician plays with a relaxed, closed mouth.`,
         'Authentic acoustic guitar biomechanics: fretting hand forms natural chord shapes smoothly along the fretboard while the strumming/fingerpicking hand glides rhythmically across the soundhole strings in time with the music.',
       ]
       break
 
     case 'bass':
       directives = [
-        `BASS INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'electric bass'}): No one sings — the bassist keeps the mouth closed and relaxed.`,
+        `BASS INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'electric bass'}): Instrumental passage: the bassist plays with a relaxed, closed mouth.`,
         'Authentic bass guitar biomechanics locked to the pocket: plucking fingers alternate smoothly across the thick strings while the fretting hand shifts steadily along the long scale neck with grounded rhythmic body groove.',
       ]
       break
 
     case 'violin':
       directives = [
-        `VIOLIN INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'acoustic violin'}): No one sings — the violinist keeps the mouth closed and composed.`,
+        `VIOLIN INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'acoustic violin'}): Instrumental passage: the violinist plays with a relaxed, closed mouth.`,
         'Authentic string biomechanics: bow arm draws smooth, continuous weighted strokes across the strings near the bridge while the left-hand fingers articulate precise vibrato and expressive position shifts along the fingerboard.',
       ]
       break
@@ -768,8 +769,8 @@ export function buildSpecializedLtxPerformancePrompt(
     default: {
       const instr = normalizedInstrumentName || 'the official musical instrument'
       directives = [
-        `INSTRUMENTAL PERFORMANCE PRIORITY (${instr}): No one sings — the musician keeps the mouth closed and focused.`,
-        `Authentic musical biomechanics playing ${instr} in exact rhythmic lock with the audio: natural hand, finger, wrist, and arm interaction with the physical instrument, expressive posture, and zero anatomical distortion.`,
+        `INSTRUMENTAL PERFORMANCE PRIORITY (${instr}): Instrumental passage: the musician plays with a relaxed, closed mouth.`,
+        `Authentic musical biomechanics playing ${instr} in exact rhythmic lock with the audio: natural hand, finger, wrist, and arm interaction with the physical instrument, expressive posture, and natural anatomy.`,
       ]
       break
     }
