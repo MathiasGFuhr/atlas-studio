@@ -11,9 +11,9 @@ export async function startShow(id: string, expected: number, config: PreviewAut
   const show = readShow(id)
   if (config.autoPresentation || !SHOW_PRESENTATIONS.some((p) => p === config.presentation)) throw new Error('Este tipo não funciona em show com várias músicas.')
   await startAutomaticPreview(show.leadId, expected, { ...config, secondaryChannelId: show.secondaryChannelId, formation: show.secondaryChannelId ? 'duo' : 'solo' }, paid, consent, true)
-  show.images = 'running'
-  show.directedOrder = [...show.songs]
-  return showView(writeShow(show))
+  // Relê: a ordem pode ter mudado enquanto a produção começava.
+  const now = readShow(id)
+  return showView(writeShow({ ...now, images: 'running', directedOrder: [...now.songs] }))
 }
 
 /** O visual está pronto depois da conferência das referências, quando as cenas da principal começam. */

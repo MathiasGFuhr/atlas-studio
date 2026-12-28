@@ -37,12 +37,14 @@ it('a comparação sai no modo comum e o vídeo vai para a pasta da música', as
     const project = { id: 'a', masterPath: 'som.wav', layouts: [], scenes: [{ id: 'c', track: 'singer', start: 0, end: 5, motion: [], videoPrompt: 'Slow', imagePrompt: '', title: '', referenceIds: [] }] } as never
     expect(await startComparison(project, scene('c', 'singer', 0))).toBe('lote')
     expect(m.start).toHaveBeenCalledWith(expect.objectContaining({ preset: 'ltx-2.3-hq-a', projectId: null, scenes: [expect.objectContaining({ refId: 'c', imagePath: 'quadro.png' })] }))
-    m.view.mockReturnValue({ jobs: [{ status: 'queued' }] })
+    m.view.mockReturnValue({ batch: { status: 'running' }, jobs: [{ status: 'queued' }] })
     expect(await readComparison('a', 'lote')).toBeNull()
-    m.view.mockReturnValue({ jobs: [{ status: 'done', outputPath: render }] })
+    m.view.mockReturnValue({ batch: { status: 'paused', lastError: 'Sem placa livre' }, jobs: [{ status: 'pending' }] })
+    await expect(readComparison('a', 'lote')).rejects.toThrow('Sem placa livre')
+    m.view.mockReturnValue({ batch: { status: 'running' }, jobs: [{ status: 'done', outputPath: render }] })
     const file = await readComparison('a', 'lote')
     expect(file).toMatchObject({ width: 1600, height: 896 }); expect(file!.path.startsWith(path.join(m.root, 'video-production'))).toBe(true)
-    m.view.mockReturnValue({ jobs: [{ status: 'error', error: 'sem memória' }] })
+    m.view.mockReturnValue({ batch: { status: 'running' }, jobs: [{ status: 'error', error: 'sem memória' }] })
     await expect(readComparison('a', 'lote')).rejects.toThrow('sem memória')
   } finally { fs.rmSync(m.root, { recursive: true, force: true }) }
 })

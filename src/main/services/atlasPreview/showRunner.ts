@@ -7,7 +7,7 @@ import { adoptShowPreset, controlPreviewVideos, getPreviewVideos, onShowVideosSe
 import { showView } from './PreviewShowService'
 import { listShows, readShow, showOfPreview, writeShow } from './PreviewShowStore'
 import { reviewShowVideos, unreviewedVideos } from './previewVideoReview'
-import { proofScenes, readComparison, songRefrain, startComparison } from './showProof'
+import { pauseComparison, proofScenes, readComparison, resumeComparison, songRefrain, startComparison } from './showProof'
 import { showVisualReady, startShowSong } from './showVisual'
 
 const STEP_MS = 2000
@@ -27,7 +27,8 @@ function update(id: string, change: (show: PreviewShow) => void): PreviewShow {
 
 const working = (show: PreviewShow) => show.images === 'running' || show.videos.status === 'running' || show.proof?.status === 'running'
 
-function schedule(id: string): void {
+/** Começa a acompanhar o show, até não haver nada gerando. */
+export function wakeShow(id: string): void {
   active.add(id)
   if (timer) return
   timer = setInterval(() => {
@@ -39,7 +40,7 @@ function schedule(id: string): void {
 
 export function setShowRunnerDeps(next: NeuralChatRuntimeDeps): void {
   deps = next
-  onShowVideosSettled((previewId) => { const show = showOfPreview(previewId); if (show) schedule(show.id) })
+  onShowVideosSettled((previewId) => { const show = showOfPreview(previewId); if (show) wakeShow(show.id) })
 }
 
 async function stepImages(id: string): Promise<void> {
@@ -81,7 +82,7 @@ export function resumeShowImages(id: string, paid: boolean, consent: boolean): P
       update(id, (s) => { delete s.notes[stopped.previewId] })
     } catch (error) { update(id, (s) => { s.notes[stopped.previewId] = message(error) }) }
   }
-  schedule(id)
+  wakeShow(id)
   return showView(readShow(id))
 }
 
@@ -109,12 +110,18 @@ export async function startShowVideos(id: string, confirmed: boolean): Promise<P
     s.videos = { status: 'running', queue }
     for (const { previewId } of queue) delete s.notes[previewId]
   })
-  schedule(id)
+  wakeShow(id)
   return showView(next)
 }
 
 export async function pauseShowVideos(id: string): Promise<PreviewShowView> {
-  const { current } = readShow(id).videos
+  const { videos: { current }, proof } = readShow(id)
+  if (proof?.status === 'running') {
+    update(id, (s) => { Object.assign(s.proof!, { status: 'failed', error: 'A prova foi pausada.' }) })
+    if (proof.compareBatch) pauseComparison(proof.compareBatch)
+    if ((await getPreviewVideos(proof.previewId))?.status === 'running') await controlPreviewVideos(proof.previewId, proof.revision, 'pause', false)
+    return showView(readShow(id))
+  }
   update(id, (s) => { requeueCurrent(s); s.videos.status = 'paused' })
   if (current) await controlPreviewVideos(current, readPreviewPlan(current).revision, 'pause', false)
   return showView(readShow(id))
@@ -178,9 +185,10 @@ export async function startShowProof(id: string, confirmed: boolean, preset?: Co
       ...(same && old.compareVideo ? { compareVideo: old.compareVideo } : {}), ...(same && old.compareBatch ? { compareBatch: old.compareBatch } : {}),
     }
   })
+  if (same && old.compareBatch && !old.compareVideo) resumeComparison(old.compareBatch)
   try { await controlPreviewVideos(song.id, song.revision, 'start', true, undefined, sceneIds) }
   catch (error) { update(id, (s) => { Object.assign(s.proof!, { status: 'failed', error: message(error) }) }); throw error }
-  schedule(id)
+  wakeShow(id)
   return showView(readShow(id))
 }
 

@@ -98,6 +98,7 @@ export function reorderShow(id: string, songs: string[]): PreviewShowView {
 /** Confere todas antes de mandar a primeira para a Lixeira. Os projetos musicais ficam. */
 export async function deleteShow(id: string, trash: (dir: string) => Promise<void>): Promise<void> {
   const show = readShow(id)
+  if (show.images === 'running' || show.videos.status === 'running' || show.proof?.status === 'running') throw new Error('Pause o show antes de excluir.')
   const songs = show.songs.filter((song) => { try { readPreviewPlan(song); return true } catch { return false /* já saiu numa tentativa anterior */ } })
   for (const song of songs) assertPreviewRemovable(song, undefined, true)
   for (const song of songs) await deletePreview(song, trash, undefined, true)

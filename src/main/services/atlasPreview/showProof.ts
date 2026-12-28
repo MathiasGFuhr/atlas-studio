@@ -57,11 +57,16 @@ export async function startComparison(p: PreviewProject, scene: PreviewVideoScen
   }).batch.id
 }
 
+export const pauseComparison = (batchId: string) => comfyQueueService.pause(batchId)
+export const resumeComparison = (batchId: string) => comfyQueueService.resume(batchId)
+
 /** `null` enquanto o vídeo não fica pronto. */
 export async function readComparison(previewId: string, batchId: string): Promise<PreviewVideoFile | null> {
-  const job = comfyQueueService.view(batchId)?.jobs[0]
-  if (!job) throw new Error('A comparação não foi encontrada na fila.')
+  const view = comfyQueueService.view(batchId), job = view?.jobs[0]
+  if (!view || !job) throw new Error('A comparação não foi encontrada na fila.')
   if (job.status === 'error' || job.status === 'canceled') throw new Error(job.error ?? 'A comparação foi interrompida.')
+  // Fila parada não termina sozinha: a prova segue sem comparação.
+  if (job.status !== 'done' && view.batch.status === 'paused') throw new Error(view.batch.lastError ?? 'A comparação foi pausada.')
   if (job.status !== 'done' || !job.outputPath) return null
   const target = path.join(folder(previewId), randomUUID() + path.extname(job.outputPath))
   const probe = await probeEditorMedia(job.outputPath)

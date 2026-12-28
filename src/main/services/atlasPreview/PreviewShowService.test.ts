@@ -30,6 +30,7 @@ vi.mock('../flow/FlowMusicPlanService', () => ({ getFlowMusicSnapshot: () => ({ 
 
 import { createPreview, deletePreview, ideasFromOtherPreviews, openingsFromOtherPreviews, readPreviewPlan, getPreviewProjectDir, shotsFromOtherPreviews } from './AtlasPreviewService'
 import { looksFromOtherPreviews } from './previewLooks'
+import { writeShow } from './PreviewShowStore'
 import { createShow, deleteShow, getShow, reorderShow } from './PreviewShowService'
 import { listShows, showOfPreview } from './PreviewShowStore'
 import { writeJsonDurable } from './durableJson'
@@ -103,6 +104,14 @@ describe('situação de cada música', () => {
 })
 
 describe('ordem e exclusão', () => {
+  it('show gerando não é excluído', async () => {
+    const { show } = await createShow({ name: '', songs: songs('1', '2'), secondaryChannelId: null }), trash = vi.fn()
+    for (const busy of [{ images: 'running' as const }, { videos: { status: 'running' as const, queue: [] } }, { proof: { previewId: show.leadId, revision: 1, sceneIds: [], status: 'running' as const } }]) {
+      writeShow({ ...show, ...busy })
+      await expect(deleteShow(show.id, trash)).rejects.toThrow('Pause o show antes de excluir.')
+    }
+    expect(trash).not.toHaveBeenCalled()
+  })
   it('muda a ordem sem trocar quem define o visual', async () => {
     const { show } = await createShow({ name: '', songs: songs('1', '2', '3'), secondaryChannelId: null })
     const [a, b, c] = show.songs as [string, string, string]

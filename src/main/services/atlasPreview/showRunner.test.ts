@@ -6,7 +6,7 @@ import type { PreviewVideoProduction } from '../../../shared/atlasPreview/videoP
 /** A fila é testada sobre um estado em memória; cada serviço de baixo tem os próprios testes. */
 const m = vi.hoisted(() => ({
   show: null as unknown as PreviewShow, plans: {} as Record<string, PreviewProject>, videos: {} as Record<string, PreviewVideoProduction>, voices: new Set<string>(),
-  startSong: vi.fn(), pauseAuto: vi.fn(), resumeAuto: vi.fn(), prepare: vi.fn(), control: vi.fn(), adopt: vi.fn(), compareStart: vi.fn(), compareRead: vi.fn(), unreviewed: vi.fn(), review: vi.fn(),
+  startSong: vi.fn(), pauseAuto: vi.fn(), resumeAuto: vi.fn(), prepare: vi.fn(), control: vi.fn(), adopt: vi.fn(), compareStart: vi.fn(), compareRead: vi.fn(), comparePause: vi.fn(), compareResume: vi.fn(), unreviewed: vi.fn(), review: vi.fn(),
 }))
 vi.mock('./PreviewShowStore', () => ({
   readShow: () => structuredClone(m.show), writeShow: (s: PreviewShow) => { m.show = structuredClone(s); return s }, listShows: () => [structuredClone(m.show)], showOfPreview: () => structuredClone(m.show),
@@ -20,7 +20,7 @@ vi.mock('./AtlasPreviewService', () => ({ readPreviewPlan: (id: string) => struc
 vi.mock('./AtlasPreviewVideoProductionService', () => ({ preparePreviewVideos: m.prepare, controlPreviewVideos: m.control, adoptShowPreset: m.adopt, onShowVideosSettled: vi.fn(), getPreviewVideos: async (id: string) => m.videos[id] ?? null }))
 vi.mock('./showVisual', () => ({ startShowSong: m.startSong, showVisualReady: (p: PreviewProject) => p.automation?.phase === 'frames' }))
 vi.mock('./previewVideoReview', () => ({ unreviewedVideos: m.unreviewed, reviewShowVideos: m.review }))
-vi.mock('./showProof', async (original) => ({ ...(await original<object>()), startComparison: m.compareStart, readComparison: m.compareRead, songRefrain: () => ({ start: 10, end: 20 }) }))
+vi.mock('./showProof', async (original) => ({ ...(await original<object>()), startComparison: m.compareStart, readComparison: m.compareRead, pauseComparison: m.comparePause, resumeComparison: m.compareResume, songRefrain: () => ({ start: 10, end: 20 }) }))
 vi.mock('../comfy', () => ({ comfyQueueService: {} }))
 vi.mock('../comfy/comfyStore', () => ({ sqliteComfyStore: {} }))
 vi.mock('../editor/editorMedia', () => ({ probeEditorMedia: vi.fn() }))
@@ -167,6 +167,16 @@ describe('prova', () => {
     expect(m.show.proof).toMatchObject({ status: 'failed', error: 'Nenhuma GPU de 48 GB livre' })
     await startShowProof('show', true, 'ltx-2.3-hq-a'); done(['singer3', 'band1', 'audience2']); await steps(2)
     expect(m.show).toMatchObject({ preset: 'ltx-2.3-hq-a', proof: { status: 'review' } }); expect(m.compareStart).not.toHaveBeenCalled()
+  })
+  it('pausar durante a prova para a placa; continuar aproveita a comparação já enviada', async () => {
+    await startShowProof('show', true); done(['singer3', 'band1', 'audience2']); m.compareStart.mockResolvedValue('lote'); await steps()
+    m.videos.a!.status = 'running'
+    await pauseShowVideos('show')
+    expect(m.comparePause).toHaveBeenCalledWith('lote'); expect(m.control).toHaveBeenLastCalledWith('a', 1, 'pause', false)
+    expect(m.show.proof).toMatchObject({ status: 'failed', error: 'A prova foi pausada.' })
+    m.videos.a!.status = 'paused'
+    await startShowProof('show', true)
+    expect(m.compareResume).toHaveBeenCalledWith('lote'); expect(m.show.proof).toMatchObject({ status: 'running', compareBatch: 'lote' })
   })
   it('sem música aprovada não há prova', async () => {
     m.plans.a!.approvedRevision = null
