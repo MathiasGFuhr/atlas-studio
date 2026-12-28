@@ -8,7 +8,7 @@ import {
   type ComfyConfig,
 } from '../../../shared/comfy'
 import { displayImage, resolvePreviewVideoEngine, type PreviewProject } from '../../../shared/atlasPreview/contracts'
-import { previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
+import { lipsyncDoneText, previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
 import { ComfyRunpodBar } from '../lipsync/ComfyRunpodBar'
 import { useConfirm } from '../../hooks/useConfirm'
@@ -56,6 +56,7 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
   const gpuLocked=comfyBatchActive&&(running||state?.status==='uncertain')
   const comfyBatchId=comfyBatchActive?state?.batch?.id:undefined
   const comfyProgress=current?.batch?.engine==='comfy'?current.comfyProgress:undefined
+  const lipsyncDone=lipsyncDoneText(current)
   const gpuGone=Boolean(comfyProgress?.message&&!comfyProgress.managedRunpod&&GPU_GONE.test(comfyProgress.message))
   const comfyAutomatic=comfyProgress&&gpuLocked?comfyProgress.managedRunpod:Boolean(comfyConfig?.lipsyncRunpodAutomatic)
   const comfyModeLabel=comfyAutomatic?'GPU automática':'URL manual'
@@ -187,7 +188,7 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
     {current?.error&&current.error!==comfyProgress?.message&&!(gpuGone&&GPU_GONE.test(current.error))&&<p role="alert" className="ap-error">{current.error}</p>}
     {current?.editorError&&<p role="alert" className="ap-error">A geração continua, mas o Editor não recebeu as cenas novas: {current.editorError}</p>}
     <footer className="ap-step-footer">
-      <span>{videoStep&&hasComfyScenes&&comfyConfig?(comfyConfig.lipsyncRunpodAutomatic?`GPU automática, até US$ ${comfyConfig.runpodMaxUsdPerHour.toFixed(2)} por hora cada. Desliga ao terminar.`:'GPU ligada por você, no endereço informado.'):current?'Clique numa cena para ver os detalhes.':''}{skipped>0?` ${skipped} ${skipped===1?'cena coberta por outra não precisa':'cenas cobertas por outras não precisam'} de vídeo.`:''}</span>
+      <span>{videoStep&&lipsyncDone?lipsyncDone:videoStep&&hasComfyScenes&&comfyConfig?(comfyConfig.lipsyncRunpodAutomatic?`GPU automática, até US$ ${comfyConfig.runpodMaxUsdPerHour.toFixed(2)} por hora cada. Desliga ao terminar.`:'GPU ligada por você, no endereço informado.'):current?'Clique numa cena para ver os detalhes.':''}{skipped>0?` ${skipped} ${skipped===1?'cena coberta por outra não precisa':'cenas cobertas por outras não precisam'} de vídeo.`:''}</span>
       {comfyBatchId&&<Button secondary onClick={()=>comfyQueue.expand(comfyBatchId)}><Film size={14}/> Acompanhar fila</Button>}
     </footer>
     {videoStep&&<details className="ap-advanced" open={advanced} onToggle={e=>setAdvanced(e.currentTarget.open)}><summary>Opções avançadas: modelo, GPU e plano</summary><div>

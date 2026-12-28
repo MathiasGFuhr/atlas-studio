@@ -12,12 +12,12 @@ const mock=vi.hoisted(()=>({
   comfyStart:vi.fn(),comfyView:vi.fn(),comfyPause:vi.fn(),comfyResume:vi.fn(),comfySwitch:vi.fn(),comfyRefresh:vi.fn(),comfyCancel:vi.fn(),comfyList:vi.fn(),
   flowCreate:vi.fn(),flowAdd:vi.fn(),flowStart:vi.fn(),flowPause:vi.fn(),flowResume:vi.fn(),flowCancel:vi.fn(),flowGet:vi.fn(),flowAck:vi.fn(),register:vi.fn(),
   checkOwner:vi.fn(),ffmpeg:vi.fn(),probe:vi.fn(),importMedia:vi.fn(),editorCreate:vi.fn(),editorGet:vi.fn(),editorList:vi.fn(),editorUpdate:vi.fn(),editorRecord:vi.fn(),editorOriginal:vi.fn(),
-  capabilities:vi.fn(),ensureFlow:vi.fn(),
+  capabilities:vi.fn(),ensureFlow:vi.fn(),podSetup:vi.fn(),podCleanup:vi.fn(),
 }))
 vi.mock('./AtlasPreviewService',()=>({getPreviewProjectDir:()=>mock.root,readPreviewPlan:()=>structuredClone(mock.p),ensurePreviewVideoFlow:mock.ensureFlow}))
 vi.mock('../security/ownerStationGate',()=>({ownerStationGate:{assertAllowed:mock.checkOwner}}))
 vi.mock('../comfy',()=>({comfyQueueService:{startBatch:mock.comfyStart,view:mock.comfyView,pause:mock.comfyPause,resume:mock.comfyResume,useCurrentServer:mock.comfySwitch,refreshServer:mock.comfyRefresh,cancel:mock.comfyCancel,listViews:mock.comfyList}}))
-vi.mock('../comfy/comfyStore',()=>({sqliteComfyStore:{getConfig:()=>({...mock.comfyConfig}),getWorkflow:()=>({})}}))
+vi.mock('../comfy/comfyStore',()=>({sqliteComfyStore:{getConfig:()=>({...mock.comfyConfig}),getWorkflow:()=>({}),getBatchSetup:mock.podSetup,readManualPodCleanup:mock.podCleanup}}))
 vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{
   getActiveProviderId:()=> 'flowpilot',getActiveProvider:()=>({isMock:false,capabilitiesForDispatch:mock.capabilities}),
   createBatch:mock.flowCreate,addScene:mock.flowAdd,startBatch:mock.flowStart,pauseBatch:mock.flowPause,resumeBatch:mock.flowResume,cancelPendingOrActive:mock.flowCancel,acknowledgeSceneReconciliation:mock.flowAck,
@@ -48,6 +48,7 @@ beforeEach(()=>{
   mock.p={schemaVersion:1,id:'preview',sourceProjectId:'live-music',trackId:'music',sourceChannelId:'channel',name:'Música',channelName:'Daniel',masterPath:music,masterUrl:'atlas-media://master',duration:10,mode:'manual',revision:1,approvedRevision:1,
     layoutId:layout.id,layouts:[layout],references:[],scenes:[make('cantor','singer',0,6,'comfy'),make('plateia','audience',6,10,'flow')],captions:[{start:1,end:3,text:'Verso'}],flowProjectId:'flow-preview',flowBatchId:'frames',createdAt:'now',updatedAt:'now'}
   comfy=null;flow=null;editor=null
+  mock.podSetup.mockReturnValue(null);mock.podCleanup.mockReturnValue([])
   mock.checkOwner.mockResolvedValue(undefined)
   mock.ensureFlow.mockReturnValue({id:'frames',projectId:'flow-preview',flowProjectId:'remote-preview',defaultSettings:{videoModel:'Veo 3.1 - Lite [Lower Priority]'}})
   mock.ffmpeg.mockImplementation(async(args:string[])=>fs.writeFileSync(args.at(-1)!,'wav'))
@@ -152,6 +153,37 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     const saved=normalizeTimeline(editor.timeline,'16:9')
     expect(saved.clips.map(c=>[c.id,c.trackId])).toEqual(clips.map((c:any)=>[c.id,c.trackId]))
     expect(events).toEqual(['editor-preview','editor-preview'])
+  })
+  it('acompanha o encerramento da GPU enquanto só faltam cenas do Flow',async()=>{
+    await preparePreviewVideos('preview',1)
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    comfy.batch.lastError='GPU: clipe concluído. O Pod será desligado e apagado em 1 minuto.'
+    mock.podSetup.mockReturnValue({baseUrl:'https://pod-8188.proxy.runpod.net'})
+    mock.podCleanup.mockReturnValue([{batchId:'comfy-batch',attempts:0}])
+    comfy.jobs[0]={...comfy.jobs[0],status:'done',outputPath:sourceVideo};comfy.batch.status='done'
+    await tick()
+    expect(await getPreviewVideos('preview')).toMatchObject({batch:{engine:'flow'},comfyGpu:{off:false,message:'A GPU desliga em 1 minuto.'}})
+    // A RunPod não confirmou: o aviso do encerramento aparece como está.
+    comfy.batch.lastError='Atenção: o Pod continua ligado e cobrando.'
+    mock.podCleanup.mockReturnValue([{batchId:'comfy-batch',attempts:1}])
+    expect((await getPreviewVideos('preview'))?.comfyGpu).toEqual({off:false,message:'Atenção: o Pod continua ligado e cobrando.'})
+    comfy.batch.lastError='GPU desligada e apagada na RunPod.'
+    mock.podCleanup.mockReturnValue([])
+    mock.podSetup.mockReturnValue({baseUrl:'https://pod-8188.proxy.runpod.net',podReleased:true})
+    expect((await getPreviewVideos('preview'))?.comfyGpu).toEqual({off:true})
+    // GPU automática: o endereço do lote é apagado quando o encerramento é confirmado.
+    mock.podSetup.mockReturnValue({baseUrl:'',managedRunpod:{preset:'ltx-2.3-hq-a'}})
+    expect((await getPreviewVideos('preview'))?.comfyGpu).toEqual({off:true})
+    await controlPreviewVideos('preview',1,'pause',false)
+  })
+  it('recupera automaticamente state.json zerado por queda usando a cópia .bak',async()=>{
+    await preparePreviewVideos('preview',1)
+    const stateFile=path.join(mock.root,'video-production','state.json')
+    fs.writeFileSync(stateFile,Buffer.alloc(147_320,0))
+    const recovered=await getPreviewVideos('preview')
+    expect(recovered?.previewId).toBe('preview')
+    expect(recovered?.scenes).toHaveLength(2)
+    expect(JSON.parse(fs.readFileSync(stateFile,'utf8')).previewId).toBe('preview')
   })
   it('libera um vídeo incerto só com clique confirmado e sem reenviar nada',async()=>{
     mock.p.scenes=[mock.p.scenes[1]];Object.assign(mock.p.scenes[0],{start:0,end:4});mock.p.duration=4
@@ -268,6 +300,23 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     const singer=async(revision:number)=>(await preparePreviewVideos('preview',revision)).scenes.find(s=>s.sceneId==='cantor')!
     await save({status:'failed'})
     expect((await singer(1)).prompt).toContain('the same size in the picture')
+    await save({status:'ready',video:{path:sourceVideo,url:'u',duration:8,width:1600,height:896,fps:30}})
+    mock.p.revision=mock.p.approvedRevision=2
+    expect(await singer(2)).toMatchObject({status:'ready',prompt:former})
+    mock.p.revision=mock.p.approvedRevision=3;mock.p.scenes[0].videoPrompt='He turns to the band'
+    expect((await singer(3)).status).toBe('waiting')
+  })
+  it('o texto com câmera parada da 2.0.161 é trocado no que falhou e não cobra de novo as prontas',async()=>{
+    const file=path.join(mock.root,'video-production','state.json')
+    const former='One continuous take that starts on the supplied opening frame and keeps its composition to the end.\nVOCAL PERFORMANCE PRIORITY: x.\nCamera: steady on a tripod, at the same distance from the singer for the whole take.\nBring the supplied opening frame to life in one continuous take: the same faces.'
+    const save=async(patch:object)=>{
+      const state=(await preparePreviewVideos('preview',1))!
+      Object.assign(state.scenes.find(s=>s.sceneId==='cantor')!,{prompt:former,fingerprint:'antigo',...patch})
+      fs.writeFileSync(file,JSON.stringify(state))
+    }
+    const singer=async(revision:number)=>(await preparePreviewVideos('preview',revision)).scenes.find(s=>s.sceneId==='cantor')!
+    await save({status:'failed'})
+    expect((await singer(1)).prompt).not.toContain('tripod')
     await save({status:'ready',video:{path:sourceVideo,url:'u',duration:8,width:1600,height:896,fps:30}})
     mock.p.revision=mock.p.approvedRevision=2
     expect(await singer(2)).toMatchObject({status:'ready',prompt:former})

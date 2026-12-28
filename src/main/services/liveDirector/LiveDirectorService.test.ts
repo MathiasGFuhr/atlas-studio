@@ -43,6 +43,7 @@ import {
   prepareLiveDirectorLipSyncQueue,
   proposeLiveDirectorConcepts,
   refineLiveDirectorScene,
+  readNeuralMemoriesForShow,
   reviewLiveDirectorNeuralRule,
   saveLiveDirectorNeuralRule,
   saveLiveDirectorPlan,
@@ -1390,6 +1391,22 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     expect(Array.isArray(override?.imagePaths)).toBe(true)
     expect((override?.imagePaths as string[]).length).toBeGreaterThanOrEqual(3)
     expect((override?.imagePaths as string[])[0]).toBe(stageImg)
+  })
+
+  it('a regra que a pessoa salvou é lida mesmo com dezenas de dicas de estilo mais novas', async () => {
+    setNeuralEnabled('owner-a', { expectedAccountId: 'owner-a', enabled: true })
+    const project = projectRepository.create({ name: 'Show com muitas dicas', projectType: 'music' })
+    const deps: LiveDirectorRuntimeDeps = { getUserDataDir: () => tempDir, resolveOwner: async () => 'owner-a' }
+    const save = (category: string, title: string, text: string) => saveLiveDirectorNeuralRule({ projectId: project.id, scope: 'user', category, title, text, confirmImmediately: true }, deps)
+    await save('Erro evitado', 'Plateia', 'nao colocar plateia de costas para o palco')
+    await save('Direção no Atlas Preview', 'Palco', 'proibido criar cantor fora do palco')
+    for (let i = 0; i < 45; i++) await save('Plateia', `Dica ${i}`, `Imagem ${i}. Use 50 mm por trás da plateia. ${'Sustente o plano. '.repeat(14)}`)
+    activeDb.prepare("UPDATE ai_studio_memory_items SET updated_at = '2026-12-01T00:00:00.000Z' WHERE category <> 'Plateia'").run()
+
+    const found = await readNeuralMemoriesForShow(project.id, null, deps)
+    expect(found.block).toContain('nao colocar plateia de costas para o palco')
+    expect(found.block).toContain('proibido criar cantor fora do palco')
+    expect([...found.fixedRules].sort()).toEqual(['nao colocar plateia de costas para o palco', 'proibido criar cantor fora do palco'])
   })
 
   it('integra Atlas Neural ao vivo no Live Director: salva regras anti-erro, aprende candidatas em ajustes e injeta com prioridade máxima até no refine', async () => {

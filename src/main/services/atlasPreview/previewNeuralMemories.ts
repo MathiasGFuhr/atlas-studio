@@ -9,7 +9,7 @@ import { readNeuralMemoriesForShow } from '../liveDirector/LiveDirectorService'
 export async function previewNeuralMemories(
   project: Pick<PreviewProject, 'sourceProjectId' | 'sourceChannelId' | 'automation'>,
   secondaryChannelId: string | null = project.automation?.config.secondaryChannelId ?? null,
-): Promise<{ block: string; count: number }> {
+): Promise<{ block: string; count: number; fixedRules: string[] }> {
   const found = await readNeuralMemoriesForShow(project.sourceProjectId, project.sourceChannelId ?? null, {}, secondaryChannelId)
-  return { block: found.block, count: found.count }
+  return { block: found.block, count: found.count, fixedRules: found.fixedRules }
 }

@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 
 const m = vi.hoisted(() => ({ ai: vi.fn() }))
 vi.mock('../production/releaseAi', () => ({ runReleaseAi: m.ai }))
+vi.mock('./previewNeuralMemories', () => ({ previewNeuralMemories: async () => ({ block: '', count: 1, fixedRules: ['proibido criar cantor fora do palco'] }) }))
 import { resolveFfmpegPath } from '../audio/ffmpeg'
 import type { PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { createPreviewImageReviewer, reviewFramesWithAi, findLookalikeFrames, type ReviewFrame } from './previewImageReview'
@@ -80,6 +81,12 @@ describe('conferência da produção automática', () => {
     references: [{ id: 'foto', name: 'Foto oficial', role: 'singer', path: frames[2]!.path }, { id: 'look', name: 'Look', role: 'singer', path: frames[3]!.path }],
     automation: { config: { presentation: 'show' }, references: [{ key: 'singer', title: 'Look · Daniel', prompt: 'Character sheet', dependencies: [], sourceIds: ['foto'], referenceId: 'look' }], imageReview: { scenes: marks } },
   }) as unknown as PreviewProject
+  it('a conferência recebe as regras que a pessoa salvou', async () => {
+    m.ai.mockReset().mockResolvedValue({ provider: 'Codex', data: { flags: [] } })
+    const p = build()
+    await createPreviewImageReviewer({}).scenes(p, p.scenes)
+    expect(m.ai.mock.calls[0]![1].prompt).toContain('- proibido criar cantor fora do palco')
+  })
   it('repetida no clipe inteiro: primeiro refaz a segunda do par, depois a que voltou igual', async () => {
     m.ai.mockReset().mockResolvedValue({ provider: 'Codex', data: { flags: [] } })
     const reviewer = createPreviewImageReviewer({}), p = build()

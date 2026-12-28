@@ -69,7 +69,7 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
       ],
     })
     mocks.cast.mockReturnValue(null)
-    mocks.memories.mockResolvedValue({ block: '', count: 0 })
+    mocks.memories.mockResolvedValue({ block: '', count: 0, fixedRules: [] })
   })
 
   afterEach(() => {
@@ -118,6 +118,21 @@ describe('Atlas Preview Chat IA — edição de timeline e segurança', () => {
     messages.forEach((m, i) => expect(m.role).toBe(i % 2 ? 'assistant' : 'user'))
     for (let i = 0; i < 8; i += 2) expect(messages[i + 1]!.text).toBe(messages[i]!.text.replace('muda', 'Mudei'))
     await expect(send('nao-existe', 'X')).rejects.toThrow(/cena deste pedido não existe mais/)
+  })
+
+  it('cena refeita pela conversa usa o figurino do clipe, não a foto oficial', async () => {
+    let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+    for (const [name, role] of [['oficial', 'singer'], ['look', 'singer'], ['palco', 'stage']] as const) {
+      const file = path.join(mocks.root, `${name}.png`)
+      fs.writeFileSync(file, name)
+      p = importPreviewReference(p.id, p.revision, file, role)
+    }
+    const [official, look, stage] = p.references.map((r) => r.id)
+    p.scenes = [{ track: 'singer', title: 'Verso', start: 10, end: 18, imagePrompt: 'antes', videoPrompt: '', engine: 'comfy', layoutId: p.layoutId, cameraId: p.layouts[0]!.cameras[0]!.id, referenceIds: [look!, stage!], motion: [], locked: false, id: 'cena', inputRevision: 1, images: [], chosenImageId: null }]
+    p.automation = { config: {}, status: 'review', phase: 'frames', sceneReferences: {}, references: [{ key: 'singer', title: 'Look', role: 'singer', prompt: '', dependencies: [], sourceIds: [official!], status: 'ready', referenceId: look! }] } as never
+    const res = executePreviewAiActions({ project: p, selectedSceneId: 'cena', actions: [{ kind: 'update_scene', sceneId: 'cena', imagePrompt: 'depois', referenceIds: [official!, stage!] }], helpers: { stage: () => p.layouts[0]!, validateScene: () => undefined } as never })
+    expect(res.applied[0]!.status).toBe('applied')
+    expect(p.scenes[0]!.referenceIds).toEqual([look, stage])
   })
 
   it('na dupla, mudar o cantor pela conversa muda quem canta na cena e a foto dele', async () => {
@@ -568,7 +583,7 @@ describe('Atlas Preview Chat IA — precisão e respostas que não mentem', () =
     mocks.source.mockReturnValue({ id: 'src-1', workspace: 'music', channelId: 'ch-1', channelName: 'Daniel', name: 'Sem Palavras' })
     mocks.track.mockReturnValue({ id: 'trk-1', projectId: 'src-1', name: 'Sem Palavras', originalPath: mocks.audio, captions: [] })
     mocks.cast.mockReturnValue(null)
-    mocks.memories.mockResolvedValue({ block: '', count: 0 })
+    mocks.memories.mockResolvedValue({ block: '', count: 0, fixedRules: [] })
     p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
   })
   afterEach(() => fs.rmSync(mocks.root, { recursive: true, force: true }))
@@ -692,7 +707,7 @@ describe('Atlas Preview Chat IA — precisão e respostas que não mentem', () =
   })
 
   it('leva as regras do Atlas Neural do cantor e do projeto à IA e diz quantas usou', async () => {
-    mocks.memories.mockResolvedValue({ block: '- [cantor] Sempre pedestal fixo', count: 1 })
+    mocks.memories.mockResolvedValue({ block: '- [cantor] Sempre pedestal fixo', count: 1, fixedRules: [] })
     const answer = await send([])
     expect(mocks.memories).toHaveBeenCalledWith('src-1', 'ch-1', {}, null)
     expect(prompt).toContain('Sempre pedestal fixo')
@@ -712,7 +727,7 @@ describe('Atlas Preview Chat IA — a imagem da cena pedida é criada sozinha', 
     mocks.source.mockReturnValue({ id: 'src-1', workspace: 'music', channelId: 'ch-1', channelName: 'Daniel', name: 'Sem Palavras' })
     mocks.track.mockReturnValue({ id: 'trk-1', projectId: 'src-1', name: 'Sem Palavras', originalPath: mocks.audio, captions: [] })
     mocks.cast.mockReturnValue(null)
-    mocks.memories.mockResolvedValue({ block: '', count: 0 })
+    mocks.memories.mockResolvedValue({ block: '', count: 0, fixedRules: [] })
     remote = []
     const batch = () => ({ id: 'batch', projectId: 'flow-proj', scenes: remote })
     mocks.createBatch.mockImplementation(batch)

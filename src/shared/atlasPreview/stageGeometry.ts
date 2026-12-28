@@ -96,14 +96,21 @@ export function stageForScene(layout:StageLayout,scene:Pick<PreviewScene,'track'
 }
 /** A frente do palco é o Y menor: a câmera que aponta para lá vê o público; as outras veem o fundo do palco. */
 export const cameraFacesHouse=(camera:Pick<StageCamera,'position'|'target'>)=>camera.target.y<camera.position.y
+/** De perto, os pés de quem se apresenta ficam fora do quadro. */
+export function closeOnPerformer(layout:StageLayout,camera:StageCamera,track:PreviewScene['track']):boolean{
+  if(track!=='singer'&&track!=='band')return false
+  const nearest=projectEntities(layout,camera).filter(p=>p.entity.kind===(track==='singer'?'singer':'musician')).at(-1)
+  return !!nearest&&nearest.base.y>1
+}
 /** As fotos da banda e do cantor podem ter outro lugar ao fundo, que o gerador copia para a cena. Diz qual foto manda no lugar e mantém o elenco no palco. */
-export function locationPrompt(track:PreviewScene['track'],houseView:boolean,hasAudience:boolean,facesHouse:boolean,story=false):string{
+export function locationPrompt(track:PreviewScene['track'],houseView:boolean,hasAudience:boolean,facesHouse:boolean,story=false,close=false):string{
   // No clipe com história o cantor sai do cenário principal: a trava de lugar único o prenderia lá.
   if(story&&(track==='singer'||track==='broll'))return '\nSTORY LOCATION: this is a narrative music video, not a concert. The scene happens in the place the shot describes. If that is the place in the attached set photo, match it exactly: same architecture, materials and landscape. If it is another place, it is a real location of the same story and region, with a matching color treatment. Never a concert stage, stage lighting, an audience or a microphone stand. Reference photos of the singer give ONLY face, body and clothing: completely ignore the place, objects and light behind them.'
   const lock='\nLOCATION LOCK: the attached set photo is the one and only location of this whole video. Same building or landscape, floor, backdrop, structure, time of day and light.'
   if(track==='broll')return '\nLOCATION LOCK: this shot happens in the same region, time of day, weather and light as the attached set photo, in that place or in its real surroundings. Do not copy the framing of the photo.'+(hasAudience&&!houseView?' Never show the audience area or empty seats: frame another part of the place.':'')
   // A foto de cenário é do lugar vazio; sem isto as cadeiras saem vazias quando a câmera olha para o público.
-  const crowd=hasAudience?' FULL HOUSE: this is a live show with its audience present. Whenever any part of the audience area, seats, floor or balconies is visible, even dark or out of focus, it is packed with people facing the stage: never empty seats, empty rows or an empty floor. The set photo without people shows only the place, not the attendance.':''
+  const onStage=close&&!facesHouse&&track!=='audience'
+  const crowd=hasAudience&&!onStage?' FULL HOUSE: this is a live show with its audience present. Whenever any part of the audience area, seats, floor or balconies is visible, even dark or out of focus, it is packed with people facing the stage: never empty seats, empty rows or an empty floor. The set photo without people shows only the place, not the attendance.':''
   const identity=' Reference photos of the singer, the band and the microphone give ONLY faces, bodies, clothing and instruments: completely ignore the place, landscape, buildings, vehicles, people and light behind them, even when they show a different stage.'
   const unseen=' If the set photo is an interior, every direction of the camera shows that same interior: no sky, daylight, mountains, field, grass, fence or open-air stage. If it is outdoors, keep that same landscape. Any part of the place the photos do not show stays dark and out of focus, never a different place.'
   const house=houseView&&track==='audience'?' The attached audience photo gives only the look of the hall and its light: do not copy its camera position on the stage.':houseView?' The attached photo looking out to the audience shows the opposite side of this same place: use it only for what is in front of the stage, never behind the performers when the camera faces the stage.':''
@@ -113,7 +120,10 @@ export function locationPrompt(track:PreviewScene['track'],houseView:boolean,has
   // Sem dizer o lado, o gerador põe a plateia atrás dos músicos, como se tocassem de costas para ela.
   const side=track==='audience'||!hasAudience?'':' AUDIENCE SIDE: the singer and every band member perform facing the audience, which is only in front of the stage. '+(facesHouse
     ?'This camera is behind the performers looking out: they are seen from behind, and the crowd beyond them faces the camera.'
-    :'This camera looks toward the stage: behind the performers there is only the back of the stage and its backdrop, never any crowd, seats or balcony behind them. If the crowd appears, it is in the foreground between the camera and the stage, seen from behind.')
+    :'This camera looks toward the stage: behind the performers there is only the back of the stage and its backdrop, never any crowd, seats or balcony behind them. '+(onStage
+      // As fotos de palco têm cabeças do público embaixo; no close elas saíam entre o cantor e a banda, com ele no meio da plateia.
+      ?'CLOSE SHOT: the camera is up on the stage with the performer, and the whole audience is behind the camera, out of frame: no spectators, heads, shoulders, raised hands, phones or barricade anywhere in the image. From the performer back to the rest of the band there is only the same continuous stage floor and equipment. The attached full-stage photo was taken from the audience: never copy the heads and barricade at the bottom of it. Any stands behind the stage stay dark and out of focus.'
+      :'If the crowd appears, it is in the foreground between the camera and the stage, seen from behind.'))
   return lock+identity+unseen+house+crowd+side+cast
 }
 /** Quem está atrás do cantor também tem rosto: a prancha da banda vai junto e o texto proíbe músico inventado. */
@@ -122,8 +132,14 @@ export function bandPrompt(layout:StageLayout):string{
   if(!names.length)return ''
   return `\nBAND LOCK: the attached band sheet shows the only musicians of this video: ${names.join('; ')}. Any musician visible in the frame, even small, partly hidden or out of focus in the background, is one of these exact people, with the same face, skin tone, hair, beard, hat or cap, clothing and instrument as in the sheet, at their own position on the stage. Never invent, replace, duplicate or add a musician, and never swap instruments between them. Do not reproduce the sheet itself, its panels, names or plain background. If the shot does not call for the band, keep them out of the frame.`
 }
+/** Onde o palco acaba: três metros à frente de quem está mais perto do público, sem passar do público marcado no mapa. */
+function stageFrontEdge(layout:StageLayout):number{
+  const cast=Math.min(...layout.entities.filter(e=>e.kind!=='audience').map(e=>e.position.y),0)
+  const crowd=layout.entities.filter(e=>e.kind==='audience'&&e.position.y<cast).map(e=>e.position.y)
+  return crowd.length?Math.max(cast-3,(cast+Math.max(...crowd))/2):cast-3
+}
 export function spatialPrompt(layout:StageLayout,camera:StageCamera) {
   const positions=layout.entities.map(e=>`${e.name} at world position X=${e.position.x.toFixed(2)}, Y=${e.position.y.toFixed(2)}, height=${e.position.z.toFixed(2)}, orientation=${e.rotation} degrees`).join('; ')
   const visible=projectEntities(layout,camera).map(p=>`${p.entity.name}: guide silhouette ${guideColor(layout,p.entity)}, screen horizontal ${Math.round(p.base.x*100)}% from left, ground contact at ${Math.round(p.base.y*100)}% from top, depth ${p.depth.toFixed(1)}m`).join('; ')
-  return `Spatial layout reference: fixed set coordinates, X left/right from stage front, Y depth toward stage rear. ${positions}. Camera ${camera.name}: X=${camera.position.x.toFixed(2)}, Y=${camera.position.y.toFixed(2)}, height=${camera.position.z.toFixed(2)}, looking toward (${camera.target.x},${camera.target.y},${camera.target.z}), vertical FOV ${camera.fov} degrees. Visible projection: ${visible||'environment only'}. The guide's colors identify subjects only, never clothing or lighting. Subjects outside the camera view stay in their real world positions, not moved into frame. Preserve physical positions, identities and scenery from references. Render one photographic shot from the selected camera; do not reproduce guide markers, diagrams, writing, borders or collage.`
+  return `Spatial layout reference: fixed set coordinates in meters, X left/right from the center of the stage, Y growing toward the rear of the stage. The front edge of the stage is at Y=${stageFrontEdge(layout).toFixed(2)}: everyone listed here is behind that edge, up on the stage floor, except the audience, which is always beyond it. ${positions}. Camera ${camera.name}: X=${camera.position.x.toFixed(2)}, Y=${camera.position.y.toFixed(2)}, height=${camera.position.z.toFixed(2)}, looking toward (${camera.target.x},${camera.target.y},${camera.target.z}), vertical FOV ${camera.fov} degrees. Visible projection: ${visible||'environment only'}. The guide's colors identify subjects only, never clothing or lighting. Subjects outside the camera view stay in their real world positions, not moved into frame. Preserve physical positions, identities and scenery from references. Render one photographic shot from the selected camera; do not reproduce guide markers, diagrams, writing, borders or collage.`
 }

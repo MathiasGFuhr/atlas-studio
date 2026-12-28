@@ -4,6 +4,7 @@ import { beatStage, crowdSinging, stageDetailCameraName, type PreviewProject, ty
 import { instrumentEnglish, instrumentOf } from './instruments'
 import { englishOnly, stageNameInEnglish } from './promptLanguage'
 import { beatLightsPrompt } from './sceneRealism'
+import { seedHash } from './shotGrammar'
 
 /** Frases fixas do Atlas que o texto de atuação já diz melhor; repetidas, só tiram peso do principal. */
 const REPEATED = [
@@ -16,7 +17,7 @@ const REPEATED = [
 const LIGHTS = /The stage lights play in time with the music[\s\S]*?full blackout\.?/i
 
 const KEPT = 'with exactly the people and objects already in view'
-const FRAME = `Bring the supplied opening frame to life in one continuous take: the same faces, wardrobe, instruments, objects, set and light, ${KEPT}.`
+const FRAME = `The supplied opening frame comes to life in one continuous take: the same faces, wardrobe, instruments, objects, set and light, ${KEPT}.`
 const REAL_FOOTAGE = 'Real camera footage: natural speed, weight and physics; faces, hands, instruments and objects keep their shape and stay present for the whole shot.'
 
 /**
@@ -25,10 +26,48 @@ const REAL_FOOTAGE = 'Real camera footage: natural speed, weight and physics; fa
  */
 const FRAMING = /\b(?:\d+ ?mm|close|close-?ups?|tight|portraits?|frames?|framed|framing|shots?|chest-up|waist-up|lens|macro|profile|three-quarter|composition|foreground|large|detail|mouth|lips?|lipsync|jaw|teeth|grille|microphones?|mic|camera|dolly|push(?:es|ing)?(?:-in)?|zoom\w*|pull(?:s|ing)?|focus|tripod|handheld|pan|tilt|slide|drift|arc|orbit|approach\w*|synchroni\w+|audio)\b/i
 const INWARD = /\b(?:push\w*|dolly|zoom\w*|close|closer|closing|inward|forward|advanc\w*|approach\w*|toward|towards|in on|move in|ease in|glide in|crawl)\b/i
-/** O movimento pedido vira um dos que mantêm a distância: aproximar é o que levava o quadro até a boca. */
-function singerCamera(text: string, who: string): string {
-  // "as his eyes lift" fala do cantor, não da câmera.
-  const asked = text.replace(/\b(?:as|while|until|when)\b[^.;]*/gi, '')
+
+type CameraMove = 'slide' | 'arc' | 'rise' | 'float' | 'handheld'
+/** Movimentos de equipamento de cinema, curtos e contínuos. Todos mantêm a distância: aproximar é o que levava o quadro até a boca. */
+const MOVES: Record<CameraMove, (pace: string, side: string, subject: string) => string> = {
+  slide: (pace, side) => `a ${pace} slider move travels ${side}, the background gliding behind in soft parallax`,
+  arc: (pace, side, subject) => `a ${pace} arc curves a few degrees ${side} around ${subject}, the background turning gently behind`,
+  rise: (pace) => `a ${pace} crane move rises smoothly, the background shifting gently behind`,
+  float: (pace, side) => `a ${pace} Steadicam move floats ${side}, smooth and weightless`,
+  handheld: (pace) => `a ${pace} handheld move breathes with the music`,
+}
+/** Câmera parada não existe: sem um movimento reconhecido, a própria cena escolhe um, sempre o mesmo para ela. */
+function cameraMove(asked: string, seed: string, subject: string, pool: readonly CameraMove[] = ['slide', 'arc', 'rise', 'float']): string {
+  const named: [RegExp, CameraMove][] = [
+    [/\b(?:arc|orbit\w*|circl\w*|curv\w*)\b/i, 'arc'],
+    [/\b(?:slid\w*|lateral\w*|sideways|sidestep|drift\w*|track\w*|pan|glid\w*|travel\w*)\b/i, 'slide'],
+    [/\b(?:ris\w*|rais\w*|lift\w*|tilt\w*|crane)\b/i, 'rise'],
+    [/\b(?:handheld|sway\w*)\b/i, 'handheld'],
+    [/\b(?:steadicam|float\w*)\b/i, 'float'],
+  ]
+  const pick = seedHash(seed + ':camera')
+  const move = (INWARD.test(asked) ? undefined : named.find(([words]) => words.test(asked))?.[1]) ?? pool[pick % pool.length]!
+  const pace = /\b(?:fast|quick\w*|energetic|confident\w*|decisive\w*|driving|rhythmic)\b/i.test(asked) ? 'confident' : 'slow'
+  const side = Math.floor(pick / pool.length) % 2 ? 'from left to right' : 'from right to left'
+  return `Camera: ${MOVES[move](pace, side, subject)}, always at the same distance from ${subject}.`
+}
+// "as his eyes lift" fala de quem está em cena, não da câmera.
+const cameraOnly = (text: string) => text.replace(/\b(?:as|while|until|when)\b[^.;]*/gi, '')
+const singerCamera = (text: string, who: string, seed: string) => cameraMove(cameraOnly(text), seed, who)
+
+const STILL_CAMERA = /^(?:the )?(?:camera[:,]?\s*)?(?:(?:is|stays?|remains?) )?(?:hold|lock|locked|stay|still|static|fixed|steady|planted|keep (?:the )?(?:[\w-]+ ){0,4}(?:camera|frame|shot)\b[^,.]*\b(?:fixed|still|locked|planted|steady))\b|\b(?:camera hold|camera (?:is )?locked|tripod|rack focus|completely still)\b/i
+const THEN_MOVES = /\bwith\b[^.;]*\b(?:drift|push(?:-in)?|handheld|sway|slide|dolly|movement)\b|\b(?:and|then|before)\s+(?:\w+ly\s+)?(?:slid|eas|drift|push|track|glid|pan|tilt|ris|lift|mov|doll|pull|creep)(?:e|es|ing|s|y)?\b/i
+/** "Hold the angle with a slow push-in" se move; "Hold the crane fixed" não. */
+const stillCamera = (text: string) => STILL_CAMERA.test(text.trim()) && !THEN_MOVES.test(cameraOnly(text))
+/** O gesto que vinha na mesma frase da câmera parada: "Keep the camera fixed as the stick lands". */
+function gestureOf(text: string): string {
+  const gesture = text.match(/\b(?:(?:as|while)\s+|and\s+(?=let\b))(.+)$/i)?.[1]?.trim() ?? ''
+  return gesture && sentence(gesture.charAt(0).toUpperCase() + gesture.slice(1))
+}
+const sentences = (text: string) => text.split(/(?<=[.!?])\s+/).filter((part) => key(part))
+/** Câmera da 2.0.161, que ficava parada quando o pedido era aproximar: só serve para reconhecer vídeos já pagos. */
+function heldSingerCamera(text: string, who: string): string {
+  const asked = cameraOnly(text)
   const distance = `at the same distance from ${who} for the whole take`
   if (!INWARD.test(asked)) {
     if (/\b(?:slid\w*|lateral\w*|sideways|sidestep|drift\w*|arc|orbit\w*|track\w*|pan)\b/i.test(asked)) return `Camera: slides gently sideways, ${distance}.`
@@ -56,9 +95,25 @@ function englishScene(p: PreviewProject, original: PreviewScene) {
   return { ...s, written: REPEATED.reduce((text, rule) => text.replace(rule, ''), s.videoPrompt).replace(LIGHTS, '') }
 }
 
+/** Troca a câmera parada por `move` e guarda o gesto da mesma frase. Sem câmera nenhuma na cena, `move` entra. */
+function withMovingCamera(s: ReturnType<typeof englishScene>, move: string): ReturnType<typeof englishScene> {
+  const stopped = s.motion.flatMap((m) => sentences(m.camera)).filter(stillCamera).map(key)
+  const written = sentences(s.written).flatMap((part) => stopped.includes(key(part)) ? []
+    : stillCamera(part) && /\b(?:camera|frame|framing|shot|angle|composition|diagonal|tripod|crane|focus)\b/i.test(part) ? [gestureOf(part)] : [part]).join(' ')
+  const motion = s.motion.map((m) => {
+    const parts = sentences(m.camera)
+    if (!parts.some(stillCamera)) return m
+    const kept = parts.filter((part) => !stillCamera(part)).map(sentence)
+    const action = [...parts.filter(stillCamera).map(gestureOf), m.action].filter(Boolean).join(' ')
+    return { ...m, camera: [move, ...kept].join(' ').replace(/\.$/, ''), action }
+  })
+  const moves = motion.some((m) => m.camera) || /\b(?:camera|dolly|crane|handheld|slider|steadicam|tracking|push-in|pan|orbit|lateral|drift|slide)\b/i.test(written)
+  return { ...s, motion, written: moves ? written : `${move} ${written}` }
+}
+
 /** O que a cena pede, em inglês, com câmera e ação ditas uma vez só. */
-function sceneDirection(p: PreviewProject, original: PreviewScene, fallback: string): string {
-  const s = englishScene(p, original), { written } = s
+function sceneDirection(p: PreviewProject, original: PreviewScene, fallback: string, move = ''): string {
+  const read = englishScene(p, original), s = move ? withMovingCamera(read, move) : read, { written } = s
   const whole = coversScene(s)
   const motion = whole
     ? [s.motion[0].action && `Action: ${sentence(s.motion[0].action)}`, s.motion[0].camera && sentence(/^camera\b/i.test(s.motion[0].camera) ? s.motion[0].camera : `Camera: ${s.motion[0].camera}`)]
@@ -71,9 +126,13 @@ function sceneDirection(p: PreviewProject, original: PreviewScene, fallback: str
 const fallbackCamera = (s: PreviewScene) => beatStage(s) ? 'Camera: locked on a tripod.' : crowdSinging(s) ? 'Camera: gentle handheld sway.' : 'Camera: very slow, steady push-in.'
 /** O texto da cena como saía até a 2.0.160: serve para reconhecer vídeos já pagos. */
 export const formerSceneDirection = (p: PreviewProject, s: PreviewScene) => sceneDirection(p, s, fallbackCamera(s))
+/** O texto da cena como saía na 2.0.161, com câmera parada: também só reconhece vídeos já pagos. */
+export const heldSceneDirections = (p: PreviewProject, s: PreviewScene): string[] => s.track === 'singer'
+  ? ['the singer', 'the singers'].map((who) => singerDirection(p, s, who, heldSingerCamera))
+  : [withoutNegatives(formerSceneDirection(p, s))]
 
 /** Do plano cantado ficam só o gesto, o olhar e a luz; o quadro é o da imagem. */
-function singerDirection(p: PreviewProject, original: PreviewScene, who: string): string {
+function singerDirection(p: PreviewProject, original: PreviewScene, who: string, camera: (text: string, who: string, seed: string) => string = singerCamera): string {
   const s = englishScene(p, original), seen = new Set<string>()
   const timed = !coversScene(s)
   const cameras = new Set(s.motion.map((m) => key(m.camera)))
@@ -83,7 +142,7 @@ function singerDirection(p: PreviewProject, original: PreviewScene, who: string)
     .filter((part) => key(part).split(' ').length > 2 && !seen.has(key(part)) && seen.add(key(part))).map(sentence).join(' ')
   const actions = s.motion.map((m) => { const text = acting(m.action); return text && timed ? `${m.start.toFixed(2)}–${m.end.toFixed(2)}s: ${text}` : text })
   const action = [...actions, acting(s.written)].filter(Boolean).join(' ')
-  return [action && `Action: ${action}`, singerCamera(s.motion.map((m) => m.camera).join(' ').trim() || s.written, who)].filter(Boolean).join(' ')
+  return [action && `Action: ${action}`, camera(s.motion.map((m) => m.camera).join(' ').trim() || s.written, who, original.id)].filter(Boolean).join(' ')
 }
 
 /** Quem está em cena vem do palco. Só pelas palavras do plano, uma baterista descrita com "strumming" virava violonista. */
@@ -118,7 +177,8 @@ function playing(name: string): Playing | null {
 
 /** Texto do vídeo que vai para o ComfyUI: o quadro (no canto), a atuação guiada pelo áudio, a cena e o que se mantém. Só frases afirmativas. */
 export function buildPreviewComfyPrompt(p: PreviewProject, s: PreviewScene, preset?: string): string {
-  const direction = withoutNegatives(formerSceneDirection(p, s))
+  const [subject, pool]: [string, CameraMove[]?] = beatStage(s) ? ['the stage', ['slide', 'rise']] : crowdSinging(s) ? ['the audience', ['slide', 'float', 'handheld']] : s.track === 'band' ? ['the musician'] : ['the subject']
+  const direction = withoutNegatives(sceneDirection(p, s, '', cameraMove('', s.id, subject, pool)))
   const join = (...parts: string[]) => parts.filter(Boolean).join('\n')
   if (beatStage(s)) {
     const lights = withoutNegatives(sentence(s.videoPrompt.match(LIGHTS)?.[0] ?? beatLightsPrompt(null)))
@@ -126,7 +186,7 @@ export function buildPreviewComfyPrompt(p: PreviewProject, s: PreviewScene, pres
       lights, direction,
       'The whole distant stage stays in frame, small and at the same distance, for the entire shot. The tiny performers move naturally and the crowd sways gently with the music.',
       // Aqui a luz é o que muda: pedir para preservá-la a deixaria parada.
-      `Bring the supplied opening frame to life in one continuous take: the same place, stage, performers, crowd and framing, ${KEPT}. Only the brightness and sweep of the stage lights change, following the music.`,
+      `The supplied opening frame comes to life in one continuous take: the same place, stage, performers and crowd, ${KEPT}. In the scene, only the brightness and sweep of the stage lights change, following the music, while the camera keeps its gentle move.`,
       REAL_FOOTAGE,
     )
   }
@@ -150,7 +210,7 @@ export function buildPreviewComfyPrompt(p: PreviewProject, s: PreviewScene, pres
   if (s.track === 'singer') {
     const many = mode === 'duet', who = many ? 'the singers' : 'the singer'
     return join(
-      `One continuous take that starts on the supplied opening frame and keeps its composition to the end. ${many ? 'The singers stay' : 'The singer stays'} the same size in the picture from the first second to the last, with the same space around ${many ? 'their' : 'the'} head and shoulders and the same background in view. Same face, hair and clothes as the opening frame throughout.`,
+      `One continuous take that starts on the supplied opening frame, filmed by a camera that is always gently moving. ${many ? 'The singers stay' : 'The singer stays'} the same size in the picture from the first second to the last, with the same space around ${many ? 'their' : 'the'} head and shoulders and the same place behind. Same face, hair and clothes as the opening frame throughout.`,
       act, singerDirection(p, s, who), FRAME, REAL_FOOTAGE,
     )
   }

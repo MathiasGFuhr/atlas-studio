@@ -35,10 +35,11 @@ const ANGLES: Record<ShotFunction, readonly ShotAngle[]> = {
 /** Nos momentos grandes o cantor aparece dentro da banda, não sozinho no vazio. */
 const BAND_CONTEXT = ['band soft in the background behind the shoulders', 'one musician of the band softly visible beside them', 'band and stage lights in soft bokeh behind']
 
-const CALM = ['Gentle camera hold', 'Very slow dolly-in', 'Slow lateral drift']
-const STEADY = ['Subtle lateral slide', 'Slow dolly-in', 'Soft rack focus from the foreground to the eyes']
-const DRIVEN = ['Confident push-in', 'Short arc around the performer', 'Steady rise from chin level to eye level']
-const PULSING = ['Living handheld with a clear rhythmic pulse', 'Fast decisive push-in', 'Energetic arc around the performer']
+/** Câmera sempre em movimento e sempre à mesma distância: aproximar levava o vídeo a um close da boca. */
+const CALM = ['Slow lateral drift', 'Slow floating Steadicam move', 'Very slow arc around the performer']
+const STEADY = ['Subtle lateral slide', 'Short arc around the performer', 'Slow crane rise beside the performer']
+const DRIVEN = ['Confident lateral slide', 'Confident arc around the performer', 'Confident crane rise beside the performer']
+const PULSING = ['Living handheld with a clear rhythmic pulse', 'Quick lateral slide', 'Energetic arc around the performer']
 
 const LIGHTS = [
   'warm practical backlight tracing the hair',
@@ -48,7 +49,7 @@ const LIGHTS = [
   'hard top light with deep, clean shadows',
 ]
 
-function hash(text: string): number {
+export function seedHash(text: string): number {
   let h = 2166136261
   for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619)
   return h >>> 0
@@ -72,7 +73,7 @@ export function singerShots(
     const kind = TRIGGER_FUNCTION[beat.trigger ?? ''] ?? 'intimate'
     const use = uses.get(kind) ?? 0
     uses.set(kind, use + 1)
-    const pick = <T,>(pool: readonly T[], salt: string, at = use): T => pool[(hash(options.seed + salt) + at) % pool.length]!
+    const pick = <T,>(pool: readonly T[], salt: string, at = use): T => pool[(seedHash(options.seed + salt) + at) % pool.length]!
     const pool = beat.together ? ANGLES[kind].filter((a) => a !== 'profile') : ANGLES[kind]
     let angle = pick(pool, kind + ':framing')
     if (angle === previous) angle = pick(pool, kind + ':framing', use + 1)
@@ -86,7 +87,7 @@ export function singerShots(
       framing,
       movement: pick(movements(kind, options.bpm), kind + ':movement'),
       // Uma luz por função em cada clipe: a cena muda junto com a música, sem piscar entre planos iguais.
-      light: options.lightFromIdea ? '' : LIGHTS[hash(options.seed + 'light:' + kind) % LIGHTS.length]!,
+      light: options.lightFromIdea ? '' : LIGHTS[seedHash(options.seed + 'light:' + kind) % LIGHTS.length]!,
     }
   })
 }

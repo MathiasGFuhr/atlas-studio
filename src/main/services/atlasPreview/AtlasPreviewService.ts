@@ -18,9 +18,11 @@ import { getFlowMusicSnapshot,analyzeFlowMusic } from '../flow/FlowMusicPlanServ
 import { DEFAULT_PREVIEW_IMAGE_MODEL, previewName, StageLayoutSchema,automationBlocksAiEdits,automaticFrameQueue, automationRunning,dependentReferenceJobs,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,beatStage,type PreviewAutomaticConfig,type PreviewAutomation,type PreviewCaption,type PreviewReferenceJob,type PreviewReferenceRegenerateInput,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
-import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt,cameraFacesHouse,bandPrompt, spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
+import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt,cameraFacesHouse,closeOnPerformer,bandPrompt, spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { ensureSceneTiming,inspectPreviewMontage,planGapClose,planHiddenTrims,planShortGapRepairs,previewMontageGaps,productionManifest } from '../../../shared/atlasPreview/timeline'
 import { renderStageGuide } from './stageGuide'
+import { directorRulesPrompt } from '../../../shared/atlasPreview/directorRules'
+import { previewNeuralMemories } from './previewNeuralMemories'
 import { cameraPrompt,sceneAngle,sceneCamera,SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { BROLL_PROMPT,REALISM_PROMPT,stageFarPrompt,brollMayShowPerformance } from '../../../shared/atlasPreview/sceneRealism'
 import { fitPresentation,tellsStory } from '../../../shared/atlasPreview/presentations'
@@ -33,6 +35,7 @@ import { ownerStationGate } from '../security/ownerStationGate'
 import { extraImageLimit } from '../../../shared/atlasPreview/imageReview'
 import { REVIEW_BATCH, type PreviewImageReviewer } from './previewImageReview'
 import { acceptReference,prepareReferenceRedos,prepareSceneRedos,recordReferenceReview,recordSceneReview,referencesForPerson,referencesToReview,scenesToReview,settleSceneRedos } from './previewAutoReview'
+import { readJsonDurable, tryReadJsonDurable, writeJsonDurable, writeJsonFsync } from './durableJson'
 
 const root=()=>path.join(getUserDataPath(),'atlas-preview')
 const safeId=(id:string)=>{if(!/^[a-zA-Z0-9_-]{1,96}$/.test(id))throw new Error('ID de Preview inválido.');return id}
@@ -61,8 +64,14 @@ function copyTo(id:string,source:string,kind:'images'|'references'|'audio'):stri
 }
 const clampCoord=(v:number,min:number,max:number)=>Math.min(max,Math.max(min,v))
 function read(id:string):PreviewProject {
-  const p=JSON.parse(fs.readFileSync(planFile(id),'utf8')) as PreviewProject
-  if(p.schemaVersion!==1||p.id!==id)throw new Error('Projeto Preview inválido.')
+  const isValid=(v:unknown):v is PreviewProject=>Boolean(v&&typeof v==='object'&&(v as PreviewProject).schemaVersion===1&&(v as PreviewProject).id===id)
+  let p:PreviewProject
+  try{
+    p=readJsonDurable(planFile(id),isValid)
+  }catch(err){
+    if(err instanceof Error&&err.message.includes('Conteúdo JSON inválido'))throw new Error('Projeto Preview inválido.')
+    throw err
+  }
   // Legacy plans keep their approved images and timing; normalize video engine and stage names.
   for(const scene of p.scenes)scene.engine=resolvePreviewVideoEngine(scene)
   if(Array.isArray(p.layouts))p.layouts=p.layouts.map(normalizeStageLayout)
@@ -99,24 +108,21 @@ export function ideasFromOtherPreviews(id:string,limit=12):string[]{
 }
 /** Mudar a montagem invalida a aprovação e abandonaria um lote já pago no meio do caminho. */
 export function assertVideosIdle(id:string){
-  let state:{status?:string;batch?:unknown}
-  try{state=JSON.parse(fs.readFileSync(path.join(projectDir(id),'video-production','state.json'),'utf8'))}catch{return}
+  const state=tryReadJsonDurable<{status?:string;batch?:unknown}>(path.join(projectDir(id),'video-production','state.json'))
+  if(!state)return
   if(state.status==='running'||state.batch)throw new Error('Os vídeos desta montagem estão em produção. Espere o lote terminar ou encerre-o em Produzir vídeos antes de alterar a montagem.')
 }
 /** Vídeo pronto foi pago com o tempo atual da cena. */
 function scenesWithVideo(id:string):Set<string>{
-  try{
-    const state=JSON.parse(fs.readFileSync(path.join(projectDir(id),'video-production','state.json'),'utf8')) as {scenes?:{sceneId:string;video?:unknown}[]}
-    return new Set((state.scenes??[]).filter(s=>s.video).map(s=>s.sceneId))
-  }catch{return new Set()}
+  const state=tryReadJsonDurable<{scenes?:{sceneId:string;video?:unknown}[]}>(path.join(projectDir(id),'video-production','state.json'))
+  return new Set((state?.scenes??[]).filter(s=>s.video).map(s=>s.sceneId))
 }
 function save(p:PreviewProject,bump=false):PreviewProject {
   if(bump)assertVideosIdle(p.id)
   for(const scene of p.scenes)scene.engine=resolvePreviewVideoEngine(scene)
   if(bump){p.revision++;p.approvedRevision=null}
   p.updatedAt=now()
-  const target=planFile(p.id);fs.mkdirSync(path.dirname(target),{recursive:true})
-  const tmp=target+'.'+randomUUID()+'.tmp';fs.writeFileSync(tmp,JSON.stringify(p,null,2));fs.renameSync(tmp,target)
+  writeJsonDurable(planFile(p.id),p)
   return p
 }
 function checkRevision(p:PreviewProject,expected:number) {if(p.revision!==expected)throw new Error('A montagem mudou. Reabra os dados antes de aplicar a alteração.')}
@@ -524,9 +530,8 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     p.approvedRevision=p.revision
     const manifest=productionManifest(p)
     if(!fs.existsSync(manifest.masterPath)||manifest.scenes.some(s=>!fs.existsSync(s.framePath)))throw new Error('Há arquivos faltando no plano. Restaure a mídia antes de aprovar.')
-    const dir=path.join(projectDir(id),'manifests');fs.mkdirSync(dir,{recursive:true})
-    const final=path.join(dir,'revision-'+p.revision+'.json'),temp=final+'.'+randomUUID()+'.tmp'
-    fs.writeFileSync(temp,JSON.stringify(manifest,null,2));fs.renameSync(temp,final)
+    const dir=path.join(projectDir(id),'manifests')
+    writeJsonFsync(path.join(dir,'revision-'+p.revision+'.json'),manifest)
     return save(p)
   }
   return save(p,true)
@@ -618,11 +623,16 @@ function ensureFlow(p:PreviewProject){
   return batch
 }
 export function ensurePreviewVideoFlow(id:string,revision:number){const p=read(id);checkRevision(p,revision);return ensureFlow(p)}
+/** Regras que a pessoa salvou. Leia antes de abrir o plano: entre abrir e gravar não pode haver espera. */
+async function savedRules(id:string):Promise<string[]>{
+  return (await previewNeuralMemories(read(id))).fixedRules
+}
 export async function generatePreviewImages(id:string,expected:number,sceneIds:string[],confirmedPaidRun:boolean,uploadConsent:boolean,automatic=false):Promise<PreviewProject>{
   if(!automatic)await waitForAutomaticSend(id)
   if(active.has(id))throw new Error('Já existe um envio em preparação para este Preview.')
   active.add(id)
   try{
+    const fixedRules=await savedRules(id)
     const p=syncPreview(id);checkRevision(p,expected)
     if(!automatic&&automationBlocksAiEdits(p.automation))throw new Error('Espere o visual do clipe ficar pronto antes de gerar cenas.')
     if(!confirmedPaidRun)throw new Error('Confirme a geração no Flow antes de enviar as cenas.')
@@ -661,7 +671,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       if(s.track==='audience'&&setRef&&houseRef&&explicitRefs.has(houseRef))explicitRefs.delete(setRef)
       const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
       const hasCrowd=p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience')
-      const place=far?stageFarPrompt(hasCrowd):hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),hasCrowd,cameraFacesHouse(camera),story):''
+      const place=far?stageFarPrompt(hasCrowd):hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),hasCrowd,cameraFacesHouse(camera),story,!!angle||closeOnPerformer(layout,camera,s.track)):''
       // Vale também para B-roll do Chat ou escrito à mão; só cede quando alguém anexou a foto do cantor ou da banda.
       const brollLock=broll&&!far&&!brollMayShowPerformance(p.automation?.config.presentation)&&!p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='singer'||r.role==='band'))
       const objectNames=(p.automation?.references??[]).filter(j=>isObjectReferenceKey(j.key)&&j.referenceId&&explicitRefs.has(j.referenceId)).map(j=>j.title)
@@ -676,7 +686,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand)+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):''),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand)+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):'')+directorRulesPrompt(fixedRules,{track:s.track,story,wholeStage:far}),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}
@@ -821,7 +831,7 @@ function syncReferenceJobs(p:PreviewProject){
   }
   if(changed)save(p)
 }
-async function queueReferenceWave(p:PreviewProject,jobs:PreviewReferenceJob[]){
+async function queueReferenceWave(p:PreviewProject,jobs:PreviewReferenceJob[],fixedRules:readonly string[]){
   const batch=ensureFlow(p),layout=stage(p,p.layoutId),created:string[]=[]
   try{
     for(const job of jobs){
@@ -832,7 +842,8 @@ async function queueReferenceWave(p:PreviewProject,jobs:PreviewReferenceJob[]){
         const camera=layout.cameras.find(c=>c.id===job.cameraId)!
         if(!camera)throw new Error('Câmera de referência não encontrada.')
         registered.push(flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:guideFile(p,layout,camera),name:'Guia espacial · '+camera.name,type:'cenario',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true}).id)
-        prompt+='\n'+spatialPrompt(layout,camera)
+        // Só nas fotos com o elenco no palco: nas folhas de rosto, objeto e cenário vazio a regra traria gente e lugar.
+        prompt+='\n'+spatialPrompt(layout,camera)+directorRulesPrompt(fixedRules,{track:'broll',wholeStage:true})
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(s=>s.id))
       const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:prompt,videoPrompt:'',refOverrides:{selectionMode:'exact',includeIds:[...new Set(registered)],excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
@@ -966,11 +977,13 @@ async function sendReferencesWhileWriting(id:string,writing:Promise<unknown>):Pr
     while(!finished&&!pauseRequested.has(id)){
       await ownerStationGate.assertAllowed()
       if(finished||pauseRequested.has(id))return
+      const fixedRules=await savedRules(id)
+      if(finished||pauseRequested.has(id))return
       const p=read(id),a=p.automation!
       syncReferenceJobs(p)
       if(a.references.every(j=>j.status==='ready')||a.references.some(j=>j.status==='failed'||j.status==='uncertain'))return
       const next=nextReferenceWave(a)
-      if(next.length)await queueReferenceWave(p,next)
+      if(next.length)await queueReferenceWave(p,next,fixedRules)
       let timer:ReturnType<typeof setTimeout>|undefined
       await Promise.race([end,new Promise<void>(resolve=>{timer=setTimeout(resolve,1800);timer.unref?.()})])
       clearTimeout(timer)
@@ -1018,9 +1031,15 @@ async function advanceAutomatic(id:string){
     if(a.references.some(j=>j.status==='failed'||j.status==='uncertain'))throw new Error('Uma referência não foi concluída. Confira o estado no Flow e retome quando estiver pronto.')
     if(a.references.some(j=>j.status==='queued'||j.status==='running'))return
     if(a.references.every(j=>j.status==='ready')){if(!await reviewReferences(id))bindGeneratedReferences(read(id));return}
-    const next=nextReferenceWave(a)
-    if(!next.length)throw new Error('Não foi possível resolver as dependências das referências.')
-    active.add(id);try{await queueReferenceWave(p,next)}finally{active.delete(id)}
+    if(!nextReferenceWave(a).length)throw new Error('Não foi possível resolver as dependências das referências.')
+    active.add(id)
+    try{
+      const fixedRules=await savedRules(id)
+      if(pauseRequested.has(id))return
+      p=read(id)
+      const next=nextReferenceWave(p.automation!)
+      if(next.length)await queueReferenceWave(p,next,fixedRules)
+    }finally{active.delete(id)}
     return
   }
   if(settleSceneRedos(p))save(p,true)

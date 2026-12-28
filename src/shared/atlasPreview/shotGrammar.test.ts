@@ -37,6 +37,13 @@ describe('planos do cantor nascem da música', () => {
     expect(chorus.movement).not.toBe(verse.movement)
   })
 
+  it('a câmera do cantor sempre se move, sem aproximar do rosto', () => {
+    for (const bpm of [64, 96, 140]) for (const seed of ['projeto-a', 'projeto-b', 'c']) for (const { movement } of direct(seed, { bpm })) {
+      expect(movement).toMatch(/lateral|slide|arc|crane|Steadicam|handheld/)
+      expect(movement).not.toMatch(/hold|focus|push|dolly|zoom/i)
+    }
+  })
+
   it('sem banda nenhum plano cita músicos', () => {
     for (const shot of direct('projeto-a', { withBand: false })) expect(shot.framing).not.toMatch(/band|musician/i)
   })

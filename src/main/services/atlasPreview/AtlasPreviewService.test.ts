@@ -10,7 +10,7 @@ const mocks=vi.hoisted(()=>({
   createBatch:vi.fn(),getBatch:vi.fn(),getScene:vi.fn(),addScene:vi.fn(),startBatch:vi.fn(),approve:vi.fn(),register:vi.fn(),
   reconcileSceneImage:vi.fn(),acknowledgeSceneReconciliation:vi.fn(),
   removeProject:vi.fn(),editors:vi.fn(),editorAssets:vi.fn(),listBatches:vi.fn(),
-  musicPlan:vi.fn(),cast:vi.fn(),source:vi.fn(),track:vi.fn(),projects:vi.fn(),tracks:vi.fn()
+  musicPlan:vi.fn(),cast:vi.fn(),source:vi.fn(),track:vi.fn(),projects:vi.fn(),tracks:vi.fn(),memories:vi.fn()
 }))
 vi.mock('../../paths',()=>({getUserDataPath:()=>mocks.root}))
 vi.mock('../../repositories/projectRepository',()=>({projectRepository:{get:mocks.source,list:mocks.projects,remove:mocks.removeProject,create:()=>{mocks.created++;return{id:'isolated-flow'}}}}))
@@ -19,7 +19,7 @@ vi.mock('../../repositories/musicRepository',()=>({musicRepository:{get:mocks.tr
 vi.mock('../../repositories/flowImagesRegistry',()=>({flowImagesRegistry:{registerImage:mocks.register}}))
 vi.mock('../../repositories/flowVideoRepository',()=>({flowVideoRepository:{listBatches:mocks.listBatches,getBatch:mocks.getBatch,getScene:mocks.getScene}}))
 vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{createBatch:mocks.createBatch,addScene:mocks.addScene,startBatch:mocks.startBatch,approveSceneImage:mocks.approve,reconcileSceneImage:mocks.reconcileSceneImage,acknowledgeSceneReconciliation:mocks.acknowledgeSceneReconciliation}}))
-vi.mock('../liveDirector/LiveDirectorService',()=>({readArtistCastForChannel:mocks.cast}))
+vi.mock('../liveDirector/LiveDirectorService',()=>({readArtistCastForChannel:mocks.cast,readNeuralMemoriesForShow:mocks.memories}))
 vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
@@ -38,6 +38,7 @@ beforeEach(()=>{
   mocks.source.mockReturnValue({id:'source',workspace:'music',channelId:'channel',channelName:'Artista',name:'Show'})
   mocks.track.mockReturnValue({id:'track',projectId:'source',name:'Música',originalPath:mocks.audio})
   mocks.cast.mockReturnValue(null)
+  mocks.memories.mockResolvedValue({block:'',count:0,fixedRules:[]})
   mocks.projects.mockReturnValue([])
   mocks.tracks.mockReturnValue([])
   const batch=()=>({id:'batch',projectId:'isolated-flow',scenes:[...remoteScenes]})
@@ -971,6 +972,8 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
  })
  it('cenas da banda e do cantor ficam no lugar da foto de cenário e em cima do palco',async()=>{
    vi.useFakeTimers();castFixture()
+   const rule='proibido criar cantor fora do palco'
+   mocks.memories.mockResolvedValue({block:'- '+rule,count:1,fixedRules:[rule]})
    let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
    p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null},true,true)
    for(let i=0;i<40&&p.automation?.status!=='review';i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);p=syncPreview(p.id)}
@@ -982,7 +985,10 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
        expect(o.imagePrompt).toContain('LOCATION LOCK')
        expect(o.imagePrompt).toContain('ignore the place, landscape')
        expect(o.imagePrompt).toContain('stand ON the stage floor')
-       expect(o.imagePrompt).toContain('never empty seats')
+       // De perto, o público fica atrás da câmera: pedir plateia no quadro punha cabeças entre o cantor e a banda.
+       expect(o.imagePrompt).toContain('the camera is up on the stage')
+       expect(o.imagePrompt).not.toContain('FULL HOUSE')
+       expect(o.imagePrompt).toContain(rule)
        expect(o.refOverrides.includeIds.length).toBeLessThanOrEqual(5)
      }
    }
@@ -1014,8 +1020,12 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    expect(shotsFromOtherPreviews(p.id)).toEqual([])
    expect(openingsFromOtherPreviews(other.id).map(s=>s.title)).toEqual([p.scenes.find(s=>s.start<.05)!.title])
    expect(openingsFromOtherPreviews(p.id)).toEqual([])
+   // A regra vale também para as fotos de palco, que são o modelo de todas as cenas.
+   const reference=(key:string)=>mocks.addScene.mock.calls.map(c=>c[1].imagePrompt as string).find(t=>t.startsWith(p.automation!.references.find(r=>r.key===key)!.prompt))!
+   for(const key of ['front','rear','left','right'])expect(reference(key)).toContain(rule)
+   for(const key of ['stage','singer'])expect(reference(key)).not.toContain(rule)
    expect(sent('broll').length).toBeGreaterThan(0)
-   for(const o of sent('broll')){expect(o.imagePrompt).not.toContain('stand ON the stage floor');expect(o.imagePrompt).toContain('B-ROLL LOCK')}
+   for(const o of sent('broll')){expect(o.imagePrompt).not.toContain(rule);expect(o.imagePrompt).not.toContain('stand ON the stage floor');expect(o.imagePrompt).toContain('B-ROLL LOCK')}
    for(const track of ['band','singer','audience','broll'])for(const o of sent(track))expect(o.imagePrompt).toContain('REALISM: this is a real photograph')
    for(const track of ['band','singer','audience'])for(const o of sent(track))expect(o.imagePrompt).not.toContain('B-ROLL LOCK')
    expect(p.automation!.references.find(r=>r.key==='band')!.prompt).toContain('Remove any place shown in the attached sheet')
@@ -1311,5 +1321,21 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=await patchPreview(p.id,p.revision,{kind:'imageModel',imageModel:'Nano Banana 2.1'})
    p=resumeAutomaticPreview(p.id,p.revision,true,true)
    expect(p.automation?.status).toBe('frames')
+ })
+
+ it('recupera automaticamente plan.json preenchido com bytes nulos a partir de plan.json.bak',async()=>{
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
+   p=await patchPreview(p.id,p.revision,{kind:'mode',mode:'assisted'})
+   const planPath=path.join(mocks.root,'atlas-preview',p.id,'plan.json')
+   const bakPath=planPath+'.bak'
+   expect(fs.existsSync(bakPath)).toBe(true)
+
+   // Simula queda repentina no NTFS que zera plan.json mantendo o tamanho
+   fs.writeFileSync(planPath,Buffer.alloc(352_070,0))
+   const recovered=readPreviewPlan(p.id)
+   expect(recovered.id).toBe(p.id)
+   expect(catalogPreview().previews.some(item=>item.id===p.id)).toBe(true)
+   // Arquivo principal restaurado em disco
+   expect(JSON.parse(fs.readFileSync(planPath,'utf8')).id).toBe(p.id)
  })
 })

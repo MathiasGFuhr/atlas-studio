@@ -1,5 +1,5 @@
 import { REALISM_MOTION } from './sceneRealism'
-import { buildPreviewComfyPrompt, formerSceneDirection } from './comfyPrompt'
+import { buildPreviewComfyPrompt, formerSceneDirection, heldSceneDirections } from './comfyPrompt'
 import type { ComfyBatchStatus, ComfyBatchView, ComfyJobStatus, ComfyTiming } from '../comfy'
 import { PREVIEW_TRACKS, selectedImage, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
 import { productionManifest } from './timeline'
@@ -19,6 +19,8 @@ export interface PreviewComfyProgress {
   outputDir?:string
   timing?:ComfyTiming
 }
+/** Placa do último lote de lipsync concluído. `off` só com o encerramento confirmado pela RunPod. */
+export interface PreviewComfyGpu { off:boolean; message?:string }
 export interface PreviewVideoScene {
   sceneId:string; number:number; title:string; track:PreviewTrack; engine:'comfy'|'flow'; start:number; end:number
   framePath:string; prompt:string; fingerprint:string; status:PreviewVideoStatus
@@ -33,6 +35,8 @@ export interface PreviewVideoProduction {
   /** Durable reservation; never repeat an ambiguous submission. */
   batch?:{engine:'comfy'|'flow'; token:string; id?:string; sceneIds:string[]; flowSceneIds?:Record<string,string>; location?:string; flowProjectId?:string}
   comfyProgress?:PreviewComfyProgress
+  /** Último lote de lipsync concluído; mostra o encerramento da GPU enquanto o Flow continua. */
+  comfyBatchId?:string; comfyGpu?:PreviewComfyGpu
   deliveryNumber:number
   comfyPreset?:string; flowModel?:string; comfySettingsKey?:string; flowSettingsKey?:string
 }
@@ -56,12 +60,14 @@ export function buildPreviewVideoPrompt(p:PreviewProject,s:PreviewScene,preset?:
   return [direction,continuity,s.track==='audience'?'Natural audience reactions timed to the musical energy; no invented dialogue.':s.track==='broll'?'Natural cinematic motion; no invented dialogue.':'',camera?`Starting camera: ${camera.name}.`:''].filter(Boolean).join('\n')
 }
 
-/** Marcas dos textos do ComfyUI anteriores: o longo, até a 2.0.139, e o que levava a câmera até a boca do cantor, até a 2.0.160. */
+/** Marcas dos textos do ComfyUI anteriores: o longo, até a 2.0.139; o que levava a câmera até a boca do cantor, até a 2.0.160; e o que parava a câmera, na 2.0.161. */
 const LONG_COMFY_PROMPT='Animate the exact approved first frame. Preserve every visible identity'
 const ZOOM_COMFY_PROMPT='Animate the exact approved first frame in one continuous shot'
-export const formerComfyPrompt=(prompt:string)=>prompt.includes(LONG_COMFY_PROMPT)||prompt.includes(ZOOM_COMFY_PROMPT)
+const STILL_COMFY_PROMPT='Bring the supplied opening frame to life in one continuous take'
+export const formerComfyPrompt=(prompt:string)=>[LONG_COMFY_PROMPT,ZOOM_COMFY_PROMPT,STILL_COMFY_PROMPT].some(mark=>prompt.includes(mark))
 /** O vídeo foi feito com o texto antigo desta mesma cena? Então a mudança é só do Atlas e não justifica pagar outra geração. */
 export function sameSceneInFormerPrompt(p:PreviewProject,prompt:string,s:PreviewScene):boolean {
+  if(prompt.includes(STILL_COMFY_PROMPT))return heldSceneDirections(p,s).some(text=>prompt.includes(text))
   if(prompt.includes(ZOOM_COMFY_PROMPT))return prompt.includes(formerSceneDirection(p,s))
   const motion=s.motion.map(m=>`${m.start.toFixed(2)}–${m.end.toFixed(2)}s: ${m.camera}; ${m.action}`).join('\n')
   return prompt.includes([s.videoPrompt.trim()||s.imagePrompt.trim()||s.title,motion].filter(Boolean).join('\n')+'\n'+LONG_COMFY_PROMPT)
@@ -79,6 +85,19 @@ export function planPreviewVideos(p:PreviewProject,preset?:string):PreviewVideoP
       status:skipped?'skipped':'waiting'}
   })
   return {previewId:p.id,revision:p.revision,status:'prepared',scenes,deliveryNumber:1}
+}
+/** Frase da tela de Vídeos quando a GPU já não tem trabalho; null enquanto houver lipsync por fazer. */
+export function lipsyncDoneText(state:PreviewVideoProduction|null):string|null {
+  const scenes=state?.scenes.filter(s=>s.status!=='skipped')??[]
+  const lipsyncs=scenes.filter(s=>s.engine==='comfy')
+  if(!state||state.batch?.engine==='comfy'||!lipsyncs.length||lipsyncs.some(s=>s.status!=='ready'))return null
+  const gpu=state.comfyGpu
+  const left=scenes.filter(s=>s.engine==='flow'&&s.status!=='ready').length
+  return [
+    gpu?.off?'Lipsyncs prontos, GPU desligada.':'Lipsyncs prontos.',
+    gpu?.off?null:gpu?.message,
+    left===0?null:left===1?'Falta só uma cena do Flow.':'Faltam só as cenas do Flow.',
+  ].filter(Boolean).join(' ')
 }
 const COMFY_JOB_STAGE_LABEL:Partial<Record<ComfyJobStatus,string>>={
   pending:'Aguardando no Atlas',

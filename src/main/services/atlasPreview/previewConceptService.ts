@@ -21,6 +21,7 @@ import { ensurePreviewMusicPlan } from './previewMusicPlan'
 import { readPreviewVoices } from './previewVoiceStore'
 import { previewNeuralMemories } from './previewNeuralMemories'
 import { getPreviewProjectDir, readPreviewPlan, syncPreview, ideasFromOtherPreviews, openingsFromOtherPreviews } from './AtlasPreviewService'
+import { tryReadJsonDurable, writeJsonDurable } from './durableJson'
 import { openingRule, type OpeningShot } from './previewOpening'
 import { formatAudioIntelligenceForPrompt } from './previewAudioIntelligence'
 import { looksFromOtherPreviews, mentionsClothes, sameLook, type PreviewLook } from './previewLooks'
@@ -38,19 +39,12 @@ const lastError = new Map<string, string>()
 const conceptFile = (id: string) => path.join(getPreviewProjectDir(id), 'concept.json')
 
 function read(id: string): Stored {
-  try {
-    return { ...EMPTY, ...(JSON.parse(fs.readFileSync(conceptFile(id), 'utf8')) as Partial<Stored>) }
-  } catch {
-    return { ...EMPTY }
-  }
+  const stored = tryReadJsonDurable<Partial<Stored>>(conceptFile(id))
+  return stored ? { ...EMPTY, ...stored } : { ...EMPTY }
 }
 
 function write(id: string, value: Stored): void {
-  const target = conceptFile(id)
-  const tmp = `${target}.${randomUUID()}.tmp`
-  fs.mkdirSync(path.dirname(target), { recursive: true })
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2))
-  fs.renameSync(tmp, target)
+  writeJsonDurable(conceptFile(id), value)
 }
 
 const withoutConcept = (config: PreviewAutomaticConfig): PreviewAutomaticConfig => {

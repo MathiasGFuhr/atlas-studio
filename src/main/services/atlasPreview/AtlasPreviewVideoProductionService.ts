@@ -20,6 +20,7 @@ import { runFfmpeg } from '../audio/ffmpeg'
 import { toAtlasMediaUrl } from '../media/localImageUrl'
 import { ownerStationGate } from '../security/ownerStationGate'
 import { getPreviewProjectDir, readPreviewPlan, ensurePreviewVideoFlow } from './AtlasPreviewService'
+import { hasDurableJson, readJsonDurable, writeJsonDurable, writeJsonFsync } from './durableJson'
 
 const root=(id:string)=>path.join(getPreviewProjectDir(id),'video-production')
 const statePath=(id:string)=>path.join(root(id),'state.json')
@@ -34,20 +35,22 @@ const message=(e:unknown)=>e instanceof Error?e.message:String(e)
 const exists=(f:string)=>{try{return fs.statSync(f).isFile()&&fs.statSync(f).size>0}catch{return false}}
 function read(id:string):PreviewVideoProduction|null{
   const file=statePath(id)
-  if(!fs.existsSync(file))return null
-  const value=JSON.parse(fs.readFileSync(file,'utf8')) as PreviewVideoProduction
-  if(value.previewId!==id||!Array.isArray(value.scenes))throw new Error('Estado da produção de vídeos inválido.')
-  return value
+  if(!hasDurableJson(file))return null
+  const isValid=(v:unknown):v is PreviewVideoProduction=>Boolean(v&&typeof v==='object'&&(v as PreviewVideoProduction).previewId===id&&Array.isArray((v as PreviewVideoProduction).scenes))
+  try{
+    return readJsonDurable(file,isValid)
+  }catch(err){
+    if(err instanceof Error&&err.message.includes('Conteúdo JSON inválido'))throw new Error('Estado da produção de vídeos inválido.')
+    throw err
+  }
 }
 function write(state:PreviewVideoProduction){
-  const file=statePath(state.previewId);fs.mkdirSync(path.dirname(file),{recursive:true})
-  const temp=file+'.'+randomUUID()+'.tmp'
-  fs.writeFileSync(temp,JSON.stringify(state,null,2));fs.renameSync(temp,file)
+  writeJsonDurable(statePath(state.previewId),state)
   return state
 }
 function archive(state:PreviewVideoProduction){
-  const dir=path.join(root(state.previewId),'history');fs.mkdirSync(dir,{recursive:true})
-  fs.writeFileSync(path.join(dir,`revision-${state.revision}-${randomUUID()}.json`),JSON.stringify(state,null,2))
+  const dir=path.join(root(state.previewId),'history')
+  writeJsonFsync(path.join(dir,`revision-${state.revision}-${randomUUID()}.json`),state)
 }
 async function exclusive<T>(id:string,fn:()=>Promise<T>):Promise<T>{
   if(locks.has(id))throw new Error('Aguarde a sincronização da produção de vídeos.')
@@ -157,8 +160,22 @@ function buildComfyProgress(view:ComfyBatchView):PreviewComfyProgress{
     ...(view.timing?{timing:view.timing}:{}),
   }
 }
+/** O encerramento da GPU continua depois do lote: lê a situação atual sem afirmar que desligou antes da confirmação. */
+function refreshComfyGpu(state:PreviewVideoProduction){
+  delete state.comfyGpu
+  const id=state.comfyBatchId
+  if(!id||state.batch?.engine==='comfy')return
+  try{
+    const setup=sqliteComfyStore.getBatchSetup?.(id)
+    if(setup?.podReleased||setup?.managedRunpod&&!setup.baseUrl){state.comfyGpu={off:true};return}
+    const closing=sqliteComfyStore.readManualPodCleanup().some(e=>e.batchId===id&&e.attempts===0)
+    const note=closing?'A GPU desliga em 1 minuto.':comfyQueueService.view(id)?.batch.lastError
+    state.comfyGpu={off:false,...(note?{message:note}:{})}
+  }catch{/* sem dados do lote, a tela só não fala da GPU */}
+}
 async function refresh(state:PreviewVideoProduction){
   const batch=state.batch
+  refreshComfyGpu(state)
   if(!batch){delete state.comfyProgress;return}
   if(!batch.id&&batch.location){
     if(batch.engine==='comfy')batch.id=comfyQueueService.listViews().find(v=>v.batch.outputDir===batch.location)?.batch.id
@@ -212,7 +229,10 @@ async function refresh(state:PreviewVideoProduction){
     if(remote.status==='paused'&&state.status==='running'){state.status='paused';stopSession(state.previewId)}
     if(remote.status==='running')settled=false
   }
-  if(settled){delete state.batch;delete state.comfyProgress}
+  if(settled){
+    delete state.batch;delete state.comfyProgress
+    if(batch.engine==='comfy'){state.comfyBatchId=batch.id;refreshComfyGpu(state)}
+  }
   if(state.status==='uncertain'){
     stopSession(state.previewId)
     if(!state.batch&&!state.scenes.some(s=>s.status==='uncertain')){state.status='paused';delete state.error}

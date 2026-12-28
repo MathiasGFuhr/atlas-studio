@@ -1,10 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { getUserDataPath } from '../../paths'
+import { tryReadJsonDurable } from './durableJson'
 
-const readJson=(file:string):Record<string,unknown>|null=>{
-  try{return JSON.parse(fs.readFileSync(file,'utf8')) as Record<string,unknown>}catch{return null}
-}
+const readJson=(file:string):Record<string,unknown>|null=>tryReadJsonDurable<Record<string,unknown>>(file)
 const children=(dir:string)=>{try{return fs.readdirSync(dir)}catch{return []}}
 const previewRoot=()=>path.join(getUserDataPath(),'atlas-preview')
 /** Montagens entregues por uma produção: a atual e as do histórico. */
