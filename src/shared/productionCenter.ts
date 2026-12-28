@@ -39,7 +39,7 @@ export function productionNavigationContext(pathname: string, search: string, ac
   if (/^\/musica\/faixas\/[^/]+$/.test(pathname)) tab = 'cuts'
   else if (pathname === '/musica/lipsync') tab = 'lipsync'
   else if (pathname === '/musica/flow/estudio' && params.get('projeto')) tab = 'flow'
-  else if (/^\/editor\/[^/]+$/.test(pathname)) tab = 'editor'
+  else if (pathname === '/editor' || /^\/editor\/[^/]+$/.test(pathname)) tab = 'editor'
   else if (pathname === '/musica/capas') tab = 'publication'
   else if (pathname === '/musica/prompts') tab = 'prompts'
   else if (pathname === '/shorts' || pathname.startsWith('/shorts/')) tab = 'shorts'

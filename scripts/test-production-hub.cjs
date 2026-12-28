@@ -43,8 +43,33 @@ async function main() {
     await route('/musica/flow/estudio?projeto=flow-1&aba=images&producao=music-1')
     await openTab('editor')
     await waitFor('document.body.textContent.includes("Montagens do projeto")')
+    assert.equal(await evaluate('document.body.textContent.includes("Clipe de O Céu Não Atrasou")'),true)
+    const shoot=async name=>{
+      if(!process.env.ATLAS_HUB_SCREENSHOTS)return
+      await sleep(250)
+      await win.webContents.capturePage() // janela oculta: a primeira captura traz o quadro anterior
+      await sleep(400)
+      fs.writeFileSync(path.join(process.env.ATLAS_HUB_SCREENSHOTS,name),(await win.webContents.capturePage()).toPNG())
+    }
+    await shoot('editor-tab.png')
     await clickText('Abrir editor')
     await route('/editor/editor-1?producao=music-1')
+    // A galeria aberta de dentro do projeto guarda o projeto e sempre oferece a volta.
+    await openTab('editor')
+    await waitFor('document.body.textContent.includes("Todas as montagens")')
+    await clickText('Todas as montagens')
+    await route('/editor?cantor=daniel&producao=music-1')
+    await waitFor('document.body.textContent.includes("Projetos de edição deste cantor.")')
+    await clickText('Cantores')
+    await route('/editor?producao=music-1')
+    await waitFor('document.body.textContent.includes("Livia Serafim")')
+    await shoot('editor-gallery.png')
+    await clickText('Voltar para o projeto')
+    await waitFor('document.body.textContent.includes("Montagens do projeto")')
+    await evaluate("window.testGo('/editor');true")
+    await waitFor('document.body.textContent.includes("Livia Serafim")')
+    await clickText('Projetos')
+    await route('/musica')
     await evaluate("window.testNamedArtworks.push({id:'auto-thumb',kind:'thumbnail',name:'thumb.png',width:1280,height:720,filePath:'D:/thumb.png',exists:true,previewUrl:null})")
     // Endereço antigo das artes: elas ficam na Publicação.
     await openTab('materials')

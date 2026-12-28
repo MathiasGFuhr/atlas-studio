@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getDb, initDatabase } from '../db/database'
+import { getUserDataPath } from '../paths'
 import { projectRepository } from './projectRepository'
 import { channelRepository } from './channelRepository'
 import { editorRepository } from './editorRepository'
@@ -50,6 +51,33 @@ describe('Central de produção — SQLite isolado',()=>{
     expect(()=>assertProductionFlowCanCreate(a.id)).toThrow()
     center.mutate(b.id,{kind:'link_flow',flowProjectId:other.id})
     expect(readProductionFlowLink(b.id)).toBe(other.id)
+  })
+  it('mostra no projeto a montagem do Atlas Preview e a do mesmo nome, sem gravar vínculo nem misturar cantores',()=>{
+    const singer=channelRepository.create({name:'Cantor das montagens',channelType:'music'}),other=channelRepository.create({name:'Outro cantor',channelType:'music'})
+    const music=projectRepository.create({name:'Joelhos',workspace:'music',projectType:'music',channelId:singer.id})
+    const neighbour=projectRepository.create({name:'Vizinha',workspace:'music',projectType:'music',channelId:singer.id})
+    const montage=editorRepository.createProject({name:'Atlas Preview · Joelhos · 54b3886d R32 V1',aspect:'16:9',channelId:singer.id})
+    const older=editorRepository.createProject({name:'Montagem antiga',aspect:'16:9',channelId:singer.id})
+    const foreign=editorRepository.createProject({name:'De outro cantor',aspect:'16:9',channelId:other.id})
+    const named=editorRepository.createProject({name:' joelhos ',aspect:'16:9',channelId:singer.id})
+    const namedForeign=editorRepository.createProject({name:'Joelhos',aspect:'16:9',channelId:other.id})
+    const production=path.join(getUserDataPath(),'atlas-preview','previa-joelhos','video-production')
+    fs.mkdirSync(path.join(production,'history'),{recursive:true})
+    fs.writeFileSync(path.join(production,'..','plan.json'),JSON.stringify({sourceProjectId:music.id}))
+    fs.writeFileSync(path.join(production,'state.json'),JSON.stringify({editorProjectId:montage.id}))
+    fs.writeFileSync(path.join(production,'history','1.json'),JSON.stringify({editorProjectId:older.id}))
+    fs.writeFileSync(path.join(production,'history','2.json'),JSON.stringify({editorProjectId:foreign.id}))
+    fs.writeFileSync(path.join(production,'history','3.json'),JSON.stringify({editorProjectId:'apagado'}))
+    const ids=center.snapshot(music.id).editors.map(e=>e.id)
+    expect(ids.sort()).toEqual([montage.id,older.id,named.id].sort())
+    expect(ids).not.toContain(namedForeign.id)
+    expect(center.snapshot(neighbour.id).editors).toEqual([])
+    expect(center.mutate(music.id,{kind:'choose_editor',editorProjectId:montage.id}).data.editorProjectId).toBe(montage.id)
+    expect(()=>center.mutate(neighbour.id,{kind:'choose_editor',editorProjectId:montage.id})).toThrow()
+    expect(editorRepository.getProject(montage.id)?.musicProjectId).toBeNull()
+    // Dois projetos com o mesmo nome: não dá para saber de qual é a montagem.
+    projectRepository.create({name:'Joelhos',workspace:'music',projectType:'music',channelId:singer.id})
+    expect(center.snapshot(music.id).editors.map(e=>e.id)).not.toContain(named.id)
   })
   it('lista somente conversas internas vinculadas à música',()=>{
     const a=create('Conversa A'), b=create('Conversa B')

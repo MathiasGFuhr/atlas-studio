@@ -15,10 +15,13 @@ describe('Central de produção — contratos',()=>{
     expect(productionTab('bad')).toBe('overview')
   })
   it('mantém a navegação global independente de qualquer projeto lembrado',()=>{
-    for(const route of ['/','/musica','/musica/faixas','/editor','/musica/flow/estudio','/canais','/configuracoes']){
+    for(const route of ['/','/musica','/musica/faixas','/musica/flow/estudio','/canais','/configuracoes']){
       expect(productionNavigationContext(route,'?producao=last')).toBeNull()
     }
     expect(productionNavigationContext('/editor/e1','')).toBeNull()
+    // A galeria só tem projeto quando foi aberta de dentro dele.
+    expect(productionNavigationContext('/editor','')).toBeNull()
+    expect(productionNavigationContext('/editor','?cantor=c1&producao=p1')).toEqual({projectId:'p1',tab:'editor'})
     expect(productionNavigationContext('/musica/faixas/t1','')).toBeNull()
   })
   it('mostra as ferramentas apenas no contexto explícito e identifica a etapa correta',()=>{

@@ -15,6 +15,7 @@ import { useToast } from '../Toast'
 import { useOptionalActiveProject } from '../../hooks/useActiveProject'
 import { notifyVideosChanged } from '../../lib/videoEvents'
 import { notifyProjectsChanged } from '../../lib/projectEvents'
+import { editorGalleryPath } from '../../lib/editorNavigation'
 import { cn } from '../../lib/utils'
 import '../../styles/productionCenter.css'
 import { PublicationDatePicker } from './PublicationDatePicker'
@@ -28,6 +29,9 @@ import { findThumbnailLibraryPrompt } from '@shared/libraryPromptLookup'
 const field = 'w-full min-w-0 rounded-lg border border-border-soft bg-bg px-3 py-2.5 text-sm text-text placeholder:text-muted-2 focus:border-accent focus:outline-none'
 const sectionTitle = 'font-display text-lg font-semibold tracking-tight text-ivory'
 const formatDate = (value: string) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('pt-BR') }
+
+/** Dentro do projeto, o nome técnico da entrega do Atlas Preview não ajuda; nome dado pelo usuário fica. */
+const montageName = (name: string, music: string) => /^Atlas Preview · .+ R\d+ V\d+$/.test(name) ? 'Clipe de ' + music : name
 
 /** Títulos, thumbs e capas leem o mesmo pacote, mesmo em cartões separados. */
 function ReleaseScope({projectId,children}:{projectId:string;children:(release:Release)=>ReactNode}){return children(useRelease(projectId))}
@@ -217,8 +221,8 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
       <div className="max-w-xl space-y-3"><label className="block text-sm font-medium text-text" htmlFor="production-flow-select">Projeto existente</label><select id="production-flow-select" className={field} value={flowId} onChange={e=>setFlowId(e.target.value)}><option value="">Selecionar projeto do Atlas Flow</option>{snapshot.flowCandidates.map(f=><option key={f.id} value={f.id} disabled={!f.compatible}>{f.name}{f.channelName?' · '+f.channelName:''}{f.folder?' · '+f.folder:''}{!f.compatible?' (já vinculado / outro cantor)':''}</option>)}</select><div className="flex flex-wrap gap-2"><Button disabled={!flowId||busy} onClick={()=>void mutate({kind:'link_flow',flowProjectId:flowId},'Atlas Flow vinculado.')}>Vincular projeto</Button><Button variant="secondary" disabled={busy} onClick={()=>void run(()=>api.projects.productionCreateFlow(project.id),'Projeto Atlas Flow criado.').then(s=>{if(s&&mounted.current)setSnapshot(s)})} icon={<Plus className="h-4 w-4"/>}>Criar projeto no Flow</Button></div><p className="text-xs text-muted">O vínculo preserva as cenas, referências e a fila existentes. Nenhuma geração é iniciada aqui.</p></div>}
     </Card> : tab==='editor' ? <Card className="space-y-4">
       <div className="flex items-center justify-between gap-3"><h2 className={sectionTitle}>Montagens do projeto</h2>{!snapshot.editors.length&&<Button disabled={busy} onClick={()=>void createEditor()} icon={<Plus className="h-4 w-4"/>}>Criar montagem</Button>}</div>
-      {!snapshot.editors.length?<p className="text-sm text-muted">Crie uma montagem para esta música ou abra o Editor para vincular uma montagem existente.{!project.channelId?' Primeiro vincule o cantor em Editar projeto.':''}</p>:snapshot.editors.map(e=><div key={e.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-border-soft bg-bg p-4"><Clapperboard className="h-5 w-5 text-accent"/><div className="min-w-0 flex-1"><p className="truncate font-semibold text-text">{e.name}</p><p className="text-xs text-muted">Revisão {e.timelineVersion} · {e.exported?'Exportado':'Em edição'} · {formatDate(e.updatedAt)}</p></div><Button variant="ghost" disabled={busy||data?.editorProjectId===e.id} onClick={()=>void mutate({kind:'choose_editor',editorProjectId:e.id},'Montagem principal selecionada.')} icon={<Star className="h-4 w-4"/>}>{data?.editorProjectId===e.id?'Principal':'Definir principal'}</Button><Button onClick={()=>goTo('/editor/'+encodeURIComponent(e.id))}>Abrir editor</Button></div>)}
-      <Button variant="secondary" onClick={()=>navigate('/editor')}>Todas as montagens</Button>
+      {!snapshot.editors.length?<p className="text-sm text-muted">Esta música ainda não tem montagem.{!project.channelId?' Primeiro vincule o cantor em Editar projeto.':''}</p>:snapshot.editors.map(e=><div key={e.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-border-soft bg-bg p-4"><Clapperboard className="h-5 w-5 text-accent"/><div className="min-w-0 flex-1"><p className="truncate font-semibold text-text" title={e.name}>{montageName(e.name,project.name)}</p><p className="text-xs text-muted">Revisão {e.timelineVersion} · {e.exported?'Exportado':'Em edição'} · {formatDate(e.updatedAt)}</p></div><Button variant="ghost" disabled={busy||data?.editorProjectId===e.id} onClick={()=>void mutate({kind:'choose_editor',editorProjectId:e.id},'Montagem principal selecionada.')} icon={<Star className="h-4 w-4"/>}>{data?.editorProjectId===e.id?'Principal':'Definir principal'}</Button><Button onClick={()=>goTo('/editor/'+encodeURIComponent(e.id))}>Abrir editor</Button></div>)}
+      <Button variant="secondary" onClick={()=>navigate(editorGalleryPath(project.channelId,project.id))}>Todas as montagens</Button>
     </Card> : <ReleaseScope key={'release-'+project.id} projectId={project.id}>{release=><div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.65fr)]">
       <div className="min-w-0 space-y-5">
       <ReleasePackage release={release} title={draftTitle} onSnapshot={applySnapshot} onUse={next=>{setFill({...next});push('Campos preenchidos. Confira e salve a publicação.','success')}}/>

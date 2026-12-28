@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { getDb, requestDatabasePersistSoon } from '../db/database'
 import { getUserDataPath } from '../paths'
 import { projectRepository } from './projectRepository'
+import { previewEditorIdsForMusic } from '../services/atlasPreview/previewEditorLink'
 import { channelRepository } from './channelRepository'
 import { importChannelImage } from '../services/storage/channelMedia'
 import { localImageThumbUrl } from '../services/media/localImageUrl'
@@ -47,12 +48,25 @@ function save(id: string, data: ProductionCenterData): void {
   getDb().prepare('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(KEY + id, JSON.stringify(data))
   if (!requestDatabasePersistSoon()) getDb().persist()
 }
-function editorsFor(id: string): ProductionEditorCandidate[] {
-  const rows = getDb().prepare('SELECT id,name,timeline_version,updated_at,last_export_path FROM editor_projects WHERE music_project_id = ? ORDER BY updated_at DESC').all(id) as Array<{ id:string; name:string; timeline_version:number|null; updated_at:string; last_export_path:string|null }>
-  return rows.map(r => ({ id:r.id, name:r.name, timelineVersion:r.timeline_version ?? 1, updatedAt:r.updated_at, exported:Boolean(r.last_export_path && fs.existsSync(r.last_export_path)) }))
+type EditorRow = { id:string; name:string; timeline_version:number|null; updated_at:string; last_export_path:string|null; channel_id:string|null; music_project_id:string|null }
+const EDITOR_COLUMNS = 'SELECT id,name,timeline_version,updated_at,last_export_path,channel_id,music_project_id FROM editor_projects'
+const editorCandidate = (r: EditorRow): ProductionEditorCandidate => ({ id:r.id, name:r.name, timelineVersion:r.timeline_version ?? 1, updatedAt:r.updated_at, exported:Boolean(r.last_export_path && fs.existsSync(r.last_export_path)) })
+/** Só o vínculo gravado: decide também a posse do Flow. */
+function linkedEditorsFor(id: string): ProductionEditorCandidate[] {
+  return (getDb().prepare(EDITOR_COLUMNS + ' WHERE music_project_id = ? ORDER BY updated_at DESC').all(id) as EditorRow[]).map(editorCandidate)
+}
+/** Montagens que a tela mostra no projeto: as vinculadas, as entregues pelo Atlas Preview para esta música
+ * e as avulsas com o nome exato dela no mesmo cantor. Só leitura: não grava vínculo. */
+function montagesFor(p: Project): ProductionEditorCandidate[] {
+  const delivered = new Set(previewEditorIdsForMusic(p.id)), key = (name: string) => name.trim().toLocaleLowerCase()
+  const uniqueName = Boolean(p.channelId) && projectRepository.list({ projectType:'music' }).filter(m => m.workspace !== 'flow' && m.channelId === p.channelId && key(m.name) === key(p.name)).length === 1
+  return (getDb().prepare(EDITOR_COLUMNS + ' ORDER BY updated_at DESC').all() as EditorRow[]).filter(r =>
+    r.music_project_id === p.id
+    || (delivered.has(r.id) && (!p.channelId || !r.channel_id || r.channel_id === p.channelId))
+    || (uniqueName && !r.music_project_id && r.channel_id === p.channelId && key(r.name) === key(p.name))).map(editorCandidate)
 }
 function nativeEditorLinks(id: string): string[] {
-  return [...new Set(editorsFor(id).flatMap(e => {
+  return [...new Set(linkedEditorsFor(id).flatMap(e => {
     const raw = readSetting(EDITOR_FLOW_LINK + e.id)
     if (!raw) return []
     try { const link = JSON.parse(raw); return typeof link === 'string' && projectRepository.get(link)?.workspace === 'flow' ? [link] : [] } catch { return [] }
@@ -64,7 +78,7 @@ function compatible(p: Project, flow: Project): boolean {
 /** A linked Flow must not silently become another singer's or another production's workspace. */
 function otherOwner(musicId: string, flowId: string): boolean {
   const rows = getDb().prepare('SELECT key,value FROM app_settings WHERE key LIKE ? OR key LIKE ?').all(KEY + '%', EDITOR_FLOW_LINK + '%') as {key:string;value:string}[]
-  const editorIds = new Set(editorsFor(musicId).map(e => e.id))
+  const editorIds = new Set(linkedEditorsFor(musicId).map(e => e.id))
   for (const row of rows) {
     try {
       if (row.key.startsWith(KEY) && row.key !== KEY + musicId && JSON.parse(row.value).flowProjectId === flowId && projectRepository.get(row.key.slice(KEY.length))) return true
@@ -180,7 +194,7 @@ function coversUsedElsewhere(id: string, artworks: readonly ProductionArtwork[])
   return used
 }
 function snapshot(id: string): ProductionCenterSnapshot {
-  const p = requireMusicProject(id), data = readData(id), linked = readProductionFlowLink(id), editors = editorsFor(id), reused = coversUsedElsewhere(id, data.artworks)
+  const p = requireMusicProject(id), data = readData(id), linked = readProductionFlowLink(id), editors = montagesFor(p), reused = coversUsedElsewhere(id, data.artworks)
   const flowProject = linked ? projectRepository.get(linked) : null
   const editorLinks = nativeEditorLinks(id)
   const flowCandidates = projectRepository.list({ workspace:'flow' }).map(f => ({
@@ -252,7 +266,7 @@ function mutate(id: string, action: ProductionCenterAction): ProductionCenterSna
       data = { ...data, flowProjectId:flow.id }; break
     }
     case 'choose_editor':
-      if (!editorsFor(id).some(e=>e.id===action.editorProjectId)) throw new Error('Montagem não pertence ao projeto.')
+      if (!montagesFor(requireMusicProject(id)).some(e=>e.id===action.editorProjectId)) throw new Error('Montagem não pertence ao projeto.')
       data = { ...data, editorProjectId:action.editorProjectId }; break
     case 'add_conversation': {
       const url = normalizeProductionConversationUrl(action.url)

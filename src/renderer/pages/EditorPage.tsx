@@ -1,3 +1,4 @@
+import { editorBackTarget } from '../lib/editorNavigation'
 import { useAutomaticShorts } from '../lib/automaticShortsStore'
 import { AutomaticShortsModal } from '../components/editor/AutomaticShortsModal'
 import { SongLanguageField, useSongLanguage } from '../components/editor/SongLanguageField'
@@ -13,8 +14,7 @@ import {
   useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { productionPath } from '@shared/productionCenter'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { shortPublicationPath } from '@shared/shortsPublication'
 import {
   ArrowLeft,
@@ -384,8 +384,12 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const [assetToRemove, setAssetToRemove] = useState<EditorAsset | null>(null)
   const [searchParams] = useSearchParams()
-  const productionOriginId = searchParams.get('producao')
-  const backToProduction = productionOriginId && productionOriginId === project.musicProjectId ? productionOriginId : null
+  const backTarget = editorBackTarget({
+    returnState: useLocation().state,
+    // Montagens do Atlas Preview pertencem ao projeto sem ter `musicProjectId`: vale a rota.
+    productionId: searchParams.get('producao'),
+    channelId: project.channelId,
+  })
   const [libraryTool, setLibraryTool] = useState<EditorLibraryTool>(() =>
     searchParams.get('tool') === 'ai' ? 'ai' : 'media',
   )
@@ -1963,8 +1967,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const goBackToProjects = useCallback(async () => {
     store.pause()
     await Promise.all([flush(), saveName()])
-    navigate(backToProduction ? productionPath(backToProduction, 'editor') : '/editor')
-  }, [backToProduction, flush, navigate, saveName, store])
+    navigate(backTarget)
+  }, [backTarget, flush, navigate, saveName, store])
 
   const toggleMonitorFullscreen = useCallback(async () => {
     try {
@@ -2222,8 +2226,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       <header className="flex h-[46px] shrink-0 items-center gap-2.5 border-b border-border-soft bg-topbar px-3">
         <button
           type="button"
-          title={backToProduction ? "Voltar à central do projeto" : "Voltar para os projetos"}
-          aria-label={backToProduction ? "Voltar à central do projeto" : "Voltar para os projetos"}
+          title={backTarget.startsWith('/musica/') ? "Voltar à central do projeto" : "Voltar para os projetos"}
+          aria-label={backTarget.startsWith('/musica/') ? "Voltar à central do projeto" : "Voltar para os projetos"}
           onClick={() => void goBackToProjects()}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text"
         >
