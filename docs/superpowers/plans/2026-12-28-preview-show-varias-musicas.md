@@ -18,6 +18,8 @@
 - Respiro de 5 s no fim de toda música, inclusive a última.
 - Vídeo só começa com confirmação explícita, uma música por vez.
 - Nunca sobrescrever um projeto do Editor: montar de novo cria outro.
+- Qualidade (seção "Qualidade de DVD" do desenho): Full HD no show, prova antes do lote, vídeo conferido pela IA, volume e cor iguais. Nada disso gera ou refaz vídeo sem clique.
+- O padrão `ltx-2.3-hq-a` dos clipes comuns não muda.
 - Gravação com `writeJsonDurable` / `readJsonDurable`.
 - Textos de tela em português simples, sem termos técnicos. Visual segue `DESIGN.md`.
 - Não ler `AiStudioProductionOrchestrator.ts` nem `ComfyLipsyncExecutionService.ts` inteiros.
@@ -92,12 +94,16 @@ expect(nextImageSong(true, [song('a', 'review'), song('b', 'needs-voices'), song
 
 ```ts
 export function renderApplause(seconds: number, seed: number, sampleRate?: number): { left: Float32Array; right: Float32Array }
-export async function buildSongWithBreath(input: { source: string; songDuration: number; applause: boolean; target: string; seed: number }): Promise<void>
+export async function buildSongWithBreath(input: { source: string; songDuration: number; applause: boolean; applauseFile?: string; gainDb: number; target: string; seed: number }): Promise<void>
+export async function measureLoudness(file: string): Promise<{ lufs: number; truePeak: number }>   // ffmpeg ebur128=peak=true
+export function showGains(songs: { lufs: number; truePeak: number }[]): number[]
 ```
 
 Algoritmo do aplauso (determinístico pela semente): 70 pessoas, cada uma batendo de 3,0 a 4,8 vezes por segundo com variação de ±12%; cada palma é ruído de 8 a 14 ms com queda exponencial, filtrado entre 900 e 2200 Hz, com posição estéreo e volume próprios. Subida de 0,8 s, descida no 1,8 s final, pico normalizado em 0,5.
 
 `buildSongWithBreath`: música em 0 s sem alteração; aplauso entra 1,5 s antes do fim; mistura sem normalizar, com `alimiter=limit=0.95`; saída `pcm_s16le`, 48 kHz, estéreo, exatamente `songDuration + SHOW_BREATH_SECONDS`. Sem plateia, o respiro é silêncio.
+
+`showGains`: ganho fixo por música, sem compressão. Alvo de −14 LUFS; se alguma não chega lá sem passar de −1 dBTP, o alvo de todas desce até o nível que essa alcança. `applauseFile`, quando existe, substitui o aplauso criado.
 
 - [ ] **Step 1: Testes**
 
@@ -111,7 +117,14 @@ expect(Math.max(peak(a.left), peak(a.right))).toBeCloseTo(0.5, 2)
 expect(peak(a.left.slice(-480))).toBeLessThan(0.02)   // termina em silêncio
 ```
 
-Com ffmpeg disponível (`it.skipIf(!ffmpegAvailable)`): um tom de 10 s gera um WAV de 15,00 s ± 0,02; os primeiros 8 s têm diferença máxima de 0,01 em relação ao tom; com `applause: false`, de 10,1 s a 15 s o pico é 0.
+`showGains`:
+
+```ts
+expect(showGains([{ lufs: -14, truePeak: -1 }, { lufs: -20, truePeak: -8 }])).toEqual([0, 6])
+expect(showGains([{ lufs: -14, truePeak: -1 }, { lufs: -20, truePeak: -3 }])).toEqual([-4, 2])   // alvo comum de -18
+```
+
+Com ffmpeg disponível (`it.skipIf(!ffmpegAvailable)`): um tom de 10 s gera um WAV de 15,00 s ± 0,02; com `gainDb: 0`, os primeiros 8 s têm diferença máxima de 0,01 em relação ao tom; com `applause: false`, de 10,1 s a 15 s o pico é 0.
 
 - [ ] **Step 2:** `npx vitest run src/main/services/atlasPreview/showAudio.test.ts` → FAIL
 - [ ] **Step 3:** implementar
@@ -201,6 +214,8 @@ export async function askShowSongConcept(id: string, lead: PreviewAutomaticConfi
 
 Regras:
 - `startShow` recusa tipo fora de `SHOW_PRESENTATIONS`, gera o áudio com respiro de **todas** as músicas (`applause: config.audience`), atualiza `masterPath`, `masterUrl` e `duration`, marca `images: 'running'` e chama `startAutomaticPreview` na principal.
+- Roteiro do show (`showRole(index: number, total: number): 'opening' | 'intimate' | 'lift' | 'finale'`, em `show.ts`): 2 músicas = opening, finale; 3 = opening, intimate, finale; 4 = opening, intimate, lift, finale. O papel entra no pedido da ideia de cada música, inclusive da principal, com instruções concretas de luz, plateia e câmera: `opening` começa no escuro e explode na entrada da banda; `intimate` usa pouca luz e planos próximos; `lift` traz a plateia cantando; `finale` usa a luz mais aberta e o maior número de planos do palco inteiro.
+- Mudar a ordem depois de criada a ideia não reescreve cenas; a tela avisa que o roteiro foi pensado na outra ordem.
 - `askShowSongConcept` mantém da principal `wardrobeSinger`, `wardrobeSecond`, `wardrobeBand`, `scenery`, `props`, `audience`, `palette` e `objects`. A IA escreve `title`, `story`, `mood`, `lighting`, `camera` e `moments` da música nova. Esses campos fixos são sobrescritos no código, mesmo que a IA os mude. Não passa pela regra de figurino repetido.
 - `startShowSong` copia os arquivos de referência para a pasta da música, clona palco e câmeras com os ids remapeados, clona as referências como `ready` já aceitas pela conferência e entra em `analyzing`. Nenhum pedido de referência vai ao Flow.
 - `applyShowVisual` recusa se a música tiver imagem ou vídeo em andamento; troca só as chaves diferentes e respeita cenas travadas.
@@ -279,13 +294,81 @@ Ids de áudio na timeline: `master-<previewId>`. `syncAnchorSec` recebe o mesmo 
 - [ ] **Step 4:** novos testes + `AtlasPreviewVideoProductionService.test.ts` → PASS
 - [ ] **Step 5:** commit `feat(preview): monta o show inteiro no Editor`
 
-### Task 8: Canais do show
+### Task 8: Full HD e prova antes do lote
+
+**Files:**
+- Modify: `src/main/services/comfy/ComfyQueueService.ts` (`startBatch`), `AtlasPreviewVideoProductionService.ts`, `showRunner.ts`, `src/shared/atlasPreview/show.ts`
+- Test: `ComfyQueueService.test.ts`, `AtlasPreviewVideoProductionService.test.ts`, `showRunner.test.ts`
+
+**Interfaces — Produces:**
+
+```ts
+startBatch(input: { …; preset?: ComfyBuiltInPreset })            // sem `preset`, igual a hoje
+export type ShowProof = { sceneIds: string[]; status: 'running' | 'review' | 'approved'; compareVideo?: PreviewVideoFile }
+// PreviewShow ganha: preset: ComfyBuiltInPreset ('ltx-2.3-hq-b' ao criar), proof?: ShowProof
+export function proofScenes(scenes: PreviewVideoScene[], refrain: { start: number; end: number } | null): string[]
+export async function startShowProof(id: string, confirmed: boolean): Promise<PreviewShowView>
+export function approveShowProof(id: string, preset: ComfyBuiltInPreset): PreviewShowView
+```
+
+O preset do show entra no `comfySettingsKey`, então a prova aprovada é reaproveitada no lote. Trocar para HQ-A depois da prova usa o vídeo de comparação. `cropTo1080p` fica ligado nesses lotes. GPU sem 48 GB mantém a recusa que já existe, com a opção de seguir em HQ-A.
+
+- [ ] **Step 1: Testes**
+  - `startBatch` sem `preset` grava o mesmo workflow de hoje; com `ltx-2.3-hq-b` grava o workflow e o mapeamento dele, sem alterar a configuração global
+  - `proofScenes` devolve um cantor, uma banda e uma plateia do refrão; sem refrão conhecido, do trecho central; sem banda ou plateia, só o que existe
+  - `startShowVideos` antes da prova aprovada → `Veja a prova antes de gerar o show.`
+  - prova em HQ-B aprovada → o lote não reenvia essas cenas; escolher HQ-A → a cena do cantor usa `compareVideo`, também sem reenvio
+  - `startShowProof` sem `confirmed` recusa
+- [ ] **Step 2:** `npx vitest run src/main/services/atlasPreview/showRunner.test.ts src/main/services/comfy` → FAIL nos novos
+- [ ] **Step 3:** implementar
+- [ ] **Step 4:** mesmos arquivos + `AtlasPreviewVideoProductionService.test.ts` → PASS
+- [ ] **Step 5:** commit `feat(preview): show em Full HD com prova antes de gerar`
+
+### Task 9: Conferência dos vídeos
+
+**Files:** Create `src/main/services/atlasPreview/previewVideoReview.ts`, `previewVideoReview.test.ts`
+
+**Interfaces — Produces:**
+
+```ts
+export type VideoFlag = { sceneId: string; problem: 'face' | 'hands' | 'instrument' | 'mouth' | 'outfit' | 'place' | 'morph' | 'frozen'; note: string }
+export async function reviewShowVideos(previewId: string, sceneIds: string[], deps: NeuralChatRuntimeDeps): Promise<VideoFlag[]>
+```
+
+Extrai com ffmpeg os quadros em 10%, 50% e 90% do trecho usado e envia com a imagem aprovada, em lotes de 4 cenas, à IA escolhida na montagem. `frozen` é local: diferença média entre os três quadros abaixo de 1% não chama a IA. Roda uma vez por vídeo novo. Os apontamentos ficam em `video-production/review.json` com o caminho do vídeo; vídeo trocado apaga o apontamento. Falha da IA não para a produção e aparece como "não conferido".
+
+- [ ] **Step 1: Testes:** quadros nos tempos certos; 9 cenas = 3 pedidos; vídeo parado apontado sem IA; apontamento some ao trocar o vídeo; falha da IA → lista vazia e aviso; nenhuma chamada a `controlPreviewVideos`
+- [ ] **Step 2:** `npx vitest run src/main/services/atlasPreview/previewVideoReview.test.ts` → FAIL
+- [ ] **Step 3:** implementar e chamar em `showRunner.ts` quando uma música termina os vídeos (inclusive a prova)
+- [ ] **Step 4:** novo teste + `showRunner.test.ts` → PASS
+- [ ] **Step 5:** commit `feat(preview): IA confere os vídeos do show`
+
+### Task 10: Cor igual entre os vídeos
+
+**Files:** Create `src/main/services/atlasPreview/showColor.ts`, `showColor.test.ts`; Modify `showAssembly.ts`
+
+**Interfaces — Produces:**
+
+```ts
+export type FrameColor = { luma: number; saturation: number; red: number; blue: number }   // médias de 0 a 1
+export function colorFix(approved: FrameColor, video: FrameColor): EditorClipColorGrade | null
+```
+
+Correção só de `exposure` (limite ±0,35), `saturation` (0,85 a 1,15) e `temperature` (6500 ± 600). Diferença abaixo de 3% devolve `null`. Cenas com `stageLights` não são corrigidas, porque a luz muda com a música. Fica como ajuste do clipe no Editor, que a pessoa pode tirar.
+
+- [ ] **Step 1: Testes:** cores iguais → `null`; vídeo mais escuro → `exposure` entre 0 e 0,35; diferença enorme respeita os limites; `stageLights` → sem ajuste
+- [ ] **Step 2:** `npx vitest run src/main/services/atlasPreview/showColor.test.ts` → FAIL
+- [ ] **Step 3:** implementar e aplicar em `assembleShow`
+- [ ] **Step 4:** novo teste + `showAssembly.test.ts` → PASS
+- [ ] **Step 5:** commit `feat(preview): cor dos vídeos do show segue a imagem aprovada`
+
+### Task 11: Canais do show
 
 **Files:**
 - Create: `src/main/ipc/atlasPreviewShowHandlers.ts`, `atlasPreviewShowHandlers.test.ts`
 - Modify: `src/shared/types.ts`, `src/preload/index.ts`, `src/main/ipc/handlers.ts`
 
-**Interfaces — Produces:** grupo `IPC.atlasPreviewShows` e `atlasPreviewShows` no preload, com `list, create, get, reorder, start, pauseImages, resumeImages, applyVisual, startVideos, pauseVideos, assemble, remove`. Entradas validadas com zod `.strict()`. `create` inicia a escuta de "quem canta" de cada música, como o clipe comum. O registro chama `setShowRunnerDeps` e `restoreShows`.
+**Interfaces — Produces:** grupo `IPC.atlasPreviewShows` e `atlasPreviewShows` no preload, com `list, create, get, reorder, start, pauseImages, resumeImages, applyVisual, startProof, approveProof, startVideos, pauseVideos, setApplause, assemble, remove`. Entradas validadas com zod `.strict()`. `create` inicia a escuta de "quem canta" de cada música, como o clipe comum. O registro chama `setShowRunnerDeps` e `restoreShows`.
 
 - [ ] **Step 1: Testes:** todo canal do grupo tem handler; id `../fora` é recusado; `start` e `startVideos` sem confirmação são recusados; falha na escuta não impede a criação
 - [ ] **Step 2:** `npx vitest run src/main/ipc/atlasPreviewShowHandlers.test.ts` → FAIL
@@ -293,7 +376,7 @@ Ids de áudio na timeline: `master-<previewId>`. `syncAnchorSec` recebe o mesmo 
 - [ ] **Step 4:** novo teste + `atlasPreviewHandlers.test.ts` + `ipcRegistrationAudit.test.ts` → PASS
 - [ ] **Step 5:** commit `feat(preview): canais do show`
 
-### Task 9: Tela de criação e cartão do show
+### Task 12: Tela de criação e cartão do show
 
 **Files:**
 - Create: `src/renderer/components/atlasPreview/ShowCreatorPanel.tsx`, `showCreator.ts`, `showCreator.test.ts`
@@ -309,18 +392,20 @@ Ids de áudio na timeline: `master-<previewId>`. `syncAnchorSec` recebe o mesmo 
 - [ ] **Step 4:** novo teste, testes de `atlasPreviewCatalogGroups` e `npm run typecheck` → PASS
 - [ ] **Step 5:** commit `feat(preview): criar show com várias músicas pela tela`
 
-### Task 10: Abas das músicas e painel do show
+### Task 13: Abas das músicas e painel do show
 
 **Files:**
 - Create: `src/renderer/components/atlasPreview/ShowBar.tsx`, `showView.ts`, `showView.test.ts`
 - Modify: `AtlasPreviewPage.tsx` (`Workspace` recebe `show?`), `IdeaStep.tsx`, `VisualStep.tsx`, `VideoProductionPanel.tsx`
 
-**Interfaces — Produces:** `showAction(view: PreviewShowView): { label: string; kind: 'continue' | 'videos' | 'assemble' | 'open' | null; reason?: string }` e `songStatusText(song: ShowSong): string`.
+**Interfaces — Produces:** `showAction(view: PreviewShowView): { label: string; kind: 'continue' | 'proof' | 'see-proof' | 'videos' | 'assemble' | 'open' | null; reason?: string }` e `songStatusText(song: ShowSong): string`.
 
 - A barra fica acima das quatro etapas: uma aba por música com situação em texto, mais o botão do show (`Gerar todas`, `Montar o show`, `Abrir no Editor` ou `Continuar`).
 - Na principal, Ideia e Visual funcionam como hoje, com só os quatro tipos do show; aprovar chama `atlasPreviewShows.start`.
 - Nas outras, Ideia mostra a ideia do show para leitura e "quem canta"; Visual mostra as imagens para leitura, com "Mudar na música <nome>" e, se diferente, "Usar este visual nas outras músicas".
 - "Gerar todas" confirma com quantidade de músicas, cenas e a placa em uso.
+- Tela da prova: as 3 cenas em tamanho grande, com som; a do cantor lado a lado nos dois presets. Botões `Ficou bom` e `Quero mudar`.
+- Vídeo apontado mostra o motivo, com `Fazer de novo` (confirma custo) e `Está bom assim`.
 - Etapa Vídeos de cada música não mostra "Abrir no Editor".
 
 - [ ] **Step 1: Testes** (situação → texto e ação)
@@ -330,7 +415,10 @@ Ids de áudio na timeline: `master-<previewId>`. `syncAnchorSec` recebe o mesmo 
 | `needs-voices` | `Falta conferir quem canta` |
 | `staleVisual` | `Visual diferente do show` |
 | imagens pausadas | ação `continue` |
-| 2 de 3 aprovadas | ação `videos`, `Gerar as 2 aprovadas` |
+| 1ª música aprovada, sem prova | ação `proof`, `Gerar a prova` |
+| prova pronta | ação `see-proof`, `Ver a prova` |
+| vídeo apontado pela IA | `1 vídeo para conferir` |
+| prova aprovada, 2 de 3 aprovadas | ação `videos`, `Gerar as 2 aprovadas` |
 | todas prontas | ação `assemble`, `Montar o show` |
 | falta vídeo | sem ação, com `reason` citando a música |
 | já montado | ação `open`, `Abrir no Editor` |
@@ -341,7 +429,7 @@ Ids de áudio na timeline: `master-<previewId>`. `syncAnchorSec` recebe o mesmo 
 - [ ] **Step 5:** abrir a tela com dados de exemplo no Chromium, em 1440 e 1024 px de largura, conferir foco por teclado e tirar capturas; comparar com um clipe comum para provar que ele não mudou
 - [ ] **Step 6:** commit `feat(preview): abas das músicas e montagem do show`
 
-### Task 11: Documentação e validação
+### Task 14: Documentação e validação
 
 **Files:** Modify `docs/CONTEXTO_ATLAS.md` (seção do Atlas Preview)
 

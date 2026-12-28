@@ -29,6 +29,23 @@ O Atlas Preview faz um clipe por música, e a IA é orientada a não repetir cen
 - A montagem exige todas as cenas visíveis de todas as músicas com vídeo pronto.
 - Excluir o show exclui todas as músicas dele no Preview, pela Lixeira, com as mesmas recusas de hoje. Os projetos musicais ficam.
 
+## Qualidade de DVD
+
+Pedido do usuário depois do primeiro desenho: "esses show ou DVD precisam ser muito foda, a qualidade precisa ser absurda". Proposta, aguardando o sim dele:
+
+| Hoje | No show |
+|---|---|
+| Cada música é dirigida sozinha | **Roteiro do show:** abertura de impacto, uma música íntima no meio e o maior momento no fim. Luz, plateia e câmera de cada música seguem esse papel. |
+| A IA confere as imagens, mas nenhum vídeo | **Conferência dos vídeos:** a IA olha começo, meio e fim de cada vídeo e compara com a imagem aprovada (rosto, mãos, instrumentos, boca, roupa). Só aponta; refazer é clique da pessoa. |
+| Boca e banda em 1600 × 896 no padrão; Flow tenta Full HD grátis | **Full HD em tudo**, com o preset HQ-B que já existe (1920 × 1088). Exige GPU de 48 GB e leva mais tempo por cena. O padrão HQ-A continua valendo para os clipes comuns. |
+| Volume de cada música como veio | **Mesmo volume** em todas as músicas, sem amassar a dinâmica. |
+| Cor de cada vídeo como saiu | **Cor acertada** na montagem: cada vídeo volta para a cor da imagem aprovada. |
+| A pessoa só vê o resultado depois de gerar tudo | **Prova antes de gastar:** 3 cenas do refrão (cantor, banda, plateia). A do cantor sai nos dois presets, para comparar. O resto só gera depois do "ficou bom". |
+
+**Limite honesto:** o modelo de vídeo ainda pode errar mão, boca ou instrumento. A conferência acha e mostra; ela não garante que toda cena saia perfeita de primeira. Também não está provado que o HQ-B fica mais bonito que o HQ-A; a prova existe para decidir isso vendo.
+
+O aplauso criado pelo Atlas pode ser trocado por um arquivo de áudio do usuário.
+
 ## Caminhos considerados
 
 | Caminho | Resultado |
