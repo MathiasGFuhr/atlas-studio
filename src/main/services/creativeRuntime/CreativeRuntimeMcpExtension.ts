@@ -305,7 +305,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         fps: { type: 'number' },
         durationSec: {
           type: 'number',
-          description: 'Duração em segundos. Como o render é frame-a-frame em Chromium CPU (~0,5 s/quadro), prefira 2 a 5 s em 1280x720@24fps para concluir rapidamente dentro do limite de 90 s por render.',
+          description: 'Duração em segundos. O render é frame-a-frame em Chromium CPU: prefira 3 a 10 s em 1920x1080@24fps, dentro do limite de 4 min por render.',
         },
         transparentBackground: { type: 'boolean', description: 'Obrigatório true para lettering/título sobre a cena; não crie manchas ou fundos de contraste. Para cartelas intencionais use full_frame.' },
         compositionRole: { type: 'string', enum: ['title_overlay', 'effect_overlay', 'full_frame'], description: 'title_overlay para títulos, créditos ou lower thirds transparentes; full_frame somente para fundo intencional; effect_overlay para outros efeitos.' },

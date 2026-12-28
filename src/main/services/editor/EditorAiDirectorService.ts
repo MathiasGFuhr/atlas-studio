@@ -443,6 +443,9 @@ export interface ChatSendResult {
   flow?: ChatFlowDispatchResult
 }
 
+// Na edição, o Claude trabalha no esforço máximo; sem `--effort` o CLI usa `medium`.
+const EDITOR_CLAUDE_EFFORT = 'max'
+
 export class EditorAiDirectorService {
   private readonly deps: EditorAiDirectorDeps
   private readonly supervisor: AgenticEditorSessionSupervisor
@@ -1643,7 +1646,7 @@ export class EditorAiDirectorService {
       : null
     mcpProgressPoller?.unref?.()
 
-    const timeoutMs = Math.max(30_000, input.timeoutMs ?? (input.staged ? 25 : 15) * 60 * 1000)
+    const timeoutMs = Math.max(30_000, input.timeoutMs ?? (input.staged ? 25 : 15) * (providerUsed === 'claude' ? 2 : 1) * 60 * 1000)
 
     let tokenUsage: ProviderTokenUsage | null = null
     let modelUsed: string | null = request.model?.trim() || linkedRunDirectorModel || null
@@ -1661,7 +1664,7 @@ export class EditorAiDirectorService {
           cwd: isolatedAgentWorkspaceDir,
           addDirs: scopedReadableDirs,
           model: modelUsed,
-          ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
+          effort: linkedRunDirectorEffort || EDITOR_CLAUDE_EFFORT,
           timeoutMs,
           signal: ctx.signal,
           explicitUserAuthorization: true,
@@ -3354,7 +3357,7 @@ export class EditorAiDirectorService {
                   cwd: isolatedAgentWorkspaceDir,
                   addDirs: scopedReadableDirs,
                   model: request.model?.trim() || linkedRunDirectorModel || null,
-                  ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
+                  effort: linkedRunDirectorEffort || EDITOR_CLAUDE_EFFORT,
                   timeoutMs: effectiveTimeoutMs,
                   signal: request.signal,
                   resumeSessionId: request.resumeSessionId ?? null,
