@@ -16,6 +16,8 @@ import type { StockSecretCodec } from '../creativeEngine/stockMediaSecretStore'
 
 const KEY_SETTING: Readonly<Record<AiProviderId, string>> = {
   groq: 'ai_models_groq_key_enc',
+  cerebras: 'ai_models_cerebras_key_enc',
+  sambanova: 'ai_models_sambanova_key_enc',
   cloudflare: 'ai_models_cloudflare_key_enc',
   google: 'ai_models_google_key_enc',
   mistral: 'ai_models_mistral_key_enc',
@@ -59,6 +61,14 @@ function validatedKey(input: SaveKeyInput): string {
   const apiKey = input.apiKey.trim()
   if (input.provider === 'groq') {
     if (!/^gsk_[A-Za-z0-9_-]{16,}$/.test(apiKey)) throw new Error('A chave da Groq começa com "gsk_". Copie a chave inteira.')
+    return apiKey
+  }
+  if (input.provider === 'cerebras') {
+    if (!/^csk-[A-Za-z0-9_-]{20,}$/.test(apiKey)) throw new Error('A chave da Cerebras começa com "csk-". Copie a chave inteira.')
+    return apiKey
+  }
+  if (input.provider === 'sambanova') {
+    if (!/^[A-Za-z0-9_-]{20,}$/.test(apiKey)) throw new Error('A chave da SambaNova está incompleta. Copie a chave inteira.')
     return apiKey
   }
   if (input.provider === 'google') {

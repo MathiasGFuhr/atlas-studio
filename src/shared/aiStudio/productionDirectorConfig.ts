@@ -177,6 +177,8 @@ export function formatAiStudioDirectorProviderLabel(
   if (provider === 'antigravity') return 'Antigravity (Google)'
   if (provider === 'free_auto') return 'Grátis (Automático)'
   if (provider === 'groq') return 'Groq (Grátis)'
+  if (provider === 'cerebras') return 'Cerebras (Grátis)'
+  if (provider === 'sambanova') return 'SambaNova (Grátis)'
   if (provider === 'cloudflare') return 'Cloudflare (Grátis)'
   if (provider === 'google') return 'Google Gemini (Grátis)'
   if (provider === 'mistral') return 'Mistral (Grátis)'

@@ -320,4 +320,43 @@ describe('entrada única dos modelos gratuitos', () => {
     expect(res).toMatchObject({ ok: false, outcome: 'diverted', reasonCode: 'unexpected_provider' })
     expect(service.chat).toHaveBeenCalledTimes(1)
   })
+
+  it('roda rodízio automático para Cerebras e SambaNova mesmo sem catálogo remoto do FreeLLMAPI', async () => {
+    store.setEnabled(true)
+    store.saveKey({ provider: 'cerebras', apiKey: 'csk-'.padEnd(36, 'C'), noBillingConfirmed: true })
+    store.saveKey({ provider: 'sambanova', apiKey: 'samba-'.padEnd(32, 'S'), noBillingConfirmed: true })
+    service.ensureStarted.mockResolvedValue({ catalogVersion: null, lastSyncMs: null })
+    service.activeModels.mockImplementation(async (provider) =>
+      provider === 'cerebras'
+        ? ['qwen-3.8-27b', 'gpt-oss-120b']
+        : provider === 'sambanova'
+          ? ['gemma-4-31B-it', 'gpt-oss-120b']
+          : [],
+    )
+    service.chat
+      .mockResolvedValueOnce({ ...good, status: 429, upstreamStatus: 429, retryAfterMs: 60_000, errorCode: 'rate_limit_exceeded', content: null })
+      .mockResolvedValueOnce({ ...good, servedBy: 'sambanova/gemma-4-31B-it', content: 'Pronto pela SambaNova' })
+
+    const switched: Array<{ from: string; to: string }> = []
+    const res = await hub().completeChatWithFailover({
+      preferredProvider: 'free_auto',
+      taskId: 'editor.chat',
+      dataClass: 'internal',
+      messages: [{ role: 'user', content: 'ajuste a transição' }],
+      maxTokens: 256,
+      onProviderSwitched: (info) => switched.push({ from: info.from, to: info.to }),
+    })
+
+    expect(res).toMatchObject({
+      ok: true,
+      providerUsed: 'sambanova',
+      modelUsed: 'gemma-4-31B-it',
+      switchedFrom: 'groq',
+      content: 'Pronto pela SambaNova',
+    })
+    expect(switched).toEqual([
+      { from: 'groq', to: 'cerebras' },
+      { from: 'cerebras', to: 'sambanova' },
+    ])
+  })
 })
