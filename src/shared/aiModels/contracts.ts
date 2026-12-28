@@ -3,7 +3,7 @@
  * Provedores e modelos aprovados ficam neste arquivo e só mudam com revisão.
  */
 
-export const AI_PROVIDER_IDS = ['groq', 'cerebras', 'google', 'sambanova', 'cloudflare', 'mistral', 'openrouter'] as const
+export const AI_PROVIDER_IDS = ['groq', 'google', 'sambanova', 'cloudflare', 'mistral', 'openrouter'] as const
 export type AiProviderId = (typeof AI_PROVIDER_IDS)[number]
 export type AiDataClass = 'public' | 'internal' | 'confidential'
 export type AiTaskId = 'provider.test' | 'editor.chat' | 'editor.tool_step'
@@ -11,7 +11,6 @@ export type AiTaskId = 'provider.test' | 'editor.chat' | 'editor.tool_step'
 /** Ordem padrão de rodízio automático quando um provedor gratuito atinge limite/pausa. */
 export const AI_AUTO_ROTATION_ORDER: readonly AiProviderId[] = [
   'groq',
-  'cerebras',
   'google',
   'sambanova',
   'cloudflare',
@@ -87,24 +86,6 @@ export const AI_PROVIDERS: Readonly<Record<AiProviderId, AiProviderSpec>> = {
     privacyUrl: 'https://console.groq.com/settings/data-controls',
     privacyNote: 'Não treina com seus dados por padrão (retenção opcional até 30 dias para falha/abuso).',
     keyHelp: 'No console da Groq, abra API Keys e crie uma chave gratuita (começa com "gsk_").',
-  },
-  cerebras: {
-    id: 'cerebras',
-    name: 'Cerebras',
-    direct: true,
-    models: ['qwen-3.8-27b', 'gpt-oss-120b'],
-    testModel: 'gpt-oss-120b',
-    defaultEditorModel: 'qwen-3.8-27b',
-    visionModels: ['qwen-3.8-27b'],
-    editorModels: [
-      { id: 'qwen-3.8-27b', label: 'Qwen 3.8 27B (Ultra-rápido · Visão + Ferramentas · Padrão)', supportsTools: true, supportsVision: true, recommended: true },
-      { id: 'gpt-oss-120b', label: 'GPT-OSS 120B (Ultra-rápido · Ferramentas)', supportsTools: true, supportsVision: false },
-    ],
-    allowedClasses: ['public', 'internal'],
-    keyUrl: 'https://cloud.cerebras.ai/',
-    privacyUrl: 'https://www.cerebras.ai/privacy-policy',
-    privacyNote: 'Zero Data Retention por padrão e não treina com seus prompts nem respostas.',
-    keyHelp: 'No painel da Cerebras Cloud (plano gratuito, sem cartão), abra API Keys e gere uma chave (começa com "csk-").',
   },
   sambanova: {
     id: 'sambanova',
@@ -264,7 +245,6 @@ export interface AiUsageEntry {
 
 export type SaveKeyInput =
   | { provider: 'groq'; apiKey: string; noBillingConfirmed: boolean }
-  | { provider: 'cerebras'; apiKey: string; noBillingConfirmed: boolean }
   | { provider: 'sambanova'; apiKey: string; noBillingConfirmed: boolean }
   | { provider: 'cloudflare'; accountId: string; apiKey: string; noBillingConfirmed: boolean }
   | { provider: 'google'; apiKey: string; noBillingConfirmed: boolean }

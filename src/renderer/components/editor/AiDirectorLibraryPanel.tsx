@@ -88,7 +88,6 @@ const DIRECTOR_PROVIDER_IDS = new Set([
   'antigravity',
   'free_auto',
   'groq',
-  'cerebras',
   'sambanova',
   'cloudflare',
   'google',
@@ -245,7 +244,6 @@ const PROVIDER_CARDS: Array<{
   { id: 'antigravity', shortLabel: 'Antigravity', vendor: 'Google' },
   { id: 'free_auto', shortLabel: 'Grátis (Auto)', vendor: 'Rodízio gratuito' },
   { id: 'groq', shortLabel: 'Groq (Grátis)', vendor: 'Groq · Grátis' },
-  { id: 'cerebras', shortLabel: 'Cerebras (Grátis)', vendor: 'Cerebras · Grátis' },
   { id: 'google', shortLabel: 'Gemini (Grátis)', vendor: 'Google · Grátis' },
   { id: 'sambanova', shortLabel: 'SambaNova (Grátis)', vendor: 'SambaNova · Grátis' },
   { id: 'cloudflare', shortLabel: 'Cloudflare (Grátis)', vendor: 'Cloudflare · Grátis' },
@@ -641,7 +639,6 @@ export function AiDirectorLibraryPanel({
     antigravity: AgentModelInfo[]
     free_auto: AgentModelInfo[]
     groq: AgentModelInfo[]
-    cerebras: AgentModelInfo[]
     sambanova: AgentModelInfo[]
     cloudflare: AgentModelInfo[]
     google: AgentModelInfo[]
@@ -653,7 +650,6 @@ export function AiDirectorLibraryPanel({
     antigravity: [],
     free_auto: [],
     groq: buildFreeProviderModels('groq'),
-    cerebras: buildFreeProviderModels('cerebras'),
     sambanova: buildFreeProviderModels('sambanova'),
     cloudflare: buildFreeProviderModels('cloudflare'),
     google: buildFreeProviderModels('google'),
@@ -865,7 +861,6 @@ export function AiDirectorLibraryPanel({
           antigravity: caps.antigravity?.models ?? [],
           free_auto: [],
           groq: buildFreeProviderModels('groq'),
-          cerebras: buildFreeProviderModels('cerebras'),
           sambanova: buildFreeProviderModels('sambanova'),
           cloudflare: buildFreeProviderModels('cloudflare'),
           google: buildFreeProviderModels('google'),
@@ -1081,7 +1076,6 @@ export function AiDirectorLibraryPanel({
       },
       free_auto: summarizeFreeAutoReadiness(aiModelsSnapshot),
       groq: summarizeFreeProviderReadiness(aiModelsSnapshot, 'groq'),
-      cerebras: summarizeFreeProviderReadiness(aiModelsSnapshot, 'cerebras'),
       sambanova: summarizeFreeProviderReadiness(aiModelsSnapshot, 'sambanova'),
       cloudflare: summarizeFreeProviderReadiness(aiModelsSnapshot, 'cloudflare'),
       google: summarizeFreeProviderReadiness(aiModelsSnapshot, 'google'),

@@ -911,7 +911,7 @@ export function SettingsPage({
                     )
                 }}
                 options={(
-                  ['claude', 'codex', 'antigravity', 'free_auto', 'groq', 'cerebras', 'google', 'sambanova', 'cloudflare', 'mistral', 'openrouter', 'manual'] as EditingDirectorProvider[]
+                  ['claude', 'codex', 'antigravity', 'free_auto', 'groq', 'google', 'sambanova', 'cloudflare', 'mistral', 'openrouter', 'manual'] as EditingDirectorProvider[]
                 ).map((provider) => {
                   const ready =
                     provider === 'manual'
@@ -930,7 +930,7 @@ export function SettingsPage({
                                       p.usedToday < p.dailyLimit,
                                   ),
                               )
-                            : provider === 'groq' || provider === 'cerebras' || provider === 'sambanova' || provider === 'cloudflare' || provider === 'google' || provider === 'mistral' || provider === 'openrouter'
+                            : provider === 'groq' || provider === 'sambanova' || provider === 'cloudflare' || provider === 'google' || provider === 'mistral' || provider === 'openrouter'
                               ? Boolean(
                                   aiModelsSnapshot?.enabled &&
                                     aiModelsSnapshot.providers.some(
