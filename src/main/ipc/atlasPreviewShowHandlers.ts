@@ -24,7 +24,7 @@ const create = z.object({ name: z.string().max(120), songs: z.array(z.object({ p
 export function registerAtlasPreviewShowHandlers(deps: NeuralChatRuntimeDeps & PreviewVoiceDeps): void {
   setShowRunnerDeps(deps)
   // Um show guardado com defeito nunca impede o app de abrir.
-  try { restoreShows() } catch (error) { logger.warn('atlas_preview.shows_not_restored', { message: error instanceof Error ? error.message : String(error) }) }
+  void Promise.resolve(restoreShows()).catch((error) => logger.warn('atlas_preview.shows_not_restored', { message: error instanceof Error ? error.message : String(error) }))
   ipcMain.handle(IPC.atlasPreviewShows.list, async () => listShows().map(showView))
   ipcMain.handle(IPC.atlasPreviewShows.create, async (_e, input) => {
     const data = create.parse(input), created = await createShow(data)
@@ -34,7 +34,12 @@ export function registerAtlasPreviewShowHandlers(deps: NeuralChatRuntimeDeps & P
     }
     return created
   })
-  ipcMain.handle(IPC.atlasPreviewShows.get, async (_e, show) => getShow(id.parse(show)))
+  ipcMain.handle(IPC.atlasPreviewShows.get, async (_e, show) => {
+    const view = getShow(id.parse(show))
+    // Conferência interrompida ao fechar o Atlas: continua quando a pessoa abre o show.
+    if (view?.songs?.some((s) => s.pending)) wakeShow(view.show.id)
+    return view
+  })
   ipcMain.handle(IPC.atlasPreviewShows.reorder, async (_e, show, order) => reorderShow(id.parse(show), songs.parse(order)))
   ipcMain.handle(IPC.atlasPreviewShows.start, async (_e, show, revision, config, paid, consent) => {
     const view = await startShow(id.parse(show), z.number().int().positive().parse(revision), PreviewAutomaticConfigSchema.parse(config), confirmed.parse(paid), confirmed.parse(consent))

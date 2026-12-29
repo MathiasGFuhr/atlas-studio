@@ -1,7 +1,7 @@
 import type { PreviewAutomaticConfig, PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { SHOW_PRESENTATIONS, staleShowVisual, type PreviewShowView } from '../../../shared/atlasPreview/show'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
-import { readPreviewPlan, replaceSharedReferences, startAutomaticPreview, startSharedAutomaticPreview } from './AtlasPreviewService'
+import { hasManualDirection, MANUAL_SONG, readPreviewPlan, replaceSharedReferences, startAutomaticPreview, startSharedAutomaticPreview } from './AtlasPreviewService'
 import { askShowSongConcept } from './previewConceptService'
 import { showView } from './PreviewShowService'
 import { readShow, writeShow } from './PreviewShowStore'
@@ -29,6 +29,7 @@ const readyLead = (leadId: string) => {
 export async function startShowSong(showId: string, previewId: string, deps: NeuralChatRuntimeDeps): Promise<PreviewProject | null> {
   const show = readShow(showId)
   if (!show.songs.includes(previewId) || previewId === show.leadId) throw new Error('Música não encontrada neste show.')
+  if (hasManualDirection(readPreviewPlan(previewId))) throw new Error(MANUAL_SONG)
   const config = await askShowSongConcept(previewId, readyLead(show.leadId).automation!.config, deps)
   // A pessoa pausou enquanto a IA escrevia.
   if (readShow(showId).images !== 'running') return null

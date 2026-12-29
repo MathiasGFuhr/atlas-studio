@@ -82,6 +82,10 @@ export interface ShowSong {
   flags: VideoFlag[]
   /** Vídeos que a IA não conseguiu conferir. */
   unchecked: number
+  /** Vídeos prontos que a IA ainda vai conferir. */
+  pending: number
+  /** O show já começou a criar as cenas desta música. */
+  started: boolean
 }
 export interface PreviewShowView {
   show: PreviewShow

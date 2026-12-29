@@ -91,6 +91,22 @@ describe('vídeos de uma música do show', () => {
     expect(m.comfyStart.mock.calls[2]![0].scenes.map((s: { refId: string }) => s.refId)).toEqual(['1'])
     await finish(); await tick()
   })
+  it('refazer um vídeo com a prova já aprovada gera só ele, e pausar e continuar também', async () => {
+    await preparePreviewVideos('a', 1)
+    await controlPreviewVideos('a', 1, 'start', true, undefined, ['2']); await tick(); await finish(); await tick()
+    m.show.proof!.status = 'approved'
+    const sent = () => m.comfyStart.mock.calls.map((c) => c[0].scenes.map((s: { refId: string }) => s.refId))
+    await controlPreviewVideos('a', 1, 'retry', true, '2')
+    await controlPreviewVideos('a', 1, 'pause', false)
+    await controlPreviewVideos('a', 1, 'start', true); await tick(); await finish(); await tick()
+    expect(sent()).toEqual([['2'], ['2']])
+    expect(await getPreviewVideos('a')).toMatchObject({ status: 'paused' })
+    // A última que faltava termina a música.
+    await controlPreviewVideos('a', 1, 'start', true, undefined, ['1']); await tick(); await finish(); await tick()
+    expect(await getPreviewVideos('a')).toMatchObject({ status: 'complete' })
+    await controlPreviewVideos('a', 1, 'retry', true, '1'); await tick(); await finish(); await tick()
+    expect(sent()).toEqual([['2'], ['2'], ['1'], ['1']]); expect(await getPreviewVideos('a')).toMatchObject({ status: 'complete' })
+  })
   it('trocar para o modo comum depois da prova aproveita os vídeos já feitos', async () => {
     await preparePreviewVideos('a', 1)
     await controlPreviewVideos('a', 1, 'start', true, undefined, ['2']); await tick(); await finish(); await tick()

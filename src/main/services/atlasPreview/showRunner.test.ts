@@ -6,18 +6,18 @@ import type { PreviewVideoProduction } from '../../../shared/atlasPreview/videoP
 /** A fila é testada sobre um estado em memória; cada serviço de baixo tem os próprios testes. */
 const m = vi.hoisted(() => ({
   show: null as unknown as PreviewShow, plans: {} as Record<string, PreviewProject>, videos: {} as Record<string, PreviewVideoProduction>, voices: new Set<string>(),
-  startSong: vi.fn(), pauseAuto: vi.fn(), resumeAuto: vi.fn(), prepare: vi.fn(), control: vi.fn(), adopt: vi.fn(), compareStart: vi.fn(), compareRead: vi.fn(), comparePause: vi.fn(), compareResume: vi.fn(), unreviewed: vi.fn(), review: vi.fn(),
+  startSong: vi.fn(), pauseAuto: vi.fn(), resumeAuto: vi.fn(), prepare: vi.fn(), control: vi.fn(), adopt: vi.fn(), compareStart: vi.fn(), get: vi.fn(), compareRead: vi.fn(), comparePause: vi.fn(), compareResume: vi.fn(), unreviewed: vi.fn(), review: vi.fn(),
 }))
 vi.mock('./PreviewShowStore', () => ({
   readShow: () => structuredClone(m.show), writeShow: (s: PreviewShow) => { m.show = structuredClone(s); return s }, listShows: () => [structuredClone(m.show)], showOfPreview: () => structuredClone(m.show),
 }))
-vi.mock('./PreviewShowService', () => ({ showView: (show: PreviewShow): PreviewShowView => ({ show, canAssemble: false, missing: [], songs: show.songs.map((id) => {
+vi.mock('./PreviewShowService', () => ({ readVideoState: (id: string) => m.videos[id] ?? null, showView: (show: PreviewShow): PreviewShowView => ({ show, canAssemble: false, missing: [], songs: show.songs.map((id) => {
   const a = m.plans[id]!.automation, v = m.videos[id]
   const state = !a ? (show.notes[id] ? 'problem' : m.voices.has(id) ? 'needs-voices' : 'waiting') : a.status === 'failed' ? 'problem' : a.status === 'paused' ? 'paused' : a.status !== 'review' ? 'creating' : v?.status === 'complete' ? 'ready' : 'approved'
-  return { previewId: id, name: id, duration: 10, state, staleVisual: false, scenes: 0, readyVideos: 0, flags: [], unchecked: 0 }
+  return { previewId: id, name: id, duration: 10, state, staleVisual: false, scenes: 0, readyVideos: 0, flags: [], unchecked: 0, pending: 0, started: Boolean(a) }
 }) }) }))
 vi.mock('./AtlasPreviewService', () => ({ readPreviewPlan: (id: string) => structuredClone(m.plans[id]), pauseAutomaticPreview: m.pauseAuto, resumeAutomaticPreview: m.resumeAuto }))
-vi.mock('./AtlasPreviewVideoProductionService', () => ({ preparePreviewVideos: m.prepare, controlPreviewVideos: m.control, adoptShowPreset: m.adopt, onShowVideosSettled: vi.fn(), getPreviewVideos: async (id: string) => m.videos[id] ?? null }))
+vi.mock('./AtlasPreviewVideoProductionService', () => ({ preparePreviewVideos: m.prepare, controlPreviewVideos: m.control, adoptShowPreset: m.adopt, onShowVideosSettled: vi.fn(), getPreviewVideos: m.get }))
 vi.mock('./showVisual', () => ({ startShowSong: m.startSong, showVisualReady: (p: PreviewProject) => p.automation?.phase === 'frames' }))
 vi.mock('./previewVideoReview', () => ({ unreviewedVideos: m.unreviewed, reviewShowVideos: m.review }))
 vi.mock('./showProof', async (original) => ({ ...(await original<object>()), startComparison: m.compareStart, readComparison: m.compareRead, pauseComparison: m.comparePause, resumeComparison: m.compareResume, songRefrain: () => ({ start: 10, end: 20 }) }))
@@ -44,6 +44,7 @@ beforeEach(() => {
   m.pauseAuto.mockImplementation((id: string) => { m.plans[id]!.automation!.status = 'paused' })
   m.resumeAuto.mockImplementation((id: string) => { m.plans[id]!.automation!.status = 'frames' })
   m.unreviewed.mockReturnValue([])
+  m.get.mockImplementation(async (id: string) => m.videos[id] ?? null)
   m.prepare.mockImplementation(async (id: string) => (m.videos[id] ??= video(id, 'prepared')))
   m.control.mockImplementation(async (id: string, _r: number, action: string) => { m.videos[id]!.status = action === 'pause' ? 'paused' : 'running'; return m.videos[id] })
 })
@@ -119,6 +120,27 @@ describe('vídeos, uma música por vez', () => {
     await startShowVideos('show', true); await steps(); await pauseShowVideos('show'); await steps(2)
     expect(m.control.mock.calls.map((c) => [c[0], c[2]])).toEqual([['a', 'start'], ['a', 'pause']])
     expect(m.show.videos.queue).toHaveLength(2)
+  })
+  it('gera a música inteira: o que falta e o que falhou', async () => {
+    m.videos.a = video('a', 'failed'); m.videos.a.scenes[0]!.status = 'ready'; m.videos.a.scenes[1]!.status = 'failed'; m.videos.a.scenes[2]!.status = 'waiting'; m.videos.a.scenes[3]!.status = 'skipped'
+    await startShowVideos('show', true); await steps()
+    expect(m.control.mock.calls[0]).toEqual(['a', 1, 'start', true, undefined, ['band1', 'audience2']])
+  })
+  it('espera outra música que está refazendo um vídeo, sem perder a fila', async () => {
+    m.videos.c = video('c', 'running')
+    await startShowVideos('show', true); await steps(3)
+    expect(m.control).not.toHaveBeenCalled(); expect(m.show.videos.queue).toHaveLength(2)
+    m.videos.c = video('c', 'complete'); await steps()
+    expect(m.control.mock.calls.map((c) => c[0])).toEqual(['a'])
+  })
+  it('ao reabrir, a produção de cada música e a comparação da prova também param', async () => {
+    m.show.videos = { status: 'running', queue: [{ previewId: 'b', revision: 1 }], current: 'a' }; Object.assign(m.show.proof!, { status: 'running', compareBatch: 'lote' })
+    m.videos.a = video('a', 'running'); m.videos.b = video('b', 'complete')
+    await restoreShows()
+    expect(m.get.mock.calls.map((c) => c[0])).toEqual(['a']); expect(m.comparePause).toHaveBeenCalledWith('lote')
+    m.show.videos = { status: 'idle', queue: [] }; m.show.proof!.status = 'approved'; m.get.mockClear()
+    // Um vídeo refeito fora da fila também ficou no meio.
+    await restoreShows(); expect(m.get.mock.calls.map((c) => c[0])).toEqual(['a'])
   })
   it('ao reabrir, tudo volta pausado e nada é enviado', () => {
     m.show.images = 'running'; m.show.videos = { status: 'running', queue: [{ previewId: 'b', revision: 1 }], current: 'a' }; m.show.proof!.status = 'running'

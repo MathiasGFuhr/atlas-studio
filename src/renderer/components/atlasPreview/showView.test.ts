@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { PreviewShow, PreviewShowView, ShowSong } from '@shared/atlasPreview/show'
-import { showAction, songStatusText, songTone } from './showView'
+import { assembleWarning, showAction, songStatusText, songTone } from './showView'
 
-const song = (id: string, over: Partial<ShowSong> = {}): ShowSong => ({ previewId: id, name: 'Música ' + id, duration: 200, state: 'approved', staleVisual: false, scenes: 40, readyVideos: 0, flags: [], unchecked: 0, canGenerate: true, ...over })
+const song = (id: string, over: Partial<ShowSong> = {}): ShowSong => ({ previewId: id, name: 'Música ' + id, duration: 200, state: 'approved', staleVisual: false, scenes: 40, readyVideos: 0, flags: [], unchecked: 0, pending: 0, started: true, canGenerate: true, ...over })
 const proof = (status: 'running' | 'review' | 'approved' | 'failed') => ({ previewId: 'a', revision: 1, sceneIds: ['1'], status })
 const make = (songs: ShowSong[], show: Partial<PreviewShow> = {}, over: Partial<PreviewShowView> = {}): PreviewShowView => {
   const missing = songs.filter((s) => s.state !== 'ready').map((s) => s.name)
@@ -15,6 +15,7 @@ describe('situação da música', () => {
     [song('b', { state: 'needs-voices' }), 'Falta conferir quem canta'],
     [song('b', { staleVisual: true }), 'Visual diferente do show'],
     [song('b', { ...ready, flags: [{ sceneId: '1', problem: 'hands', note: '' }] }), '1 vídeo para conferir'],
+    [song('b', { ...ready, pending: 2 }), 'A IA está conferindo 2 vídeos'],
     [song('b', { state: 'videos', readyVideos: 3 }), 'Vídeos: 3 de 40'],
     [song('b', { state: 'waiting' }), 'Na fila'],
   ])('%#', (s, text) => { expect(songStatusText(s, make([s]).show)).toBe(text) })
@@ -32,7 +33,8 @@ describe('cor da situação', () => {
 
 describe('próxima ação do show', () => {
   it.each([
-    ['imagens pausadas', make([song('a'), song('b', { state: 'paused', canGenerate: false })], { images: 'paused' }), 'continue', 'Continuar'],
+    ['imagens pausadas', make([song('a'), song('b', { state: 'paused', canGenerate: false })], { images: 'paused' }), 'images', 'Continuar'],
+    ['música que não começou por um erro', make([song('a'), song('b', { state: 'problem', started: false, canGenerate: false })]), 'images', 'Continuar'],
     ['vídeos pausados', make([song('a'), song('b')], { videos: { status: 'paused', queue: [] }, proof: proof('approved') }), 'continue', 'Continuar os vídeos'],
     ['primeira aprovada, sem prova', make([song('a'), song('b', review)]), 'proof', 'Gerar a prova'],
     ['prova que falhou', make([song('a'), song('b')], { proof: proof('failed') }), 'proof', 'Tentar a prova de novo'],
@@ -49,5 +51,13 @@ describe('próxima ação do show', () => {
     expect(showAction(make([song('a')], { proof: proof('running') }))).toMatchObject({ kind: null, reason: 'Gerando a prova.' })
     expect(showAction(make([song('a')], { proof: proof('approved'), videos: { status: 'running', queue: [] } }))).toMatchObject({ kind: null, reason: 'Gerando os vídeos, uma música por vez.' })
     expect(showAction(make([song('a', { state: 'waiting', canGenerate: false })], { directedOrder: undefined }))).toMatchObject({ kind: null, reason: 'Comece pela ideia, em "Música a".' })
+  })
+})
+
+describe('montar antes de conferir', () => {
+  it('avisa quantos vídeos faltam conferir ou têm apontamento, e fica quieto sem nenhum', () => {
+    expect(assembleWarning([song('a', ready), song('b', ready)])).toBeNull()
+    expect(assembleWarning([song('a', { ...ready, pending: 3 }), song('b', { ...ready, pending: 1, flags: [{ sceneId: '1', problem: 'hands', note: '' }] })])).toBe('A IA ainda está conferindo 4 vídeos e 1 vídeo tem defeito apontado.')
+    expect(assembleWarning([song('a', { ...ready, unchecked: 1 })])).toBe('1 vídeo não foi conferido pela IA.')
   })
 })

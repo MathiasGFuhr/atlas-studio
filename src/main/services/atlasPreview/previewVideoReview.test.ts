@@ -36,7 +36,7 @@ describe('conferência dos vídeos do show', () => {
   })
   it('guarda o defeito da cena certa e não confere o mesmo vídeo duas vezes', async () => {
     save(state(2)); m.ai.mockResolvedValue({ provider: 'codex', data: { flags: [{ n: 2, problem: 'hands', note: 'Seis dedos no violão.' }, { n: 9, problem: 'hands', note: 'x' }, { n: 1, problem: 'inventado', note: 'x' }] } })
-    expect(unreviewedVideos('a')).toEqual(['c1', 'c2'])
+    expect(unreviewedVideos('a')).toEqual(['c1', 'c2']); expect(readVideoFlags('a').pending).toBe(2)
     expect(await reviewShowVideos('a', ids(2), {})).toEqual([{ sceneId: 'c2', problem: 'hands', note: 'Seis dedos no violão.' }])
     expect(readVideoFlags('a').flags).toHaveLength(1); expect(unreviewedVideos('a')).toEqual([])
   })
@@ -55,6 +55,6 @@ describe('conferência dos vídeos do show', () => {
   it('sem IA, avisa que não foi conferido e não fica tentando', async () => {
     save(state(2)); m.ai.mockRejectedValue(new Error('Conecte uma IA.'))
     expect(await reviewShowVideos('a', ids(2), {})).toEqual([])
-    expect(readVideoFlags('a')).toEqual({ flags: [], unchecked: 2 }); expect(unreviewedVideos('a')).toEqual([])
+    expect(readVideoFlags('a')).toEqual({ flags: [], unchecked: 2, pending: 0 }); expect(unreviewedVideos('a')).toEqual([])
   })
 })

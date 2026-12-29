@@ -32,7 +32,7 @@ vi.mock('./previewChatContext', () => ({ collectFullPreviewSystemContext: async 
 vi.mock('./previewAudioIntelligence', () => ({ formatAudioIntelligenceForPrompt: () => '' }))
 vi.mock('../production/releaseAi', () => ({ runReleaseAi: m.ai }))
 
-import { applyPreviewBatchMutation, getPreviewProjectDir, importAutomaticReference, readPreviewPlan, startAutomaticPreview, syncPreview } from './AtlasPreviewService'
+import { applyPreviewBatchMutation, getPreviewProjectDir, importAutomaticReference, readPreviewPlan, regenerateAutomaticReference, selectAutomaticReferenceVersion, startAutomaticPreview, syncPreview } from './AtlasPreviewService'
 import { createShow, getShow } from './PreviewShowService'
 import { readShow, writeShow } from './PreviewShowStore'
 import { getPreviewConcept } from './previewConceptService'
@@ -112,6 +112,22 @@ describe('mesmo visual nas outras músicas', () => {
     expect(b.automation!.config).toMatchObject({ presentation: 'dvd', withBand: true, concept: { title: 'Vela', wardrobeSinger: 'jaqueta de couro preta', wardrobeBand: 'coletes jeans', scenery: 'galpão de madeira', palette: 'âmbar e preto', objects: idea.objects, lighting: 'uma única luz quente' } })
     expect(getPreviewConcept(song).idea?.title).toBe('Vela')
     expect(staleShowVisual(a, b)).toEqual([])
+  })
+  it('cenas feitas à mão não são apagadas: a música para e diz o que fazer, sem gastar IA', async () => {
+    const { show, song } = await ready()
+    applyPreviewBatchMutation(song, readPreviewPlan(song).revision, (w) => { w.scenes = structuredClone(readPreviewPlan(show.leadId).scenes); return { changed: true, result: null } })
+    const before = readPreviewPlan(song).scenes; m.ai.mockClear()
+    await expect(startShowSong(show.id, song, {})).rejects.toThrow('Esta música já tem cenas feitas à mão. Apague essas cenas para o show criar as dela.')
+    expect(readPreviewPlan(song).scenes).toEqual(before); expect(m.ai).not.toHaveBeenCalled()
+  })
+  it('o visual só muda pela primeira música', async () => {
+    const { show, song } = await ready()
+    await startShowSong(show.id, song, {})
+    const p = await run(song, (x) => x.automation?.status === 'review'), look = path.join(m.root, 'look.png'); fs.writeFileSync(look, 'outro')
+    const text = 'O visual do show muda só na música que define o visual. Abra essa música para trocar.'
+    expect(() => importAutomaticReference(song, p.revision, 'singer', look)).toThrow(text)
+    expect(() => selectAutomaticReferenceVersion(song, p.revision, 'singer', p.automation!.references[0]!.referenceId!)).toThrow(text)
+    await expect(regenerateAutomaticReference(song, p.revision, { key: 'singer', confirmedPaidRun: true, uploadConsent: true })).rejects.toThrow(text)
   })
   it('enquanto a IA escreve a música aparece criando; pausar nessa hora não começa nada', async () => {
     const { show, song } = await ready()

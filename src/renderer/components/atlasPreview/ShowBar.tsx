@@ -12,7 +12,7 @@ import { songTime } from '../musicInbox/SongPreview'
 import { Button } from './controls'
 import { ProofDialog } from './ProofDialog'
 import { SetList } from './SetList'
-import { showAction, songStatusText, songTone, type SongTone } from './showView'
+import { assembleWarning, showAction, songStatusText, songTone, type SongTone } from './showView'
 import type { ShowState } from './useShow'
 
 const api = () => getAtlasApi().atlasPreviewShows
@@ -53,9 +53,16 @@ export function ShowBar({ state, view, currentId, onOpenSong, onEditSong }: { st
       confirmLabel: 'Gerar vídeos', onConfirm: () => act(() => api().startVideos(show.id, true)),
     })
   }
-  const assemble = () => void act(() => api().assemble(show.id)).then((done) => { if (done) navigate('/editor/' + done.editorProjectId) })
+  const send = () => void act(() => api().assemble(show.id)).then((done) => { if (done) navigate('/editor/' + done.editorProjectId) })
+  // Edições feitas no Editor não passam para uma montagem nova: vale avisar antes.
+  function assemble() {
+    const warning = assembleWarning(songs)
+    if (!warning) return send()
+    ask({ title: 'Montar o show assim mesmo?', message: `${warning} Se um vídeo mudar depois, você vai precisar montar de novo, e o que editar no Editor não passa para a nova montagem.`, confirmLabel: 'Montar assim mesmo', onConfirm: send })
+  }
   function run() {
-    if (action.kind === 'continue') { if (show.images === 'paused') void act(() => api().resumeImages(show.id, true, true)); else askVideos() }
+    if (action.kind === 'images') void act(() => api().resumeImages(show.id, true, true))
+    else if (action.kind === 'continue') askVideos()
     else if (action.kind === 'proof') askProof()
     else if (action.kind === 'see-proof') setOpen('proof')
     else if (action.kind === 'videos') askVideos()

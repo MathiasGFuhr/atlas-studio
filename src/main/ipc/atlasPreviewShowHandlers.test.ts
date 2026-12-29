@@ -22,6 +22,12 @@ describe('canais do show', () => {
     expect([...m.handlers.keys()].sort()).toEqual(Object.values(c).sort())
     expect(m.deps).toHaveBeenCalled(); expect(m.restore).toHaveBeenCalledTimes(1)
   })
+  it('abrir o show retoma a conferência que ficou pela metade, sem gerar nada', async () => {
+    m.call.mockReturnValue({ show: { id: 'show' }, songs: [{ pending: 0 }, { pending: 2 }] }); await call(c.get, 'show')
+    expect(m.wake).toHaveBeenCalledWith('show'); m.wake.mockClear()
+    m.call.mockReturnValue({ show: { id: 'show' }, songs: [{ pending: 0 }] }); await call(c.get, 'show')
+    expect(m.wake).not.toHaveBeenCalled()
+  })
   it('recusa identificador fora da pasta e campo que não existe', async () => {
     for (const channel of [c.get, c.pauseImages, c.assemble, c.remove]) await expect(call(channel, '../fora')).rejects.toThrow()
     await expect(call(c.create, { name: 'x', songs: [], secondaryChannelId: null, extra: 1 })).rejects.toThrow()

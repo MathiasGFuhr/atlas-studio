@@ -439,8 +439,8 @@ async function advance(id:string){
       else await startFlow(p,state,targets)
       return state
     }
-    // Prova do show: as outras cenas esperam a aprovação.
-    if(only){delete state.only;state.status='paused';stopSession(id);return write(state)}
+    // Pedido parcial do show: as outras cenas esperam a confirmação delas.
+    if(only){delete state.only;if(state.scenes.some(s=>s.status==='waiting')){state.status='paused';stopSession(id);return write(state)}}
     if(state.scenes.some(s=>s.status==='failed')){state.status='failed';stopSession(id);return write(state)}
     if(!p.showId)await deliver(p,state)
     if(!p.showId&&!state.delivered)throw new Error('Há vídeo pronto sem arquivo no disco. Regenere a cena antes de concluir.')
@@ -555,10 +555,10 @@ export async function controlPreviewVideos(id:string,revision:number,action:Prev
     if(action==='deliver'){await deliver(p,state);if(state.delivered)state.status='complete';return write(state)}
     if(!confirmed)throw new Error('Autorize custos de GPU/Flow e envio das referências antes de iniciar.')
     if(sessions.has(id))return state
-    // Refazer uma cena da prova, antes da aprovação, gera só ela.
+    // Antes da aprovação, da prova só se refazem as cenas dela.
     const proof=action==='retry'&&sceneId&&p.showId?showOfPreview(id)?.proof:undefined
-    if(proof?.status==='review'&&proof.previewId===id&&proof.sceneIds.includes(sceneId!))only=[sceneId!]
-    assertShowIdle(p,Boolean(only))
+    const proofScene=proof?.status==='review'&&proof.previewId===id&&proof.sceneIds.includes(sceneId!)
+    assertShowIdle(p,Boolean(only)||proofScene)
     await refresh(state)
     if(state.status==='uncertain'||state.scenes.some(s=>s.status==='uncertain'))throw new Error('Há uma tarefa incerta; confirme o resultado no provedor antes de reenviar.')
     if(action==='retry'){
@@ -568,9 +568,12 @@ export async function controlPreviewVideos(id:string,revision:number,action:Prev
       if(state.delivered||targets.some(s=>state.editorSceneIds?.includes(s.sceneId))){archive(state);state.deliveryNumber++;delete state.editorProjectId;delete state.editorSceneIds;state.delivered=false}
       attempted.delete(id)
       for(const s of targets){s.status='waiting';delete s.error}
+      // No show, as cenas que ainda esperam nunca foram confirmadas: refazer gera só o que a pessoa pediu.
+      if(p.showId)only=targets.map(s=>s.sceneId)
     }else if(only)for(const s of state.scenes){if(only.includes(s.sceneId)&&s.status==='failed'){s.status='waiting';delete s.error}}
     else if(state.status==='complete'||state.status==='failed')throw new Error('Use regenerar para as cenas desejadas.')
-    if(only)state.only=only;else delete state.only
+    // Continuar um pedido parcial do show continua só ele.
+    if(only)state.only=only;else if(!p.showId)delete state.only
     alignEngines(p,state)
     validatePlan(p,state)
     if(state.batch?.id){

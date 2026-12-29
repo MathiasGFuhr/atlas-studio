@@ -37,12 +37,13 @@ export function unreviewedVideos(previewId: string): string[] {
   return readyScenes(previewId).filter((s) => review[s.sceneId]?.video !== s.video!.path).map((s) => s.sceneId)
 }
 
-export function readVideoFlags(previewId: string): { flags: VideoFlag[]; unchecked: number } {
+export function readVideoFlags(previewId: string): { flags: VideoFlag[]; unchecked: number; pending: number } {
   const review = readReview(previewId)
   const current = readyScenes(previewId).flatMap((s) => { const item = review[s.sceneId]; return item?.video === s.video!.path ? [{ sceneId: s.sceneId, item }] : [] })
   return {
     flags: current.flatMap(({ sceneId, item }) => (item.state === 'flagged' && item.problem ? [{ sceneId, problem: item.problem, note: item.note ?? '' }] : [])),
     unchecked: current.filter(({ item }) => item.state === 'unchecked').length,
+    pending: unreviewedVideos(previewId).length,
   }
 }
 

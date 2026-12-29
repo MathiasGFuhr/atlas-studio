@@ -4,7 +4,7 @@ import { nextImageSong, SHOW_COMMON_PRESET, type PreviewShow, type PreviewShowVi
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
 import { pauseAutomaticPreview, readPreviewPlan, resumeAutomaticPreview } from './AtlasPreviewService'
 import { adoptShowPreset, controlPreviewVideos, getPreviewVideos, onShowVideosSettled, preparePreviewVideos } from './AtlasPreviewVideoProductionService'
-import { showView } from './PreviewShowService'
+import { readVideoState, showView } from './PreviewShowService'
 import { listShows, readShow, showOfPreview, writeShow } from './PreviewShowStore'
 import { reviewShowVideos, unreviewedVideos } from './previewVideoReview'
 import { pauseComparison, proofScenes, readComparison, resumeComparison, songRefrain, startComparison } from './showProof'
@@ -147,6 +147,9 @@ async function stepVideos(id: string): Promise<void> {
   }
   const next = videos.queue[0]
   if (!next) { update(id, (s) => { s.videos = { status: 'idle', queue: [] } }); return }
+  // Um vídeo sendo refeito em outra música ocupa a placa: a fila espera, sem perder ninguém.
+  for (const song of readShow(id).songs) if (song !== next.previewId && (await getPreviewVideos(song))?.status === 'running') return
+  if (readShow(id).videos.queue[0]?.previewId !== next.previewId || readShow(id).videos.status !== 'running') return
   const p = readPreviewPlan(next.previewId)
   const changed = p.revision !== next.revision || p.approvedRevision !== next.revision
   update(id, (s) => {
@@ -161,7 +164,7 @@ async function stepVideos(id: string): Promise<void> {
     if (plan.status === 'complete') return
     // Pausa pedida enquanto o plano era preparado.
     if (readShow(id).videos.current !== next.previewId) return
-    await controlPreviewVideos(next.previewId, next.revision, !plan.batch && plan.scenes.some((s) => s.status === 'failed') ? 'retry' : 'start', true)
+    await controlPreviewVideos(next.previewId, next.revision, 'start', true, undefined, plan.scenes.filter((s) => s.status !== 'ready' && s.status !== 'skipped').map((s) => s.sceneId))
   } catch (error) {
     update(id, (s) => { s.notes[next.previewId] = message(error); if (s.videos.current === next.previewId) delete s.videos.current })
   }
@@ -258,16 +261,21 @@ export async function advanceShow(id: string): Promise<void> {
   ])
 }
 
-/** Na abertura do app nada recomeça sozinho. */
-export function restoreShows(): void {
+/** Na abertura do app nada recomeça sozinho, e o que o provedor ainda tinha na fila também para. */
+export async function restoreShows(): Promise<void> {
+  const cut: { songs: string[]; compare?: string }[] = []
   for (const show of listShows()) {
-    if (!working(show)) continue
     try {
-      update(show.id, (s) => {
+      cut.push({ songs: show.songs.filter((song) => readVideoState(song)?.status === 'running'), ...(show.proof?.status === 'running' && show.proof.compareBatch ? { compare: show.proof.compareBatch } : {}) })
+      if (working(show)) update(show.id, (s) => {
         if (s.images === 'running') s.images = 'paused'
         if (s.videos.status === 'running') { requeueCurrent(s); s.videos.status = 'paused' }
         if (s.proof?.status === 'running') Object.assign(s.proof, { status: 'failed', error: 'O Atlas fechou durante a prova. Continue para terminar.' })
       })
     } catch { /* um show com arquivo faltando não impede os outros */ }
+  }
+  for (const { songs, compare } of cut) {
+    if (compare) try { pauseComparison(compare) } catch { /* o lote pode ter sido apagado */ }
+    for (const song of songs) await getPreviewVideos(song).catch(() => null)
   }
 }

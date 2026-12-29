@@ -47,7 +47,8 @@ function showSong(show: PreviewShow, previewId: string, lead: PreviewProject | n
     previewId, name: p.name, duration: p.duration, state: songState(show, p, video), staleVisual: Boolean(lead && staleShowVisual(lead, p).length),
     ...(note ? { note } : {}), scenes: scenes.length || p.scenes.length, readyVideos: scenes.filter((s) => s.status === 'ready').length,
     canGenerate: p.approvedRevision === p.revision && !automationRunning(p.automation) && !(video?.status === 'running' || (video?.revision === p.revision && video.status === 'complete')),
-    ...(scenes.length ? readVideoFlags(previewId) : { flags: [], unchecked: 0 }),
+    ...(scenes.length ? readVideoFlags(previewId) : { flags: [], unchecked: 0, pending: 0 }),
+    started: Boolean(p.automation),
   }
 }
 

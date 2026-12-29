@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { moveSong, nextImageSong, showGains, showRole, songOffsets, type ShowSong, type ShowSongState } from './show'
 
-const song = (previewId: string, state: ShowSongState): ShowSong => ({ previewId, name: previewId, duration: 10, state, staleVisual: false, scenes: 0, readyVideos: 0, flags: [], unchecked: 0, canGenerate: false })
+const song = (previewId: string, state: ShowSongState): ShowSong => ({ previewId, name: previewId, duration: 10, state, staleVisual: false, scenes: 0, pending: 0, started: true, readyVideos: 0, flags: [], unchecked: 0, canGenerate: false })
 
 describe('regras do show', () => {
   it('cada música começa onde a anterior termina', () => {

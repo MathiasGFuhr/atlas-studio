@@ -109,7 +109,7 @@ describe('o que já pode gerar', () => {
     const video = (status: string) => writeJsonDurable(path.join(getPreviewProjectDir(a), 'video-production', 'state.json'), { revision: 5, status, scenes: [] })
     const can = () => getShow(show.id).songs.map((s) => s.canGenerate)
     save({ automation: { status: 'review', phase: 'frames', references: [], sceneReferences: {}, config: {} }, revision: 5, approvedRevision: 5 })
-    expect(can()).toEqual([true, false])
+    expect(can()).toEqual([true, false]); expect(getShow(show.id).songs.map((s) => s.started)).toEqual([true, false])
     video('failed'); expect(can()).toEqual([true, false])
     for (const status of ['running', 'complete']) { video(status); expect(can()).toEqual([false, false]) }
     writeShow({ ...readShow(show.id), proof: { previewId: a, revision: 5, sceneIds: [], status: 'review' } })

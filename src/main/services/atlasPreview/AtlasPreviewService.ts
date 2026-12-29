@@ -730,6 +730,9 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
 }
 
 /** Prepare one independent visual continuity package. Only untouched musical cuts can be replaced. */
+/** Cenas que a pessoa já mexeu; cortes vazios da música não contam. */
+export const hasManualDirection=(p:PreviewProject)=>p.scenes.some(s=>s.locked||s.inputRevision!==1||s.images.length||s.generation||s.imagePrompt||s.videoPrompt||s.referenceIds.length||s.motion.length||!/^Corte \d+$/.test(s.title))
+
 export async function startAutomaticPreview(id:string,expected:number,config:PreviewAutomaticConfig,confirmedPaidRun:boolean,uploadConsent:boolean,fromShow=false):Promise<PreviewProject>{
   if(!confirmedPaidRun||!uploadConsent)throw new Error('Confirme a geração de imagens e o direito de uso das referências.')
   config=fitPresentation(config)
@@ -737,7 +740,7 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   const p=syncPreview(id);checkRevision(p,expected)
   if(p.showId&&!fromShow)throw new Error('Esta música faz parte de um show. Aprove a ideia na primeira música do show.')
   if(p.automation)throw new Error('Este Preview já tem uma produção automática. Retome-a ou crie outro Preview.')
-  if(p.scenes.some(s=>s.locked||s.inputRevision!==1||s.images.length||s.generation||s.imagePrompt||s.videoPrompt||s.referenceIds.length||s.motion.length||!/^Corte \d+$/.test(s.title)))throw new Error('Este Preview já contém direção manual. Crie um novo Preview para não sobrescrever suas cenas.')
+  if(hasManualDirection(p))throw new Error('Este Preview já contém direção manual. Crie um novo Preview para não sobrescrever suas cenas.')
   const source=projectRepository.get(p.sourceProjectId)
   if(!source)throw new Error('Projeto musical não encontrado.')
   const main=readArtistCastForChannel(source.channelId)
@@ -811,6 +814,11 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   save(p,true);launchAutomatic(id);return p
 }
 
+export const MANUAL_SONG='Esta música já tem cenas feitas à mão. Apague essas cenas para o show criar as dela.'
+/** As outras músicas do show usam uma cópia do visual da principal; trocar só aqui deixaria o show com duas roupas. */
+function assertOwnVisual(a:PreviewProject['automation']){
+  if(a?.showVisual)throw new Error('O visual do show muda só na música que define o visual. Abra essa música para trocar.')
+}
 /** Copia para esta montagem as referências da música principal do show; devolve o ID novo de cada uma. */
 function copySharedReferences(p:PreviewProject,lead:PreviewProject,ids:Iterable<string>):Map<string,string>{
   const copies=new Map<string,string>()
@@ -826,6 +834,7 @@ export function startSharedAutomaticPreview(id:string,lead:PreviewProject,config
   if(active.has(id)||automaticWorkers.has(id))throw new Error('Já existe uma produção automática em andamento.')
   const p=syncPreview(id),shared=lead.automation
   if(p.automation)throw new Error('Esta música já começou.')
+  if(hasManualDirection(p))throw new Error(MANUAL_SONG)
   if(!shared||shared.references.some(j=>j.status!=='ready'||!j.referenceId))throw new Error('O visual da primeira música ainda não está pronto.')
   const layout=structuredClone(stage(lead,lead.layoutId))
   const placed=[...layout.entities.flatMap(e=>e.referenceIds),...layout.cameras.map(c=>c.photoRefId),layout.backdropRefId].filter((r):r is string=>!!r)
@@ -1279,6 +1288,7 @@ export async function regenerateAutomaticReference(id:string,expected:number,inp
   const p=syncPreview(id);checkRevision(p,expected)
   const a=p.automation
   if(!a)throw new Error('Este Preview não possui referências de produção automática.')
+  assertOwnVisual(a)
   if(a.phase==='analyzing')throw new Error('Aguarde a análise da música terminar antes de regenerar referências.')
   syncReferenceJobs(p)
   const target=a.references.find(j=>j.key===input.key)
@@ -1341,6 +1351,7 @@ export function selectAutomaticReferenceVersion(id:string,expected:number,key:st
   const p=syncPreview(id);checkRevision(p,expected)
   const a=p.automation
   if(!a)throw new Error('Este Preview não possui referências de produção automática.')
+  assertOwnVisual(a)
   const job=a.references.find(j=>j.key===key)
   if(!job)throw new Error('Referência da produção não encontrada.')
   if(['queued','running','uncertain'].includes(job.status))throw new Error('Aguarde esta referência terminar antes de trocar a versão.')
@@ -1384,6 +1395,7 @@ export function importAutomaticReference(id:string,expected:number,key:string,fi
   const p=syncPreview(id);checkRevision(p,expected)
   const a=p.automation
   if(!a)throw new Error('Este Preview não possui referências de produção automática.')
+  assertOwnVisual(a)
   if(a.phase==='analyzing')throw new Error('Aguarde a análise da música terminar antes de importar referências.')
   const job=a.references.find(j=>j.key===key)
   if(!job)throw new Error('Referência da produção não encontrada.')
