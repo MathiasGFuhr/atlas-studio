@@ -66,7 +66,6 @@ export function ReleasePackage({ release, title, onUse, onSnapshot }: { release:
   // Vale o título escrito na publicação; sem ele, a sugestão marcada.
   const pairTitle = title.trim() || chosen?.title || '', titleCut = mobileTitleCut(pairTitle)
   const warningsOf = (art: ReleaseView['art'][number] | undefined) => art?.kind === 'thumbnail' ? checkReleasePair(pairTitle, art.lettering).warnings : []
-  const retryWarnings = warningsOf(view.art.find(a => a.id === confirm?.retryId))
   const projectId = view.projectId, thumbs = view.art.filter(a => a.kind === 'thumbnail')
   // Só as thumbs contam aqui: as capas têm botão e andamento próprios.
   const waiting = thumbs.some(a => isReleaseArtActive(a.status)), uncertain = thumbs.some(a => a.status === 'uncertain')
@@ -103,14 +102,14 @@ export function ReleasePackage({ release, title, onUse, onSnapshot }: { release:
           {a.error && <p className="break-words text-xs text-warning">{a.error}</p>}
           <div className="flex flex-wrap gap-2">
             {a.status === 'ready' && a.previewUrl && <Button className="h-8 px-3 text-xs" disabled={busy} onClick={() => void apply(a.id)}>Usar como principal</Button>}
-            {['held', 'ready', 'failed', 'cancelled'].includes(a.status) && <Button variant="secondary" className="h-8 px-3 text-xs" disabled={busy} onClick={() => setConfirm({ retryId: a.id })}>{a.status === 'held' ? (warningsOf(a).length ? 'Gerar mesmo assim' : 'Gerar esta thumb') : a.status === 'ready' ? 'Gerar outra versão' : 'Gerar de novo'}</Button>}
+            {['held', 'ready', 'failed', 'cancelled'].includes(a.status) && <Button variant="secondary" className="h-8 px-3 text-xs" disabled={busy} onClick={() => setConfirm({ retryId: a.id })}>{a.status === 'held' ? 'Gerar esta thumb' : a.status === 'ready' ? 'Gerar outra versão' : 'Gerar de novo'}</Button>}
             {a.status === 'uncertain' && a.flowSceneId && <Button variant="secondary" className="h-8 px-3 text-xs" disabled={busy} onClick={() => setResendId(a.flowSceneId)}>Gerar de novo</Button>}
           </div>
         </li>)}</ul>
       </>}
     </section>
     <ConfirmDialog open={confirm !== null} title={confirm?.retryId ? 'Gerar 1 thumb no Google Flow?' : `Gerar ${RELEASE_THUMBS} thumbs no Google Flow?`}
-      message={(retryWarnings.length ? retryWarnings.join(' ') + ' ' : '') + FLOW_CONSENT}
+      message={FLOW_CONSENT}
       confirmLabel="Confirmar e gerar" onClose={() => setConfirm(null)}
       onConfirm={() => { const retryId = confirm?.retryId; setConfirm(null); void run(() => api.projects.releaseArt(projectId, { ...(retryId ? { retryId } : { scope: 'thumbnail' as const }), title: pairTitle, confirmedPaidRun: true, uploadConsent: true }), 'Não foi possível gerar as thumbs.') }} />
     <ConfirmDialog open={resendId !== null} title="Gerar esta thumb de novo?" message={FLOW_RESEND} confirmLabel="Gerar de novo" onClose={() => setResendId(null)}

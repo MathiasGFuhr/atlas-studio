@@ -47,7 +47,7 @@ export type ReleaseResearch = {
 }
 export type ReleaseDirection = { concept: string; lettering: string; typography: string; palette: string; prompt: string }
 export type ReleaseCoverModel = 'portrait' | 'scene' | 'symbol'
-/** `held`: a conferência do par achou problema e nada foi enviado ao Flow. */
+/** `held`: legado de thumbs retidas antes da liberação direta; novas thumbs são sempre enviadas ao Flow. */
 export type ReleaseArtStatus = 'held' | 'queued' | 'running' | 'ready' | 'failed' | 'cancelled' | 'uncertain'
 export type ReleaseArt = ReleaseDirection & {
   id: string; kind: ProductionArtworkKind

@@ -11,10 +11,13 @@ import {
   clearCompilationTestTempState,
   createCompilation,
   deleteCompilation,
+  generateCompilationThumbs,
   getCompilationWorkspace,
   importCompilationImage,
   scheduleCompilationInCalendar,
 } from './CompilationService'
+import { flowVideoQueueService } from '../flow/video/FlowVideoQueueService'
+import * as releaseAi from '../production/releaseAi'
 import { createOwnerStationGate, OWNER_STATION_DENIED_MESSAGE } from '../security/ownerStationGate'
 
 // Minimal 1x1 PNG válido (67 bytes)
@@ -182,6 +185,95 @@ describe('CompilationService — fluxo real SQLite, Editor e Calendário', () =>
     // Remover coletânea não apaga músicas nem projetos
     expect(deleteCompilation(comp2.id)).toBe(true)
     expect(getCompilationWorkspace().compilations).toHaveLength(1)
+  })
+
+  it('envia todas as thumbs da coletânea direto ao Flow sem bloquear quando o letreiro repete o título', async () => {
+    const mediaDir = path.join(tempRoot, 'media-thumbs')
+    fs.mkdirSync(mediaDir, { recursive: true })
+    const avatarPath = path.join(mediaDir, 'daniel-avatar.png')
+    fs.writeFileSync(avatarPath, TINY_PNG)
+
+    const danielChannel = channelRepository.create({
+      name: 'Daniel de Jesus',
+      channelType: 'music',
+      description: 'Canal oficial de louvor',
+      avatarPath,
+    })
+
+    for (let i = 1; i <= 5; i += 1) {
+      const proj = projectRepository.create({
+        name: `Louvor ${i}`,
+        projectType: 'music',
+        channelId: danielChannel.id,
+      })
+      const { audioPath } = createTempAudioAndImage(mediaDir, 200 + i)
+      insertMusicTrack({
+        id: `daniel-thumb-track-${i}`,
+        projectId: proj.id,
+        channelId: danielChannel.id,
+        name: `Louvor ${i}`,
+        audioPath,
+        duration: 210,
+      })
+    }
+
+    const comp = createCompilation({
+      name: 'Louvores Para Acalmar a Alma',
+      count: 5,
+      maxOverlapWithPrevious: 2,
+      singleImagePath: avatarPath,
+    })
+
+    const aiSpy = vi.spyOn(releaseAi, 'runReleaseAi').mockResolvedValueOnce({
+      provider: 'Codex',
+      data: {
+        thumbnails: [
+          {
+            concept: 'Cena 1',
+            lettering: 'LOUVORES DA ALMA',
+            typography: 'bold serif',
+            palette: 'warm gold',
+            prompt: 'Warm portrait in concert hall',
+          },
+          {
+            concept: 'Cena 2',
+            lettering: 'ACALMAR A ALMA',
+            typography: 'clean sans',
+            palette: 'deep amber',
+            prompt: 'Acoustic stage lighting',
+          },
+          {
+            concept: 'Cena 3',
+            lettering: 'UMA FRASE LONGA DEMAIS AQUI AGORA',
+            typography: 'heavy display',
+            palette: 'burnt sienna',
+            prompt: 'Wide worship atmosphere',
+          },
+        ],
+      },
+    })
+    const startSpy = vi.spyOn(flowVideoQueueService, 'startBatch').mockImplementationOnce(async (_batchId, options) => {
+      for (const sceneId of options?.onlySceneIds ?? []) {
+        getDb().prepare("UPDATE flow_video_scenes SET status = 'queued' WHERE id = ?").run(sceneId)
+      }
+      return null as never
+    })
+
+    try {
+      const updated = await generateCompilationThumbs(
+        comp.id,
+        { confirmedPaidRun: true, uploadConsent: true },
+        {},
+      )
+      expect(updated.releaseState.thumbArts).toHaveLength(3)
+      expect(updated.releaseState.thumbArts.every((art) => art.status === 'queued')).toBe(true)
+      expect(updated.releaseState.thumbArts.every((art) => Boolean(art.flowSceneId))).toBe(true)
+      expect(startSpy).toHaveBeenCalledTimes(1)
+      expect(startSpy.mock.calls[0]?.[1]?.onlySceneIds).toHaveLength(3)
+    } finally {
+      aiSpy.mockRestore()
+      startSpy.mockRestore()
+    }
   })
 
   it('mantém bloqueio estrito da estação autorizada (ownerStationGate) para outros PCs', async () => {
