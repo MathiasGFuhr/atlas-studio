@@ -753,12 +753,15 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      const job=p.automation!.references.find(j=>j.key==='singer')!
      expect(job).toMatchObject({key:'singer',status:'waiting',failedAttempts:1})
      expect(job.retryAt).toBeGreaterThan(Date.now())
-     await vi.advanceTimersByTimeAsync(30_000)
+     for(let i=0;i<24&&!readPreviewPlan(id).automation!.references.find(j=>j.key==='singer')!.flowSceneId;i++){
+       finishQueued()
+       await vi.advanceTimersByTimeAsync(1800)
+     }
      expect(remoteScenes.length).toBeGreaterThan(sentBefore)
      const resent=mocks.addScene.mock.calls.slice(-(remoteScenes.length-sentBefore))
      expect(resent.some(([,o])=>String(o.imagePrompt).includes('CHARACTER SHEET'))).toBe(true)
      p=readPreviewPlan(id)
-     expect(p.automation!.references.find(j=>j.key==='singer')!.status).not.toBe('failed')
+     expect(p.automation!.references.find(j=>j.key==='singer')!.status).toBe('queued')
    })
    it('referência que falha em todas as novas tentativas para com o motivo real e o Continuar recomeça',async()=>{
      vi.useFakeTimers();castFixture()
@@ -778,6 +781,22 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      expect(mocks.addScene.mock.calls.filter(([,o])=>String(o.imagePrompt).includes('CHARACTER SHEET'))).toHaveLength(4)
      p=resumeAutomaticPreview(p.id,p.revision,true,true)
      expect(p.automation!.references.filter(r=>r.failedAttempts!==undefined||r.retryAt!==undefined)).toHaveLength(0)
+   })
+   it('falha limpa síncrona no envio da onda entra no retry automático sem derrubar o visual',async()=>{
+     vi.useFakeTimers();castFixture()
+     mocks.startBatch.mockImplementationOnce(async(_id,opts)=>{
+       for(const s of remoteScenes){if(opts?.onlySceneIds?.includes(s.id)){s.status='failed';s.jobs=[]}}
+       throw new Error('rate_limited ao enviar lote')
+     })
+     let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+     p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+     await vi.advanceTimersByTimeAsync(1801)
+     p=syncPreview(p.id)
+     expect(p.automation?.status).toBe('references')
+     expect(p.automation!.references.filter(r=>r.failedAttempts===1)).toHaveLength(3)
+     const callsBefore=mocks.startBatch.mock.calls.length
+     await vi.advanceTimersByTimeAsync(32_000)
+     expect(mocks.startBatch.mock.calls.length).toBeGreaterThan(callsBefore)
    })
  })
  it('places cutaway scenes straddling the seam between consecutive LipSync scenes instead of mid-clip',async()=>{
@@ -1264,6 +1283,12 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    for(let i=2;i<remoteScenes.length;i++)finish(i)
    await vi.advanceTimersByTimeAsync(3600)
    p=syncPreview(p.id)
+   expect(p.automation?.references.some(r=>r.status==='uncertain')).toBe(false)
+   const failPaused=()=>remoteScenes.forEach(s=>{
+     if(s.status!=='queued')return
+     s.status='paused';s.jobs=[{step:'image',status:'failed',reconciliationRequired:false}];s.errorMessage='Quota reached for Nano Banana 3'
+   })
+   for(let i=0;i<400&&p.automation?.status!=='failed';i++){await vi.advanceTimersByTimeAsync(1800);p=syncPreview(p.id);failPaused()}
    expect(p.automation?.status).toBe('failed')
    expect(p.automation?.references.some(r=>r.status==='uncertain')).toBe(false)
    expect(p.automation?.references.filter(r=>r.status==='failed')).toHaveLength(2)
@@ -1573,20 +1598,24 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
    p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
    await vi.advanceTimersByTimeAsync(1801)
-   // Primeira onda: singer pronto, band falho, stage pronto
-   const singerJob=syncPreview(p.id).automation!.references.find(r=>r.key==='singer')!
-   const bandJob=syncPreview(p.id).automation!.references.find(r=>r.key==='band')!
-   for(const scene of remoteScenes){
-     if(scene.id===bandJob.flowSceneId){
-       scene.status='failed'
-       scene.jobs=[{step:'image',status:'failed',reconciliationRequired:false}]
-       scene.errorMessage='Generation failed'
-     }else{
-       finish(remoteScenes.indexOf(scene))
+   // Primeira onda: singer pronto, band falho (em todas as tentativas), stage pronto
+   const bandKey='band'
+   const failBandFinishRest=()=>{
+     const live=syncPreview(p.id)
+     const bandSceneId=live.automation!.references.find(r=>r.key===bandKey)?.flowSceneId
+     for(const scene of remoteScenes){
+       if(scene.status!=='queued')continue
+       if(scene.id===bandSceneId){
+         scene.status='failed'
+         scene.jobs=[{step:'image',status:'failed',reconciliationRequired:false}]
+         scene.errorMessage='Generation failed'
+       }else{
+         finish(remoteScenes.indexOf(scene))
+       }
      }
    }
-   await vi.advanceTimersByTimeAsync(3600)
-   p=syncPreview(p.id)
+   failBandFinishRest()
+   for(let i=0;i<400&&p.automation?.status!=='failed';i++){await vi.advanceTimersByTimeAsync(1800);p=syncPreview(p.id);failBandFinishRest()}
    expect(p.automation?.status).toBe('failed')
    expect(p.automation?.references.find(r=>r.key==='singer')?.status).toBe('ready')
    expect(p.automation?.references.find(r=>r.key==='band')?.status).toBe('failed')

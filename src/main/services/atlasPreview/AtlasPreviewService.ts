@@ -64,9 +64,10 @@ const REFERENCE_RETRIES=3
 /** Espera antes de cada nova tentativa: tempo para o Google Flow liberar a raia e o limite de atividade. */
 const REFERENCE_RETRY_DELAYS_MS=[30_000,90_000,180_000]
 /** Referências que falharam e já voltaram para a fila; as que esgotaram as tentativas param a produção com o motivo. */
-function retryFailedReferences(p:PreviewProject):{retried:number;exhausted:PreviewReferenceJob[]}{
+function retryFailedReferences(p:PreviewProject,onlyKeys?:ReadonlySet<string>):{retried:number;exhausted:PreviewReferenceJob[]}{
   let retried=0;const exhausted:PreviewReferenceJob[]=[]
-  for(const job of p.automation!.references.filter(j=>j.status==='failed')){
+  const scope=onlyKeys?p.automation!.references.filter(j=>onlyKeys.has(j.key)):p.automation!.references
+  for(const job of scope.filter(j=>j.status==='failed')){
     const attempts=job.failedAttempts??0
     if(attempts>=REFERENCE_RETRIES){exhausted.push(job);continue}
     recordReferenceHistory(job,job.referenceId)
@@ -917,7 +918,7 @@ export function replaceSharedReferences(id:string,lead:PreviewProject,keys:reado
     const job=a.references.find(j=>j.key===source.key)
     if(!job)continue
     recordReferenceHistory(job,job.referenceId)
-    job.referenceId=copies.get(source.referenceId!)!;job.prompt=source.prompt;job.status='ready';job.error=undefined
+    job.referenceId=copies.get(source.referenceId!)!;job.prompt=source.prompt;job.status='ready';job.error=undefined;job.failedAttempts=undefined;job.retryAt=undefined
     recordReferenceHistory(job,job.referenceId)
     clearSupersededConceptFields(a.config.concept,job.key)
     acceptReference(p,job)
@@ -1079,6 +1080,8 @@ function reconcileDependentsBeforeFrames(p:PreviewProject,changedKey:string):boo
       dep.referenceId=matching
       dep.status='ready'
       dep.error=undefined
+      dep.failedAttempts=undefined
+      dep.retryAt=undefined
       dep.pendingRegenerate=undefined
       continue
     }
@@ -1095,6 +1098,8 @@ function reconcileDependentsBeforeFrames(p:PreviewProject,changedKey:string):boo
       dep.flowSceneId=undefined
       dep.status='waiting'
       dep.error=undefined
+      dep.failedAttempts=undefined
+      dep.retryAt=undefined
       invalidated=true
     }
   }
@@ -1272,7 +1277,7 @@ async function advanceAutomatic(id:string){
       throw new Error('Uma referência não foi concluída. Confira o estado no Flow e retome quando estiver pronto.')
     }
     // Recusa do Flow não derruba o visual: a referência volta para a fila e é tentada de novo com espera crescente.
-    const retry=retryFailedReferences(p)
+    const retry=retryFailedReferences(p,targetSet)
     if(retry.retried)save(p)
     if(retry.exhausted.length){
       if(targetSet){a.regenerateTargets=undefined;save(p)}
@@ -1309,7 +1314,23 @@ async function advanceAutomatic(id:string){
       p=read(id)
       const liveTargets=p.automation!.regenerateTargets?.length?new Set(p.automation!.regenerateTargets):undefined
       const next=nextReferenceWave(p.automation!,liveTargets)
-      if(next.length)await queueReferenceWave(p,next,fixedRules)
+      if(next.length){
+        try{
+          await queueReferenceWave(p,next,fixedRules)
+        }catch(err){
+          const live=read(id)
+          const sentKeys=new Set(next.map(j=>j.key))
+          const sentJobs=live.automation?.references.filter(j=>sentKeys.has(j.key))??[]
+          // Falha limpa de envio (safeFail, sem 'uncertain') entra na mesma fila de novas tentativas automáticas.
+          if(!sentJobs.length||sentJobs.some(j=>j.status!=='failed'))throw err
+          const retry=retryFailedReferences(live,sentKeys)
+          if(retry.retried)save(live)
+          if(retry.exhausted.length){
+            if(liveTargets&&live.automation){live.automation.regenerateTargets=undefined;save(live)}
+            throw new Error(referenceFailureMessage(retry.exhausted))
+          }
+        }
+      }
     }finally{active.delete(id)}
     return
   }
@@ -1620,6 +1641,8 @@ export function selectAutomaticReferenceVersion(id:string,expected:number,key:st
   job.referenceId=referenceId
   job.status='ready'
   job.error=undefined
+  job.failedAttempts=undefined
+  job.retryAt=undefined
   job.pendingRegenerate=undefined
   job.pendingParents=undefined
   job.customOverride=true
@@ -1675,6 +1698,8 @@ export function importAutomaticReference(id:string,expected:number,key:string,fi
   job.flowSceneId=undefined
   job.status='ready'
   job.error=undefined
+  job.failedAttempts=undefined
+  job.retryAt=undefined
   job.pendingRegenerate=undefined
   job.pendingParents=undefined
   job.customOverride=true
