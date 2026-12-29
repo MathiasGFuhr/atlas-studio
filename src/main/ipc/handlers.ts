@@ -337,12 +337,17 @@ export function registerIpcHandlers(deps: {
     return getProjectCatalogActivity()
   })
   ipcMain.handle(IPC.projects.clipStates, async () => {
-    const [{ projectClipStates }, { editorRepository }, { getUserDataPath }] = await Promise.all([
+    const [{ projectClipStates }, { editorRepository }, { getUserDataPath }, { automaticWorking }] = await Promise.all([
       import('../services/production/projectClipStates'),
       import('../repositories/editorRepository'),
       import('../paths'),
+      import('../services/atlasPreview/AtlasPreviewService'),
     ])
-    return projectClipStates({ userData: getUserDataPath(), listEditorProjects: () => editorRepository.listProjects() })
+    return projectClipStates({
+      userData: getUserDataPath(),
+      listEditorProjects: () => editorRepository.listProjects(),
+      isAutomaticRunning: automaticWorking,
+    })
   })
   ipcMain.handle(IPC.projects.get, (_e, id: string) => projectRepository.get(id))
   ipcMain.handle(IPC.projects.productionGet, (_e, id: string, syncNamedArtworks?: boolean) => syncNamedArtworks === true ? productionCenterRepository.syncNamedArtworks(id) : productionCenterRepository.snapshot(id))

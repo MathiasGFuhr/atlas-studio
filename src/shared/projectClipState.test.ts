@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { splitSingerProjects } from './projectClipState'
+import { isProjectVideoDone, splitSingerProjects } from './projectClipState'
 
 const project = (id: string, extra: Record<string, unknown> = {}) => ({ id, ...extra })
 const song = (projectId: string, status: 'todo' | 'done' = 'todo') => ({ projectId, status })
@@ -35,5 +35,19 @@ describe('tela do cantor', () => {
     expect(lists.inProgress.map((p) => p.id)).toEqual(['editando'])
     expect(lists.done.map((p) => p.id)).toEqual(['no-ar'])
     expect(lists.fresh.map((p) => p.id)).toEqual(['nova'])
+  })
+
+  it('reconhece vídeo pronto mesmo quando o projeto ainda está em Agendados', () => {
+    const agenda = (id: string) => project(id, { scheduledVideoStatus: 'agendando' })
+    const inbox = [song('marcado', 'done'), song('pendente', 'todo')]
+    const states = {
+      exportado: state({ exported: true, step: { stage: 'videos', done: 46, total: 48, halt: 'paused' } }),
+      pendente: state({ previewId: 'p1', step: { stage: 'videos', done: 10, total: 48, halt: 'paused' } }),
+    }
+    expect(isProjectVideoDone(agenda('exportado'), inbox, states)).toBe(true)
+    expect(isProjectVideoDone(agenda('marcado'), inbox, states)).toBe(true)
+    expect(isProjectVideoDone(project('publicado', { scheduledVideoStatus: 'publicado' }), inbox, states)).toBe(true)
+    expect(isProjectVideoDone(agenda('pendente'), inbox, states)).toBe(false)
+    expect(isProjectVideoDone(agenda('sem-clipe'), inbox, states)).toBe(false)
   })
 })

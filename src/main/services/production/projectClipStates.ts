@@ -20,6 +20,7 @@ function entries(dir: string): fs.Dirent[] {
 export function projectClipStates(deps: {
   userData: string
   listEditorProjects: ExportedVideoDeps['listEditorProjects']
+  isAutomaticRunning?: (previewId: string) => boolean
 }): ClipStates {
   const states: ClipStates = {}
   const state = (id: string) => (states[id] ??= { previewId: null, liveShow: false, exported: false })
@@ -38,7 +39,15 @@ export function projectClipStates(deps: {
     if (updatedAt < (newest.get(plan.sourceProjectId) ?? '')) continue
     newest.set(plan.sourceProjectId, updatedAt)
     const video = readJson(path.join(previewRoot, entry.name, 'video-production', 'state.json'))
-    Object.assign(state(plan.sourceProjectId), { previewId: entry.name, step: clipStep(plan as ClipStepPlan, video as ClipStepVideo | null) })
+    const automation = plan.automation
+    const livePlan =
+      deps.isAutomaticRunning &&
+      automation &&
+      ['analyzing', 'references', 'frames'].includes(automation.status) &&
+      !deps.isAutomaticRunning(entry.name)
+        ? { ...plan, automation: { ...automation, interrupted: true } }
+        : plan
+    Object.assign(state(plan.sourceProjectId), { previewId: entry.name, step: clipStep(livePlan as ClipStepPlan, video as ClipStepVideo | null) })
   }
 
   const liveRoot = path.join(deps.userData, 'live-director')

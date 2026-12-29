@@ -17,7 +17,7 @@ import { onVideosChanged } from '../lib/videoEvents'
 import { useToast } from '../components/Toast'
 import { projectPath } from '../lib/environments'
 import { parseDateKey } from '@shared/channelVideos'
-import { splitSingerProjects, type ClipStates } from '@shared/projectClipState'
+import { isProjectVideoDone, splitSingerProjects, type ClipStates } from '@shared/projectClipState'
 import { clipStepRank } from '@shared/projectClipStep'
 import { useConfirm } from '../hooks/useConfirm'
 import { useMusicInbox } from '../hooks/useMusicInbox'
@@ -370,7 +370,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
                   <section key={id} aria-labelledby={id} className="mb-6">
                     <h2 id={id} className="mb-2 font-display text-base font-semibold text-text">{title} <span className="tabular-nums text-muted">{list.length}</span></h2>
                     <div className="project-catalog-grid" aria-label={`${title} de ${selected.name}`}>
-                      {list.map(project => <ProjectCatalogCard key={project.id} project={project} onDelete={askRemove} done={id === 'prontos'} showChannel={false} step={clipStates[project.id]?.step} liveShow={clipStates[project.id]?.liveShow} sameName={sameNames.has(project.id)} cover={coverResults.scope === scope ? coverResults.byId[project.id] : undefined} activity={activityResults.scope === scope ? activityResults.byId[project.id] : undefined} />)}
+                      {list.map(project => <ProjectCatalogCard key={project.id} project={project} onDelete={askRemove} done={id === 'prontos' || isProjectVideoDone(project, inbox.items, clipStates)} showChannel={false} step={clipStates[project.id]?.step} liveShow={clipStates[project.id]?.liveShow} sameName={sameNames.has(project.id)} cover={coverResults.scope === scope ? coverResults.byId[project.id] : undefined} activity={activityResults.scope === scope ? activityResults.byId[project.id] : undefined} />)}
                     </div>
                   </section>
                 ))}

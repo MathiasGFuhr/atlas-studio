@@ -44,4 +44,25 @@ describe('estado do clipe de cada projeto', () => {
 
     expect(states.a.step).toEqual({ stage: 'videos', done: 1, total: 2 })
   })
+
+  it('marca como pausado quando o plano está em andamento no disco mas sem worker ativo', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clip-state-'))
+    roots.push(root)
+    write(path.join(root, 'atlas-preview', 'm', 'plan.json'), {
+      sourceProjectId: 'a',
+      updatedAt: '2026-01-01',
+      scenes: [{ id: 's1', images: [{ id: 'i1', inputRevision: 1 }], inputRevision: 1 }],
+      automation: {
+        status: 'frames',
+        phase: 'frames',
+        imageReview: { checking: { kind: 'scenes', done: 0, total: 1 }, scenes: {} },
+      },
+    })
+
+    const stopped = projectClipStates({ userData: root, listEditorProjects: () => [], isAutomaticRunning: () => false })
+    expect(stopped.a.step).toEqual({ stage: 'images', activity: 'checking', done: 0, total: 1, halt: 'paused' })
+
+    const running = projectClipStates({ userData: root, listEditorProjects: () => [], isAutomaticRunning: (id) => id === 'm' })
+    expect(running.a.step).toEqual({ stage: 'images', activity: 'checking', done: 0, total: 1 })
+  })
 })

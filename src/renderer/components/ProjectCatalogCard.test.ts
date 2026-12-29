@@ -37,11 +37,38 @@ describe('card do projeto', () => {
 
   it('agendado sem clipe no Atlas não diz que nada começou', () => {
     const scheduled = { ...project, scheduledVideoId: 'v1', scheduledVideoStatus: 'agendando', scheduledDate: '2027-01-14' } as Project
-    expect(render({ project: scheduled })).not.toContain('Sem clipe começado')
+    const html = render({ project: scheduled })
+    expect(html).not.toContain('Sem clipe começado')
+    expect(html).not.toContain('Pronto')
     expect(render({ project: scheduled, step: { stage: 'images', done: 1, total: 2 } })).toContain('Criando imagens · 1 de 2')
+  })
+
+  it('agendado já exportado oculta etapa pausada e mostra Pronto junto de Agendando', () => {
+    const scheduled = { ...project, scheduledVideoId: 'v1', scheduledVideoStatus: 'agendando', scheduledDate: '2026-12-31' } as Project
+    const html = render({
+      project: scheduled,
+      done: true,
+      step: { stage: 'videos', done: 46, total: 48, halt: 'paused' },
+    })
+    expect(html).not.toContain('project-catalog-step')
+    expect(html).not.toContain('Pausado nos vídeos')
+    expect(html).toContain('Agendando')
+    expect(html).toContain('Pronto')
   })
 
   it('não mostra etapa em vídeo pronto', () => {
     expect(render({ done: true, step: { stage: 'editing' } })).not.toContain('project-catalog-step')
+  })
+
+  it('mostra conferência e refação de imagens com defeito no card', () => {
+    const checking = render({ step: { stage: 'images', activity: 'checking', done: 24, total: 33 } })
+    expect(checking).toContain('Conferindo imagens · 24 de 33')
+    expect(checking).toContain('aria-valuenow="24"')
+    expect(checking).toContain('data-alert="false"')
+
+    const redoing = render({ step: { stage: 'images', activity: 'redoing', redoing: 10, done: 23, total: 33 } })
+    expect(redoing).toContain('Refazendo 10 imagens com defeito')
+    expect(redoing).toContain('aria-valuenow="23"')
+    expect(redoing).toContain('data-alert="false"')
   })
 })
