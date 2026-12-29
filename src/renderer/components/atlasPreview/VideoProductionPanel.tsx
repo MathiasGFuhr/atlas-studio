@@ -8,6 +8,7 @@ import {
   type ComfyConfig,
 } from '../../../shared/comfy'
 import { displayImage, resolvePreviewVideoEngine, type PreviewProject } from '../../../shared/atlasPreview/contracts'
+import { FLOW_VIDEO_MAX_SECONDS } from '../../../shared/atlasPreview/timeline'
 import { canRequeueComfyScene, lipsyncDoneText, previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
 import { ComfyRunpodBar } from '../lipsync/ComfyRunpodBar'
@@ -104,6 +105,8 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
     const usesComfy=targets.length?comfy>0:hasComfyScenes
     const details:ConfirmDetail[]=[]
     if(targets.length)details.push({label:retry?'Vídeos a regenerar':'Vídeos a gerar',value:[comfy?`${comfy} no ComfyUI`:null,flow?`${flow} no Flow`:null].filter(Boolean).join(' · ')})
+    const slow=targets.filter(s=>s.engine==='flow'&&s.end-s.start>FLOW_VIDEO_MAX_SECONDS+1e-6).length
+    if(slow)details.push({label:'Câmera lenta',value:`${slow} ${slow===1?'cena passa':'cenas passam'} dos ${FLOW_VIDEO_MAX_SECONDS} s do Flow`})
     if(usesComfy&&comfyConfig){
       details.push({label:'Execução do ComfyUI',value:comfyConfig.lipsyncRunpodAutomatic?'GPU automática (RunPod)':'URL manual'})
       if(comfyConfig.lipsyncRunpodAutomatic)details.push({label:'Preço máximo da GPU',value:`US$ ${comfyConfig.runpodMaxUsdPerHour.toFixed(2)} por hora`})

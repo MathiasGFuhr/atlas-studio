@@ -342,11 +342,29 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     expect(mock.flowStart).not.toHaveBeenCalled()
     expect(mock.editorCreate).not.toHaveBeenCalled()
   })
-  it('refuses a Flow scene too long for its configured model before spending credits or renting GPUs',async()=>{
+  /** Uma cena de B-roll de 10 s: o Flow faz 8 s e o resultado `duration` volta pronto. */
+  const longBroll=async(duration:number)=>{
     mock.p.scenes=[{...mock.p.scenes[1],start:0,end:10}]
-    await expect(preparePreviewVideos('preview',1)).rejects.toThrow(/até 8s/)
-    expect(mock.comfyStart).not.toHaveBeenCalled()
-    expect(mock.flowStart).not.toHaveBeenCalled()
+    mock.probe.mockImplementation(async(file:string)=>({kind:'video',duration:file===sourceVideo?duration:10.1,width:1920,height:1080,fps:24}))
+    await preparePreviewVideos('preview',1)
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    flow.scenes[0].status='completed';flow.scenes[0].selectedVideoAssetId='v';flow.scenes[0].assets=[{id:'v',kind:'animated_video',isMock:false,filePath:sourceVideo}];flow.status='completed'
+    await tick()
+    return (await getPreviewVideos('preview'))!
+  }
+  it('cena do Flow maior que o limite do modelo gera o máximo e estica o vídeo até o fim da cena',async()=>{
+    const state=await longBroll(8)
+    expect(mock.flowAdd).toHaveBeenCalledWith('flow-videos',expect.objectContaining({settings:expect.objectContaining({durationSec:8})}))
+    const stretch=mock.ffmpeg.mock.calls.map(c=>c[0] as string[]).find(a=>a.includes(sourceVideo))!
+    expect(stretch.join(' ')).toMatch(/setpts=1\.2\d+\*PTS/)
+    expect(state).toMatchObject({status:'complete',delivered:true})
+    expect(state.scenes[0]).toMatchObject({status:'ready',video:{duration:10.1}})
+    expect(editor.timeline.clips.find((c:any)=>c.id==='plateia')).toMatchObject({start:0,outPoint:10})
+  })
+  it('vídeo que o Flow entregou menor do que foi pedido continua sendo recusado, sem esticar',async()=>{
+    const state=await longBroll(4)
+    expect(state.scenes[0]).toMatchObject({status:'failed',error:expect.stringMatching(/curto demais/)})
+    expect(mock.ffmpeg.mock.calls.some(c=>(c[0] as string[]).includes(sourceVideo))).toBe(false)
   })
   it('supports LipSync automatic RunPod mode without manual baseUrl and exposes live ComfyUI progress and job stages',async()=>{
     mock.comfyConfig={workflowPreset:'ltx-2.3-hq-a',durationPadding:1,queueSize:7,workflowMapping:{},baseUrl:'',lipsyncRunpodAutomatic:true,hasRunpodApiKey:true}

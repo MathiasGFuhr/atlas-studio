@@ -109,20 +109,12 @@ function alignEngines(p:PreviewProject,state:PreviewVideoProduction,statuses:Pre
   }
   return changed
 }
-function validatePlan(p:PreviewProject,state:PreviewVideoProduction){
-  checkAssets(p,state)
-  const max=Math.max(...flowDurations(p))
-  for(const s of state.scenes){
-    if(s.status==='skipped')continue
-    if(s.engine==='flow'&&s.end-s.start>max+1e-6)throw new Error(`${s.title}: o modelo Flow selecionado admite até ${max}s. Divida a cena na timeline.`)
-  }
-}
 export async function preparePreviewVideos(id:string,revision:number){
   return exclusive(id,async()=>{
     const p=currentApproved(id,revision),old=read(id),keys=settingsKeys(p)
     if(old?.revision===revision&&old.comfySettingsKey===keys.comfySettingsKey&&old.flowSettingsKey===keys.flowSettingsKey){
       const changed=alignEngines(p,old)
-      validatePlan(p,old)
+      checkAssets(p,old)
       return changed?write(old):old
     }
     if(old?.batch||old?.status==='running'||old?.status==='uncertain')throw new Error('Resolva ou encerre o lote anterior antes de preparar outra revisão.')
@@ -138,14 +130,34 @@ export async function preparePreviewVideos(id:string,revision:number){
       const otherEngine=old?.scenes.find(x=>x.sceneId===s.sceneId&&x.engine!==s.engine&&x.status==='ready'&&x.video&&exists(x.video.path)&&x.start===s.start&&x.end===s.end&&x.framePath===s.framePath&&(old.revision===revision||x.prompt===s.prompt))
       if(otherEngine&&s.status==='waiting')Object.assign(s,{status:'ready',video:otherEngine.video,engine:otherEngine.engine,fingerprint:otherEngine.fingerprint,prompt:otherEngine.prompt})
     }
-    validatePlan(p,state)
+    checkAssets(p,state)
     if(old)archive(old)
     return write(state)
   })
 }
-async function saveVideo(state:PreviewVideoProduction,s:PreviewVideoScene,source:string){
+/** O Flow tem duração máxima. Numa cena maior, o vídeo inteiro vira câmera lenta e ocupa a cena toda. */
+async function stretchVideo(source:string,target:string,from:number,to:number){
+  // A folga cobre o último quadro, que o filtro não completa.
+  const slower=((to+.15)/from).toFixed(5)
+  await runFfmpeg(['-y','-i',source,'-an','-vf',`setpts=${slower}*PTS,framerate=fps=24,format=yuv420p`,'-c:v','libx264','-preset','fast','-crf','14','-movflags','+faststart',target],300_000)
+}
+/** `asked` é a duração pedida ao Flow: só estica quando ele entregou o que foi pedido. */
+async function saveVideo(state:PreviewVideoProduction,s:PreviewVideoScene,source:string,asked?:number|null){
   if(!exists(source))throw new Error('O provedor não entregou um arquivo de vídeo válido.')
-  const probe=await probeEditorMedia(source)
+  let probe=await probeEditorMedia(source)
+  const length=s.end-s.start
+  const stretch=Boolean(asked&&length>asked+1e-6&&probe.kind==='video'&&probe.duration+.3>=asked&&probe.duration<length)
+  let stretched:string|undefined
+  if(stretch){
+    fs.mkdirSync(root(state.previewId),{recursive:true})
+    stretched=path.join(root(state.previewId),`esticado-${randomUUID()}.mp4`)
+  }
+  try{
+    if(stretched){await stretchVideo(source,stretched,probe.duration,length);source=stretched;probe=await probeEditorMedia(source)}
+    keepVideo(state,s,source,probe)
+  }finally{if(stretched)fs.rmSync(stretched,{force:true})}
+}
+function keepVideo(state:PreviewVideoProduction,s:PreviewVideoScene,source:string,probe:Awaited<ReturnType<typeof probeEditorMedia>>){
   if(probe.kind!=='video'||probe.width<=0||probe.height<=0||!Number.isFinite(probe.duration)||probe.duration+0.05<s.end-s.start)throw new Error('Vídeo inválido ou curto demais para ocupar a cena sem perder sincronismo.')
   const directory=path.join(root(state.previewId),'revision-'+state.revision,'videos')
   fs.mkdirSync(directory,{recursive:true})
@@ -230,7 +242,7 @@ async function refresh(state:PreviewVideoProduction){
       }else if(r.status==='completed'){
         const result=r.assets.find(a=>a.id===r.selectedVideoAssetId&&a.kind==='animated_video'&&!a.isMock)
           ?? [...r.assets].reverse().find(a=>a.kind==='animated_video'&&!a.isMock&&a.approvalStatus!=='rejected')
-        try{await saveVideo(state,s,result?.filePath??'')}catch(e){s.status='failed';s.error=message(e)}
+        try{await saveVideo(state,s,result?.filePath??'',r.settings?.durationSec)}catch(e){s.status='failed';s.error=message(e)}
       }else if(r.status==='failed'||r.status==='cancelled'){s.status='failed';s.error=r.errorMessage??'Geração encerrada.'}
       else{s.status=['generating_video','generating_image'].includes(r.status)?'running':'queued';settled=false}
     }
@@ -295,8 +307,8 @@ async function startFlow(p:PreviewProject,state:PreviewVideoProduction,targets:P
   if(!model)throw new Error('Modelo de animação do Flow indisponível.')
   state.flowModel=model.id
   const durations=model.durations?.length?model.durations:flowDurations(p)
-  const durationByScene=new Map(targets.map(s=>[s.sceneId,[...durations].sort((a,b)=>a-b).find(d=>d+1e-6>=s.end-s.start)]))
-  if([...durationByScene.values()].some(d=>!d))throw new Error('Há cenas mais longas que o modelo Flow ativo. Divida as cenas na timeline.')
+  // Cena maior que o limite do modelo: gera o máximo e o vídeo é esticado quando chega.
+  const durationByScene=new Map(targets.map(s=>[s.sceneId,[...durations].sort((a,b)=>a-b).find(d=>d+1e-6>=s.end-s.start)??Math.max(...durations)]))
   currentApproved(p.id,state.revision)
   if(!sessions.has(p.id))throw new Error('Produção pausada antes do envio.')
   const token=randomUUID(),title='Atlas Preview · Vídeos · revisão '+state.revision+' · '+token.slice(0,8)
@@ -310,7 +322,7 @@ async function startFlow(p:PreviewProject,state:PreviewVideoProduction,targets:P
     const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
     const created=flowVideoQueueService.addScene(batch.id,{mode:'image_then_animate',surface:'videos',imagePrompt:'',videoPrompt:s.prompt,motionPrompt:s.prompt,useApprovedImageId:ref.id,
       refOverrides:{...createExactReferenceSelection([]),editorReferenceLock:true,editorStartFrameSnapshot:toRefSnapshot(ref)},
-      settings:{...cfg,videoModel:model.id,durationSec:durationByScene.get(s.sceneId)!}})
+      settings:{...cfg,videoModel:model.id,durationSec:durationByScene.get(s.sceneId)}})
     const scene=created?.scenes.find(x=>!before.has(x.id));if(!scene)throw new Error('Não foi possível criar a cena de vídeo no Flow.')
     state.batch.flowSceneIds![s.sceneId]=scene.id
     write(state)
@@ -441,7 +453,7 @@ async function advance(id:string){
     const {only}=state,waiting=state.scenes.filter(s=>s.status==='waiting'&&(!only||only.includes(s.sceneId)))
     // One engine at a time, so the two queues never double the configured concurrency.
     if(waiting.length){
-      validatePlan(p,state)
+      checkAssets(p,state)
       const keys=settingsKeys(p)
       if(waiting.some(s=>s.engine==='comfy')&&state.comfySettingsKey!==keys.comfySettingsKey||waiting.some(s=>s.engine==='flow')&&state.flowSettingsKey!==keys.flowSettingsKey)
         throw new Error('O workflow ou modelo mudou. Atualize o plano de vídeos antes de iniciar.')
@@ -638,7 +650,7 @@ export async function controlPreviewVideos(id:string,revision:number,action:Prev
     // Continuar um pedido parcial do show continua só ele.
     if(only)state.only=only;else if(!p.showId)delete state.only
     alignEngines(p,state)
-    validatePlan(p,state)
+    checkAssets(p,state)
     if(state.batch?.id){
       if(state.batch.engine==='comfy'){
         // A placa mostrada na confirmação é a que gera, mesmo que o lote tenha começado em outra.

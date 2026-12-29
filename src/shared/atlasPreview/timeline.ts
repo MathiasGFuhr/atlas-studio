@@ -79,8 +79,10 @@ export function planShortGapRepairs(project:PreviewProject):PreviewGapRepair[]{
   }
   return repairs
 }
+/** Maior vídeo que o Flow gera. Cena mais longa recebe esse vídeo em câmera lenta. */
+export const FLOW_VIDEO_MAX_SECONDS=8
 /** Duração máxima de uma cena esticada para fechar um trecho vazio. */
-const MAX_STRETCHED_SECONDS={flow:8,comfy:12} as const
+const MAX_STRETCHED_SECONDS={flow:FLOW_VIDEO_MAX_SECONDS,comfy:12} as const
 /** Fecha um trecho vazio de qualquer tamanho esticando as cenas ao lado; null quando elas não alcançam.
  * O cantor só estica em último caso: no trecho vazio normalmente não há voz. */
 export function planGapClose(project:PreviewProject,gap:PreviewGap):PreviewGapRepair[]|null{
