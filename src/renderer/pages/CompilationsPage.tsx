@@ -1548,7 +1548,7 @@ export function CompilationsPage() {
                                       disabled={generatingThumbs}
                                       onClick={() => requestGenerateThumbs(art.id)}
                                     >
-                                      {art.status === 'held' ? 'Gerar mesmo assim' : 'Tentar novamente'}
+                                      {art.status === 'held' ? 'Gerar esta thumb' : 'Tentar novamente'}
                                     </Button>
                                   )}
                                 </div>

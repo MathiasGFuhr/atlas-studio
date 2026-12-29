@@ -164,15 +164,22 @@ describe('Pacote de lançamento', () => {
     expect(seen).toEqual([['direction', 'thumbnail'], ['direction', 'cover']])
     expect(getRelease('m').stageKind).toBeNull()
   })
-  it('segura antes do Flow só a thumb que repete o título da tela e envia quando o usuário confirma', async () => {
-    m.ai.mockResolvedValue({ provider: 'Codex', data: { thumbnails: [{ ...dir, lettering: 'PORTA ABERTA' }, dir, dir] } })
+  it('envia todas as thumbs direto ao Flow sem bloqueio, mesmo quando o letreiro repete palavras do título ou passa de 4 palavras', async () => {
+    m.ai.mockResolvedValue({ provider: 'Codex', data: { thumbnails: [{ ...dir, lettering: 'PORTA ABERTA' }, { ...dir, lettering: 'UMA FRASE MUITO LONGA DEMAIS' }, dir] } })
     const view = await generateReleaseArt('m', { ...thumbs, title: 'A Porta Que Você Deixou' }, deps)
     expect(m.ai.mock.calls[0]![1].prompt).toContain('TÍTULO DO VÍDEO: A Porta Que Você Deixou')
-    expect(m.add).toHaveBeenCalledTimes(2)
-    expect(view.art.map(a => a.status)).toEqual(['held', 'queued', 'queued'])
-    for (const s of m.scenes) { s.status = 'failed' }
-    const next = await generateReleaseArt('m', { ...consent, retryId: view.art[0]!.id }, deps)
     expect(m.add).toHaveBeenCalledTimes(3)
+    expect(view.art.map(a => a.status)).toEqual(['queued', 'queued', 'queued'])
+  })
+  it('ainda permite gerar manualmente uma thumb legada salva como held', async () => {
+    const legacyId = 'legacy-held-thumb'
+    m.values.set('release_package:v1:m', JSON.stringify({
+      texts: null, research: null, rejectedTitles: [], rejectedDescriptions: [], references: [], flowProjectId: null, flowBatchId: null,
+      art: [{ ...dir, id: legacyId, kind: 'thumbnail', lettering: 'PORTA ABERTA', flowSceneId: null, status: 'held', createdAt: '2026-12-28T00:00:00.000Z' }],
+    }))
+    expect(getRelease('m').art[0]!.status).toBe('held')
+    const next = await generateReleaseArt('m', { ...consent, retryId: legacyId }, deps)
+    expect(m.add).toHaveBeenCalledTimes(1)
     expect(next.art[0]!.status).toBe('queued')
   })
   it('mostra a imagem pronta, mantém a original ao gerar outra e avisa as próximas músicas do que já foi usado', async () => {

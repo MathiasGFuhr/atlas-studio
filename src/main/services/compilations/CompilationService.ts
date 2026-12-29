@@ -39,7 +39,6 @@ import {
   buildCompilationTextsPrompt,
   buildCompilationThumbFlowPrompt,
   buildCompilationThumbsPrompt,
-  checkCompilationThumbPair,
   composeCompilationDescription,
   computeCompilationCadence,
   computeCompilationTrackTimestamps,
@@ -940,7 +939,6 @@ export async function generateCompilationThumbs(
         const imagePrompt = String(item.prompt ?? '').trim()
         if (!imagePrompt) return []
         const lettering = String(item.lettering ?? '').replace(/\s+/g, ' ').trim().slice(0, 50)
-        const hasWarning = checkCompilationThumbPair(title, lettering).warnings.length > 0
         return [
           {
             id: randomUUID(),
@@ -950,7 +948,7 @@ export async function generateCompilationThumbs(
             palette: String(item.palette ?? '').trim().slice(0, 160),
             prompt: imagePrompt,
             flowSceneId: null,
-            status: hasWarning ? ('held' as const) : ('failed' as const),
+            status: 'failed' as const,
             createdAt,
           },
         ]
@@ -967,10 +965,10 @@ export async function generateCompilationThumbs(
       releaseState: { ...latest.releaseState, thumbArts: nextArts },
     })
 
-    const toDispatch = fresh.filter((a) => a.status !== 'held').map((a) => a.id)
-    if (toDispatch.length) {
-      await dispatchCompilationThumbs(id, toDispatch)
-    }
+    await dispatchCompilationThumbs(
+      id,
+      fresh.map((a) => a.id),
+    )
 
     return presentCompilation(requireCompilation(id))
   })

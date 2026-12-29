@@ -27,7 +27,7 @@ import { findThumbnailLibraryPrompt, findTitleLibraryPrompt } from '../../../sha
 import { contentLanguagePromptBlock, resolveContentLanguage } from '../../../shared/shortsLanguage'
 import type { ProductionArtworkKind } from '../../../shared/productionCenter'
 import type { Project } from '../../../shared/types'
-import { RELEASE_ART_SCHEMAS, RELEASE_ART_SIZE, RELEASE_DESCRIPTION_SCHEMA, RELEASE_RESEARCH_SCHEMA, RELEASE_TITLES_SCHEMA, RELEASE_TRANSLATION_SCHEMA, buildReleaseTranslationPrompt, withTranslations, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, buildReleaseTitlesPrompt, checkReleasePair, composeReleaseDescription, extractDescriptionEditorialSnippet, isReleaseArtActive,
+import { RELEASE_ART_SCHEMAS, RELEASE_ART_SIZE, RELEASE_DESCRIPTION_SCHEMA, RELEASE_RESEARCH_SCHEMA, RELEASE_TITLES_SCHEMA, RELEASE_TRANSLATION_SCHEMA, buildReleaseTranslationPrompt, withTranslations, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, buildReleaseTitlesPrompt, composeReleaseDescription, extractDescriptionEditorialSnippet, isReleaseArtActive,
   normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTitles, releaseImagePrompt,
   type ReleaseArt, type ReleaseArtRequest, type ReleaseContext, type ReleaseReference, type ReleaseResearch, type ReleaseStage, type ReleaseTexts, type ReleaseTextsRequest, type ReleaseUseResult, type ReleaseView } from '../../../shared/releasePackage'
 
@@ -339,11 +339,10 @@ export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps:
       prompt: buildReleaseArtPrompt(input, master, { title, used: usedDirections(project), hasRecentThumbs: thumbs.length > 0, scope }) })
     busy.set(id, { stage: 'sending', kind: scope })
     const createdAt = new Date().toISOString()
-    const fresh: ReleaseArt[] = normalizeReleaseArt(data, input.songName, scope).map(a => ({ ...a, id: randomUUID(), group: createdAt, flowSceneId: null, status: a.kind === 'thumbnail' && checkReleasePair(title, a.lettering).warnings.length ? 'held' : 'failed', createdAt }))
+    const fresh: ReleaseArt[] = normalizeReleaseArt(data, input.songName, scope).map(a => ({ ...a, id: randomUUID(), group: createdAt, flowSceneId: null, status: 'failed', createdAt }))
     const latest = read(id)
     save(id, { ...latest, art: [...fresh, ...latest.art.filter(a => a.status === 'ready' || a.kind !== scope)].slice(0, 60) })
-    // A thumb com aviso espera a decisão do usuário antes de gastar crédito.
-    await dispatch(project, fresh.filter(a => a.status !== 'held').map(a => a.id))
+    await dispatch(project, fresh.map(a => a.id))
     return view(id, null)
   })
 }
