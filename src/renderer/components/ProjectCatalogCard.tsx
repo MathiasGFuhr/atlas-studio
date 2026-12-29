@@ -168,6 +168,7 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
           ) : done ? (
             <StatusBadge status="publicado" label="Pronto" />
           ) : null}
+          {scheduled && done ? <StatusBadge status="pronto" /> : null}
           <span className="inline-flex shrink-0 items-center gap-1.5">
             <Music2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {trackCount} {trackCount === 1 ? 'faixa' : 'faixas'}

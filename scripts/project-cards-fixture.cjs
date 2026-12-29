@@ -59,6 +59,7 @@ window.atlas = {
       p2: {previewId:'b',liveShow:false,exported:false,step:{stage:'references',done:1,total:4}},
       p4: {previewId:'c',liveShow:false,exported:false,step:{stage:'images',done:37,total:37,halt:'review'}},
       p6: {previewId:'d',liveShow:false,exported:false,step:{stage:'videos',done:59,total:60,halt:'paused'}},
+      p10: {previewId:'e',liveShow:false,exported:true,step:{stage:'videos',done:46,total:48,halt:'paused'}},
     }),
     catalogActivity: async () => { window.catalogActivityRequests++; return window.catalogActivityState },
     catalogCovers: async ids => {

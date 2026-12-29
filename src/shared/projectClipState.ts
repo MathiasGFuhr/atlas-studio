@@ -33,3 +33,14 @@ export function splitSingerProjects<T extends { id: string; scheduledVideoStatus
   }
   return lists
 }
+
+/** Vídeo pronto (publicado, exportado em disco ou marcado como pronto), mesmo enquanto está em Agendados. */
+export function isProjectVideoDone(
+  project: { id: string; scheduledVideoStatus?: string | null },
+  inbox: { projectId: string; status: string }[],
+  states: ClipStates,
+): boolean {
+  if (project.scheduledVideoStatus === 'publicado') return true
+  if (states[project.id]?.exported) return true
+  return inbox.some((item) => item.projectId === project.id && item.status === 'done')
+}
