@@ -3,6 +3,7 @@ import type { ChannelVideo } from '@shared/types'
 import {
   classifyVideoMarker,
   computeCalendarFetchRange,
+  computeCalendarPopoverPosition,
   countMonthScheduledVideos,
   filterScheduledPublicationVideos,
   findNextFreeDateKey,
@@ -105,5 +106,47 @@ describe('publicationDateCalendar', () => {
       '2026-12-21',
       '2026-12-22',
     ])
+  })
+
+  it('posiciona o popover abaixo, acima ou contido na viewport sem sair dos limites', () => {
+    // Espaço suficiente abaixo do botão: abre logo abaixo (rect.bottom + gap)
+    expect(
+      computeCalendarPopoverPosition({
+        triggerRect: { top: 120, bottom: 162, left: 48, width: 320 },
+        viewportWidth: 1280,
+        viewportHeight: 820,
+        popoverHeight: 500,
+      }),
+    ).toEqual({ top: 168, left: 48, width: 404, maxHeight: 796 })
+
+    // Sem espaço abaixo mas com espaço acima: abre logo acima do botão
+    expect(
+      computeCalendarPopoverPosition({
+        triggerRect: { top: 620, bottom: 662, left: 48, width: 320 },
+        viewportWidth: 1280,
+        viewportHeight: 760,
+        popoverHeight: 500,
+      }),
+    ).toEqual({ top: 114, left: 48, width: 404, maxHeight: 736 })
+
+    // Janela justa (caso da tela de publicação): mantém inteiro visível respeitando a margem
+    const tight = computeCalendarPopoverPosition({
+      triggerRect: { top: 210, bottom: 252, left: 1050, width: 320 },
+      viewportWidth: 1280,
+      viewportHeight: 700,
+      popoverHeight: 520,
+    })
+    expect(tight).toEqual({ top: 168, left: 864, width: 404, maxHeight: 676 })
+    expect(tight.top + 520).toBeLessThanOrEqual(700 - 12)
+    expect(tight.left + tight.width).toBeLessThanOrEqual(1280 - 12)
+
+    // Viewport muito baixa: limita maxHeight à altura útil e ancora na margem superior
+    const short = computeCalendarPopoverPosition({
+      triggerRect: { top: 180, bottom: 222, left: 20, width: 260 },
+      viewportWidth: 360,
+      viewportHeight: 420,
+      popoverHeight: 520,
+    })
+    expect(short).toEqual({ top: 12, left: 12, width: 336, maxHeight: 396 })
   })
 })

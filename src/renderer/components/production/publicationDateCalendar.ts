@@ -244,3 +244,59 @@ export function videoStatusShortLabel(status: ChannelVideoStatus): string {
 export function buildCalendarCells(year: number, month: number): HomeCalendarDay[] {
   return homeCalendarDays(year, month)
 }
+
+export interface CalendarPopoverPosition {
+  top: number
+  left: number
+  width: number
+  maxHeight: number
+}
+
+export interface ComputeCalendarPopoverPositionInput {
+  triggerRect: { top: number; bottom: number; left: number; width: number }
+  viewportWidth: number
+  viewportHeight: number
+  popoverHeight: number
+  preferredWidth?: number
+  margin?: number
+  gap?: number
+}
+
+/**
+ * Calcula a posição fixa do popover do calendário dentro da viewport.
+ * Evita reposicionar em hover mantendo a altura da prévia fixa no componente.
+ */
+export function computeCalendarPopoverPosition({
+  triggerRect,
+  viewportWidth,
+  viewportHeight,
+  popoverHeight,
+  preferredWidth = 404,
+  margin = 12,
+  gap = 6,
+}: ComputeCalendarPopoverPositionInput): CalendarPopoverPosition {
+  const safeViewportW = Math.max(300, viewportWidth)
+  const safeViewportH = Math.max(264, viewportHeight)
+  const width = Math.round(Math.min(preferredWidth, Math.max(280, safeViewportW - margin * 2)))
+  const left = Math.round(Math.max(margin, Math.min(triggerRect.left, safeViewportW - width - margin)))
+  const maxHeight = Math.max(240, Math.floor(safeViewportH - margin * 2))
+  const effectiveHeight = Math.min(Math.max(1, popoverHeight), maxHeight)
+
+  const spaceBelow = safeViewportH - triggerRect.bottom - margin - gap
+  const spaceAbove = triggerRect.top - margin - gap
+  const maxTop = Math.max(margin, safeViewportH - effectiveHeight - margin)
+
+  let rawTop: number
+  if (spaceBelow >= effectiveHeight) {
+    rawTop = triggerRect.bottom + gap
+  } else if (spaceAbove >= effectiveHeight) {
+    rawTop = triggerRect.top - effectiveHeight - gap
+  } else if (spaceBelow >= spaceAbove) {
+    rawTop = Math.min(triggerRect.bottom + gap, maxTop)
+  } else {
+    rawTop = Math.min(triggerRect.top - effectiveHeight - gap, maxTop)
+  }
+
+  const top = Math.round(Math.max(margin, Math.min(rawTop, maxTop)))
+  return { top, left, width, maxHeight }
+}

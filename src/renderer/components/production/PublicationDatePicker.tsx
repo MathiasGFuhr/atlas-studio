@@ -22,6 +22,7 @@ import {
   buildCalendarCells,
   classifyVideoMarker,
   computeCalendarFetchRange,
+  computeCalendarPopoverPosition,
   countMonthScheduledVideos,
   filterScheduledPublicationVideos,
   findNextFreeDateKey,
@@ -34,6 +35,7 @@ import {
   listOtherVideosOnDate,
   listUpcomingInMonth,
   videoStatusShortLabel,
+  type CalendarPopoverPosition,
   type PublicationMarkerKind,
 } from './publicationDateCalendar'
 
@@ -85,14 +87,16 @@ export function PublicationDatePicker({
   const [viewYear, setViewYear] = useState(initialAnchor.getFullYear())
   const [viewMonth, setViewMonth] = useState(initialAnchor.getMonth())
   const [hoveredDate, setHoveredDate] = useState<string | null>(null)
+  const [highlightedDate, setHighlightedDate] = useState<string | null>(null)
   const [videos, setVideos] = useState<ChannelVideo[]>([])
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState(false)
   const [revision, setRevision] = useState(0)
-  const [coords, setCoords] = useState<{ top: number; left: number; width: number }>({
+  const [coords, setCoords] = useState<CalendarPopoverPosition>({
     top: 0,
     left: 0,
     width: POPOVER_WIDTH,
+    maxHeight: 600,
   })
 
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -188,40 +192,56 @@ export function PublicationDatePicker({
     const trigger = triggerRef.current
     if (!trigger) return
     const rect = trigger.getBoundingClientRect()
-    const viewportW = window.innerWidth
-    const viewportH = window.innerHeight
-    const margin = 12
-    const width = Math.min(POPOVER_WIDTH, Math.max(280, viewportW - margin * 2))
-    const left = Math.max(margin, Math.min(rect.left, viewportW - width - margin))
     const popHeight = popoverRef.current?.offsetHeight || POPOVER_ESTIMATED_HEIGHT
-    const spaceBelow = viewportH - rect.bottom - margin
-    const spaceAbove = rect.top - margin
-    const top =
-      spaceBelow >= Math.min(popHeight, 360) || spaceBelow >= spaceAbove
-        ? Math.min(rect.bottom + 4, Math.max(margin, viewportH - popHeight - margin))
-        : Math.max(margin, rect.top - popHeight - 6)
-    setCoords({ top, left, width })
+    const next = computeCalendarPopoverPosition({
+      triggerRect: rect,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      popoverHeight: popHeight,
+      preferredWidth: POPOVER_WIDTH,
+    })
+    setCoords((prev) =>
+      prev.top === next.top &&
+      prev.left === next.left &&
+      prev.width === next.width &&
+      prev.maxHeight === next.maxHeight
+        ? prev
+        : next,
+    )
   }, [])
 
+  // Limpa estados de hover/destaque sempre que o popover fechar.
+  useEffect(() => {
+    if (open) return
+    setHoveredDate(null)
+    setHighlightedDate(null)
+  }, [open])
+
+  // Reposiciona apenas ao abrir, trocar de mês (5 vs 6 semanas), redimensionar ou rolar a página externa.
+  // Nunca reposiciona em hover de dia — a prévia tem altura fixa para impedir oscilação vertical.
   useLayoutEffect(() => {
     if (!open) return
     updatePosition()
-    const raf = window.requestAnimationFrame(updatePosition)
-    const onScrollOrResize = () => updatePosition()
-    window.addEventListener('resize', onScrollOrResize)
-    window.addEventListener('scroll', onScrollOrResize, true)
-    return () => {
-      window.cancelAnimationFrame(raf)
-      window.removeEventListener('resize', onScrollOrResize)
-      window.removeEventListener('scroll', onScrollOrResize, true)
+    const onResize = () => updatePosition()
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null
+      if (target && popoverRef.current?.contains(target)) return
+      updatePosition()
     }
-  }, [open, updatePosition, inspectedVideos.length, viewMonth, viewYear])
+    window.addEventListener('resize', onResize)
+    window.addEventListener('scroll', onScroll, true)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('scroll', onScroll, true)
+    }
+  }, [open, updatePosition, viewMonth, viewYear])
 
-  // Fecha com Escape ou clique fora sem prender foco.
+  // Fecha com Escape (em capture para não fechar um Modal pai junto) ou clique fora sem prender foco.
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault()
         event.stopPropagation()
         setOpen(false)
         triggerRef.current?.focus()
@@ -234,10 +254,10 @@ export function PublicationDatePicker({
       if (popoverRef.current?.contains(target)) return
       setOpen(false)
     }
-    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('mousedown', onPointerDown)
     return () => {
-      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('mousedown', onPointerDown)
     }
   }, [open])
@@ -247,6 +267,7 @@ export function PublicationDatePicker({
     setViewYear(next.getFullYear())
     setViewMonth(next.getMonth())
     setHoveredDate(null)
+    setHighlightedDate(null)
   }
 
   function jumpToToday() {
@@ -296,8 +317,13 @@ export function PublicationDatePicker({
           id={popoverId}
           role="dialog"
           aria-label={`Calendário de publicação${artistDisplayName ? ` — ${artistDisplayName}` : ''}`}
-          style={{ top: coords.top, left: coords.left, width: coords.width }}
-          className="fixed z-[90] rounded-2xl border border-border bg-card p-4 text-text shadow-[0_22px_54px_rgba(5,4,4,0.78)] transition-opacity duration-150 motion-reduce:transition-none"
+          style={{
+            top: coords.top,
+            left: coords.left,
+            width: coords.width,
+            maxHeight: coords.maxHeight,
+          }}
+          className="fixed z-[90] overflow-y-auto rounded-2xl border border-border bg-card p-4 text-text shadow-popover transition-opacity duration-150 motion-reduce:transition-none"
         >
           {/* Cabeçalho do mês + contexto real do cantor */}
           <div className="flex items-start justify-between gap-2 pb-3">
@@ -373,6 +399,7 @@ export function PublicationDatePicker({
               const dayVideos = videosByDate.get(cell.key) ?? []
               const isSelected = cell.key === value
               const isToday = cell.key === todayKey
+              const isHighlighted = cell.key === highlightedDate && !isSelected
               const isInspected = cell.key === inspectedDate && !isSelected
               const hasOtherVideo = dayVideos.some(
                 (v) =>
@@ -402,11 +429,17 @@ export function PublicationDatePicker({
                   aria-current={isToday ? 'date' : undefined}
                   aria-label={`${formatFullDayHeading(cell.key)}${dayVideos.length > 0 ? `, ${dayVideos.length} vídeo${dayVideos.length === 1 ? '' : 's'} agendado${dayVideos.length === 1 ? '' : 's'}` : ', dia livre'}`}
                   title={tooltipTitles || undefined}
-                  onMouseEnter={() => setHoveredDate(cell.key)}
-                  onFocus={() => setHoveredDate(cell.key)}
+                  onMouseEnter={() => {
+                    setHighlightedDate(null)
+                    setHoveredDate(cell.key)
+                  }}
+                  onFocus={() => {
+                    setHighlightedDate(null)
+                    setHoveredDate(cell.key)
+                  }}
                   onClick={() => pickDay(cell.key)}
                   className={cn(
-                    'relative flex h-11 flex-col items-center justify-center gap-1 rounded-xl border text-xs tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent motion-reduce:transition-none',
+                    'relative flex h-10 flex-col items-center justify-center gap-1 rounded-xl border text-xs tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent motion-reduce:transition-none',
                     isSelected
                       ? 'border-accent bg-accent font-semibold text-on-accent'
                       : !cell.inMonth
@@ -415,15 +448,23 @@ export function PublicationDatePicker({
                           ? cn(
                               'border-caution/30 bg-caution-subtle/50 text-text hover:border-caution/60 hover:bg-caution-subtle/80',
                               isInspected && 'border-caution/65',
+                              isHighlighted && 'border-caution bg-caution-subtle/90',
                             )
                           : hasOtherShort
                             ? cn(
                                 'border-info/30 bg-info-subtle/45 text-text hover:border-info/60 hover:bg-info-subtle/75',
                                 isInspected && 'border-info/65',
+                                isHighlighted && 'border-info bg-info-subtle/85',
                               )
                             : isToday
-                              ? 'border-accent/55 bg-elevated text-text hover:bg-hover'
-                              : 'border-transparent bg-bg/55 text-text hover:border-border hover:bg-hover',
+                              ? cn(
+                                  'border-accent/55 bg-elevated text-text hover:bg-hover',
+                                  isHighlighted && 'border-accent bg-accent-subtle/60',
+                                )
+                              : cn(
+                                  'border-transparent bg-bg/55 text-text hover:border-border hover:bg-hover',
+                                  isHighlighted && 'border-accent/75 bg-hover',
+                                ),
                   )}
                 >
                   <span
@@ -460,9 +501,15 @@ export function PublicationDatePicker({
             })}
           </div>
 
-          {/* Prévia viva do dia focado / selecionado — mostra os vídeos reais do cantor */}
-          <div className="mt-3 border-t border-border-soft pt-3" aria-live="polite">
-            <div className="flex items-center justify-between gap-2">
+          {/* Prévia viva do dia focado / selecionado — altura fixa quando há canal para evitar salto/tremor ao passar o mouse */}
+          <div
+            className={cn(
+              'mt-3 flex flex-col border-t border-border-soft pt-3',
+              cleanChannelId && 'h-[132px]',
+            )}
+            aria-live="polite"
+          >
+            <div className="flex shrink-0 items-center justify-between gap-2">
               <p className="truncate text-xs font-semibold text-text">
                 {formatFullDayHeading(inspectedDate)}
               </p>
@@ -484,7 +531,7 @@ export function PublicationDatePicker({
             </div>
 
             {inspectedVideos.length > 0 ? (
-              <ul className="mt-2 max-h-40 divide-y divide-border-soft overflow-y-auto pr-0.5">
+              <ul className="mt-2 min-h-0 flex-1 divide-y divide-border-soft overflow-y-auto pr-0.5">
                 {inspectedVideos.map((video) => {
                   const isCurrent = isSameProductionVideo(video, currentVideoId, currentProjectId)
                   const isShort = video.publicationKind === 'short'
@@ -553,11 +600,14 @@ export function PublicationDatePicker({
                 })}
               </ul>
             ) : cleanChannelId && upcomingInMonth.length > 0 ? (
-              <div className="mt-2">
-                <p className="text-xs text-muted">
+              <div className="mt-2 flex min-h-0 flex-1 flex-col">
+                <p className="shrink-0 text-xs text-muted">
                   Agendados de {artistDisplayName || 'deste cantor'} neste mês:
                 </p>
-                <ul className="mt-1.5 max-h-36 divide-y divide-border-soft overflow-y-auto pr-0.5">
+                <ul
+                  className="mt-1 min-h-0 flex-1 divide-y divide-border-soft overflow-y-auto pr-0.5"
+                  onMouseLeave={() => setHighlightedDate(null)}
+                >
                   {upcomingInMonth.map((video) => {
                     const shortDay = parseDateKey(video.scheduledDate)?.getDate()
                     const isShort = video.publicationKind === 'short'
@@ -565,10 +615,12 @@ export function PublicationDatePicker({
                       <li key={video.id}>
                         <button
                           type="button"
-                          onMouseEnter={() => setHoveredDate(video.scheduledDate)}
+                          onMouseEnter={() => setHighlightedDate(video.scheduledDate)}
+                          onFocus={() => setHighlightedDate(video.scheduledDate)}
+                          onBlur={() => setHighlightedDate(null)}
                           onClick={() => pickDay(video.scheduledDate)}
                           title={`${formatBrazilianDate(video.scheduledDate)} — ${video.title}`}
-                          className="flex w-full items-center gap-2 py-1.5 text-left text-xs text-muted transition-colors hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          className="flex w-full items-center gap-2 rounded-md px-1 py-1.5 text-left text-xs text-muted transition-colors hover:bg-hover/60 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                         >
                           <span
                             aria-hidden
