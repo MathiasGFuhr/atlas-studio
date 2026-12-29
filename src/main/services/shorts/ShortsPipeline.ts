@@ -19,6 +19,8 @@ import { getUserDataPath } from '../../paths'
 import { settingsRepository } from '../../repositories/settingsRepository'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { AgentModelCatalog } from '../agents/AgentModelCatalog'
+import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import type { AtlasAiProviderId } from '../../../shared/ai/providers'
 import { probeVideo } from '../media/ffmpegVideo'
 import { resolveShortsEditorialContext, resolveShortsLanguageFields, shortsLanguageAnalysisNote } from './editorialContext'
 import { loadShortsAnalysisPlan } from './ShortsAnalysisPlanner'
@@ -79,6 +81,7 @@ const inFlightAnalyzeByJob = new Map<string, Promise<ShortsJob>>()
 export async function analyzeShortsJob(input: {
   request: ShortsAnalyzeInput
   antigravity: AntigravityService
+  aiDeps?: NeuralChatRuntimeDeps
   catalog: AgentModelCatalog
   getWindow: () => BrowserWindow | null
 }): Promise<ShortsJob> {
@@ -94,6 +97,7 @@ export async function analyzeShortsJob(input: {
 async function runAnalyzeShortsJob(input: {
   request: ShortsAnalyzeInput
   antigravity: AntigravityService
+  aiDeps?: NeuralChatRuntimeDeps
   catalog: AgentModelCatalog
   getWindow: () => BrowserWindow | null
 }): Promise<ShortsJob> {
@@ -127,9 +131,9 @@ async function runAnalyzeShortsJob(input: {
   const scenes = new SceneAnalysisService()
   const transcript = new TranscriptService()
   const proxy = new VideoProxyService()
-  const understanding = new VideoUnderstandingService(input.antigravity)
-  const candidates = new ShortCandidateService(input.antigravity)
-  const metadata = new ShortMetadataService(input.antigravity)
+  const understanding = new VideoUnderstandingService(input.antigravity, input.aiDeps)
+  const candidates = new ShortCandidateService(input.antigravity, input.aiDeps)
+  const metadata = new ShortMetadataService(input.antigravity, input.aiDeps)
 
   try {
     send('preparing_video', 'Preparando vídeo...')
@@ -257,6 +261,7 @@ async function runAnalyzeShortsJob(input: {
       editorial,
       model: runtime.model,
       addDirs,
+      provider: input.request.provider ?? null,
     })
     if (global.language && !languageFields.contentLanguage) {
       const fromUnderstanding = resolveShortsLanguageFields({
@@ -286,6 +291,7 @@ async function runAnalyzeShortsJob(input: {
       localCandidates,
       model: runtime.model,
       addDirs,
+      provider: input.request.provider ?? null,
     })
 
     send('validating_cuts', 'Validando cortes...')
@@ -393,8 +399,10 @@ async function runAnalyzeShortsJob(input: {
             fields: 'all',
             editorial,
             copyInputs,
+            audioAnalysis,
             model: runtime.model,
             addDirs,
+            provider: input.request.provider ?? null,
           })
         : clips
 
@@ -431,7 +439,9 @@ export async function regenerateShortsClipCopy(input: {
   clipId: string
   fields: ShortsCopyFields
   channelId?: string
+  provider?: AtlasAiProviderId | null
   antigravity: AntigravityService
+  aiDeps?: NeuralChatRuntimeDeps
   catalog?: AgentModelCatalog
   getWindow: () => BrowserWindow | null
 }): Promise<ShortsJob> {
@@ -444,7 +454,7 @@ export async function regenerateShortsClipCopy(input: {
     emitProgress(input.getWindow, { jobId: job.id, stage, message })
   send('writing_copy', 'Criando títulos e descrições...')
 
-  const metadata = new ShortMetadataService(input.antigravity)
+  const metadata = new ShortMetadataService(input.antigravity, input.aiDeps)
   const editorial = resolveShortsEditorialContext(job, input.channelId, { excludeClipId: input.clipId })
   const refreshedLanguage = resolveShortsLanguageFields(job, {
     selectedChannelId: input.channelId,
@@ -463,6 +473,7 @@ export async function regenerateShortsClipCopy(input: {
     editorial,
     copyInputs,
     focus: clip,
+    provider: input.provider ?? null,
     requireAi: true,
   })
   // Re-lê do banco antes de salvar para não apagar edições/exports feitos em paralelo em outros clipes.
@@ -479,6 +490,7 @@ export async function regenerateShortsClipCopy(input: {
               description: updatedFocus.description,
               hashtags: updatedFocus.hashtags,
               copySource: updatedFocus.copySource,
+              ...(updatedFocus.metadata !== undefined ? { metadata: updatedFocus.metadata } : {}),
             }
           : item,
       )

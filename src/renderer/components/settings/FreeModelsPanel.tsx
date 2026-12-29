@@ -58,7 +58,7 @@ export function FreeModelsPanel({ snapshot, usage, busy, notice, on }: FreeModel
       </div>
 
       <p className="mt-4 max-w-[70ch] text-sm leading-relaxed text-muted">
-        Provedores sem custo para o Editor (um pedido por vez, com todas as ferramentas). Conecte quantos quiser para somar cotas diárias.
+        Provedores sem custo para qualquer operação do Atlas (títulos, thumbs, capas, Shorts, chat, Editor e mais). Conecte quantos quiser para somar cotas diárias.
       </p>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-elevated/50 px-3.5 py-2.5">
         <div className="min-w-0 space-y-0.5">

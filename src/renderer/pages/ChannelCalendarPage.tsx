@@ -5,6 +5,7 @@ import type { Channel, ChannelVideo, ChannelVideoStatus, TitleStrengthAnalysis }
 import { channelCalendarPath, channelVideoPath, sortPublishedChannelVideos, parseDateKey, toDateKey, todayDateKey } from '@shared/channelVideos'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
+import { AtlasAiSelect } from '../components/AtlasAiSelect'
 import { Button } from '../components/Button'
 import { Modal, ConfirmDialog } from '../components/Modal'
 import { Input } from '../components/Input'
@@ -13,6 +14,7 @@ import { Select } from '../components/Select'
 import { Card } from '../components/Card'
 import { StatusBadge } from '../components/StatusBadge'
 import { getAtlasApi } from '../lib/api'
+import { useAtlasAiProviders } from '../hooks/useAtlasAiProviders'
 import { useToast } from '../components/Toast'
 import { TitleScoreBadge, TitleScorePanel } from '../components/TitleScore'
 import { ShortPublicationRoute } from '../components/shorts/ShortPublicationRoute'
@@ -95,6 +97,7 @@ export function ChannelCalendarPage() {
   const api = getAtlasApi()
   const navigate = useNavigate()
   const { push, pushError } = useToast()
+  const titleAi = useAtlasAiProviders({ scopeKey: 'calendar-title-analysis' })
   const now = parseDateKey(searchParams.get('data') ?? '') ?? new Date()
   const openedFromRoute = useRef<string | null>(null)
   const publishedTab = searchParams.get('aba') === 'publicados'
@@ -509,6 +512,7 @@ export function ChannelCalendarPage() {
           .filter((item) => item.id !== editing?.id)
           .map((item) => item.title)
           .filter(Boolean),
+        ...(titleAi.provider ? { provider: titleAi.provider } : {}),
       })
       if (
         !analyzeContextRef.current.open ||
@@ -1107,6 +1111,14 @@ export function ChannelCalendarPage() {
             placeholder="Opcional — se houver texto na arte"
           />
           <div className="flex flex-wrap items-center gap-2">
+            <AtlasAiSelect
+              providers={titleAi.providers}
+              value={titleAi.provider}
+              loading={titleAi.loading}
+              disabled={analyzing}
+              onChange={titleAi.setProvider}
+              ariaLabel="Escolher IA para analisar a força do título"
+            />
             <Button
               variant="secondary"
               className="h-9 px-3 text-xs"

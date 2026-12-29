@@ -59,6 +59,17 @@ const TASK_LABELS: Readonly<Record<AiUsageEntry['taskId'], string>> = {
   'provider.test': 'Teste',
   'editor.chat': 'Editor',
   'editor.tool_step': 'Editor (ferramenta)',
+  'atlas.release': 'Pacote de lançamento',
+  'atlas.shorts': 'Shorts e trechos',
+  'atlas.compilations': 'Coletâneas',
+  'atlas.preview': 'Atlas Preview',
+  'atlas.neural': 'Atlas Neural',
+  'atlas.live_director': 'Live Director',
+  'atlas.ai_studio': 'Clipe com IA',
+  'atlas.chat': 'Chat do Atlas',
+  'atlas.music': 'Editor de música',
+  'atlas.tools': 'Títulos e prompts',
+  'atlas.operation': 'Atlas IA',
 }
 
 /** Informação que o provedor não deu aparece como traço, nunca como zero. */

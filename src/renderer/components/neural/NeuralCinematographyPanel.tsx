@@ -50,7 +50,7 @@ export function NeuralCinematographyPanel({
   ])
   const [providers, setProviders] = useState<NeuralChatProviderStatus[]>([])
   const [selectedTarget, setSelectedTarget] = useState('user:')
-  const [provider, setProvider] = useState<NeuralChatProvider>('codex')
+  const [provider, setProvider] = useState<NeuralChatProvider>('antigravity')
   const [selectedImages, setSelectedImages] = useState<string[]>([])
   const [directorNote, setDirectorNote] = useState('')
   const [studyResult, setStudyResult] = useState<NeuralVisualStudyResult | null>(null)
@@ -70,7 +70,9 @@ export function NeuralCinematographyPanel({
       setMetrics(nextMetrics)
       setTargets(chatSnap.targets)
       setProviders(chatSnap.providers)
-      const firstReady = chatSnap.providers.find((p) => p.ready)
+      const firstReady =
+        chatSnap.providers.find((p) => p.id === 'antigravity' && p.ready) ??
+        chatSnap.providers.find((p) => p.ready)
       if (firstReady) setProvider((prev) => (chatSnap.providers.some((p) => p.id === prev && p.ready) ? prev : firstReady.id))
     } catch {
       if (alive.current) setError('Não foi possível carregar os dados do Diretor Cinematográfico.')

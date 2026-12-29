@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
+import { isAtlasAiProviderId } from '../../../shared/ai/providers'
 import { getUserDataPath } from '../../paths'
 import { captureNeuralContinuityMedia, type NeuralMediaEvidence } from './NeuralContinuityMediaEvidence'
 import { readNeuralExternalEvidence, type NeuralExternalEvidence } from './NeuralContinuityExternalEvidence'
@@ -103,7 +104,7 @@ export function recordNeuralContinuityCheckpoint(owner: string, job: StagedEditJ
   const existing = checkpoint(owner, job.projectId)
   if (existing?.turnId === job.lastTurnId && existing.boundary === 'terminal' && boundary === 'working') return false
   const data: Checkpoint = { schemaVersion: 1, consentId, jobId: job.jobId, turnId: job.lastTurnId, jobHash: jobHash(job),
-    ...currentTimeline, provider: ['claude','codex','antigravity'].includes(provider) ? provider : 'desconhecido',
+    ...currentTimeline, provider: isAtlasAiProviderId(provider) ? provider : 'desconhecido',
     boundary, updatedAt: job.updatedAt, ...(boundary === 'terminal' ? {externalEvidence:readNeuralExternalEvidence(owner,job.projectId)} : {}), ...(brokerEvidence ? {brokerEvidence}: {}) }
   // Repeated observations of the same terminal frontier must not replace the original evidence.
   if (boundary === 'terminal' && existing?.boundary === 'terminal' && existing.jobHash === data.jobHash &&

@@ -366,12 +366,12 @@ export const mockApi = {
     productionImportArt:async(_id:string,_kind:ProductionArtworkKind,_paths:string[]):Promise<ProductionCenterSnapshot>=>{throw new Error('Importação de arquivos disponível no aplicativo desktop.')},
     releaseGet:async(id:string):Promise<ReleaseView>=>{
       const project=projects.find(p=>p.id===id)
-      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
+      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),profile:null,genres:[],lyricsSource:null,learning:{approved:[],rejected:[],results:[],resultsNote:null},stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
     },
     releaseTexts:async(_id:string,_request?:ReleaseTextsRequest):Promise<ReleaseView>=>{throw new Error('Geração de textos disponível no aplicativo desktop.')},
     releaseSelectTitle:async(id:string,_title:string):Promise<ReleaseView>=>{
       const project=projects.find(p=>p.id===id)
-      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
+      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),profile:null,genres:[],lyricsSource:null,learning:{approved:[],rejected:[],results:[],resultsNote:null},stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
     },
     releaseReferences:async(_id:string,_paths:string[]):Promise<ReleaseView>=>{throw new Error('Referências disponíveis no aplicativo desktop.')},
     releaseArt:async(_id:string,_request:ReleaseArtRequest):Promise<ReleaseView>=>{throw new Error('Geração de imagens disponível no aplicativo desktop.')},
@@ -1712,6 +1712,15 @@ export const mockApi = {
   },
   agents: {
     getCapabilities: async (): Promise<AgentModelsBundle> => emptyAgentBundle,
+    listProviders: async (): Promise<import('../src/shared/ai/providers').AtlasAiProvidersSnapshot> => ({
+      defaultProvider: 'antigravity',
+      providers: [
+        { id: 'codex', label: 'Codex', group: 'assistant', ready: false, supportsVision: true, supportsNativeWebSearch: true, editorProposalsReady: false, detail: 'Mock' },
+        { id: 'claude', label: 'Claude', group: 'assistant', ready: false, supportsVision: true, supportsNativeWebSearch: false, editorProposalsReady: false, detail: 'Mock' },
+        { id: 'antigravity', label: 'Antigravity', group: 'assistant', ready: false, supportsVision: true, supportsNativeWebSearch: false, editorProposalsReady: false, detail: 'Mock' },
+        { id: 'free_auto', label: 'Grátis (Automático)', group: 'free', ready: false, supportsVision: true, supportsNativeWebSearch: false, editorProposalsReady: false, detail: 'Mock' },
+      ],
+    }),
     refreshModels: async (): Promise<AgentModelsBundle> => emptyAgentBundle,
     setDefaultModel: async (provider: AgentProviderId): Promise<AgentModelSnapshot> =>
       emptyAgentSnapshot(provider),
@@ -3288,6 +3297,7 @@ export const mockApi = {
         envsDir: 'D:\\AtlasStudio-CreativeRuntime\\envs',
         pythonVisionEnvDir: 'D:\\AtlasStudio-CreativeRuntime\\envs\\python-vision',
         nodeMotionEnvDir: 'D:\\AtlasStudio-CreativeRuntime\\envs\\node-motion',
+        remotionEnvDir: 'D:\\AtlasStudio-CreativeRuntime\\envs\\remotion',
         cacheDir: 'D:\\AtlasStudio-CreativeRuntime\\cache',
         uvCacheDir: 'D:\\AtlasStudio-CreativeRuntime\\cache\\uv',
         npmCacheDir: 'D:\\AtlasStudio-CreativeRuntime\\cache\\npm',
@@ -3366,6 +3376,17 @@ export const mockApi = {
     cancelJob: async () => false,
     getMcpStatus: async () => ({ servers: [], ecosystemAudit: [] }),
     listReusableRecipes: async () => [],
+    listRemotionCompositions: async () => [],
+    getRemotionComposition: async () => null,
+    renderRemotionComposition: async () => ({
+      ok: false,
+      manifest: null,
+      inspection: null,
+      editorAssetId: null,
+      placedClipId: null,
+      error: 'Remotion indisponível no modo preview web.',
+    }),
+    deleteRemotionComposition: async () => ({ deleted: 0 }),
   },
   aiModels: {
     getSnapshot: async () => mockAiModels(),

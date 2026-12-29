@@ -107,6 +107,7 @@ import type {
   SharedPromptCatalogSnapshot,
 } from '../shared/quickPrompts/types'
 import type {
+  ChatAgentId,
   ChatAgentStatusSnapshot,
   ChatAttachment,
   ChatConversation,
@@ -254,6 +255,7 @@ const api = {
     releaseGet: (id: string) => ipcRenderer.invoke(IPC.projects.releaseGet, id) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseTexts: (id: string, request?: import('../shared/releasePackage').ReleaseTextsRequest) => ipcRenderer.invoke(IPC.projects.releaseTexts, id, request) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseSelectTitle: (id: string, title: string) => ipcRenderer.invoke(IPC.projects.releaseSelectTitle, id, title) as Promise<import('../shared/releasePackage').ReleaseView>,
+    releaseGenres: (id: string, genres: string[]) => ipcRenderer.invoke(IPC.projects.releaseGenres, id, genres) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseReferences: (id: string, paths: string[]) => ipcRenderer.invoke(IPC.projects.releaseReferences, id, paths) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseArt: (id: string, request: import('../shared/releasePackage').ReleaseArtRequest) => ipcRenderer.invoke(IPC.projects.releaseArt, id, request) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseUseArt: (id: string, artId: string) => ipcRenderer.invoke(IPC.projects.releaseUseArt, id, artId) as Promise<import('../shared/releasePackage').ReleaseUseResult>,
@@ -484,6 +486,7 @@ const api = {
       optimizeOnly?: boolean
       forceRefreshInterpretation?: boolean
       applyToTimeline?: boolean
+      provider?: import('../shared/ai/providers').AtlasAiProviderId | null
     }) => ipcRenderer.invoke(IPC.music.analyzeIntelligence, payload) as Promise<MusicIntelligenceReport>,
     cancelIntelligence: (trackId: string) =>
       ipcRenderer.invoke(IPC.music.cancelIntelligence, trackId) as Promise<boolean>,
@@ -582,7 +585,7 @@ const api = {
       ipcRenderer.invoke(IPC.shorts.publicationDraft, jobId, clipId) as Promise<ShortsPublicationDraft>,
     schedulePublication: (input: ShortsPublicationInput) =>
       ipcRenderer.invoke(IPC.shorts.schedulePublication, input) as Promise<ChannelVideo>,
-    regenerateCopy: (payload: { jobId: string; clipId: string; fields?: ShortsCopyFields; channelId?: string }) =>
+    regenerateCopy: (payload: { jobId: string; clipId: string; fields?: ShortsCopyFields; channelId?: string; provider?: import('../shared/ai/providers').AtlasAiProviderId | null }) =>
       ipcRenderer.invoke(IPC.shorts.regenerateCopy, payload) as Promise<ShortsJob>,
     updateSettings: (
       jobId: string,
@@ -941,6 +944,8 @@ const api = {
   agents: {
     getCapabilities: () =>
       ipcRenderer.invoke(IPC.agents.getCapabilities) as Promise<AgentModelsBundle>,
+    listProviders: () =>
+      ipcRenderer.invoke(IPC.agents.listProviders) as Promise<import('../shared/ai/providers').AtlasAiProvidersSnapshot>,
     refreshModels: (provider?: AgentProviderId) =>
       ipcRenderer.invoke(IPC.agents.refreshModels, provider) as Promise<
         AgentModelSnapshot | AgentModelsBundle
@@ -970,7 +975,7 @@ const api = {
       title?: string
       projectId?: string | null
       useProjectContext?: boolean
-      lastAgent?: 'codex' | 'antigravity' | null
+      lastAgent?: ChatAgentId | null
       modelOverride?: string | null
       effortOverride?: string | null
     }) => ipcRenderer.invoke(IPC.chat.createConversation, input) as Promise<ChatConversation>,
@@ -981,7 +986,7 @@ const api = {
       patch: {
         projectId?: string | null
         useProjectContext?: boolean
-        lastAgent?: 'codex' | 'antigravity' | null
+        lastAgent?: ChatAgentId | null
         modelOverride?: string | null
         effortOverride?: string | null
       },
@@ -2303,6 +2308,34 @@ const api = {
       }>,
     listReusableRecipes: () =>
       ipcRenderer.invoke(IPC.creativeRuntime.listReusableRecipes) as Promise<unknown[]>,
+    listRemotionCompositions: (input: { editorProjectId: string; runId?: string }) =>
+      ipcRenderer.invoke(IPC.creativeRuntime.listRemotionCompositions, input) as Promise<
+        import('../shared/creativeRuntime/remotion').RemotionCompositionSummary[]
+      >,
+    getRemotionComposition: (input: {
+      editorProjectId: string
+      compositionId: string
+      version?: number
+      runId?: string
+    }) =>
+      ipcRenderer.invoke(IPC.creativeRuntime.getRemotionComposition, input) as Promise<
+        import('../shared/creativeRuntime/remotion').RemotionCompositionDetail | null
+      >,
+    renderRemotionComposition: (
+      input: import('../shared/creativeRuntime/remotion').RemotionRenderRequest,
+    ) =>
+      ipcRenderer.invoke(IPC.creativeRuntime.renderRemotionComposition, input) as Promise<
+        import('../shared/creativeRuntime/remotion').RemotionRenderResult
+      >,
+    deleteRemotionComposition: (input: {
+      editorProjectId: string
+      compositionId: string
+      version?: number
+      runId?: string
+    }) =>
+      ipcRenderer.invoke(IPC.creativeRuntime.deleteRemotionComposition, input) as Promise<{
+        deleted: number
+      }>,
   },
   aiModels: {
     getSnapshot: () =>
@@ -2491,13 +2524,14 @@ const api = {
       >,
     remove: (id: string) =>
       ipcRenderer.invoke(IPC.compilations.remove, id) as Promise<boolean>,
-    generateTexts: (id: string) =>
-      ipcRenderer.invoke(IPC.compilations.generateTexts, id) as Promise<
+    generateTexts: (input: string | { id: string; provider?: import('../shared/ai/providers').AtlasAiProviderId | null }) =>
+      ipcRenderer.invoke(IPC.compilations.generateTexts, input) as Promise<
         import('../shared/compilations').CompilationRecord
       >,
     generateThumbs: (input: {
       id: string
       retryArtId?: string
+      provider?: import('../shared/ai/providers').AtlasAiProviderId | null
       confirmedPaidRun: boolean
       uploadConsent: boolean
     }) =>

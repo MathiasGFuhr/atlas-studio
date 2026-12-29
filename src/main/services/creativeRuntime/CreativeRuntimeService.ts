@@ -195,6 +195,56 @@ function findThreeJsInstall(paths: CreativeRuntimePaths, repoRoot: string): { di
   return null
 }
 
+export function findRemotionInstall(paths: CreativeRuntimePaths): {
+  envDir: string
+  version: string
+  hasBundler: boolean
+  hasRenderer: boolean
+  addons: string[]
+} | null {
+  const envCandidates = [
+    process.env.ATLAS_REMOTION_ENV_DIR?.trim() || '',
+    paths.remotionEnvDir,
+    paths.nodeMotionEnvDir,
+  ].filter(Boolean)
+
+  for (const envDir of envCandidates) {
+    const remotionPkg = path.join(envDir, 'node_modules', 'remotion', 'package.json')
+    if (!fs.existsSync(remotionPkg)) continue
+    let version = '4.0.552'
+    try {
+      const parsed = JSON.parse(fs.readFileSync(remotionPkg, 'utf8')) as { version?: string }
+      if (parsed.version) version = parsed.version
+    } catch {
+      /* fallback version */
+    }
+    const hasBundler = fs.existsSync(path.join(envDir, 'node_modules', '@remotion', 'bundler', 'package.json'))
+    const hasRenderer = fs.existsSync(path.join(envDir, 'node_modules', '@remotion', 'renderer', 'package.json'))
+    const addonNames = [
+      'transitions',
+      'shapes',
+      'paths',
+      'noise',
+      'motion-blur',
+      'media-utils',
+      'captions',
+      'layout-utils',
+      'google-fonts',
+    ]
+    const addons = addonNames.filter((name) =>
+      fs.existsSync(path.join(envDir, 'node_modules', '@remotion', name, 'package.json')),
+    )
+    return {
+      envDir: path.resolve(envDir),
+      version,
+      hasBundler,
+      hasRenderer,
+      addons,
+    }
+  }
+  return null
+}
+
 function probePythonPackages(pythonExe: string): Record<string, string> {
   const script = [
     'import importlib.metadata as md, json',
@@ -415,6 +465,7 @@ export class CreativeRuntimeService {
     const ffmpegStaticExists = Boolean(ffmpegStaticPath && fs.existsSync(ffmpegStaticPath))
     const ffmpeg8 = findFfmpeg8Binary(paths)
     const hyperframes = findHyperFramesInstall(paths)
+    const remotion = findRemotionInstall(paths)
     const threeJs = findThreeJsInstall(paths, repoRoot)
 
     let atlasPkgDeps: Record<string, string> = {}
@@ -503,6 +554,26 @@ export class CreativeRuntimeService {
           item.lastValidationDetail = ready
             ? `HyperFrames ${hyperframes!.version} pronto com Chromium + FFmpeg alpha.`
             : 'Aguardando instalação/validação do HyperFrames ou renderer headless.'
+          break
+        }
+        case 'remotion-video-engine': {
+          const fullyInstalled = Boolean(remotion && remotion.hasBundler && remotion.hasRenderer)
+          const ready = Boolean(fullyInstalled && hardware.chromiumAvailable && ffmpegStaticExists)
+          item.installedPath = remotion?.envDir ?? null
+          item.installedVersion = remotion?.version ?? null
+          item.installedSizeBytes = remotion
+            ? measurePathSizeBytes(path.join(remotion.envDir, 'node_modules'), { maxDepth: 2, maxEntries: 2500 })
+            : null
+          item.maturity.installed = fullyInstalled
+          item.maturity.validated = ready
+          item.maturity.productionReady = ready
+          item.installState = ready ? 'ready' : 'available'
+          item.validationState = ready ? 'validated' : fullyInstalled ? 'unvalidated' : 'unvalidated'
+          item.lastValidationDetail = ready
+            ? `Remotion ${remotion!.version} pronto em ambiente isolado (${remotion!.addons.length} pacotes @remotion/* + Chromium).`
+            : fullyInstalled
+              ? `Remotion ${remotion!.version} instalado, aguardando Chromium/FFmpeg local.`
+              : 'Remotion disponível para instalação isolada em envs/remotion (1 clique em Configurações → Creative Toolkit).'
           break
         }
         case 'gsap-css-svg-lottie': {

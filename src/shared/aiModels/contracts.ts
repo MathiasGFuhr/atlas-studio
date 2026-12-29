@@ -6,7 +6,21 @@
 export const AI_PROVIDER_IDS = ['groq', 'google', 'cloudflare', 'mistral', 'openrouter'] as const
 export type AiProviderId = (typeof AI_PROVIDER_IDS)[number]
 export type AiDataClass = 'public' | 'internal' | 'confidential'
-export type AiTaskId = 'provider.test' | 'editor.chat' | 'editor.tool_step'
+export type AiTaskId =
+  | 'provider.test'
+  | 'editor.chat'
+  | 'editor.tool_step'
+  | 'atlas.release'
+  | 'atlas.shorts'
+  | 'atlas.compilations'
+  | 'atlas.preview'
+  | 'atlas.neural'
+  | 'atlas.live_director'
+  | 'atlas.ai_studio'
+  | 'atlas.chat'
+  | 'atlas.music'
+  | 'atlas.tools'
+  | 'atlas.operation'
 
 /** Ordem padrão de rodízio automático quando um provedor gratuito atinge limite/pausa. */
 export const AI_AUTO_ROTATION_ORDER: readonly AiProviderId[] = [

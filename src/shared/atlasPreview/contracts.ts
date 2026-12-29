@@ -11,9 +11,10 @@ export const PREVIEW_TRACKS: { id: PreviewTrack; name: string }[] = [
   { id: 'band', name: 'Banda' }, { id: 'singer', name: 'LipSync' },
 ]
 export const PreviewModeSchema = z.enum(['manual', 'assisted', 'automatic'])
+import { ATLAS_AI_PROVIDER_IDS } from '../ai/providers'
 export const PreviewEngineSchema = z.enum(['comfy', 'flow'])
 export type PreviewEngine = z.infer<typeof PreviewEngineSchema>
-export const PreviewAiProviderSchema = z.enum(['codex', 'claude', 'antigravity'])
+export const PreviewAiProviderSchema = z.enum(ATLAS_AI_PROVIDER_IDS)
 export type PreviewAiProvider = z.infer<typeof PreviewAiProviderSchema>
 type EngineScene = { track: PreviewTrack; singing?: boolean; stageLights?: boolean; title?: string; imagePrompt?: string; videoPrompt?: string }
 /** Plateia cantando. Cenas antigas não têm a marca: o texto criado pelo Atlas revela o canto. */
@@ -226,6 +227,8 @@ export interface PreviewProject {
   captions?: PreviewCaption[];
   /** `null` é escolha explícita: usa o modelo ativo no Flow. */
   imageModel?: string|null;
+  /** Modelo do Flow que anima os frames. Ausente/null deixa o Atlas escolher o mais econômico. */
+  videoModel?: string|null;
   /** IA escolhida pelo usuário para ideia, escrita de cenas, revisão e conversa. Ausente/null usa a primeira IA conectada. */
   aiProvider?: PreviewAiProvider|null;
   /** O usuário deixou a IA criar, mover e remover câmeras do palco. Sem isso, só ele mexe. */
@@ -270,6 +273,7 @@ export const PreviewEditSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('mode'), mode: PreviewModeSchema }).strict(),
   z.object({ kind: z.literal('secondSinger'), channelId: z.string().min(1).max(128).nullable() }).strict(),
   z.object({ kind: z.literal('imageModel'), imageModel: z.string().trim().min(1).max(120).nullable() }).strict(),
+  z.object({ kind: z.literal('videoModel'), videoModel: z.string().trim().min(1).max(120).nullable() }).strict(),
   z.object({ kind: z.literal('aiProvider'), provider: PreviewAiProviderSchema.nullable() }).strict(),
   z.object({ kind: z.literal('aiCameras'), allowed: z.boolean() }).strict(),
   z.object({ kind: z.literal('restoreStage'), layoutId: id }).strict(),

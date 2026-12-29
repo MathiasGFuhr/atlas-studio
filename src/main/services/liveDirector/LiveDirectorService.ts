@@ -78,7 +78,9 @@ import {
   detectUsedCreativeMotifs,
   selectFreshShowInspirations,
 } from '../../../shared/liveDirector/creativeRepertoire'
+import { isFreeAtlasAiProvider } from '../../../shared/ai/providers'
 import type { NeuralChatProvider } from '../../../shared/neural/contracts'
+import { runReleaseAi } from '../production/releaseAi'
 import { inspectTrackMasterFirst } from '../../../shared/aiStudio/masterAudioInspector'
 import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
 import { isMusicQcBlocking } from '../../../shared/aiStudio/musicQualityControl'
@@ -1581,6 +1583,20 @@ async function callDirectorAi(
   const visionImages = await prepareLiveDirectorVisionImages(visionInputs, deps)
   const visionPaths = visionImages.map((v) => v.visionPath)
   const visionDirs = Array.from(new Set(visionPaths.map((p) => path.dirname(p))))
+
+  if (isFreeAtlasAiProvider(provider)) {
+    const promptWithVision =
+      visionImages.length > 0 ? `${prompt}\n${buildVisionGroundingDirective(visionImages, 'attached')}` : prompt
+    const res = await runReleaseAi(deps, {
+      name: schemaFile.replace(/\.json$/i, ''),
+      schema,
+      prompt: promptWithVision,
+      images: visionPaths,
+      provider,
+      taskId: 'atlas.live_director',
+    })
+    return res.data
+  }
 
   if (provider === 'codex') {
     const promptWithVision =

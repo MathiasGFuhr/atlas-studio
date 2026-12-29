@@ -4,10 +4,11 @@ import { channelRepository } from '../../repositories/channelRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { shortsRepository } from '../../repositories/shortsRepository'
 import { musicRepository } from '../../repositories/musicRepository'
-import type { ShortsPublicationInput } from '../../../shared/shorts'
+import type { ShortRelatedVideoLink, ShortsPublicationInput } from '../../../shared/shorts'
 import { buildShortPublicationDraft, resolveShortsSource } from '../../../shared/shortsPublication'
+import { youtubeVideoId } from '../../../shared/releasePackage'
 import { parseDateKey, todayDateKey } from '../../../shared/channelVideos'
-import { resolveShortsLanguageFields } from './editorialContext'
+import { resolveShortRelatedVideo, resolveShortsLanguageFields } from './editorialContext'
 
 export function getShortsPublicationDraft(jobId: string, clipId: string) {
   const job = shortsRepository.get(jobId)
@@ -22,12 +23,20 @@ export function getShortsPublicationDraft(jobId: string, clipId: string) {
     selectedChannelId: channel?.id,
     excludeClipId: clip.id,
   })
+  const relatedVideo = resolveShortRelatedVideo({
+    job,
+    clip,
+    project,
+    channel,
+    songTitle: songTitle || null,
+  })
   return buildShortPublicationDraft({
     job: { ...job, ...resolvedLanguage },
     clip,
     channel,
     songTitle: songTitle || null,
     existing,
+    relatedVideo,
   })
 }
 
@@ -42,6 +51,49 @@ export function scheduleShortsPublication(input: ShortsPublicationInput) {
   const description = input.description.trim()
   if (!title || title.length > 100) throw new Error('Informe um título de até 100 caracteres.')
   if (!description) throw new Error('Informe a descrição do Short.')
+
+  if (typeof input.relatedVideoYoutubeUrl === 'string' && input.relatedVideoYoutubeUrl.trim()) {
+    const id = youtubeVideoId(input.relatedVideoYoutubeUrl)
+    if (!id) throw new Error('Informe um link válido do YouTube para o videoclipe relacionado.')
+    const canonicalUrl = `https://www.youtube.com/watch?v=${id}`
+    const currentJob = shortsRepository.get(input.jobId)
+    if (currentJob && typeof shortsRepository.update === 'function') {
+      const updatedClips = currentJob.clips.map((item) => {
+        if (item.id !== input.clipId) return item
+        const nextRelated: ShortRelatedVideoLink = {
+          projectId: draft.relatedVideo?.projectId ?? currentJob.projectId ?? null,
+          channelVideoId: draft.relatedVideo?.channelVideoId ?? null,
+          title: draft.relatedVideo?.title ?? draft.songTitle ?? currentJob.name,
+          songTitle: draft.relatedVideo?.songTitle ?? draft.songTitle ?? currentJob.name,
+          status: draft.relatedVideo?.status ?? null,
+          scheduledDate: draft.relatedVideo?.scheduledDate ?? null,
+          youtubeUrl: canonicalUrl,
+          youtubeVideoId: id,
+          youtubeRelatedReady: true,
+          ...(item.visualCta ? { visualCta: item.visualCta } : {}),
+          ...(item.directionIdea ? { directionIdea: item.directionIdea } : {}),
+          ...(item.directionHook ? { directionHook: item.directionHook } : {}),
+        }
+        return {
+          ...item,
+          metadata: {
+            titleOptions: item.metadata?.titleOptions ?? [],
+            recommendedTitle: item.metadata?.recommendedTitle ?? item.title,
+            recommendedStrategy: item.metadata?.recommendedStrategy ?? null,
+            recommendedReason: item.metadata?.recommendedReason ?? '',
+            ...(item.metadata?.excerptAnalysis ? { excerptAnalysis: item.metadata.excerptAnalysis } : {}),
+            ...(item.metadata?.research ? { research: item.metadata.research } : {}),
+            ...(item.metadata?.limitations ? { limitations: item.metadata.limitations } : {}),
+            ...(item.metadata?.provider ? { provider: item.metadata.provider } : {}),
+            relatedVideo: nextRelated,
+            generatedAt: item.metadata?.generatedAt ?? new Date().toISOString(),
+          },
+        }
+      })
+      shortsRepository.update(input.jobId, { clips: updatedClips })
+    }
+  }
+
   if (draft.existing) {
     if (draft.existing.status === 'publicado') throw new Error('Este Short já foi marcado como publicado.')
     return channelRepository.updateVideo(draft.existing.id, {

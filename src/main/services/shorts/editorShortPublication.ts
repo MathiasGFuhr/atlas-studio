@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { EditorProject, EditorTimeline } from '../../../shared/editor/types'
+import type { ShortDirection } from '../../../shared/editor/shortDirection'
 import type { ShortsClip } from '../../../shared/shorts'
 import { timelineDuration } from '../../../shared/editor/timelineOps'
 import { isTextClip } from '../../../shared/editor/timelineOps'
@@ -52,19 +53,30 @@ export function editorShortFileNames(project: EditorProject, timeline: EditorTim
   return fromText.length ? fromText : [sanitizeWindowsFolderName(songTitle, fallbackName)]
 }
 
-/** Registers the already-rendered MP4, not a second editing/rendering job. */
-export async function registerEditorShortPublication(project: EditorProject, timeline: EditorTimeline, outputPath: string) {
+/** Registers the already-rendered MP4, preserving creative direction and visual CTA for metadata coherence. */
+export async function registerEditorShortPublication(
+  project: EditorProject,
+  timeline: EditorTimeline,
+  outputPath: string,
+  direction?: ShortDirection | null,
+) {
   const { track, musicProject, songTitle, transcript } = editorShortSong(project, timeline)
   const channelId = project.channelId ?? musicProject?.channelId ?? track?.channelId ?? null
   const probe = await probeVideo(outputPath).catch(() => null)
   const duration = probe?.duration ?? timelineDuration(timeline)
   if (!Number.isFinite(duration) || duration <= 0) throw new Error('Não foi possível identificar a duração do Short exportado.')
+  const visualCta = direction?.outro
+    ? [direction.outro.headline, direction.outro.subline, direction.outro.button].filter(Boolean).join(' · ')
+    : ''
   const clip: ShortsClip = {
     id: randomUUID(), index: 1, start: 0, end: duration,
-    score: 0, reason: '', hook: '', title: '', description: '', hashtags: [],
+    score: 0, reason: direction?.idea ?? '', hook: direction?.hook ?? '', title: '', description: '', hashtags: [],
     accepted: true, exportedPath: outputPath, focusStrategy: 'center',
     ...(channelId ? { publicationChannelId: channelId } : {}),
     publicationSongTitle: songTitle,
+    ...(direction?.idea ? { directionIdea: direction.idea } : {}),
+    ...(direction?.hook ? { directionHook: direction.hook } : {}),
+    ...(visualCta ? { visualCta } : {}),
   }
   // Título e descrição no mesmo idioma dos textos do vídeo; a etiqueta da legenda pode estar errada.
   const { language, languageSource } = resolveEditorCutOutroContext(project, timeline)

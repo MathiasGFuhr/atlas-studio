@@ -83,7 +83,11 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
         setLocalProvider((prev) => {
           const preferred = latest.current.project.aiProvider ?? (prev || null)
           if (preferred && snap.providers.some((item) => item.id === preferred)) return preferred
-          return snap.providers.find((item) => item.ready)?.id ?? ''
+          return (
+            snap.providers.find((item) => item.id === 'antigravity' && item.ready)?.id ??
+            snap.providers.find((item) => item.ready)?.id ??
+            ''
+          )
         })
       })
       .catch((err) => { if (alive) setError(formatPreviewError(err)) })
@@ -99,7 +103,12 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
 
   const readyProviders = providers.filter((item) => item.ready)
   const effectiveProvider: PreviewAiProvider | '' =
-    readyProviders.length === 0 ? '' : provider || readyProviders[0]?.id || ''
+    readyProviders.length === 0
+      ? ''
+      : provider ||
+        readyProviders.find((item) => item.id === 'antigravity')?.id ||
+        readyProviders[0]?.id ||
+        ''
 
   useEffect(() => queue.onSettled((job, result) => {
     if (!result) {

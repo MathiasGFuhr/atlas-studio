@@ -21,6 +21,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { evaluateLicensePolicy } from '../../../shared/creativeRuntime/types'
+import {
+  REMOTION_ALL_INSTALL_PACKAGES,
+  REMOTION_PINNED_VERSION,
+} from '../../../shared/creativeRuntime/remotion'
 import type {
   ApprovedDependencySpec,
   PrepareDependencyResult,
@@ -122,11 +126,28 @@ export const APPROVED_DEPENDENCY_SPECS: Record<string, ApprovedDependencySpec> =
     kind: 'node_isolated_package',
     pinnedVersion: '0.174.0',
     packageSpecifier: 'three@0.174.0',
+    targetNodeEnv: 'node_motion',
     importProbeName: 'three',
     officialOrigin: 'https://threejs.org/',
     license: 'MIT',
     licensePolicy: evaluateLicensePolicy('MIT', 'isolated_node_env'),
     estimatedSizeMb: 40,
+    requiresNetworkDownload: true,
+  },
+  'remotion-video-engine': {
+    id: 'remotion-video-engine',
+    resourceId: 'remotion-video-engine',
+    name: 'Remotion React Video Engine',
+    kind: 'node_isolated_package',
+    pinnedVersion: REMOTION_PINNED_VERSION,
+    packageSpecifier: `remotion@${REMOTION_PINNED_VERSION}`,
+    extraPackages: REMOTION_ALL_INSTALL_PACKAGES.slice(1),
+    targetNodeEnv: 'remotion',
+    importProbeName: 'remotion',
+    officialOrigin: 'https://www.remotion.dev/',
+    license: 'Remotion License (Free for individuals & <=3-person teams)',
+    licensePolicy: evaluateLicensePolicy('Remotion License', 'isolated_node_env'),
+    estimatedSizeMb: 320,
     requiresNetworkDownload: true,
   },
   'depth-anything-v2-small-onnx': {
@@ -562,9 +583,15 @@ export class DependencyManagerService {
     }
 
     if (spec.kind === 'node_isolated_package') {
-      const pkgDir = path.join(paths.nodeMotionEnvDir, 'node_modules', spec.importProbeName || spec.id)
+      const targetEnvDir = spec.targetNodeEnv === 'remotion' ? paths.remotionEnvDir : paths.nodeMotionEnvDir
+      const pkgDir = path.join(targetEnvDir, 'node_modules', spec.importProbeName || spec.id)
       const pkgJson = path.join(pkgDir, 'package.json')
       if (!fs.existsSync(pkgJson)) return { installed: false, version: null, installedPath: null }
+      if (spec.targetNodeEnv === 'remotion') {
+        const hasBundler = fs.existsSync(path.join(targetEnvDir, 'node_modules', '@remotion', 'bundler', 'package.json'))
+        const hasRenderer = fs.existsSync(path.join(targetEnvDir, 'node_modules', '@remotion', 'renderer', 'package.json'))
+        if (!hasBundler || !hasRenderer) return { installed: false, version: null, installedPath: null }
+      }
       try {
         const parsed = JSON.parse(fs.readFileSync(pkgJson, 'utf8')) as { version?: string }
         return { installed: true, version: parsed.version || spec.pinnedVersion, installedPath: pkgDir }
@@ -669,7 +696,8 @@ export class DependencyManagerService {
     }
 
     if (spec.kind === 'node_isolated_package') {
-      const envDir = paths.nodeMotionEnvDir
+      const isRemotion = spec.targetNodeEnv === 'remotion'
+      const envDir = isRemotion ? paths.remotionEnvDir : paths.nodeMotionEnvDir
       fs.mkdirSync(envDir, { recursive: true })
       const envPkg = path.join(envDir, 'package.json')
       if (!fs.existsSync(envPkg)) {
@@ -677,7 +705,7 @@ export class DependencyManagerService {
           envPkg,
           JSON.stringify(
             {
-              name: 'atlas-creative-node-motion-env',
+              name: isRemotion ? 'atlas-creative-remotion-env' : 'atlas-creative-node-motion-env',
               version: '1.0.0',
               private: true,
               type: 'module',
@@ -690,6 +718,7 @@ export class DependencyManagerService {
       }
 
       const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+      const packagesToInstall = [spec.packageSpecifier, ...(spec.extraPackages ?? [])]
       const installRes = await silentProcessManager.runManaged({
         command: npmCmd,
         args: [
@@ -701,9 +730,9 @@ export class DependencyManagerService {
           '--no-audit',
           '--no-fund',
           '--save-exact',
-          spec.packageSpecifier,
+          ...packagesToInstall,
         ],
-        timeoutMs: 180_000,
+        timeoutMs: isRemotion ? 360_000 : 180_000,
         signal,
         category: 'system',
         label: `Instalando ${spec.name} em ambiente Node isolado`,
@@ -792,6 +821,18 @@ export class DependencyManagerService {
       const entryExists = !entry || fs.existsSync(path.join(installedPath, entry))
       if (!entryExists) {
         return { ok: false, version: null, detail: `Entrypoint ${entry} ausente em ${installedPath}.` }
+      }
+      if (spec.targetNodeEnv === 'remotion') {
+        const nodeModulesDir = path.dirname(installedPath)
+        const bundlerPkg = path.join(nodeModulesDir, '@remotion', 'bundler', 'package.json')
+        const rendererPkg = path.join(nodeModulesDir, '@remotion', 'renderer', 'package.json')
+        if (!fs.existsSync(bundlerPkg) || !fs.existsSync(rendererPkg)) {
+          return {
+            ok: false,
+            version: parsed.version || null,
+            detail: '@remotion/bundler ou @remotion/renderer ausente no ambiente isolado Remotion.',
+          }
+        }
       }
       return {
         ok: true,

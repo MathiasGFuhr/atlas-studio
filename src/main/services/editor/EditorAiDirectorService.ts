@@ -734,11 +734,12 @@ export class EditorAiDirectorService {
     const turnId = `turn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
     const clientMessageId = request.clientMessageId?.trim() || `cm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
 
-    let defaultProviderRaw: unknown = 'claude'
+    let defaultProviderRaw: unknown = 'antigravity'
     try {
-      defaultProviderRaw = settingsRepository.get()?.defaultEditingDirectorProvider ?? 'claude'
+      const cfg = settingsRepository.get()
+      defaultProviderRaw = cfg?.defaultEditingDirectorProvider ?? cfg?.defaultAtlasAiProvider ?? 'antigravity'
     } catch {
-      defaultProviderRaw = 'claude'
+      defaultProviderRaw = 'antigravity'
     }
     const provider = normalizeEditingDirectorProvider(request.provider ?? defaultProviderRaw, 'manual')
     const autonomyMode = normalizeEditingDirectorAutonomyMode(
@@ -1616,6 +1617,7 @@ export class EditorAiDirectorService {
       'timeline_apply_patch',
       'timeline_rollback',
       'execute_creative_code',
+      'render_remotion_video',
       'import_external_asset',
       'stock_acquire_and_import',
       'expansion_reconcile_and_import',
@@ -1860,7 +1862,10 @@ export class EditorAiDirectorService {
       }
 
       const resolvedIntent: ChatToolIntent = rawToolExecs.some(
-        (t) => t.toolName === 'execute_creative_code' || t.toolName === 'render_blender_scene',
+        (t) =>
+          t.toolName === 'execute_creative_code' ||
+          t.toolName === 'render_remotion_video' ||
+          t.toolName === 'render_blender_scene',
       )
         ? 'creative_resource'
         : rawToolExecs.some((t) => t.toolName.startsWith('atlas_flow_') || t.toolName.startsWith('expansion_'))
@@ -3410,7 +3415,7 @@ export class EditorAiDirectorService {
         ? undefined
         : async (prompt: string) => {
             if (mcpSession?.exposedTools.includes('atlas_flow_create')) {
-              prompt += '\nATLAS FLOW NATIVO: para gerar cenas pedidas, consulte atlas_flow_context, reutilize IDs/tags/referências do projeto vinculado e use atlas_flow_create em lote (startSec/timelineDurationSec para posicionamento automático). Não solicite as mesmas cenas pela expansão legada. Acompanhe atlas_flow_status; somente resultados reais são conclusão.'
+              prompt += '\nATLAS FLOW NATIVO: para gerar cenas pedidas, consulte atlas_flow_context; se faltar vínculo ou flowProjectId, use atlas_flow_link (que reutiliza ou cria UM único projeto remoto e recupera referências originais). Se ainda faltarem referências, use atlas_flow_ref (recover/from_timeline) ou gere a referência de cenário em 0 créditos com registerAsReference. Envie todas as cenas em lote com atlas_flow_create (startSec/timelineDurationSec para posicionamento mudo preservando LipSync, áudio e legendas). Acompanhe com atlas_flow_status e retome falhas com atlas_flow_review(resume_batch/retry) sem regerar cenas concluídas.'
             }
             if (request.signal?.aborted) {
               throw new Error('Sessão de edição pausada ou cancelada antes da chamada ao provedor IA.')
@@ -3433,7 +3438,9 @@ export class EditorAiDirectorService {
                       const stage: DirectorSessionStageId =
                         latest.toolName === 'inspect_render' || latest.toolName === 'render_timeline_proxy'
                           ? 'reviewing_rendered_result'
-                          : latest.toolName === 'execute_creative_code' || latest.toolName === 'render_blender_scene'
+                          : latest.toolName === 'execute_creative_code' ||
+                              latest.toolName === 'render_remotion_video' ||
+                              latest.toolName === 'render_blender_scene'
                             ? 'creating_custom_visuals'
                             : latest.toolName.startsWith('stock_')
                               ? 'searching_external_media'

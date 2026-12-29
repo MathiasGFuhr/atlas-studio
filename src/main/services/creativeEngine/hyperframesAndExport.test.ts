@@ -28,12 +28,12 @@ describe('Fase 6 — HyperFrames Runtime, Cor Paramétrica, VP9 Alpha Export e O
     }
   })
 
-  it('valida matriz de bibliotecas (zero Remotion e zero Essentia/AGPLv3 adotados) e compila colorGrade paramétrico para FFmpeg e CSS', () => {
+  it('valida matriz de bibliotecas (Remotion adotado isoladamente, zero Essentia/AGPLv3) e compila colorGrade paramétrico para FFmpeg e CSS', () => {
     const remotion = VALIDATED_CREATIVE_LIBRARIES_MATRIX.find((m) => m.id === 'remotion')
     const essentia = VALIDATED_CREATIVE_LIBRARIES_MATRIX.find((m) => m.id === 'essentia')
     const hyperframes = VALIDATED_CREATIVE_LIBRARIES_MATRIX.find((m) => m.id === 'hyperframes')
 
-    expect(remotion?.decision).toBe('rejected')
+    expect(remotion?.decision).toBe('adopted')
     expect(essentia?.decision).toBe('rejected')
     expect(hyperframes?.decision).toBe('adopted')
     expect(hyperframes?.license).toBe('Apache-2.0')

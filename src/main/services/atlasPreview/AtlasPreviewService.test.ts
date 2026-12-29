@@ -1217,6 +1217,8 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    p=await patchPreview(p.id,p.revision,{kind:'imageModel',imageModel:null})
    expect(p.imageModel).toBeNull()
    expect(p.approvedRevision).toBe(approvedRev)
+   p=await patchPreview(p.id,p.revision,{kind:'videoModel',videoModel:'Veo 3.1 - Fast'})
+   expect(syncPreview(p.id)).toMatchObject({videoModel:'Veo 3.1 - Fast',approvedRevision:approvedRev})
  })
  it('does not mark paused Flow scenes with 0 jobs or definitively failed jobs as uncertain, allowing immediate resume',async()=>{
    vi.useFakeTimers();castFixture()

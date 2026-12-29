@@ -14,6 +14,8 @@ import type { AiTurnProgressEvent } from '../agents/aiTurnTracker'
 import { AntigravityService } from '../antigravity/AntigravityService'
 import { ClaudeService } from '../claude/ClaudeService'
 import type { CodexService } from '../codex/CodexService'
+import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import { isFreeAtlasAiProvider } from '../../../shared/ai/providers'
 import { getUserDataPath } from '../../paths'
 import { logger } from '../logging/logger'
 
@@ -88,6 +90,7 @@ export interface AiStudioStructuredAiRouterDeps {
     AntigravityService,
     'getStatus' | 'initialize' | 'runAiStudioStructuredStep'
   > | null
+  aiModelsHub?: NeuralChatRuntimeDeps['aiModelsHub']
   sessionDirCleanupDeps?: SessionDirCleanupDeps
 }
 
@@ -489,12 +492,14 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
   private readonly claudeService: AiStudioStructuredAiRouterDeps['claudeService']
   private readonly codexService: AiStudioStructuredAiRouterDeps['codexService']
   private readonly antigravityService: AiStudioStructuredAiRouterDeps['antigravityService']
+  private readonly aiModelsHub: AiStudioStructuredAiRouterDeps['aiModelsHub']
   private readonly sessionDirCleanupDeps?: SessionDirCleanupDeps
 
   constructor(deps: AiStudioStructuredAiRouterDeps = {}) {
     this.claudeService = deps.claudeService ?? null
     this.codexService = deps.codexService ?? null
     this.antigravityService = deps.antigravityService ?? null
+    this.aiModelsHub = deps.aiModelsHub ?? null
     this.sessionDirCleanupDeps = deps.sessionDirCleanupDeps
   }
 
@@ -601,6 +606,25 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
       }
     }
 
+    // 4. Modelos gratuitos (API via AiModelsHub)
+    if (this.aiModelsHub) {
+      const { listAtlasAiProviders } = await import('../production/atlasAiCatalog')
+      const freeEntries = listAtlasAiProviders({ aiModelsHub: this.aiModelsHub }).filter((entry) =>
+        isFreeAtlasAiProvider(entry.id),
+      )
+      for (const entry of freeEntries) {
+        const caps = AI_STUDIO_PROVIDER_CAPABILITIES[entry.id]
+        summaries.push({
+          ...caps,
+          connected: entry.ready,
+          authenticated: entry.ready,
+          activeModality: entry.ready ? 'free_models_api' : null,
+          defaultModel: null,
+          statusMessage: entry.detail || (entry.ready ? 'Conectado' : 'Não configurado'),
+        })
+      }
+    }
+
     return summaries
   }
 
@@ -633,7 +657,102 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
     if (opts.provider === 'codex') {
       return this.runWithCodex(opts, safeAddDirs, safeImagePaths)
     }
+    if (isFreeAtlasAiProvider(opts.provider)) {
+      return this.runWithFreeModel(opts, safeImagePaths)
+    }
     return this.runWithAntigravity(opts, safeImagePaths)
+  }
+
+  private async runWithFreeModel(
+    opts: AiStudioStructuredStepRequest,
+    safeImagePaths: string[],
+  ): Promise<AiStudioStructuredStepOutcome> {
+    if (!this.aiModelsHub) {
+      throw new Error(
+        `AI_PROVIDER_UNAVAILABLE: ${formatAiStudioDirectorProviderLabel(opts.provider)} não está disponível neste processo. Configure os Modelos gratuitos em Configurações ou escolha outra IA — o Atlas não fará troca silenciosa.`,
+      )
+    }
+    const [{ listAtlasAiProviders }, { runReleaseAi }] = await Promise.all([
+      import('../production/atlasAiCatalog'),
+      import('../production/releaseAi'),
+    ])
+    const freeEntries = listAtlasAiProviders({ aiModelsHub: this.aiModelsHub })
+    const entry = freeEntries.find((item) => item.id === opts.provider)
+    if (!entry?.ready) {
+      throw new Error(
+        `AI_PROVIDER_UNAVAILABLE: ${formatAiStudioDirectorProviderLabel(opts.provider)} não está pronto (${entry?.detail || 'sem chave configurada'}). Configure em Configurações ou escolha outra IA.`,
+      )
+    }
+    if (opts.signal?.aborted) {
+      throw new Error('Execução interrompida por pausa ou cancelamento da sessão.')
+    }
+
+    const startedAt = Date.now()
+    const invokeOnce = async (promptText: string) =>
+      runReleaseAi(
+        { aiModelsHub: this.aiModelsHub },
+        {
+          name: opts.schemaFile.replace(/\.json$/i, ''),
+          schema: opts.schema,
+          prompt: promptText,
+          images: safeImagePaths,
+          provider: opts.provider,
+          taskId: 'atlas.ai_studio',
+        },
+      )
+
+    let res = await invokeOnce(opts.prompt)
+    const checkResult = (candidate: Record<string, unknown> | null) => {
+      if (!candidate) return { valid: false as const, reason: opts.invalidMessage }
+      if (opts.validateResult) return opts.validateResult(candidate)
+      return { valid: true as const }
+    }
+
+    const firstCheck = checkResult(res.data)
+    if (!firstCheck.valid) {
+      if (opts.signal?.aborted) {
+        throw new Error('Execução interrompida por pausa ou cancelamento da sessão.')
+      }
+      logger.warn('ai_studio.structured_ai.free_model_retry_validation', {
+        provider: opts.provider,
+        stageId: opts.stageId,
+        schemaFile: opts.schemaFile,
+        reason: firstCheck.reason,
+      })
+      res = await invokeOnce(
+        `${opts.prompt}\n\nCorreção obrigatória: a resposta anterior não atendeu ao contrato (${firstCheck.reason}). Corrija e retorne SOMENTE o objeto JSON completo.`,
+      )
+      const secondCheck = checkResult(res.data)
+      if (!secondCheck.valid) {
+        throw new Error(`${opts.invalidMessage} (${secondCheck.reason})`)
+      }
+    }
+
+    const attachedCount = res.imagesAttachedCount ?? 0
+    const outcome: AiStudioStructuredStepOutcome = {
+      data: res.data,
+      provenance: {
+        provider: opts.provider,
+        requestedModel: opts.model ?? null,
+        canonicalModel: res.modelUsed ?? null,
+        effort: null,
+        modality: 'free_models_api',
+        stageId: opts.stageId,
+        durationMs: Date.now() - startedAt,
+        executedAt: new Date().toISOString(),
+        imagesAttachedCount: attachedCount,
+        imagesAttachedFiles: safeImagePaths.slice(0, attachedCount).map((p) => path.basename(p)),
+        multimodalTransportUsed: attachedCount > 0 ? 'free_models_api' : 'none',
+      },
+    }
+    logger.info('ai_studio.structured_ai.completed', {
+      provider: outcome.provenance.provider,
+      stageId: opts.stageId,
+      canonicalModel: outcome.provenance.canonicalModel,
+      durationMs: outcome.provenance.durationMs,
+      imagesAttachedCount: attachedCount,
+    })
+    return outcome
   }
 
   private async runWithClaude(

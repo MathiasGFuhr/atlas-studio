@@ -258,9 +258,33 @@ const CORE_CREATIVE_TOOLS: CreativeToolDescriptor[] = [
     outputSchema: { type: 'object', properties: { overlayPath: { type: 'string' }, format: { type: 'string' }, sha256: { type: 'string' } } },
     dependencies: ['hyperframesPoC DSL', 'ffmpeg-static (libvpx-vp9 alpha)'],
     permissions: ['read_project', 'write_project_assets', 'sandboxed_code_exec'],
-    limitations: ['Sem Remotion, sem Puppeteer obrigatório e sem sharp (LGPLv3).'],
+    limitations: ['Renderização complementar ao Remotion via Electron Sandbox/FFmpeg.'],
     costModel: { kind: 'free_local', note: 'Renderização determinística local com cache por SHA-256.', requiresExplicitAuthorization: false },
     license: 'Apache-2.0',
+  },
+  {
+    id: 'atlas.composition.remotion_video_engine',
+    name: 'Remotion React Video Engine (TSX + Multi-clip + Alpha)',
+    domain: 'composition',
+    providerKind: 'library_runtime',
+    available: true,
+    capabilities: [
+      'programmatic_video_editing',
+      'react_tsx_compositions',
+      'multiclip_video_assembly',
+      'transition_series',
+      'kinetic_lyrics_and_captions',
+      'audio_reactive_visualizers',
+      'transparent_alpha_overlays',
+      'picture_in_picture_and_split_screen',
+    ],
+    inputSchema: { type: 'object', properties: { compositionId: { type: 'string' }, tsxSource: { type: 'string' }, durationSec: { type: 'number' }, mediaBindings: { type: 'array' } } },
+    outputSchema: { type: 'object', properties: { outputPath: { type: 'string' }, editorAssetId: { type: 'string' }, sha256: { type: 'string' } } },
+    dependencies: ['remotion (isolated envs/remotion)', '@remotion/bundler', '@remotion/renderer', 'ffmpeg-static'],
+    permissions: ['read_project', 'write_project_assets', 'sandboxed_code_exec'],
+    limitations: ['Execução isolada sem acesso à rede externa nem módulos Node privilegiados; mídias restritas ao projeto atual.'],
+    costModel: { kind: 'free_local', note: 'Renderização 100% local isolada em React/TSX.', requiresExplicitAuthorization: false },
+    license: 'Remotion License (Free for individuals & teams <=3)',
   },
   {
     id: 'atlas.memory.artist_cinematic_memory',
@@ -414,12 +438,14 @@ export class CreativeToolkitService {
     } catch {
       runtimeResources = []
     }
-    const threeRes = runtimeResources.find((r) => r.id === 'three-js')
-    const blenderRes = runtimeResources.find((r) => r.id === 'blender-cli')
-    const opencvRes = runtimeResources.find((r) => r.id === 'opencv-python')
+    const threeRes = runtimeResources.find((r) => r.id === 'three-webgl-shaders' || r.id === 'three-js')
+    const remotionRes = runtimeResources.find((r) => r.id === 'remotion-video-engine')
+    const blenderRes = runtimeResources.find((r) => r.id === 'blender-headless' || r.id === 'blender-cli')
+    const opencvRes = runtimeResources.find((r) => r.id === 'opencv-vision' || r.id === 'opencv-python')
     const scenedetectRes = runtimeResources.find((r) => r.id === 'pyscenedetect')
     const musicAdvRes = runtimeResources.find((r) => r.id === 'music-intelligence-advanced')
     const hasThreeInstalled = Boolean(threeRes?.maturity.installed)
+    const hasRemotionInstalled = Boolean(remotionRes?.maturity.installed)
     const hasBlenderInstalled = Boolean(blenderRes?.maturity.installed)
     const pyPresentNames = [
       opencvRes?.maturity.installed ? `OpenCV ${opencvRes.installedVersion ?? ''}`.trim() : null,
@@ -448,10 +474,23 @@ export class CreativeToolkitService {
         commercialSafe: true,
         installed: true,
         runtimeKind: 'electron_builtin',
-        role: 'Composições declarativas HTML/CSS/SVG/GSAP/Canvas com canal alpha e variáveis tipadas (zero Remotion)',
+        role: 'Composições declarativas HTML/CSS/SVG/GSAP/Canvas com canal alpha e variáveis tipadas',
         limitations: hasHyperframesPoc
           ? ['CLI PoC também disponível localmente para QA/lint.']
           : ['Executa via Electron Sandbox/FFmpeg sem exigir CLI externa nem Puppeteer.'],
+      },
+      {
+        id: 'remotion',
+        name: 'Remotion React Video Engine',
+        version: hasRemotionInstalled ? (remotionRes?.installedVersion ?? '4.0.552') : null,
+        license: 'Remotion License (Free for individuals & <=3-person teams)',
+        commercialSafe: true,
+        installed: hasRemotionInstalled,
+        runtimeKind: 'node_npm',
+        role: 'Edição programável de vídeos em React/TSX com mídias reais do projeto, TransitionSeries, legendas cinéticas e alpha VP9',
+        limitations: hasRemotionInstalled
+          ? ['Instalado em ambiente Node isolado (envs/remotion) com rede externa bloqueada durante o render.']
+          : ['Disponível para instalação isolada em 1 clique em Configurações → Creative Toolkit.'],
       },
       {
         id: 'gsap',
@@ -545,6 +584,17 @@ export class CreativeToolkitService {
         formats: ['webm-vp9-alpha', 'mp4', 'png-preview'],
         hardwareMode: 'Electron Offscreen Sandbox / Deterministic SVG+FFmpeg',
         notes: 'Isolamento com sandbox:true, nodeIntegration:false, rede bloqueada e jail de pasta.',
+      },
+      {
+        id: 'remotion_react_renderer',
+        name: 'Remotion React TSX Video Renderer',
+        available: Boolean(remotionRes?.installState === 'ready'),
+        alphaSupport: true,
+        formats: ['mp4', 'webm-vp9-alpha', 'mov-prores4444'],
+        hardwareMode: 'Isolated Node Worker (@remotion/bundler + @remotion/renderer) + Chromium',
+        notes: hasRemotionInstalled
+          ? `Remotion ${remotionRes?.installedVersion ?? '4.0.552'} pronto em envs/remotion com acesso seguro aos ativos do projeto.`
+          : 'Disponível para preparação isolada em envs/remotion.',
       },
       {
         id: 'atlas_motion_2d',

@@ -11,18 +11,23 @@ import { AiStudioProductionOrchestrator } from '../services/aiStudio/AiStudioPro
 import { AtlasToolsExecutor } from '../services/aiStudio/AtlasToolsExecutor'
 import { resolveAtlasInstanceIsolation } from '../services/flow/flowInstanceIsolation'
 import { logger } from '../services/logging/logger'
+import { ATLAS_AI_PROVIDER_IDS } from '../../shared/ai/providers'
+import type { AiModelsHub } from '../services/aiModels/AiModelsHub'
 import type { AntigravityService } from '../services/antigravity/AntigravityService'
 import type { ClaudeService } from '../services/claude/ClaudeService'
 import type { CodexService } from '../services/codex/CodexService'
 
+const ATLAS_AI_PROVIDER_ENUM = z.enum(ATLAS_AI_PROVIDER_IDS)
+const EDITING_DIRECTOR_PROVIDER_ENUM = z.enum([...ATLAS_AI_PROVIDER_IDS, 'manual'] as const)
+
 const StageDirectorOverrideSchema = z.object({
-  provider: z.enum(['claude', 'codex', 'antigravity']),
+  provider: ATLAS_AI_PROVIDER_ENUM,
   model: z.string().trim().max(120).nullable().optional(),
   effort: z.string().trim().max(40).nullable().optional(),
 })
 
 const PrimaryAiDirectorSchema = z.object({
-  provider: z.enum(['claude', 'codex', 'antigravity']),
+  provider: ATLAS_AI_PROVIDER_ENUM,
   model: z.string().trim().max(120).nullable().optional(),
   effort: z.string().trim().max(40).nullable().optional(),
   stageOverrides: z
@@ -119,7 +124,7 @@ const CreateRunSchema = z.object({
       primaryAiDirector: PrimaryAiDirectorSchema.nullable().optional(),
       lipsyncCutDuration: LipsyncCutDurationSchema.nullable().optional(),
       brollResolutionStrategy: z.enum(['editor_ai', 'initial_batch']).optional(),
-      editingDirectorProvider: z.enum(['claude', 'codex', 'antigravity', 'manual']).optional(),
+      editingDirectorProvider: EDITING_DIRECTOR_PROVIDER_ENUM.optional(),
       editingDirectorAutonomyMode: z
         .enum(['manual', 'assisted', 'autonomous_direction', 'full_creative_director'])
         .optional(),
@@ -191,6 +196,7 @@ export interface AiStudioHandlerDeps {
   claudeService?: ClaudeService
   codexService?: CodexService
   antigravityService?: AntigravityService
+  aiModelsHub?: AiModelsHub
 }
 
 let singletonOrchestrator: AiStudioProductionOrchestrator | null = null
@@ -199,7 +205,7 @@ let asyncJobBridgeRegistered = false
 let aiStudioHandlersRegistered = false
 
 export function getAiStudioOrchestrator(deps?: AiStudioHandlerDeps): AiStudioProductionOrchestrator {
-  if (deps && (deps.claudeService || deps.codexService || deps.antigravityService)) {
+  if (deps && (deps.claudeService || deps.codexService || deps.antigravityService || deps.aiModelsHub)) {
     configuredOrchestratorDeps = { ...configuredOrchestratorDeps, ...deps }
   }
   if (!singletonOrchestrator) {
@@ -208,6 +214,7 @@ export function getAiStudioOrchestrator(deps?: AiStudioHandlerDeps): AiStudioPro
       claudeService: configuredOrchestratorDeps.claudeService,
       codexService: configuredOrchestratorDeps.codexService,
       antigravityService: configuredOrchestratorDeps.antigravityService,
+      aiModelsHub: configuredOrchestratorDeps.aiModelsHub,
       callbacks: {
         onRunUpdated: (ev) => broadcastToRenderers(IPC.aiStudio.runUpdated, ev),
         onAsyncJobUpdated: (ev) => broadcastToRenderers(IPC.aiStudio.asyncJobUpdated, ev),
@@ -1064,7 +1071,7 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
         flowVideoResolution: z.string().trim().max(40).nullable().optional(),
         autonomyLevel: z.enum(['step_by_step', 'concept_and_refs', 'autonomous_bounded']).optional(),
         finalizationMode: z.enum(['auto_export', 'review_before_export']).optional(),
-        editingDirectorProvider: z.enum(['claude', 'codex', 'antigravity', 'manual']).optional(),
+        editingDirectorProvider: EDITING_DIRECTOR_PROVIDER_ENUM.optional(),
         editingDirectorAutonomyMode: z
           .enum(['manual', 'assisted', 'autonomous_direction', 'full_creative_director'])
           .optional(),
@@ -1286,6 +1293,7 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
         sheetRole: z.enum(['character_sheet', 'band_sheet']),
         expectedCount: z.number().int().min(1).max(12).nullable().optional(),
         useSemanticVision: z.boolean().optional(),
+        provider: ATLAS_AI_PROVIDER_ENUM.nullable().optional(),
       })
       .parse(rawInput)
     return orchestrator.interpretArtistSheet(ownerUserId, input)

@@ -42,7 +42,7 @@ describe('Fase 2 — Atlas Creative Toolkit, descoberta dinâmica, adaptadores e
     expect(JSON.stringify(directorCtx)).toContain('available_capabilities')
   })
 
-  it('permite registrar e remover adaptadores seguros em runtime sem reconstruir o Editor e bloqueia adaptadores inseguros/AGPL/Remotion', async () => {
+  it('permite registrar e remover adaptadores seguros em runtime sem reconstruir o Editor e bloqueia adaptadores inseguros/AGPL/Essentia', async () => {
     const toolkit = new CreativeToolkitService({ skipBinaryProbes: true })
 
     const safeDescriptor: CreativeToolDescriptor = {
@@ -78,7 +78,7 @@ describe('Fase 2 — Atlas Creative Toolkit, descoberta dinâmica, adaptadores e
     expect(toolkit.unregisterCustomAdapter('custom.lut.film_print_adapter')).toBe(true)
     expect(toolkit.discover({ capability: 'film_print_emulation' })).toHaveLength(0)
 
-    // Bloqueia adaptador arbitrário de shell/execute_ffmpeg, Remotion, Essentia ou custo pago sem autorização
+    // Bloqueia adaptador arbitrário de shell/execute_ffmpeg, Essentia ou custo pago sem autorização
     const unsafeShell = validateCreativeAdapterSafety({
       ...safeDescriptor,
       id: 'bad.execute_ffmpeg',
@@ -86,12 +86,19 @@ describe('Fase 2 — Atlas Creative Toolkit, descoberta dinâmica, adaptadores e
     })
     expect(unsafeShell.valid).toBe(false)
 
-    const unsafeRemotion = validateCreativeAdapterSafety({
+    const unsafeEssentia = validateCreativeAdapterSafety({
       ...safeDescriptor,
-      id: 'bad.remotion_bridge',
-      name: 'Remotion Bridge',
+      id: 'bad.essentia_bridge',
+      name: 'Essentia Bridge',
     })
-    expect(unsafeRemotion.valid).toBe(false)
+    expect(unsafeEssentia.valid).toBe(false)
+
+    const safeRemotion = validateCreativeAdapterSafety({
+      ...safeDescriptor,
+      id: 'custom.remotion_preset',
+      name: 'Remotion Custom Composition',
+    })
+    expect(safeRemotion.valid).toBe(true)
 
     const unsafePaid = validateCreativeAdapterSafety({
       ...safeDescriptor,

@@ -93,6 +93,7 @@ export const KNOWN_LOCAL_FREE_OPERATIONS: Readonly<Record<string, string>> = {
   record_pilot_qc_acceptance: 'SQLite + artefato JSON local; sem rede.',
   // ——— Extensão Creative Runtime (CreativeRuntimeMcpExtension.ts): caminhos isolados comprovados ———
   execute_creative_code: 'Chromium headless isolado (MotionCompositionEngine.renderComposition: host-resolver bloqueado, allowNetwork:false) + FFmpeg local; sem rede.',
+  render_remotion_video: 'Remotion React TSX isolado em worker Node + Chromium local (rede externa bloqueada, allowNetwork:false) + FFmpeg local; sem rede.',
   render_blender_scene: 'BlenderHeadlessService via CreativeSandboxService.runSandboxedWorker com allowNetwork:false (proxy 127.0.0.1:0); render local.',
 }
 

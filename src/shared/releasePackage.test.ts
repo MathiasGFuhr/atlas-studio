@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { RELEASE_COVER_RULES, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, extractDescriptionEditorialSnippet, filledChannelLinks, matchReleaseTitle, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTexts, canTranslateTitles, normalizeReleaseTitles, releaseImagePrompt, selectedReleaseTitle, titleTranslation, youtubeVideoId } from './releasePackage'
+import { RELEASE_COVER_RULES, RELEASE_THUMBS, artistBlock, buildReleaseCoverPrompt, releaseThumbStyleLabel, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, extractDescriptionEditorialSnippet, filledChannelLinks, matchReleaseTitle, mobileTitleCut, normalizeChannelLinks, normalizeReleaseCovers, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTexts, canTranslateTitles, normalizeReleaseTitles, releaseCoverImagePrompt, selectedReleaseTitle, titleTranslation, youtubeVideoId } from './releasePackage'
 
 describe('Links do cantor', () => {
   it('aceita nomes livres, completa https e ignora linhas vazias', () => {
@@ -37,9 +37,9 @@ describe('Descrição profissional', () => {
     const long = composeReleaseDescription(texts, { artistName: 'Artur', links, language: 'pt-BR', lyrics: 'verso\n'.repeat(1200) })
     expect(long).not.toContain('LETRA'); expect(long).toContain('#Fe #Folk')
   })
-  it('separa as partes, tira links, aceita convite vazio e de 3 a 5 hashtags válidas', () => {
+  it('separa as partes, tira links, mantém de 3 a 5 hashtags válidas e corta as genéricas', () => {
     const base = { titles: [{ title: 'T' }], hook: 'Um\nDois', about: 'Ouça em www.falso.com hoje', invite: '', tags: [] }
-    const result = normalizeReleaseTexts({ ...base, hashtags: ['Música Cristã', '#Fe', '#fe', '', '#a', '#b', '#c', '#d'] })
+    const result = normalizeReleaseTexts({ ...base, hashtags: ['Música Cristã', '#Fe', '#fe', '', '#MusicVideo', '#a', '#b', '#c', '#d'] })
     expect(result).toMatchObject({ description: 'Um\nDois', about: 'Ouça em hoje', invite: '', hashtags: '#MúsicaCristã #Fe #a #b #c' })
     expect(composeReleaseDescription(result, { artistName: 'Artur', links: [], language: 'pt-BR', lyrics: 'Verso' })).toBe(
       ['Um\nDois', 'SOBRE A MÚSICA\nOuça em hoje', 'LETRA\nVerso', '#MúsicaCristã #Fe #a #b #c'].join('\n\n'),
@@ -97,7 +97,7 @@ describe('Descrição profissional', () => {
       'Abertura antiga do canal que não deve se repetir.',
       'A quick electric guitar run opens Stonehound.',
       'The song speaks to anyone who',
-      'devolva string vazia "" por padrão',
+      'convida a se inscrever no canal com a voz do artista', 'Jamais pergunta artificial de engajamento',
       'NUNCA narre o arranjo como bula técnica',
     ]) expect(descPrompt).toContain(expected)
     expect(normalizeReleaseTitles({ titles: [{ title: 'Um', angle: 'a', reason: 'r' }] })).toHaveLength(1)
@@ -115,7 +115,7 @@ describe('Textos e pesquisa', () => {
     expect(canTranslateTitles({ titles: [old], language: 'pt-BR' })).toBe(false)
     expect(canTranslateTitles({ titles: [{ ...old, translation: '' }], language: 'en' })).toBe(false)
   })
-  it('resolve o título escolhido respeitando seleção explícita, fallback salvo e primeira opção', () => {
+  it('resolve o título escolhido respeitando seleção explícita, fallback salvo recomendação e primeira opção', () => {
     const titles = [
       { title: 'Say It While They\'re Here | STONEHOUND', angle: 'a', reason: 'r1' },
       { title: 'Who Comes to Mind? — Say It While They\'re Here | STONEHOUND', angle: 'b', reason: 'r2' },
@@ -124,6 +124,7 @@ describe('Textos e pesquisa', () => {
     expect(selectedReleaseTitle(null)).toBeUndefined()
     expect(selectedReleaseTitle({ titles: [] })).toBeUndefined()
     expect(selectedReleaseTitle({ titles })).toBe(titles[0])
+    expect(selectedReleaseTitle({ titles, recommended: { title: titles[2]!.title, reason: 'r' } })).toBe(titles[2])
     expect(selectedReleaseTitle({ titles, selectedTitle: titles[1]!.title })).toBe(titles[1])
     expect(selectedReleaseTitle({ titles, selectedTitle: '  words left unsaid — say it while they\'re here | stonehound  ' })).toBe(titles[2])
     expect(selectedReleaseTitle({ titles }, titles[1]!.title)).toBe(titles[1])
@@ -138,6 +139,13 @@ describe('Textos e pesquisa', () => {
     expect(texts.description).not.toContain('http')
     expect(texts.tags.length).toBeLessThanOrEqual(500)
     expect(() => normalizeReleaseTexts({ titles: [], hook: 'x', about: 'x', tags: [] })).toThrow()
+  })
+  it('o comentário da pesquisa sai sem links não conferidos e termina numa frase inteira', () => {
+    const note = (why: string) => normalizeReleaseResearch({ examples: [{ url: 'https://youtu.be/dQw4w9WgXcQ', why }] }).candidates[0]!.why
+    expect(note('Abre com o artista. [Canal](https://www.youtube.com/channel/x) Veja https://falso.com/a agora')).toBe('Abre com o artista. Veja agora')
+    const first = 'Primeira frase com um bom tamanho para passar de um terço do limite, contando várias palavras do comentário.'
+    expect(note(first + ' ' + 'palavra '.repeat(100))).toBe(first)
+    expect(note('palavra '.repeat(100))).toMatch(/palavra…$/)
   })
   it('só considera endereços de vídeo do YouTube', () => {
     expect(youtubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1')).toBe('dQw4w9WgXcQ')
@@ -182,69 +190,27 @@ describe('Direções de arte', () => {
   const item = { concept: 'c', lettering: 'FICA AQUI', typography: 'carved wood', palette: 'moss and bone', prompt: 'A scene' }
   const covers = { portrait: item, scene: item, symbol: item }
   const context = { songName: 'X', artistName: 'Daniel', languageBlock: '', lyrics: 'l', recentTitles: [], artistNotes: '', neuralBlock: '' }
-  it('só thumbs: exige 2 musicais e 2 conceituais, sem pedir nem exigir capas', () => {
-    const art = normalizeReleaseArt({ musical: [item, item], conceptual: [item, item] }, 'O Céu Não Atrasou', 'thumbnail')
-    expect(art.map(a => [a.kind, a.style, a.lettering])).toEqual([
-      ['thumbnail', 'musical', 'FICA AQUI'],
-      ['thumbnail', 'musical', 'FICA AQUI'],
-      ['thumbnail', 'conceptual', 'FICA AQUI'],
-      ['thumbnail', 'conceptual', 'FICA AQUI'],
-    ])
-    expect(releaseImagePrompt(art[0]!, 'Daniel')).toContain('carved wood')
-    expect(releaseImagePrompt(art[0]!, 'Daniel')).toContain('authentic musical performance scene')
-    expect(() => normalizeReleaseArt({ musical: [item], conceptual: [item, item] }, 'X', 'thumbnail')).toThrow()
-    expect(() => normalizeReleaseArt({ musical: [item, item], conceptual: [item] }, 'X', 'thumbnail')).toThrow()
-    const prompt = buildReleaseArtPrompt(context, 'MASTER', { title: '', used: [], hasRecentThumbs: false, scope: 'thumbnail' })
-    expect(prompt).toContain('exatamente 4 thumbnails 16:9')
-    expect(prompt).toContain('"musical" (2 artes)')
-    expect(prompt).toContain('"conceptual" (2 artes)')
-    for (const part of ['- covers:', 'lettering das capas', 'capa symbol', ...RELEASE_COVER_RULES]) expect(prompt).not.toContain(part)
-  })
-  it('quando o artista é banda, instrui as 2 thumbs musicais a trazerem a banda real e mantém as 2 conceituais como antes', () => {
-    const bandCtx = {
-      ...context,
-      artistName: 'Stonehound',
-      formationType: 'band' as const,
-      hasBandSheet: true,
-      musicalStyleNotes: 'Classic southern rock',
-      equipmentNotes: 'Gibson Les Paul, Vintage Ludwig kit',
-      bandNotes: 'Integrantes cadastrados: Luke (Guitarra elétrica); Sam (Bateria)',
-    }
-    const prompt = buildReleaseArtPrompt(bandCtx, 'MASTER', {
-      title: 'Rest of the Road', used: [], hasRecentThumbs: true, recentThumbsCount: 2, hasBandSheetImage: true, scope: 'thumbnail',
-    })
-    for (const expected of [
-      'Stonehound (banda)',
-      'Classic southern rock',
-      'Gibson Les Paul',
-      'Luke (Guitarra elétrica); Sam (Bateria)',
-      'A última imagem anexada é a FICHA DA BANDA oficial',
-      'OBRIGATORIAMENTE no estilo musical COM A BANDA',
-      'ficha oficial da banda',
-      'conceptual (2 thumbs no estilo conceitual/editorial)',
-    ]) expect(prompt).toContain(expected)
-
-    const [musical, , conceptual] = normalizeReleaseArt({ musical: [item, item], conceptual: [item, item] }, 'Rest of the Road', 'thumbnail')
-    const musicalFlow = releaseImagePrompt(musical!, 'Stonehound', { hasBand: true, hasBandSheet: true })
-    const conceptualFlow = releaseImagePrompt(conceptual!, 'Stonehound', { hasBand: true, hasBandSheet: true })
-    expect(musicalFlow).toContain('attached band reference sheet')
-    expect(musicalFlow).toContain('exact musicians playing their real instruments')
-    expect(conceptualFlow).not.toContain('attached band reference sheet')
-    expect(conceptualFlow).toContain('keep exactly the same face')
-  })
-  it('só capas: três modelos diferentes, sem pedir nem exigir thumbs', () => {
-    const art = normalizeReleaseArt({ covers }, 'X', 'cover')
+  it('três modelos de capa diferentes, com o nome oficial e sem pedir thumbs', () => {
+    const art = normalizeReleaseCovers({ covers }, 'X')
     // A capa usa o nome oficial, qualquer que seja a sugestão da IA.
     expect(art.map(a => a.lettering)).toEqual(['X', 'X', 'X'])
-    expect(releaseImagePrompt(art[0]!, 'Daniel')).toContain('"X" with the artist name "Daniel"')
+    expect(releaseCoverImagePrompt(art[0]!, 'Daniel')).toContain('"X" with the artist name "Daniel"')
     expect(art.map(a => [a.kind, a.model])).toEqual([['cover', 'portrait'], ['cover', 'scene'], ['cover', 'symbol']])
-    expect(() => normalizeReleaseArt({ covers: { portrait: item, scene: item } }, 'X', 'cover')).toThrow(/direções de arte/)
-    const prompt = buildReleaseArtPrompt(context, 'MASTER', { title: '', used: [], hasRecentThumbs: false, scope: 'cover' })
+    expect(() => normalizeReleaseCovers({ covers: { portrait: item, scene: item } }, 'X')).toThrow(/direções de arte/)
+    const prompt = buildReleaseCoverPrompt(context, 'MASTER', { title: '', used: [], hasRecentThumbs: false })
     for (const part of ['MASTER', 'portrait', 'scene', 'symbol', ...RELEASE_COVER_RULES]) expect(prompt).toContain(part)
     expect(prompt).not.toContain('- thumbnails:')
   })
+  it('o contexto da direção de arte leva a banda, o estilo e os instrumentos cadastrados', () => {
+    const block = artistBlock({ ...context, artistName: 'Stonehound', formationType: 'band', musicalStyleNotes: 'Classic southern rock', equipmentNotes: 'Gibson Les Paul', bandNotes: 'Luke (Guitarra elétrica); Sam (Bateria)' })
+    for (const part of ['Stonehound (banda)', 'Classic southern rock', 'Gibson Les Paul', 'Luke (Guitarra elétrica); Sam (Bateria)']) expect(block).toContain(part)
+  })
+  it('são três estratégias de thumb, e as antigas continuam com nome', () => {
+    expect(RELEASE_THUMBS).toBe(3)
+    expect((['performance', 'cinematic', 'editorial', 'musical', 'conceptual'] as const).map(releaseThumbStyleLabel)).toEqual(['Performance', 'Cinematográfica', 'Editorial musical', 'Musical', 'Conceitual'])
+  })
   it('a capa leva as regras das plataformas; só a de símbolo dispensa o rosto do artista', () => {
-    const [portrait, , symbol] = normalizeReleaseArt({ covers }, 'X', 'cover').map(a => releaseImagePrompt(a, 'Daniel'))
+    const [portrait, , symbol] = normalizeReleaseCovers({ covers }, 'X').map(a => releaseCoverImagePrompt(a, 'Daniel'))
     for (const prompt of [portrait!, symbol!]) expect(prompt).toMatch(/website address.*price.*store or streaming logo/)
     expect(portrait).toContain('exactly the same face')
     expect(symbol).not.toContain('exactly the same face')

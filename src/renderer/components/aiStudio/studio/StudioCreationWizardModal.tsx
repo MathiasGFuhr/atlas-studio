@@ -68,7 +68,13 @@ import {
   canonicalizeFlowModelName,
   matchFlowModelOption,
 } from '@shared/aiStudio/flowAccountCapabilities'
+import {
+  ATLAS_FREE_PROVIDER_IDS,
+  isFreeAtlasAiProvider,
+  type AtlasAiProviderId,
+} from '@shared/ai/providers'
 import { getAtlasApi } from '../../../lib/api'
+import { useAtlasAiProviders } from '../../../hooks/useAtlasAiProviders'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import { StudioButton, StudioModal, StudioStatusBadge } from './studioDesign'
 import {
@@ -257,6 +263,8 @@ export function StudioCreationWizardModal({
     savedDefaults.creativeFreedom ?? { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM },
   )
   const [saveAsDefault, setSaveAsDefault] = useState(false)
+
+  const { providers: atlasProviders } = useAtlasAiProviders()
 
   const {
     capabilities,
@@ -485,7 +493,8 @@ export function StudioCreationWizardModal({
     if (!agentModelsBundle) return null
     if (primaryAiProvider === 'claude') return agentModelsBundle.claude ?? null
     if (primaryAiProvider === 'codex') return agentModelsBundle.codex ?? null
-    return agentModelsBundle.antigravity ?? null
+    if (primaryAiProvider === 'antigravity') return agentModelsBundle.antigravity ?? null
+    return null
   }, [agentModelsBundle, primaryAiProvider])
 
   const selectedProviderModels = useMemo(
@@ -515,7 +524,9 @@ export function StudioCreationWizardModal({
         ? agentModelsBundle?.claude
         : nextProvider === 'codex'
           ? agentModelsBundle?.codex
-          : agentModelsBundle?.antigravity
+          : nextProvider === 'antigravity'
+            ? agentModelsBundle?.antigravity
+            : null
     setPrimaryAiModel(snap?.currentModel || snap?.models[0]?.id || '')
     setPrimaryAiEffort(snap?.currentReasoningEffort || '')
     if (!editingDirectorCustomOverride) {
@@ -1522,7 +1533,18 @@ export function StudioCreationWizardModal({
         <div className="space-y-4">
           {/* IA principal da produção — escolha real sem troca silenciosa */}
           {(() => {
-            const providerCards: Array<{
+            const freeProviderCards = ATLAS_FREE_PROVIDER_IDS.map((id) => {
+              const live = atlasProviders.find((p) => p.id === id)
+              const caps = AI_STUDIO_PROVIDER_CAPABILITIES[id]
+              return {
+                id: id as AiStudioDirectorProvider,
+                title: caps.label,
+                ready: Boolean(live?.ready),
+                note: live?.detail || 'Configure sua chave gratuita em Configurações → Modelos gratuitos.',
+                limitation: caps.limitationNote,
+              }
+            })
+            const assistantCards: Array<{
               id: AiStudioDirectorProvider
               title: string
               ready: boolean
@@ -1551,8 +1573,12 @@ export function StudioCreationWizardModal({
                 limitation: AI_STUDIO_PROVIDER_CAPABILITIES.antigravity.limitationNote,
               },
             ]
+            const providerCards = [...assistantCards, ...freeProviderCards]
             const selectedCard =
               providerCards.find((c) => c.id === primaryAiProvider) ?? providerCards[0]!
+            const freeReadiness = Object.fromEntries(
+              freeProviderCards.map((c) => [c.id, { ready: c.ready, detail: c.note }]),
+            ) as Record<Exclude<AtlasAiProviderId, 'claude' | 'codex' | 'antigravity'>, { ready: boolean; detail: string }>
             const resolvedEditorDirector = resolveEditingDirectorSelection({
               selectedProvider: effectiveEditingDirectorProvider,
               autonomyMode: editingDirectorAutonomyMode,
@@ -1563,6 +1589,7 @@ export function StudioCreationWizardModal({
                   ready: agentProviders.antigravityReady,
                   detail: agentProviders.antigravityNote,
                 },
+                ...freeReadiness,
               },
             })
 
@@ -1593,7 +1620,7 @@ export function StudioCreationWizardModal({
                 </p>
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                  {providerCards.map((card) => {
+                  {assistantCards.map((card) => {
                     const active = primaryAiProvider === card.id
                     return (
                       <button
@@ -1626,58 +1653,99 @@ export function StudioCreationWizardModal({
                   })}
                 </div>
 
-                {/* Modelo e esforço reais descobertos para o provedor escolhido */}
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-text">
-                      Modelo ({formatAiStudioDirectorProviderLabel(primaryAiProvider)})
-                    </label>
-                    <select
-                      data-testid="select-primary-ai-model"
-                      value={primaryAiModel}
-                      onChange={(e) => setPrimaryAiModel(e.target.value)}
-                      className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
-                    >
-                      <option value="">
-                        Padrão configurado na conta
-                        {selectedProviderModelSnapshot?.currentModel
-                          ? ` (${selectedProviderModelSnapshot.currentModel})`
-                          : ''}
-                      </option>
-                      {selectedProviderModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                          {m.canonicalId && m.canonicalId !== m.id ? ` (${m.canonicalId})` : ''}
-                        </option>
-                      ))}
-                    </select>
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                    Modelos gratuitos (API)
                   </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {freeProviderCards.map((card) => {
+                      const active = primaryAiProvider === card.id
+                      return (
+                        <button
+                          key={card.id}
+                          type="button"
+                          data-testid={`select-primary-ai-${card.id}`}
+                          onClick={() => handleSelectPrimaryAiProvider(card.id)}
+                          title={card.note}
+                          className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                            active
+                              ? 'border-accent bg-accent-subtle/45'
+                              : 'border-border-soft bg-input/50 hover:border-border'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate text-xs font-semibold text-text">{card.title}</span>
+                            <StudioStatusBadge
+                              compact
+                              label={card.ready ? 'Pronto' : 'Offline'}
+                              tone={card.ready ? 'success' : 'neutral'}
+                            />
+                          </div>
+                          <p className="mt-0.5 line-clamp-2 text-xs leading-snug text-muted">{card.note}</p>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
 
-                  {selectedProviderEfforts.length > 0 ? (
+                {/* Modelo e esforço reais descobertos para o provedor escolhido */}
+                {!isFreeAtlasAiProvider(primaryAiProvider) ? (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-xs font-medium text-text">
-                        Esforço de raciocínio
+                        Modelo ({formatAiStudioDirectorProviderLabel(primaryAiProvider)})
                       </label>
                       <select
-                        data-testid="select-primary-ai-effort"
-                        value={primaryAiEffort}
-                        onChange={(e) => setPrimaryAiEffort(e.target.value)}
+                        data-testid="select-primary-ai-model"
+                        value={primaryAiModel}
+                        onChange={(e) => setPrimaryAiModel(e.target.value)}
                         className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
                       >
-                        <option value="">Padrão do modelo</option>
-                        {selectedProviderEfforts.map((ef) => (
-                          <option key={ef.id} value={ef.id}>
-                            {ef.label}
+                        <option value="">
+                          Padrão configurado na conta
+                          {selectedProviderModelSnapshot?.currentModel
+                            ? ` (${selectedProviderModelSnapshot.currentModel})`
+                            : ''}
+                        </option>
+                        {selectedProviderModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                            {m.canonicalId && m.canonicalId !== m.id ? ` (${m.canonicalId})` : ''}
                           </option>
                         ))}
                       </select>
                     </div>
-                  ) : (
-                    <div className="flex items-end pb-2 text-xs text-muted-2">
-                      Este provedor/modelo usa o perfil padrão de raciocínio da assinatura autenticada.
-                    </div>
-                  )}
-                </div>
+
+                    {selectedProviderEfforts.length > 0 ? (
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-text">
+                          Esforço de raciocínio
+                        </label>
+                        <select
+                          data-testid="select-primary-ai-effort"
+                          value={primaryAiEffort}
+                          onChange={(e) => setPrimaryAiEffort(e.target.value)}
+                          className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text focus:border-accent"
+                        >
+                          <option value="">Padrão do modelo</option>
+                          {selectedProviderEfforts.map((ef) => (
+                            <option key={ef.id} value={ef.id}>
+                              {ef.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <div className="flex items-end pb-2 text-xs text-muted-2">
+                        Este provedor/modelo usa o perfil padrão de raciocínio da assinatura autenticada.
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-xs text-muted-2">
+                    O modelo gratuito é selecionado automaticamente pelo Atlas Free Models Hub conforme a chave ativa em Configurações.
+                  </div>
+                )}
 
                 {!selectedCard.ready ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-subtle/45 px-3 py-2 text-xs text-warning">
@@ -1740,9 +1808,18 @@ export function StudioCreationWizardModal({
                           }}
                           className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs text-text disabled:opacity-60 focus:border-accent"
                         >
-                          <option value="claude">Claude (Anthropic)</option>
-                          <option value="codex">Codex (OpenAI)</option>
-                          <option value="antigravity">Antigravity (Google)</option>
+                          <optgroup label="Assistentes conectados">
+                            <option value="claude">Claude (Anthropic)</option>
+                            <option value="codex">Codex (OpenAI)</option>
+                            <option value="antigravity">Antigravity (Google)</option>
+                          </optgroup>
+                          <optgroup label="Modelos gratuitos (API)">
+                            {ATLAS_FREE_PROVIDER_IDS.map((id) => (
+                              <option key={id} value={id}>
+                                {EDITING_DIRECTOR_PROVIDER_LABELS[id]}
+                              </option>
+                            ))}
+                          </optgroup>
                           <option value="manual">Edição manual (sem IA)</option>
                         </select>
                       </div>

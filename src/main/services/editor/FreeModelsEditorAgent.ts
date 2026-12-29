@@ -146,10 +146,10 @@ function buildFreeModeSystemPrompt(prompt: string, provider: AiProviderId | 'fre
     prompt,
     '',
     `MODO GRÁTIS ATIVO (${providerName} — um pedido focado por vez):`,
-    '- Você tem acesso às mesmas ferramentas do Editor (timeline, Code Lab, Blender, tipografia, stock, prévia, revisão e Atlas Flow) via chamadas nativas de função.',
+    '- Você tem acesso às mesmas ferramentas do Editor (timeline, Remotion, Code Lab, Blender, tipografia, stock, prévia, revisão e Atlas Flow) via chamadas nativas de função.',
     '- Combine leituras independentes em paralelo na mesma resposta para economizar pedidos da cota diária gratuita.',
     '- Ao ler a timeline, prefira `get_timeline` com `detail: "compact"` e filtre `rangeStartSec`/`rangeEndSec` quando trabalhar em um trecho específico (como intro ou encerramento).',
-    '- Execute integralmente o pedido focado deste turno (por exemplo: criar a intro ou o encerramento no `execute_creative_code` e já posicioná-lo na timeline com `timeline_apply_patch`).',
+    '- Execute integralmente o pedido focado deste turno (por exemplo: criar a intro, legenda cinética ou trecho editado no `render_remotion_video` ou `execute_creative_code` e já posicioná-lo na timeline com `timeline_apply_patch`).',
     '- Se o usuário pedir para editar um clipe inteiro de vários minutos de uma só vez no modo grátis, execute a primeira entrega de maior impacto ou proponha fazer por partes (intro, verso/refrão, encerramento) para caber no limite diário gratuito.',
   ].join('\n')
 }

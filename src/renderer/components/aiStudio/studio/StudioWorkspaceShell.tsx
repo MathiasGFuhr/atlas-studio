@@ -49,6 +49,10 @@ import {
 import { canonicalizeFlowModelName, matchFlowModelOption } from '@shared/aiStudio/flowAccountCapabilities'
 import { resolveProductionLtxPreset, type LtxOperationalPresetId } from '@shared/aiStudio/ltxVersionCatalog'
 import { runUsesManualFlow } from '@shared/aiStudio/manualFlowMode'
+import {
+  ATLAS_FREE_PROVIDER_IDS,
+  isFreeAtlasAiProvider,
+} from '@shared/ai/providers'
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import { LocalImageThumb } from '../AiStudioMediaPreview'
@@ -447,7 +451,8 @@ export function StudioWorkspaceShell({
     if (!agentModelsBundle) return null
     if (cfgPrimaryAiProvider === 'claude') return agentModelsBundle.claude ?? null
     if (cfgPrimaryAiProvider === 'codex') return agentModelsBundle.codex ?? null
-    return agentModelsBundle.antigravity ?? null
+    if (cfgPrimaryAiProvider === 'antigravity') return agentModelsBundle.antigravity ?? null
+    return null
   }, [agentModelsBundle, cfgPrimaryAiProvider])
   const cfgPrimaryEfforts = useMemo(() => {
     const modelInfo = cfgPrimarySnapshot?.models.find((m) => m.id === cfgPrimaryAiModel)
@@ -1091,15 +1096,26 @@ export function StudioWorkspaceShell({
                         ? agentModelsBundle?.claude
                         : nextProv === 'codex'
                           ? agentModelsBundle?.codex
-                          : agentModelsBundle?.antigravity
+                          : nextProv === 'antigravity'
+                            ? agentModelsBundle?.antigravity
+                            : null
                     setCfgPrimaryAiModel(nextSnap?.currentModel || nextSnap?.models[0]?.id || '')
                     setCfgPrimaryAiEffort(nextSnap?.currentReasoningEffort || '')
                   }}
                   className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
                 >
-                  <option value="claude">Claude (Anthropic)</option>
-                  <option value="codex">Codex (OpenAI)</option>
-                  <option value="antigravity">Antigravity (Google)</option>
+                  <optgroup label="Assistentes conectados">
+                    <option value="claude">Claude (Anthropic)</option>
+                    <option value="codex">Codex (OpenAI)</option>
+                    <option value="antigravity">Antigravity (Google)</option>
+                  </optgroup>
+                  <optgroup label="Modelos gratuitos (API)">
+                    {ATLAS_FREE_PROVIDER_IDS.map((prov) => (
+                      <option key={prov} value={prov}>
+                        {formatAiStudioDirectorProviderLabel(prov)}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
               </div>
 
@@ -1108,10 +1124,15 @@ export function StudioWorkspaceShell({
                 <select
                   data-testid="workspace-settings-primary-ai-model"
                   value={cfgPrimaryAiModel}
+                  disabled={isFreeAtlasAiProvider(cfgPrimaryAiProvider)}
                   onChange={(e) => setCfgPrimaryAiModel(e.target.value)}
-                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text disabled:opacity-60"
                 >
-                  <option value="">Padrão da conta</option>
+                  <option value="">
+                    {isFreeAtlasAiProvider(cfgPrimaryAiProvider)
+                      ? 'Automático (Hub de Modelos gratuitos)'
+                      : 'Padrão da conta'}
+                  </option>
                   {cfgPrimaryAiModel &&
                   !(cfgPrimarySnapshot?.models ?? []).some((m) => m.id === cfgPrimaryAiModel) ? (
                     <option value={cfgPrimaryAiModel}>{cfgPrimaryAiModel}</option>
@@ -1155,11 +1176,21 @@ export function StudioWorkspaceShell({
                   }
                   className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
                 >
-                  {(['claude', 'codex', 'antigravity', 'manual'] as const).map((prov) => (
-                    <option key={prov} value={prov}>
-                      {EDITING_DIRECTOR_PROVIDER_LABELS[prov]}
-                    </option>
-                  ))}
+                  <optgroup label="Assistentes conectados">
+                    {(['claude', 'codex', 'antigravity'] as const).map((prov) => (
+                      <option key={prov} value={prov}>
+                        {EDITING_DIRECTOR_PROVIDER_LABELS[prov]}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Modelos gratuitos (API)">
+                    {ATLAS_FREE_PROVIDER_IDS.map((prov) => (
+                      <option key={prov} value={prov}>
+                        {EDITING_DIRECTOR_PROVIDER_LABELS[prov]}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <option value="manual">{EDITING_DIRECTOR_PROVIDER_LABELS.manual}</option>
                 </select>
               </div>
 

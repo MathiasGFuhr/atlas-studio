@@ -243,6 +243,7 @@ export function ImagePromptsForm({
           Criar variações de ângulo
         </Button>
         <QuickPromptAntigravityButtons
+          ai={audit.ai}
           busy={audit.busy}
           onAnalyze={audit.analyze}
           onClean={audit.clean}

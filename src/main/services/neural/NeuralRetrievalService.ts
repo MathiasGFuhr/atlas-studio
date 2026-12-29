@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { isAtlasAiProviderId } from '../../../shared/ai/providers'
 import type { NeuralContextReceipt, NeuralContextUsage, NeuralMemoryCard, NeuralMemoryScope } from '../../../shared/neural/contracts'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
@@ -172,7 +173,7 @@ const count=(value:unknown):number|null=>typeof value==='number'&&Number.isSafeI
 export function projectNeuralContextUsage(value:unknown):NeuralContextUsage|undefined{
   if(!value||typeof value!=='object')return
   const u=value as Partial<NeuralContextUsage>
-  if(!u.provider||!['claude','codex','antigravity'].includes(u.provider)||count(u.promptCharacters)===null||(u.promptCharacters??0)<=0)return
+  if(!u.provider||!isAtlasAiProviderId(u.provider)||count(u.promptCharacters)===null||(u.promptCharacters??0)<=0)return
   return {provider:u.provider,promptCharacters:u.promptCharacters!,reportedTotalTokens:count(u.reportedTotalTokens),reportedInputTokens:count(u.reportedInputTokens),reportedCachedInputTokens:count(u.reportedCachedInputTokens)}
 }
 

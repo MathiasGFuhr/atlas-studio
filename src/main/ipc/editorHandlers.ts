@@ -19,7 +19,7 @@ import { shortPreviewFolder, toAtlasMediaUrl } from '../services/media/localImag
 import { contentLanguageLabel } from '../../shared/shortsLanguage'
 import type { EditorDirectShortsRequest } from '../../shared/editor/types'
 import type { NeuralChatRuntimeDeps } from '../services/neural/NeuralChatService'
-import { applyShortDirection, normalizeShortDirection, type DirectShortsResult } from '../../shared/editor/shortDirection'
+import { applyShortDirection, normalizeShortDirection, type DirectShortsResult, type ShortDirection } from '../../shared/editor/shortDirection'
 import { directAutomaticShorts, extractShortOutroImage } from '../services/shorts/shortDirectorService'
 import { editorShortFileNames, registerEditorShortPublication } from '../services/shorts/editorShortPublication'
 import { ensurePublicationProjectForEditor } from '../services/editor/editorPublicationLink'
@@ -933,7 +933,7 @@ export function registerEditorHandlers(
     throw new Error('Não foi possível encontrar um nome disponível para o Short.')
   }
 
-  const shortPreviews = new Map<string, { projectId: string; timeline: EditorTimeline; path: string; aspect: AutomaticCutFormat }>()
+  const shortPreviews = new Map<string, { projectId: string; timeline: EditorTimeline; path: string; aspect: AutomaticCutFormat; direction: ShortDirection | null }>()
   // Prévias de uma sessão anterior não têm mais como ser aprovadas.
   try { fs.rmSync(shortPreviewFolder(), { recursive: true, force: true }) } catch { /* arquivo em uso: fica para a próxima abertura */ }
 
@@ -941,7 +941,7 @@ export function registerEditorHandlers(
     const project = requireProject(request?.projectId)
     const timeline = Array.isArray(request.timeline?.clips) && Array.isArray(request.timeline.tracks) ? request.timeline : project.timeline
     const format: AutomaticCutFormat = request.aspect === '16:9' ? '16:9' : '9:16'
-    return directAutomaticShorts({ project, timeline, count: request.count === 2 ? 2 : 3, format, deps: shortDirectorDeps })
+    return directAutomaticShorts({ project, timeline, count: request.count === 2 ? 2 : 3, format, provider: request.provider ?? null, deps: shortDirectorDeps })
   })
 
   ipcMain.handle(IPC.editor.songLanguage, async (_e, projectId: string, choice?: string) => {
@@ -990,7 +990,7 @@ export function registerEditorHandlers(
       return { outputPath, publication: null }
     }
     try {
-      return { outputPath, publication: await registerEditorShortPublication(project, preview.timeline, outputPath) }
+      return { outputPath, publication: await registerEditorShortPublication(project, preview.timeline, outputPath, preview.direction) }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       logger.error('editor.approve_short.publication_failed', { projectId: project.id, error: message })
@@ -1125,7 +1125,7 @@ export function registerEditorHandlers(
         onProgress: (percent) => send({ stage: 'rendering', percent, message: isWidescreen ? `Gerando trecho 16:9... ${percent}%` : `Gerando Short... ${percent}%` }),
       })
       if (previewId) {
-        shortPreviews.set(previewId, { projectId: project.id, timeline: shortTimeline, path: outputPath, aspect })
+        shortPreviews.set(previewId, { projectId: project.id, timeline: shortTimeline, path: outputPath, aspect, direction })
         send({ stage: 'done', percent: 100, message: isWidescreen ? 'Trecho 16:9 pronto para assistir.' : 'Short pronto para assistir.' })
         return { outputPath: '', publication: null, preview: { id: previewId, url: toAtlasMediaUrl(outputPath) }, outroLanguage }
       }
@@ -1134,7 +1134,7 @@ export function registerEditorHandlers(
         return { outputPath, publication: null }
       }
       try {
-        const publication = await registerEditorShortPublication(project, shortTimeline, outputPath)
+        const publication = await registerEditorShortPublication(project, shortTimeline, outputPath, direction)
         return { outputPath, publication }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)

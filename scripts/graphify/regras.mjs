@@ -90,7 +90,7 @@ const REGRAS = [
   [/quickPrompt|SavedPromptPicker|ImagePromptsForm|PromptsPage|promptEvents|promptRepository|libraryPromptLookup|scenePromptImport|supabaseSharedPrompt|HomePromptsCard/i, 'prompts'],
   [/teamChat|teamMessage|components\/team\//i, 'equipe'],
   [/finance/i, 'financeiro'],
-  [/titleAnalysis|TitleScore|QualityScore|releasePackage|services\/production\/|components\/production\/|productionCenter|projectCatalog|ProjectCatalog|musicVideoProject|MusicPublication|MusicCovers|musicCover|ProjectsPage|ProjectDetail|ProjectEditor|ProjectFolder|projectRepository|ActiveProject|activeProject|services\/videos\/|projectEvents|videoEvents|GenerationProgress/, 'producao'],
+  [/titleAnalysis|TitleScore|QualityScore|releasePackage|releaseStrategy|thumbnail(Engine|Type)|services\/production\/|components\/production\/|productionCenter|projectCatalog|ProjectCatalog|musicVideoProject|MusicPublication|MusicCovers|musicCover|ProjectsPage|ProjectDetail|ProjectEditor|ProjectFolder|projectRepository|ActiveProject|activeProject|services\/videos\/|projectEvents|videoEvents|GenerationProgress/, 'producao'],
   [/aiModels\/|aiModelsHandlers|aiModelUsage|components\/settings\/[Ff]reeModels|scripts\/(ai-models\/|prepare-ai-models)/, 'modelos-gratuitos'],
   [/services\/chat\/|shared\/chat\/|components\/chat\/|ChatPage|chatEvents|chatRepository|services\/actions\/|shared\/assistant/, 'chat'],
   [/services\/(agents|claude|codex|antigravity)\/|shared\/(agents|antigravity)\/|AntigravityLink|CodexLink|CodexOnboarding|useAgentModels|useAntigravity|useCodex|atlasAiStatus|AtlasAiStatus|AgentIntegration|ClaudeSettings|extractJson|adjustInstructions/, 'agentes'],

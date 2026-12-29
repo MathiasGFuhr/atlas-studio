@@ -31,7 +31,7 @@ function fileExists(filePath: string | null | undefined): filePath is string {
 export function isKnownAlphaWebmPath(sourcePath: string): boolean {
   return (
     /\.webm$/i.test(sourcePath) &&
-    /alpha|hyperframes|codelab|code_lab|compositions|creative-runtime|creativeruntime/i.test(sourcePath)
+    /alpha|hyperframes|codelab|code_lab|remotion|compositions|creative-runtime|creativeruntime/i.test(sourcePath)
   )
 }
 

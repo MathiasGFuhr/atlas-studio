@@ -4,11 +4,11 @@ import type { ChannelVideo, ChannelVideoWriteInput } from '../../../shared/types
 import type { ShortsClip, ShortsJob } from '../../../shared/shorts'
 
 const mocks = vi.hoisted(() => ({
-  getJob: vi.fn(), listProjects: vi.fn(), listChannels: vi.fn(), listTracks: vi.fn(),
+  getJob: vi.fn(), updateJob: vi.fn(), listProjects: vi.fn(), listChannels: vi.fn(), listTracks: vi.fn(),
   getChannel: vi.fn(), getVideoByShort: vi.fn(), createVideo: vi.fn(), updateVideo: vi.fn(), exists: vi.fn(),
 }))
 vi.mock('node:fs', () => ({ default: { existsSync: mocks.exists } }))
-vi.mock('../../repositories/shortsRepository', () => ({ shortsRepository: { get: mocks.getJob } }))
+vi.mock('../../repositories/shortsRepository', () => ({ shortsRepository: { get: mocks.getJob, update: mocks.updateJob } }))
 vi.mock('../../repositories/projectRepository', () => ({ projectRepository: { list: mocks.listProjects } }))
 vi.mock('../../repositories/channelRepository', () => ({ channelRepository: { list: mocks.listChannels, get: mocks.getChannel, getVideoByShort: mocks.getVideoByShort, createVideo: mocks.createVideo, updateVideo: mocks.updateVideo } }))
 vi.mock('../../repositories/musicRepository', () => ({ musicRepository: { list: mocks.listTracks } }))
@@ -67,5 +67,28 @@ describe('agendamento de Shorts exportados', () => {
     scheduleShortsPublication(input)
     records[0].status = 'publicado'
     expect(() => scheduleShortsPublication(input)).toThrow(/publicado/)
+  })
+  it('associa URL válida do videoclipe completo como vídeo relacionado e rejeita URL inválida', () => {
+    expect(() =>
+      scheduleShortsPublication({ ...input, relatedVideoYoutubeUrl: 'https://example.com/not-youtube' }),
+    ).toThrow(/link válido do YouTube/)
+    scheduleShortsPublication({ ...input, relatedVideoYoutubeUrl: 'https://youtu.be/abc12345678' })
+    expect(mocks.updateJob).toHaveBeenCalledWith(
+      'j',
+      expect.objectContaining({
+        clips: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'c1',
+            metadata: expect.objectContaining({
+              relatedVideo: expect.objectContaining({
+                youtubeVideoId: 'abc12345678',
+                youtubeUrl: 'https://www.youtube.com/watch?v=abc12345678',
+                youtubeRelatedReady: true,
+              }),
+            }),
+          }),
+        ]),
+      }),
+    )
   })
 })

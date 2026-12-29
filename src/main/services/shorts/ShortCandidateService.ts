@@ -16,11 +16,17 @@ import {
   buildCandidateProposalPrompt,
   SHORTS_CANDIDATE_SCHEMA,
 } from '../../../shared/antigravity/shortsUnderstanding'
+import type { AtlasAiProviderId } from '../../../shared/ai/providers'
 import type { AntigravityService } from '../antigravity/AntigravityService'
+import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import { runReleaseAi } from '../production/releaseAi'
 import type { ExtractedKeyframe } from './SceneAnalysisService'
 
 export class ShortCandidateService {
-  constructor(private readonly antigravity: AntigravityService) {}
+  constructor(
+    private readonly antigravity: AntigravityService,
+    private readonly aiDeps?: NeuralChatRuntimeDeps | null,
+  ) {}
 
   buildLocal(input: {
     profile: ShortsProfile
@@ -51,41 +57,59 @@ export class ShortCandidateService {
     localCandidates: ShortsLocalCandidate[]
     model?: string | null
     addDirs?: string[]
+    provider?: AtlasAiProviderId | null
   }): Promise<{ ranked: ShortsRankedWindow[]; notes: string | null }> {
     const localHints = input.localCandidates
       .slice(0, shortsCandidatePoolSize(input.clipCount))
       .map((item) => `${item.id}: ${item.start.toFixed(1)}–${item.end.toFixed(1)}s ${item.reason}`)
       .join('\n')
+    const useNonAntigravity = Boolean(
+      this.aiDeps &&
+        ((input.provider && input.provider !== 'antigravity') ||
+          (!input.provider && !this.antigravity.getStatus().connected)),
+    )
+    const prompt = buildCandidateProposalPrompt({
+      profile: input.profile,
+      duration: input.duration,
+      clipCount: input.clipCount,
+      requestedDuration: input.requestedDuration,
+      durationMode: input.durationMode,
+      fileName: input.fileName,
+      mediaPath: useNonAntigravity ? null : input.mediaPath,
+      watchedVideo: useNonAntigravity ? false : input.watchedVideo,
+      understanding: input.understanding,
+      keyframeIndex: input.keyframes?.map((item) => ({ time: item.time, path: item.path })),
+      audioSummary: input.audio ? summarizeAudioEvents(input.audio, 18) : '',
+      transcriptPreview: input.transcript
+        .filter((cue) => cue.text.trim())
+        .slice(0, 160)
+        .map((cue) => `[${cue.start.toFixed(1)}-${cue.end.toFixed(1)}] ${cue.text.trim()}`)
+        .join('\n'),
+      localHints,
+    })
     try {
-      const raw = await this.antigravity.runMediaStructuredPrompt({
-        schemaFile: 'shorts-candidates-schema.json',
-        schema: SHORTS_CANDIDATE_SCHEMA,
-        prompt: buildCandidateProposalPrompt({
-          profile: input.profile,
-          duration: input.duration,
-          clipCount: input.clipCount,
-          requestedDuration: input.requestedDuration,
-          durationMode: input.durationMode,
-          fileName: input.fileName,
-          mediaPath: input.mediaPath,
-          watchedVideo: input.watchedVideo,
-          understanding: input.understanding,
-          keyframeIndex: input.keyframes?.map((item) => ({ time: item.time, path: item.path })),
-          audioSummary: input.audio ? summarizeAudioEvents(input.audio, 18) : '',
-          transcriptPreview: input.transcript
-            .filter((cue) => cue.text.trim())
-            .slice(0, 160)
-            .map((cue) => `[${cue.start.toFixed(1)}-${cue.end.toFixed(1)}] ${cue.text.trim()}`)
-            .join('\n'),
-          localHints,
-        }),
-        invalidMessage: 'A IA não devolveu candidatos válidos.',
-        timeoutMs: input.watchedVideo ? 10 * 60_000 : 4 * 60_000,
-        printTimeout: input.watchedVideo ? '8m' : '4m',
-        model: input.model,
-        addDirs: input.addDirs,
-        skipPermissions: Boolean(input.addDirs?.length),
-      })
+      const raw = useNonAntigravity
+        ? (
+            await runReleaseAi(this.aiDeps!, {
+              name: 'shorts-candidates',
+              schema: SHORTS_CANDIDATE_SCHEMA,
+              prompt,
+              images: (input.keyframes ?? []).slice(0, 6).map((k) => k.path),
+              ...(input.provider ? { provider: input.provider } : {}),
+              taskId: 'atlas.shorts',
+            })
+          ).data
+        : await this.antigravity.runMediaStructuredPrompt({
+            schemaFile: 'shorts-candidates-schema.json',
+            schema: SHORTS_CANDIDATE_SCHEMA,
+            prompt,
+            invalidMessage: 'A IA não devolveu candidatos válidos.',
+            timeoutMs: input.watchedVideo ? 10 * 60_000 : 4 * 60_000,
+            printTimeout: input.watchedVideo ? '8m' : '4m',
+            model: input.model,
+            addDirs: input.addDirs,
+            skipPermissions: Boolean(input.addDirs?.length),
+          })
       const proposed = normalizeProposedCandidates(raw, {
         duration: input.duration,
         maxCount: shortsCandidatePoolSize(input.clipCount),

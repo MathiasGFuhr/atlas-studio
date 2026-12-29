@@ -58,6 +58,8 @@ import { Input } from '../components/Input'
 import { Textarea } from '../components/Textarea'
 import { Select } from '../components/Select'
 import { ConfirmDialog } from '../components/Modal'
+import { AtlasAiSelect } from '../components/AtlasAiSelect'
+import { useAtlasAiProviders } from '../hooks/useAtlasAiProviders'
 import { useToast } from '../components/Toast'
 import { getAtlasApi } from '../lib/api'
 import { ImageZoomCompareModal, LocalImageThumb } from '../components/aiStudio/AiStudioMediaPreview'
@@ -170,6 +172,7 @@ function ArtistIdentityView({ channelId }: { channelId: string | undefined }) {
   const [newEvalScenario, setNewEvalScenario] = useState('')
   const [newEvalRating, setNewEvalRating] = useState<number>(5)
   const [newEvalNotes, setNewEvalNotes] = useState('')
+  const sheetAi = useAtlasAiProviders({ scopeKey: 'artist-sheet', requireVision: true })
 
   const loadWorkspace = useCallback(async () => {
     if (!channelId) return
@@ -319,6 +322,7 @@ function ArtistIdentityView({ channelId }: { channelId: string | undefined }) {
         sheetRole,
         expectedCount: Number.isFinite(expectedCount) ? expectedCount : null,
         useSemanticVision: opts?.useSemanticVision,
+        ...(opts?.useSemanticVision && sheetAi.provider ? { provider: sheetAi.provider } : {}),
       })
       setWorkspace(updated)
       setDraft(updated.profile)
@@ -1144,6 +1148,16 @@ function ArtistIdentityView({ channelId }: { channelId: string | undefined }) {
                         ? 'Interpretando...'
                         : 'Interpretar & Extrair'}
                     </Button>
+                    <AtlasAiSelect
+                      providers={sheetAi.providers}
+                      loading={sheetAi.loading}
+                      label="IA de Visão"
+                      requireVision
+                      compact
+                      value={sheetAi.provider}
+                      onChange={sheetAi.setProvider}
+                      disabled={interpretingSheet !== null}
+                    />
                     <Button
                       variant="secondary"
                       icon={<Brain className="h-4 w-4" />}

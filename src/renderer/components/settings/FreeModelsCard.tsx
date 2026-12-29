@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { AiModelsSnapshot, AiUsageEntry } from '@shared/aiModels/contracts'
 import { toUserFacingError } from '@shared/userFacingError'
 import { getAtlasApi } from '../../lib/api'
+import { notifySettingsChanged } from '../../lib/settingsEvents'
 import { Button } from '../Button'
 import { Card } from '../Card'
 import { FreeModelsPanel, type FreeModelsActions, type NoticePlace, type FreeModelsNotice } from './FreeModelsPanel'
@@ -46,6 +47,7 @@ export function FreeModelsCard() {
       setSnapshot(result.snapshot)
       setNotice({ place, ok: result.ok, text: result.text })
       setUsage(await api.aiModels.listUsage().catch(() => usage))
+      notifySettingsChanged()
       return true
     } catch (error) {
       setNotice({ place, ok: false, text: toUserFacingError(error, 'Não foi possível concluir. Tente de novo.') })

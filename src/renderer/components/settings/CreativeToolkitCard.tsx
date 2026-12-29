@@ -57,6 +57,7 @@ function formatBytes(bytes: number | null): string {
 }
 
 const INSTALLABLE_RESOURCE_TO_DEP: Record<string, string> = {
+  'remotion-video-engine': 'remotion-video-engine',
   'three-webgl-shaders': 'three-webgl-shaders',
   'opencv-vision': 'opencv-vision',
   pyscenedetect: 'pyscenedetect',

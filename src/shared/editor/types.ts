@@ -164,9 +164,9 @@ export type EditorClipColorGrade = {
   lookName?: string | null
 }
 
-/** Referência editável a composição gerada no Creative Code Lab ou HyperFrames. */
+/** Referência editável a composição gerada no Creative Code Lab, Remotion ou HyperFrames. */
 export type EditorClipCreativeMeta = {
-  origin: 'native' | 'stock_licensed' | 'flow_expansion' | 'comfy_expansion' | 'creative_code_lab' | 'hyperframes'
+  origin: 'native' | 'stock_licensed' | 'flow_expansion' | 'comfy_expansion' | 'creative_code_lab' | 'hyperframes' | 'remotion'
   recipeId?: string | null
   sourceProjectDir?: string | null
   parameters?: Record<string, string | number | boolean> | null
@@ -458,7 +458,7 @@ export type EditorMakeShortRequest = {
 /** Idioma dos textos dos cortes automáticos. `source` nulo: não deu para saber e o usuário precisa escolher. */
 export type EditorSongLanguage = { code: string | null; label: string; source: 'chosen' | 'channel' | 'lyrics' | null }
 
-export type EditorDirectShortsRequest = { projectId: string; timeline: EditorTimeline; count: 2 | 3; aspect?: AutomaticCutFormat }
+export type EditorDirectShortsRequest = { projectId: string; timeline: EditorTimeline; count: 2 | 3; aspect?: AutomaticCutFormat; provider?: import('../ai/providers').AtlasAiProviderId | null }
 
 export type EditorMakeShortResult = {
   outputPath: string

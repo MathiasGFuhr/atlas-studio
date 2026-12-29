@@ -141,6 +141,14 @@
         "to": "icon.ico"
       },
       {
+        "from": "src/renderer/assets/fonts",
+        "to": "fonts",
+        "filter": [
+          "archivo/**/*",
+          "instrument-serif/**/*"
+        ]
+      },
+      {
         "from": "node_modules/ffmpeg-static/ffmpeg.exe",
         "to": "ffmpeg.exe"
       },

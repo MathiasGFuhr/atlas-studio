@@ -39,8 +39,10 @@ import {
 import { isReleaseArtActive, mobileTitleCut } from '@shared/releasePackage'
 import type { ChannelVideoStatus } from '@shared/types'
 import { PageShell } from '../components/PageShell'
+import { AtlasAiSelect } from '../components/AtlasAiSelect'
 import { Button } from '../components/Button'
 import { useToast } from '../components/Toast'
+import { useAtlasAiProviders } from '../hooks/useAtlasAiProviders'
 import { useConfirm } from '../hooks/useConfirm'
 import { getAtlasApi } from '../lib/api'
 import { cn } from '../lib/utils'
@@ -114,6 +116,8 @@ export function CompilationsPage() {
   const [scheduling, setScheduling] = useState(false)
   const [applyingThumbId, setApplyingThumbId] = useState<string | null>(null)
   const initializedSelectionRef = useRef(false)
+  const textsAi = useAtlasAiProviders({ scopeKey: 'compilations-texts' })
+  const thumbsAi = useAtlasAiProviders({ scopeKey: 'compilations-thumbs', requireVision: true })
 
   const loadWorkspace = useCallback(
     async (silent = false) => {
@@ -373,7 +377,9 @@ export function CompilationsPage() {
     if (!selected || generatingTexts) return
     setGeneratingTexts(true)
     try {
-      const updated = await api.compilations.generateTexts(selected.id)
+      const updated = await api.compilations.generateTexts(
+        textsAi.provider ? { id: selected.id, provider: textsAi.provider } : selected.id,
+      )
       applyUpdatedCompilation(updated)
       push('Títulos, descrição com capítulos e tags gerados.', 'success')
     } catch (error) {
@@ -390,6 +396,7 @@ export function CompilationsPage() {
       const updated = await api.compilations.generateThumbs({
         id: selected.id,
         retryArtId,
+        ...(thumbsAi.provider ? { provider: thumbsAi.provider } : {}),
         confirmedPaidRun: true,
         uploadConsent: true,
       })
@@ -1328,6 +1335,14 @@ export function CompilationsPage() {
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <h3 className="font-display text-base font-semibold text-text">Título e descrição</h3>
                         <div className="flex flex-wrap items-center gap-2">
+                          <AtlasAiSelect
+                            providers={textsAi.providers}
+                            value={textsAi.provider}
+                            loading={textsAi.loading}
+                            disabled={generatingTexts}
+                            onChange={textsAi.setProvider}
+                            ariaLabel="Escolher IA para título e descrição da coletânea"
+                          />
                           <Button
                             variant="secondary"
                             icon={generatingTexts ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
@@ -1461,6 +1476,15 @@ export function CompilationsPage() {
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
+                          <AtlasAiSelect
+                            providers={thumbsAi.providers}
+                            value={thumbsAi.provider}
+                            loading={thumbsAi.loading}
+                            disabled={generatingThumbs}
+                            requireVision
+                            onChange={thumbsAi.setProvider}
+                            ariaLabel="Escolher IA para dirigir thumbs da coletânea"
+                          />
                           <Button
                             variant="secondary"
                             icon={<Upload className="h-4 w-4" />}

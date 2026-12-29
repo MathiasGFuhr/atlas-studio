@@ -26,10 +26,11 @@ afterEach(() => {
 })
 
 describe('Fase 1 — Atlas Creative Runtime Core, Manifestos e Política de Licenças', () => {
-  it('rejeita licenças comerciais incompatíveis (AGPLv3, CC-BY-NC, Remotion) e exige child_process para GPLv3', () => {
+  it('rejeita licenças comerciais incompatíveis (AGPLv3, CC-BY-NC), aprova Remotion em ambiente isolado e exige child_process para GPLv3', () => {
     expect(evaluateLicensePolicy('MIT', 'in_process')).toBe('approved_commercial')
     expect(evaluateLicensePolicy('Apache-2.0', 'isolated_venv')).toBe('approved_commercial')
     expect(evaluateLicensePolicy('SIL OFL 1.1', 'asset')).toBe('approved_commercial')
+    expect(evaluateLicensePolicy('Remotion License', 'isolated_node_env')).toBe('approved_commercial')
     expect(evaluateLicensePolicy('GPL-3.0-or-later', 'child_process')).toBe('approved_child_process')
     expect(evaluateLicensePolicy('GPL-3.0-or-later', 'in_process')).toBe('forbidden')
     expect(evaluateLicensePolicy('GNU AGPLv3', 'child_process')).toBe('forbidden')
@@ -53,7 +54,7 @@ describe('Fase 1 — Atlas Creative Runtime Core, Manifestos e Política de Lice
     expect(safeProposal.blockers).toEqual([])
 
     const blockedProposal = evaluateUnknownToolProposal({
-      name: 'remotion-essentia-wrapper',
+      name: 'essentia-agpl-wrapper',
       version: 'latest',
       officialOrigin: 'http://untrusted.example/tool',
       license: 'GNU AGPLv3',

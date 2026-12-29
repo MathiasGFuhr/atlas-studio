@@ -95,10 +95,10 @@ export const VALIDATED_CREATIVE_LIBRARIES_MATRIX: ValidatedLibraryDecision[] = [
     id: 'remotion',
     name: 'Remotion',
     url: 'https://www.remotion.dev/',
-    license: 'Remotion Commercial License',
-    windowsElectronCompat: 'incompatible',
-    decision: 'rejected',
-    rationale: 'Expressamente proibido pelas diretrizes técnicas e comerciais do Atlas Studio.',
+    license: 'Remotion License (Free for individuals & teams <=3)',
+    windowsElectronCompat: 'good',
+    decision: 'adopted',
+    rationale: 'Instalado em ambiente Node isolado (envs/remotion) para edição programável de vídeos em React/TSX pelo Diretor IA do Editor.',
   },
 ]
 

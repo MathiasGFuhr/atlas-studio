@@ -155,6 +155,7 @@ export interface CreativeRuntimePaths {
   envsDir: string
   pythonVisionEnvDir: string
   nodeMotionEnvDir: string
+  remotionEnvDir: string
   cacheDir: string
   uvCacheDir: string
   npmCacheDir: string
@@ -227,7 +228,6 @@ export interface UnknownToolEvaluationResult {
 }
 
 const FORBIDDEN_TOOL_PATTERNS: Array<{ rx: RegExp; reason: string }> = [
-  { rx: /\bremotion\b/i, reason: 'Remotion é explicitamente proibido pela diretriz do Atlas Studio.' },
   { rx: /\bessentia\b/i, reason: 'Essentia usa GNU AGPLv3, incompatível com uso comercial no Atlas Studio.' },
   { rx: /\bexecute_ffmpeg\b/i, reason: 'Execução arbitrária de linha de comando FFmpeg não é permitida.' },
   { rx: /\byoutube[-_ ]?(dl|rip|downloader)\b|\byt-dlp\b/i, reason: 'Download não licenciado de plataformas de terceiros é proibido.' },
@@ -255,7 +255,9 @@ export function evaluateLicensePolicy(
     return 'restricted_non_commercial'
   }
   if (/\bremotion\b/i.test(lower)) {
-    return 'forbidden'
+    return boundary === 'isolated_node_env' || boundary === 'child_process'
+      ? 'approved_commercial'
+      : 'conditional_attribution'
   }
   if (/\blgpl\b/i.test(lower)) {
     return boundary === 'child_process' || boundary === 'isolated_venv' || boundary === 'remote_gpu'

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { getDb } from '../db/database'
 import { projectRepository } from './projectRepository'
+import { normalizeAtlasAiProvider } from '../../shared/ai/providers'
 import type {
   ChatActionLog,
   ChatActionResult,
@@ -53,7 +54,7 @@ type LogRow = {
 }
 
 function asAgent(value: string | null): ChatAgentId | null {
-  return value === 'codex' || value === 'antigravity' ? value : null
+  return normalizeAtlasAiProvider(value)
 }
 
 function parseJson<T>(raw: string | null, fallback: T): T {

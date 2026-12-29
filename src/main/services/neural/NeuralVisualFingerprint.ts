@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { isAtlasAiProviderId, type AtlasAiProviderId } from '../../../shared/ai/providers'
 import type { NeuralCinematographyKnowledge } from '../../../shared/neural/cinematography'
 import { validateCinematographyKnowledge } from '../../../shared/neural/cinematography'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
@@ -29,7 +30,7 @@ export interface VisualAnalysisCacheEntry {
   perceptualHash: string
   sourceFileName: string
   analyzedAt: string
-  provider: 'codex' | 'claude' | 'antigravity'
+  provider: AtlasAiProviderId
   modelReportedTokens: number | null
   title: string
   category: string
@@ -201,10 +202,7 @@ export function readVisualAnalysisCache(owner: string): VisualAnalysisCacheEntry
         perceptualHash: rec.perceptualHash,
         sourceFileName: typeof rec.sourceFileName === 'string' ? rec.sourceFileName : 'imagem',
         analyzedAt: typeof rec.analyzedAt === 'string' ? rec.analyzedAt : new Date().toISOString(),
-        provider:
-          rec.provider === 'codex' || rec.provider === 'claude' || rec.provider === 'antigravity'
-            ? rec.provider
-            : 'codex',
+        provider: isAtlasAiProviderId(rec.provider) ? rec.provider : 'codex',
         modelReportedTokens:
           typeof rec.modelReportedTokens === 'number' && Number.isSafeInteger(rec.modelReportedTokens)
             ? rec.modelReportedTokens

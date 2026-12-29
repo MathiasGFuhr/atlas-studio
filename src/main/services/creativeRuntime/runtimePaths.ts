@@ -44,6 +44,7 @@ export function resolveCreativeRuntimePaths(overrideHome?: string | null): Creat
     envsDir,
     pythonVisionEnvDir: path.join(envsDir, 'python-vision'),
     nodeMotionEnvDir: path.join(envsDir, 'node-motion'),
+    remotionEnvDir: path.join(envsDir, 'remotion'),
     cacheDir,
     uvCacheDir: path.join(cacheDir, 'uv'),
     npmCacheDir: path.join(cacheDir, 'npm'),

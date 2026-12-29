@@ -59,6 +59,7 @@ import {
 import { mergeShortsJobSnapshot, shortsAnalyzeProgressLabel } from '@shared/shortsGeneration'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
+import { AtlasAiSelect } from '../components/AtlasAiSelect'
 import { Button } from '../components/Button'
 import { Card } from '../components/Card'
 import { Input } from '../components/Input'
@@ -67,6 +68,7 @@ import { ShortsAdjustModal } from '../components/shorts/ShortsAdjustModal'
 import { ShortsFramingPanel } from '../components/shorts/ShortsFramingPanel'
 import { ShortsLogoPanel } from '../components/shorts/ShortsLogoPanel'
 import { ShortsResultCard } from '../components/shorts/ShortsResultCard'
+import { useAtlasAiProviders } from '../hooks/useAtlasAiProviders'
 import { getAtlasApi } from '../lib/api'
 import { useToast } from '../components/Toast'
 import { useShortsGeneration } from '../hooks/useShortsGeneration'
@@ -99,6 +101,7 @@ function FieldSelect({
 export function ShortsStudioPage() {
   const api = getAtlasApi()
   const { push, pushError } = useToast()
+  const shortsAi = useAtlasAiProviders({ scopeKey: 'shorts-studio', requireVision: true })
   const generation = useShortsGeneration()
   const navigate = useNavigate()
   const { jobId } = useParams<{ jobId: string }>()
@@ -377,6 +380,10 @@ export function ShortsStudioPage() {
     } catch {
       /* usa o plano em cache se a descoberta falhar */
     }
+    if (shortsAi.provider && shortsAi.provider !== 'antigravity') {
+      await analyze('current')
+      return
+    }
     if (plan?.needsModelChoice) {
       setModelChoiceOpen(true)
       return
@@ -405,6 +412,7 @@ export function ShortsStudioPage() {
           allowExternalVideoAnalysis,
           modelDecision: decision,
           modelOverride: decision === 'use_compatible' ? analysisPlan?.compatibleVideoModels[0]?.id ?? null : null,
+          ...(shortsAi.provider ? { provider: shortsAi.provider } : {}),
         },
         { preservedCount },
       )
@@ -514,7 +522,7 @@ export function ShortsStudioPage() {
     setCopyBusyId(clip.id)
     setProgress({ jobId: job.id, stage: 'writing_copy', message: SHORTS_PROGRESS_LABEL.writing_copy })
     try {
-      const next = await api.shorts.regenerateCopy({ jobId: job.id, clipId: clip.id, fields })
+      const next = await api.shorts.regenerateCopy({ jobId: job.id, clipId: clip.id, fields, ...(shortsAi.provider ? { provider: shortsAi.provider } : {}) })
       setJob(next)
       const updated = next.clips.find((item) => item.id === clip.id) ?? null
       setPreviewClip((current) => (current?.id === clip.id ? updated : current))
@@ -877,7 +885,19 @@ export function ShortsStudioPage() {
                 </span>
               </span>
             </label>
-            <div className="md:col-span-2">
+            <div className="md:col-span-2 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted">IA para análise de momentos e criação de títulos/descrições</span>
+                <AtlasAiSelect
+                  providers={shortsAi.providers}
+                  value={shortsAi.provider}
+                  loading={shortsAi.loading}
+                  disabled={pageBusy || Boolean(copyBusyId)}
+                  requireVision
+                  onChange={shortsAi.setProvider}
+                  ariaLabel="Escolher IA para o Estúdio de Shorts"
+                />
+              </div>
               <Button
                 fullWidth
                 disabled={pageBusy || Boolean(copyBusyId) || !job || job.sourceExists === false}

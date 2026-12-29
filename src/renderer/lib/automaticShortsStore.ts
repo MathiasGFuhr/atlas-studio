@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { AutomaticCutFormat } from '@shared/editor/automaticShorts'
+import type { AtlasAiProviderId } from '@shared/ai/providers'
 import type { EditorTimeline } from '@shared/editor/types'
 import type { ShortDirection } from '@shared/editor/shortDirection'
 import type { ShortsPublicationDraft } from '@shared/shorts'
@@ -68,9 +69,10 @@ export async function generateAutomaticShorts(input: {
   timeline: EditorTimeline
   count: 2 | 3
   format?: AutomaticCutFormat
+  provider?: AtlasAiProviderId | null
   begin: () => Promise<void>
 }): Promise<{ ready: number; failed: number } | null> {
-  const { projectId, timeline, count, begin } = input
+  const { projectId, timeline, count, provider, begin } = input
   const format: AutomaticCutFormat = input.format === '16:9' ? '16:9' : '9:16'
   const isWidescreen = format === '16:9'
   if (isAnyAutomaticBatchRunning(projectId)) return null
@@ -80,7 +82,7 @@ export async function generateAutomaticShorts(input: {
   let ready = 0
   try {
     await begin()
-    const plan = await getAtlasApi().editor.directShorts({ projectId, timeline, count, aspect: format })
+    const plan = await getAtlasApi().editor.directShorts({ projectId, timeline, count, aspect: format, ...(provider ? { provider } : {}) })
     if (!plan.shorts.length) {
       throw new Error(
         isWidescreen
@@ -125,7 +127,7 @@ export async function discardAutomaticShort(projectId: string, item: AutomaticSh
   }
 }
 
-export async function approveAutomaticShort(projectId: string, item: AutomaticShort, format: AutomaticCutFormat = '9:16') {
+export async function approveAutomaticShort(projectId: string, item: AutomaticShort, format: AutomaticCutFormat = '9:16', provider?: AtlasAiProviderId | null) {
   const preview = item.preview
   if (!preview || deciding.has(preview.id)) return
   deciding.add(preview.id)
@@ -147,7 +149,7 @@ export async function approveAutomaticShort(projectId: string, item: AutomaticSh
     let copyError: string | undefined
     try {
       if (!p.channelId) throw new Error('Cantor não vinculado.')
-      await api.shorts.regenerateCopy({ jobId: p.jobId, clipId: p.clipId, channelId: p.channelId, fields: 'all' })
+      await api.shorts.regenerateCopy({ jobId: p.jobId, clipId: p.clipId, channelId: p.channelId, fields: 'all', ...(provider ? { provider } : {}) })
     } catch (error) {
       copyError = message(error)
     }

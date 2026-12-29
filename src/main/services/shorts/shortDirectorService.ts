@@ -18,6 +18,7 @@ import { assertSongLanguageKnown, readCutOutroHistory, resolveEditorCutOutroCont
 import { resolveDefaultDrawtextFontFile } from '../editor/editorExport'
 import { logger } from '../logging/logger'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import type { AtlasAiProviderId } from '../../../shared/ai/providers'
 import { neuralReleaseMemories, runReleaseAi } from '../production/releaseAi'
 import { editorShortSong } from './editorShortPublication'
 
@@ -241,8 +242,8 @@ ${shotsRule}
   ].filter(Boolean).join('\n\n')
 }
 
-export async function directAutomaticShorts(input: { project: EditorProject; timeline: EditorTimeline; count: 2 | 3; format?: AutomaticCutFormat; deps: NeuralChatRuntimeDeps }): Promise<DirectShortsResult> {
-  const { project, timeline, count, deps } = input
+export async function directAutomaticShorts(input: { project: EditorProject; timeline: EditorTimeline; count: 2 | 3; format?: AutomaticCutFormat; provider?: AtlasAiProviderId | null; deps: NeuralChatRuntimeDeps }): Promise<DirectShortsResult> {
+  const { project, timeline, count, deps, provider: requestedProvider } = input
   const format: AutomaticCutFormat = input.format === '16:9' ? '16:9' : '9:16'
   const { musicProject, songTitle, transcript: cues } = editorShortSong(project, timeline)
   const context = resolveEditorCutOutroContext(project, timeline)
@@ -261,6 +262,7 @@ export async function directAutomaticShorts(input: { project: EditorProject; tim
     const markers = (timeline.musicalCuts ?? []).filter((mark) => mark.kind === 'section' || mark.kind === 'vocal_entry').slice(0, 60).map((mark) => `${seconds(mark.timeSec)}s ${mark.kind === 'section' ? 'muda a parte' : 'entra a voz'}`)
     const { data, provider } = await runReleaseAi(deps, {
       name: format === '16:9' ? 'widescreen-cut-director' : 'short-director', schema: SCHEMA, images,
+      ...(requestedProvider ? { provider: requestedProvider } : {}),
       prompt: buildShortDirectorPrompt({
         title: songTitle, artist: context.artistName ?? null, language: context.language ?? 'pt-BR', total: timelineDuration(timeline), count, format, scenes, cues, markers,
         lyrics: musicProject?.songLyrics?.trim() ?? '', used, memories: memories.block,

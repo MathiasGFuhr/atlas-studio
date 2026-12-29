@@ -2,6 +2,7 @@ import { Sparkles } from 'lucide-react'
 import type { EditorTimeline } from '@shared/editor/types'
 
 const ORIGIN_LABELS: Record<string, string> = {
+  remotion: 'Remotion',
   hyperframes: 'HyperFrames',
   creative_code_lab: 'Code Lab',
   stock_licensed: 'Stock Licenciado',

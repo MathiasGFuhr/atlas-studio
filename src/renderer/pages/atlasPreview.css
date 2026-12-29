@@ -23,6 +23,8 @@
 .ap-check input,.ap-reference input{accent-color:var(--color-accent)}
 .ap-stage-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .ap-stage-toolbar .ap-field{min-width:150px}
+.ap-video-models{align-items:flex-end}
+.ap-video-models .ap-field{width:330px;max-width:100%}
 .ap-ai-picker{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:0 8px 0 10px;border:1px solid var(--ap-line);border-radius:8px;background:var(--color-elevated);color:var(--color-text);font-size:12px;font-weight:600;flex:none;transition:border-color .15s ease,background .15s ease}
 .ap-ai-picker:hover:not(:has(select:disabled)){border-color:var(--color-border-strong);background:var(--color-hover)}
 .ap-ai-picker svg{flex:none;color:var(--color-muted)}

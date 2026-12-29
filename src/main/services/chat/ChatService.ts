@@ -25,9 +25,13 @@ import type {
 import { chatRepository } from '../../repositories/chatRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { settingsRepository } from '../../repositories/settingsRepository'
+import { atlasAiProviderLabel, isFreeAtlasAiProvider } from '../../../shared/ai/providers'
+import type { AiModelsHub } from '../aiModels/AiModelsHub'
+import type { ClaudeService } from '../claude/ClaudeService'
 import type { CodexService } from '../codex/CodexService'
 import type { CodexRuntimeManager } from '../codex/CodexRuntimeManager'
 import type { AntigravityService } from '../antigravity/AntigravityService'
+import { listAtlasAiProviders } from '../production/atlasAiCatalog'
 import type { AtlasActionRegistry } from '../actions/AtlasActionRegistry'
 import {
   attachmentParentDirs,
@@ -39,7 +43,7 @@ import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
 const MAX_HISTORY = 12
 
 function agentLabel(agent: ChatAgentId): string {
-  return agent === 'codex' ? 'Codex' : 'Antigravity'
+  return atlasAiProviderLabel(agent)
 }
 
 function runningLabel(name: string): string {
@@ -174,6 +178,8 @@ export class ChatService {
       codexService: CodexService
       runtimeManager: CodexRuntimeManager
       antigravityService: AntigravityService
+      claudeService?: Pick<ClaudeService, 'getStatus' | 'runAuthorizedPrompt'> | null
+      aiModelsHub?: Pick<AiModelsHub, 'getSnapshot' | 'getEditorReadiness' | 'getAutoPoolReadiness' | 'completeChatWithFailover'> | null
       getMainWindow: () => BrowserWindow | null
     },
   ) {}
@@ -219,25 +225,21 @@ export class ChatService {
   }
 
   agentStatus(): ChatAgentStatusSnapshot {
-    const codex = this.deps.runtimeManager.getStatus()
-    const antigravity = this.deps.antigravityService.getStatus()
+    const all = listAtlasAiProviders({
+      codexService: this.deps.codexService,
+      runtimeManager: this.deps.runtimeManager,
+      claudeService: this.deps.claudeService,
+      antigravityService: this.deps.antigravityService,
+      aiModelsHub: this.deps.aiModelsHub,
+    })
     return {
-      agents: [
-        {
-          id: 'codex',
-          label: 'Codex',
-          ready: Boolean(codex.connected && codex.authenticated),
-          connected: Boolean(codex.connected),
-          message: codex.message || (codex.connected ? 'Pronto' : 'Desconectado'),
-        },
-        {
-          id: 'antigravity',
-          label: 'Antigravity',
-          ready: Boolean(antigravity.connected && antigravity.authenticated),
-          connected: Boolean(antigravity.connected),
-          message: antigravity.message || (antigravity.connected ? 'Pronto' : 'Desconectado'),
-        },
-      ],
+      agents: all.map((item) => ({
+        id: item.id,
+        label: item.label,
+        ready: item.ready,
+        connected: item.ready,
+        message: item.detail || (item.ready ? 'Pronto' : 'Desconectado'),
+      })),
     }
   }
 
@@ -596,6 +598,42 @@ export class ChatService {
   ): Promise<string> {
     if (agent === 'codex') {
       return this.deps.codexService.runChatPrompt(prompt, this.abort?.signal, readableDirs, override)
+    }
+    if (agent === 'claude') {
+      if (!this.deps.claudeService) throw new Error('Claude não está disponível nesta sessão.')
+      const result = await this.deps.claudeService.runAuthorizedPrompt({
+        prompt,
+        explicitUserAuthorization: true,
+        model: override?.model ?? undefined,
+        effort: override?.effort ?? undefined,
+        ...(readableDirs?.length ? { addDirs: readableDirs, allowedTools: ['Read'] } : {}),
+        disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'],
+        signal: this.abort?.signal,
+        timeoutMs: 180_000,
+      })
+      return result.structuredOutput ? JSON.stringify(result.structuredOutput) : result.text
+    }
+    if (isFreeAtlasAiProvider(agent)) {
+      if (!this.deps.aiModelsHub) throw new Error('Modelos gratuitos não estão disponíveis nesta sessão.')
+      const result = await this.deps.aiModelsHub.completeChatWithFailover({
+        preferredProvider: agent,
+        taskId: 'atlas.chat',
+        dataClass: 'internal',
+        messages: [
+          {
+            role: 'system',
+            content: 'Responda exclusivamente com um único objeto JSON válido contendo {"message":"...","actions":[]} conforme instruído no prompt.',
+          },
+          { role: 'user', content: prompt },
+        ],
+        maxTokens: 4096,
+        temperature: 0.3,
+        signal: this.abort?.signal,
+      })
+      if (!result.ok || !result.content?.trim()) {
+        throw new Error(result.message || 'O modelo gratuito não respondeu agora. Escolha outra IA.')
+      }
+      return result.content
     }
     const structured = await this.deps.antigravityService.runChatPrompt(prompt, override)
     return JSON.stringify(structured)

@@ -320,7 +320,7 @@ export const DEFAULT_CREATION_PREFERENCES: StudioCreationDefaults = {
   },
   aspectRatio: '16:9',
   primaryAiDirector: {
-    provider: 'claude',
+    provider: 'antigravity',
     model: null,
     effort: null,
   },
@@ -343,7 +343,7 @@ export const DEFAULT_CREATION_PREFERENCES: StudioCreationDefaults = {
   preferredGpuId: '',
   autonomyLevel: 'concept_and_refs',
   finalizationMode: 'review_before_export',
-  editingDirectorProvider: 'claude',
+  editingDirectorProvider: 'antigravity',
   editingDirectorAutonomyMode: 'assisted',
   creativeFreedom: { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM },
   sceneGenerationMode: 'automatic',
@@ -563,7 +563,7 @@ export function buildCreateRunPayload(input: {
       ? normalizeEditingDirectorProvider(input.editingDirectorProvider, 'manual')
       : normalizedPrimaryAi?.stageOverrides?.editing?.provider ??
         normalizedPrimaryAi?.provider ??
-        'claude'
+        'antigravity'
   const normalizedCutDuration: AiStudioLipsyncCutDurationConfig =
     input.lipsyncCutDuration?.mode === 'custom'
       ? {

@@ -63,6 +63,13 @@ import { getUserDataPath } from '../../paths'
 import { logger } from '../logging/logger'
 import { runFfmpeg } from '../audio/ffmpeg'
 import { transcribeLocalAudio } from '../shorts/transcribeLocal'
+import {
+  atlasAiProviderLabel,
+  isFreeAtlasAiProvider,
+  type AtlasAiProviderId,
+} from '../../../shared/ai/providers'
+import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import { runReleaseAi } from '../production/releaseAi'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import { ingestAudioFile } from './AudioIngestionService'
 import { separateAudioSources } from './SourceSeparationService'
@@ -168,6 +175,10 @@ export async function runMusicIntelligenceAnalysis(input: {
   structuredAiRouter?: AiStudioStructuredStepRunner | null
   /** Sobrescrita opcional de configuração de IA da produção vinculada. */
   primaryAiDirector?: AiStudioPrimaryDirectorConfig | null
+  /** IA explicitamente escolhida pelo usuário no Editor de Música (Codex, Claude, Antigravity ou Modelos gratuitos). */
+  provider?: AtlasAiProviderId | null
+  /** Dependências multi-IA usadas quando o usuário escolhe Modelos gratuitos (ou provedor direto). */
+  aiDeps?: NeuralChatRuntimeDeps | null
   /** Quando true, pula reexecução de IA se já houver interpretação em cache e foca em reotimizar cortes. */
   optimizeOnly?: boolean
   /** Quando true, ignora cache de interpretação para forçar nova análise completa da IA. */
@@ -361,20 +372,34 @@ export async function runMusicIntelligenceAnalysis(input: {
         /* faixa independente sem run AI Studio */
       }
     }
-    const stageDirector = resolveEffectiveStageDirector(
-      linkedPrimaryDirector ? { primaryAiDirector: linkedPrimaryDirector } : null,
-      'music_interpretation',
-    )
-    const directorLabel = formatAiStudioDirectorProviderLabel(stageDirector.provider)
+    const explicitFreeProvider = input.provider && isFreeAtlasAiProvider(input.provider) ? input.provider : null
+    const explicitAssistantProvider =
+      input.provider && !isFreeAtlasAiProvider(input.provider) ? input.provider : null
+    const stageDirector = explicitAssistantProvider
+      ? {
+          provider: explicitAssistantProvider,
+          model: null,
+          effort: null,
+          isLegacyRun: false,
+          source: 'explicit' as const,
+        }
+      : resolveEffectiveStageDirector(
+          linkedPrimaryDirector ? { primaryAiDirector: linkedPrimaryDirector } : null,
+          'music_interpretation',
+        )
+    const effectiveProviderId: AtlasAiProviderId = explicitFreeProvider ?? stageDirector.provider
+    const directorLabel = explicitFreeProvider
+      ? atlasAiProviderLabel(explicitFreeProvider)
+      : formatAiStudioDirectorProviderLabel(stageDirector.provider)
     const configuredModel =
-      stageDirector.provider === 'antigravity'
+      effectiveProviderId === 'antigravity'
         ? stageDirector.model || settingsRepository.get().defaultAntigravityModel?.trim() || 'default'
-        : stageDirector.model || stageDirector.provider
+        : stageDirector.model || effectiveProviderId
     const interpKey = shortHash({
       audioHash: ingested.audioHash,
       acousticKey,
       promptVersion: MUSIC_INTELLIGENCE_PROMPT_VERSION,
-      provider: stageDirector.provider,
+      provider: effectiveProviderId,
       model: configuredModel,
       fullMusicalAnalysis: config.fullMusicalAnalysis,
     })
@@ -392,7 +417,7 @@ export async function runMusicIntelligenceAnalysis(input: {
     if (cachedAi) {
       aiResponse = cachedAi
       usedAntigravity = true
-      effectiveModelLabel = `${stageDirector.provider}:${configuredModel}`
+      effectiveModelLabel = `${effectiveProviderId}:${configuredModel}`
       cacheHits.interpretation = true
       emit('studying_with_antigravity', `Estudo musical (${directorLabel}) reaproveitado do cache.`, 76)
     } else if (input.optimizeOnly) {
@@ -401,6 +426,64 @@ export async function runMusicIntelligenceAnalysis(input: {
     } else if (!config.fullMusicalAnalysis) {
       fallbackNotice = 'Estudo completo desativado nas opções — segmentação baseada no motor acústico local.'
       emit('studying_with_antigravity', fallbackNotice, 76)
+    } else if (explicitFreeProvider) {
+      if (!input.aiDeps) {
+        fallbackNotice = `${directorLabel} não está vinculado a esta sessão. Aplicado motor acústico determinístico local.`
+        emit('studying_with_antigravity', fallbackNotice, 76)
+      } else {
+        try {
+          emit(
+            'studying_with_antigravity',
+            `${directorLabel} interpretando evidências acústicas, estrutura musical e letra alinhada...`,
+            null,
+          )
+          const prompt = buildAntigravityEvidencePrompt({
+            trackName: track.name,
+            audio: ingested.metadata,
+            config,
+            acoustic,
+            alignment,
+            candidates: baseCandidates.map((c) => ({
+              timeMs: c.timeMs,
+              sources: c.sources,
+              strength: c.strength,
+            })),
+            officialLyrics,
+            audioFilePath: null,
+          })
+          const reply = await runReleaseAi(input.aiDeps, {
+            name: 'music-intelligence',
+            schema: ANTIGRAVITY_MUSICAL_JSON_SCHEMA,
+            prompt,
+            provider: explicitFreeProvider,
+            taskId: 'atlas.music',
+          })
+          checkAbort()
+          const parsed = parseAntigravityMusicalResponse(reply.data, ingested.metadata.durationMs)
+          if (parsed.ok) {
+            aiResponse = parsed.data
+            usedAntigravity = true
+            effectiveModelLabel = `${explicitFreeProvider}:${reply.provider}`
+            extraStudyLimitations.push(
+              `Interpretação conduzida por ${reply.provider} sobre evidências acústicas determinísticas + letra alinhada.`,
+            )
+            await musicIntelligenceRepository.setCache(
+              'interpretation',
+              interpKey,
+              ingested.audioHash,
+              MUSIC_INTELLIGENCE_PROMPT_VERSION,
+              parsed.data,
+            )
+            emit('studying_with_antigravity', `Estudo musical (${reply.provider}) concluído.`, 78)
+          } else {
+            fallbackNotice = `${reply.provider} respondeu fora do formato esperado (${parsed.error}). Aplicado motor acústico local.`
+            emit('studying_with_antigravity', fallbackNotice, 76)
+          }
+        } catch (error) {
+          fallbackNotice = `Falha em ${directorLabel}: ${error instanceof Error ? error.message : String(error)}. Aplicado motor acústico local.`
+          emit('studying_with_antigravity', fallbackNotice, 76)
+        }
+      }
     } else if (stageDirector.provider !== 'antigravity') {
       // Roteamento explícito para Claude ou Codex via evidências acústicas + letra oficial (sem fallback silencioso para Antigravity)
       if (!input.structuredAiRouter) {

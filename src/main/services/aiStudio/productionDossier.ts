@@ -18,6 +18,9 @@ import type {
 } from '../../../shared/editor/agenticChatContext'
 import type { EditorProject } from '../../../shared/editor/types'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import { getDb } from '../../db/database'
+import { flowVideoRepository } from '../../repositories/flowVideoRepository'
+import { previewOriginForEditor } from '../atlasPreview/previewEditorLink'
 import { recordCanonicalFlowProjectBinding } from './flowProjectBindingManager'
 import { persistentProductionQueueStore } from './PersistentProductionQueueStore'
 import { buildFlowProjectUrl, extractFlowProjectIdFromText } from './remoteFlowReconciliation'
@@ -93,12 +96,35 @@ export function resolveProductionFlowProject(
     }
   }
   const id = binding?.flowProjectId?.trim() || graph?.flowProjectId?.trim() || ledgerFlowId
-  if (!id) return null
-  return {
-    id,
-    title: binding?.flowProjectTitle?.trim() || graph?.flowProjectTitle?.trim() || null,
-    url: binding?.flowProjectUrl?.trim() || buildFlowProjectUrl(id)!,
+  if (id) {
+    return {
+      id,
+      title: binding?.flowProjectTitle?.trim() || graph?.flowProjectTitle?.trim() || null,
+      url: binding?.flowProjectUrl?.trim() || buildFlowProjectUrl(id)!,
+    }
   }
+  // Fallback somente leitura para montagens vinculadas via Editor ↔ Atlas Flow, Atlas Preview ou Live Director.
+  if (project?.id) {
+    const candidateFlowIds: string[] = []
+    const savedLink = attempt(() => {
+      const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get('editor_atlas_flow_v1:link:' + project.id) as { value: string } | undefined
+      return row ? (JSON.parse(row.value) as string) : null
+    })
+    if (typeof savedLink === 'string' && savedLink.trim()) candidateFlowIds.push(savedLink.trim())
+    const previewFlowId = attempt(() => previewOriginForEditor(project.id)?.flowProjectId)
+    if (typeof previewFlowId === 'string' && previewFlowId.trim()) candidateFlowIds.push(previewFlowId.trim())
+    if (project.musicProjectId?.trim()) candidateFlowIds.push(project.musicProjectId.trim())
+    for (const localId of [...new Set(candidateFlowIds)]) {
+      const batches = attempt(() => flowVideoRepository.listBatches(localId)) ?? []
+      const remoteIds = [...new Set(batches.map((b) => b.flowProjectId?.trim()).filter((x): x is string => Boolean(x)))]
+      if (remoteIds.length === 1) {
+        const fid = remoteIds[0]!
+        const title = batches.find((b) => b.flowProjectId?.trim() === fid && b.flowProjectTitle?.trim())?.flowProjectTitle?.trim() || null
+        return { id: fid, title, url: buildFlowProjectUrl(fid)! }
+      }
+    }
+  }
+  return null
 }
 
 function listProductionConcepts(run: AiStudioRun): AgenticProductionConcept[] {

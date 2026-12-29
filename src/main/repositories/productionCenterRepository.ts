@@ -12,6 +12,7 @@ import { sanitizeWindowsFolderName } from '../services/storage/projectFolders'
 import { logger } from '../services/logging/logger'
 import { emptyProductionCenter, normalizeProductionConversationUrl, detectProductionProvider, nextArtworkSelection, removeProductionArtwork, namedProjectArtworkKind,
   type ProductionCenterData, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionPublicationDraft, type ProductionArtwork, type ProductionArtworkKind, type ProductionEditorCandidate } from '../../shared/productionCenter'
+import { youtubeVideoId } from '../../shared/releasePackage'
 import type { Project } from '../../shared/types'
 import { sameLipSyncFolder } from '../../shared/lipSyncRefs'
 
@@ -249,8 +250,15 @@ function savePublicationDraft(id: string, publication: ProductionPublicationDraf
   save(id, { ...data, publication: normalizePublicationDraft(publication) })
 }
 function normalizePublicationDraft(publication: ProductionPublicationDraft): ProductionPublicationDraft {
-  return { title: clean(publication?.title, 250), description: clean(publication?.description, 30000),
-    tags: clean(publication?.tags, 5000), notes: clean(publication?.notes, 20000) }
+  const rawYoutubeUrl = clean(publication?.youtubeUrl, 300)
+  const ytId = rawYoutubeUrl ? youtubeVideoId(rawYoutubeUrl) : null
+  return {
+    title: clean(publication?.title, 250),
+    description: clean(publication?.description, 30000),
+    tags: clean(publication?.tags, 5000),
+    notes: clean(publication?.notes, 20000),
+    ...(ytId ? { youtubeUrl: `https://www.youtube.com/watch?v=${ytId}` } : {}),
+  }
 }
 function mutate(id: string, action: ProductionCenterAction): ProductionCenterSnapshot {
   requireMusicProject(id)

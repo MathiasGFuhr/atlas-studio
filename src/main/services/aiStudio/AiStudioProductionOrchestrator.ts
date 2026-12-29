@@ -253,6 +253,9 @@ import {
   AiStudioStructuredAiRouter,
   type AiStudioStructuredStepRunner,
 } from './AiStudioStructuredAiRouter'
+import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import { AntigravitySheetVisionAnalyzer } from './ArtistSheetVisionService'
+import { normalizeAtlasAiProvider } from '../../../shared/ai/providers'
 import { buildBpmAssessment } from '../../../shared/aiStudio/bpmAssessment'
 import type { AiStudioMusicalInterpretationRecord } from '../../../shared/aiStudio/musicInterpretation'
 import { runAiStudioMusicalInterpretation } from './AiStudioMusicInterpretationService'
@@ -549,6 +552,7 @@ export class AiStudioProductionOrchestrator {
   > & { runDoctor?: FlowPilotHttpProvider['runDoctor'] }
   private readonly flowAccountCapabilitiesService: FlowAccountCapabilitiesService
   private readonly destinationFolderValidator: typeof validateProductionDestinationFolder
+  private readonly antigravityService: AntigravityService | null
   private lastFlowImageModelsCatalog: AiStudioFlowImageModelOption[] = []
 
   constructor(
@@ -561,6 +565,7 @@ export class AiStudioProductionOrchestrator {
       claudeService?: Pick<ClaudeService, 'getStatus' | 'healthCheck' | 'runAuthorizedPrompt'> | null
       codexService?: Pick<CodexService, 'getStatus' | 'healthCheck' | 'runChatPrompt'> | null
       antigravityService?: AntigravityService | null
+      aiModelsHub?: NeuralChatRuntimeDeps['aiModelsHub']
       structuredAiRouter?: AiStudioStructuredStepRunner | null
       creativeConceptService?: CreativeConceptGenerator
       coverageMapService?: AiStudioCoverageMapService
@@ -786,11 +791,13 @@ export class AiStudioProductionOrchestrator {
     this.transcribeAudio = opts.transcribeAudio ?? transcribeLocalAudio
     this.separateMusicSources = opts.separateMusicSources
     this.musicCachedModelsOverride = opts.musicCachedModelsOverride
+    this.antigravityService = opts.antigravityService ?? null
     this.hasLiveAiDirectorRouter = Boolean(
       opts.structuredAiRouter ||
         opts.claudeService ||
         opts.codexService ||
         opts.antigravityService ||
+        opts.aiModelsHub ||
         process.env.VITEST !== 'true',
     )
     this.structuredAiRouter =
@@ -799,7 +806,11 @@ export class AiStudioProductionOrchestrator {
         claudeService: opts.claudeService ?? null,
         codexService: opts.codexService ?? null,
         antigravityService: opts.antigravityService ?? null,
+        aiModelsHub: opts.aiModelsHub ?? null,
       })
+    if (process.env.VITEST !== 'true') {
+      defaultComfyLipsyncService.setStructuredAiRouter(this.structuredAiRouter)
+    }
     this.creativeConceptService =
       opts.creativeConceptService ??
       new AiStudioCreativeConceptService(opts.antigravityService ?? undefined, this.structuredAiRouter)
@@ -14712,12 +14723,34 @@ export class AiStudioProductionOrchestrator {
           'Nenhuma prancha CharacterSheet encontrada no cadastro deste artista para interpretação.',
         )
       }
+      let sheetVisionAnalyzer: AntigravitySheetVisionAnalyzer | undefined
+      if (input.useSemanticVision) {
+        let resolvedProvider =
+          input.provider ?? normalizeAtlasAiProvider(settingsRepository.get().defaultAtlasAiProvider) ?? null
+        if (!resolvedProvider) {
+          const live = await this.structuredAiRouter.getProvidersLiveSummary().catch(() => [])
+          const firstVision = live.find((p) => p.connected && p.supportsMultimodalVision)
+          resolvedProvider = firstVision?.provider ?? 'antigravity'
+        }
+        sheetVisionAnalyzer = new AntigravitySheetVisionAnalyzer(
+          this.antigravityService ?? undefined,
+          this.structuredAiRouter,
+          {
+            provider: resolvedProvider,
+            model: null,
+            effort: 'low',
+            source: 'production_primary',
+            isLegacyRun: false,
+          },
+        )
+      }
       const res = await defaultArtistSheetInterpreterService.interpretCharacterSheet({
         channelId: channel.id,
         sourcePath: sheetPath,
         expectedPoses: input.expectedCount ?? null,
         useSemanticVision: input.useSemanticVision,
         preserveManualCrops: current.characterSheetAnalysis?.crops ?? [],
+        ...(sheetVisionAnalyzer ? { visionAnalyzer: sheetVisionAnalyzer } : {}),
       })
 
       const isOldCharCrop = (p: string) =>

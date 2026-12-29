@@ -5,7 +5,7 @@ import { planPreviewVideos, sameSceneInFormerPrompt, type PreviewComfyProgress, 
 import { countComfyJobs, getBuiltInComfyWorkflow, type ComfyBatchView } from '../../../shared/comfy'
 import { projectTimeline } from '../../../shared/atlasPreview/timeline'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
-import { createExactReferenceSelection, toRefSnapshot, DEFAULT_VIDEO_GENERATION_SETTINGS, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS } from '../../../shared/flowVideo'
+import { createExactReferenceSelection, toRefSnapshot, defaultFlowAnimationModel, DEFAULT_VIDEO_GENERATION_SETTINGS, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS } from '../../../shared/flowVideo'
 import type { EditorClip, EditorTimeline } from '../../../shared/editor/types'
 import { automationRunning, type PreviewCatalog, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { comfyQueueService } from '../comfy'
@@ -73,15 +73,22 @@ function comfyRecipe(p:PreviewProject){
   const {mapping,workflow}=getBuiltInComfyWorkflow(preset)
   return {...cfg,workflowPreset:preset,workflowMapping:mapping,cropTo1080p:true,workflow}
 }
+/** O modelo escolhido na etapa Vídeos vale mais que o do lote de imagens. */
+function flowSettings(p:PreviewProject){
+  const batch=p.flowBatchId?flowVideoRepository.getBatch(p.flowBatchId)?.defaultSettings:undefined
+  return p.videoModel?{...batch,videoModel:p.videoModel}:batch
+}
+const flowKey=(settings:object)=>createHash('sha256').update(JSON.stringify([{...DEFAULT_VIDEO_GENERATION_SETTINGS,...settings},flowVideoQueueService.getActiveProviderId()])).digest('hex')
 function settingsKeys(p:PreviewProject){
   const cfg=comfyRecipe(p)
-  const flow=p.flowBatchId?flowVideoRepository.getBatch(p.flowBatchId)?.defaultSettings:undefined
+  const flow=flowSettings(p)
   // No credentials are persisted in the production plan.
   return {
     comfyPreset:cfg.workflowPreset,
     comfySettingsKey:createHash('sha256').update(JSON.stringify([cfg.workflowPreset,cfg.workflowMapping,cfg.durationPadding,cfg.trimToAudio,cfg.cropTo1080p,cfg.workflow])).digest('hex'),
     flowModel:flow?.videoModel??undefined,
-    flowSettingsKey:createHash('sha256').update(JSON.stringify([{...DEFAULT_VIDEO_GENERATION_SETTINGS,...flow},flowVideoQueueService.getActiveProviderId()])).digest('hex'),
+    // O vídeo parte do frame aprovado: trocar o modelo de imagem não muda o que o Flow vai animar.
+    flowSettingsKey:flowKey({...flow,imageModel:DEFAULT_VIDEO_GENERATION_SETTINGS.imageModel,imageVariants:DEFAULT_VIDEO_GENERATION_SETTINGS.imageVariants}),
   }
 }
 function fingerprint(s:PreviewVideoScene,settingsKey?:string){
@@ -89,7 +96,7 @@ function fingerprint(s:PreviewVideoScene,settingsKey?:string){
   return createHash('sha256').update(s.fingerprint).update(settingsKey??'').digest('hex')
 }
 function flowDurations(p:PreviewProject){
-  const settings=p.flowBatchId?flowVideoRepository.getBatch(p.flowBatchId)?.defaultSettings:undefined
+  const settings=flowSettings(p)
   const model=GOOGLE_FLOW_FALLBACK_VIDEO_MODELS.find(m=>m.id===settings?.videoModel)
   return model?.durations?.length?model.durations:[8]
 }
@@ -109,13 +116,32 @@ function alignEngines(p:PreviewProject,state:PreviewVideoProduction,statuses:Pre
   }
   return changed
 }
+/** O plano passa a valer para o modelo escolhido agora. Só as cenas que faltam usam o novo: vídeo pronto continua pronto. */
+function adoptSettings(p:PreviewProject,state:PreviewVideoProduction,keys:ReturnType<typeof settingsKeys>,withComfy:boolean){
+  const former={comfy:state.comfySettingsKey,flow:state.flowSettingsKey}
+  const next={comfy:withComfy?keys.comfySettingsKey:former.comfy,flow:keys.flowSettingsKey}
+  if(former.comfy===next.comfy&&former.flow===next.flow)return false
+  const plan=()=>new Map(planPreviewVideos(p,state.comfyPreset).scenes.map(s=>[s.sceneId,s]))
+  const before=plan()
+  if(withComfy)state.comfyPreset=keys.comfyPreset
+  const after=plan()
+  for(const s of state.scenes){
+    const old=before.get(s.sceneId),fresh=after.get(s.sceneId)
+    if(!old||!fresh||fresh.engine!==s.engine)continue
+    if(['waiting','failed'].includes(s.status)||s.fingerprint===fingerprint(old,former[s.engine]))s.fingerprint=fingerprint(fresh,next[s.engine])
+  }
+  state.comfySettingsKey=next.comfy;state.flowSettingsKey=next.flow
+  return true
+}
 export async function preparePreviewVideos(id:string,revision:number){
   return exclusive(id,async()=>{
     const p=currentApproved(id,revision),old=read(id),keys=settingsKeys(p)
+    // Até a 2.0.180 a chave incluía o modelo de imagem. Com a mesma configuração, o plano salvo continua valendo.
+    const migrated=Boolean(old&&old.flowSettingsKey===flowKey(flowSettings(p)??{})&&adoptSettings(p,old,keys,false))
     if(old?.revision===revision&&old.comfySettingsKey===keys.comfySettingsKey&&old.flowSettingsKey===keys.flowSettingsKey){
       const changed=alignEngines(p,old)
       checkAssets(p,old)
-      return changed?write(old):old
+      return changed||migrated?write(old):old
     }
     if(old?.batch||old?.status==='running'||old?.status==='uncertain')throw new Error('Resolva ou encerre o lote anterior antes de preparar outra revisão.')
     const state=Object.assign(planPreviewVideos(p,keys.comfyPreset),keys)
@@ -298,13 +324,13 @@ async function startComfy(p:PreviewProject,state:PreviewVideoProduction,targets:
 }
 async function startFlow(p:PreviewProject,state:PreviewVideoProduction,targets:PreviewVideoScene[]){
   const frameBatch=ensurePreviewVideoFlow(p.id,state.revision)
-  const cfg={...DEFAULT_VIDEO_GENERATION_SETTINGS,...frameBatch.defaultSettings,aspectRatio:'16:9',imageVariants:1}
+  const cfg={...DEFAULT_VIDEO_GENERATION_SETTINGS,...frameBatch.defaultSettings,...(p.videoModel?{videoModel:p.videoModel}:{}),aspectRatio:'16:9' as const,imageVariants:1}
   const provider=flowVideoQueueService.getActiveProvider()
   if(provider.isMock)throw new Error('Selecione um provedor Flow real para produzir vídeos.')
   const caps=await (provider.capabilitiesForDispatch?.()??provider.capabilities())
   if(!caps.connected||!caps.authenticated||!caps.imageToVideo.supported)throw new Error(caps.authHint||'O Flow não está pronto para animar imagens.')
-  const model=caps.imageToVideo.models.find(m=>m.id===cfg.videoModel)??(!cfg.videoModel?(caps.imageToVideo.models.find(m=>/veo 3\.1.*lite.*lower priority/i.test(m.id))??caps.imageToVideo.models.find(m=>/veo 3\.1.*lite/i.test(m.id))??caps.imageToVideo.models[0]):undefined)
-  if(!model)throw new Error('Modelo de animação do Flow indisponível.')
+  const model=caps.imageToVideo.models.find(m=>m.id===cfg.videoModel)??(!cfg.videoModel?defaultFlowAnimationModel(caps.imageToVideo.models):undefined)
+  if(!model)throw new Error(cfg.videoModel?`O Flow não oferece "${cfg.videoModel}" agora. Escolha outro modelo no alto da tela e clique em "Continuar".`:'O Flow não oferece nenhum modelo de vídeo agora.')
   state.flowModel=model.id
   const durations=model.durations?.length?model.durations:flowDurations(p)
   // Cena maior que o limite do modelo: gera o máximo e o vídeo é esticado quando chega.
@@ -455,8 +481,10 @@ async function advance(id:string){
     if(waiting.length){
       checkAssets(p,state)
       const keys=settingsKeys(p)
-      if(waiting.some(s=>s.engine==='comfy')&&state.comfySettingsKey!==keys.comfySettingsKey||waiting.some(s=>s.engine==='flow')&&state.flowSettingsKey!==keys.flowSettingsKey)
-        throw new Error('O workflow ou modelo mudou. Atualize o plano de vídeos antes de iniciar.')
+      if(waiting.some(s=>s.engine==='comfy')&&state.comfySettingsKey!==keys.comfySettingsKey)
+        throw new Error('O modelo do LipSync mudou. '+(p.showId?'Gere de novo pelo botão do show.':'Confira o modelo no alto da tela e clique em "Continuar".'))
+      if(waiting.some(s=>s.engine==='flow')&&state.flowSettingsKey!==keys.flowSettingsKey)
+        throw new Error('O modelo de vídeo do Flow mudou. Confira o modelo no alto da tela e clique em "Continuar".')
       const engine=waiting.some(s=>s.engine==='comfy')?'comfy':'flow'
       const targets=waiting.filter(s=>s.engine===engine)
       if(engine==='comfy')await startComfy(p,state,targets)
@@ -654,6 +682,9 @@ export async function controlPreviewVideos(id:string,revision:number,action:Prev
     else if(state.status==='complete'||state.status==='failed')throw new Error('Use regenerar para as cenas desejadas.')
     // Continuar um pedido parcial do show continua só ele.
     if(only)state.only=only;else if(!p.showId)delete state.only
+    // Quem inicia ou continua acabou de confirmar o envio: as cenas que faltam usam o modelo escolhido agora.
+    // O show segue a receita da prova, e um lote do ComfyUI já aberto segue com o modelo dele.
+    adoptSettings(p,state,settingsKeys(p),!p.showId&&state.batch?.engine!=='comfy')
     alignEngines(p,state)
     checkAssets(p,state)
     if(state.batch?.id){

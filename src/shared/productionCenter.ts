@@ -63,7 +63,14 @@ export type ProductionArtworkView = ProductionArtwork & {
   reusedIn?: string
 }
 export type ProductionConversationLink = { id: string; name: string; url: string; provider: string; createdAt: string }
-export type ProductionPublicationDraft = { title: string; description: string; tags: string; notes: string }
+export type ProductionPublicationDraft = {
+  title: string
+  description: string
+  tags: string
+  notes: string
+  /** URL opcional do videoclipe completo publicado no YouTube (usada na associação de vídeo relacionado dos Shorts). */
+  youtubeUrl?: string
+}
 export type ProductionCenterData = {
   flowProjectId: string | null; editorProjectId: string | null
   artworks: ProductionArtwork[]; primaryThumbnailId: string | null; primaryCoverId: string | null

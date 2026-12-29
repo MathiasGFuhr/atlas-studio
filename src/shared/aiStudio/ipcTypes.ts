@@ -1,3 +1,4 @@
+import type { AtlasAiProviderId } from '../ai/providers'
 import type {
   AiStudioApproval,
   AiStudioApprovalStatus,
@@ -1423,8 +1424,10 @@ export interface InterpretArtistSheetInput {
   sheetRole: 'character_sheet' | 'band_sheet'
   /** Opcional: dica manual de quantidade de integrantes/ângulos caso a prancha não tenha divisórias visíveis. */
   expectedCount?: number | null
-  /** Opcional: ativa análise visual semântica multimodal (Antigravity) quando conectada para refinar classificações/regiões sem legendas. */
+  /** Opcional: ativa análise visual semântica multimodal pela IA escolhida quando conectada para refinar classificações/regiões sem legendas. */
   useSemanticVision?: boolean
+  /** Provedor de IA escolhido pelo usuário para a visão semântica (padrão global do Atlas se omitido). */
+  provider?: AtlasAiProviderId | null
 }
 
 export interface SaveManualSheetCropInput {

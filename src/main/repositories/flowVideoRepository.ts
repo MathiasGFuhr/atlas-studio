@@ -1136,8 +1136,22 @@ export const flowVideoRepository = {
       flow_project_id: string | null
       flow_project_title: string | null
     }>
+    const remoteIdsByProject = new Map<string, Set<string>>()
+    const remoteTitleByProject = new Map<string, string | null>()
     for (const row of batchRows) {
       if (!flowProjectIds.has(row.project_id)) continue
+      const fid = row.flow_project_id?.trim() || null
+      if (fid) {
+        let set = remoteIdsByProject.get(row.project_id)
+        if (!set) {
+          set = new Set<string>()
+          remoteIdsByProject.set(row.project_id, set)
+        }
+        set.add(fid)
+        if (!remoteTitleByProject.has(row.project_id) && row.flow_project_title?.trim()) {
+          remoteTitleByProject.set(row.project_id, row.flow_project_title.trim())
+        }
+      }
       if (!map.has(row.project_id)) {
         const entry = ensure(row.project_id)
         entry.activeBatchStatus = (row.status as FlowVideoBatchRunState) || 'idle'
@@ -1146,9 +1160,17 @@ export const flowVideoRepository = {
           row.flow_project_mode === 'automatic' || row.flow_project_mode === 'automatic_review'
             ? row.flow_project_mode
             : 'unspecified'
-        entry.flowProjectId = row.flow_project_id ?? null
+        entry.flowProjectId = fid
         entry.flowProjectTitle = row.flow_project_title ?? null
       }
+    }
+    for (const [pid, ids] of remoteIdsByProject) {
+      if (ids.size !== 1) continue
+      const entry = map.get(pid)
+      if (!entry || entry.flowProjectId) continue
+      entry.flowProjectId = [...ids][0]!
+      entry.flowProjectMode = 'existing'
+      entry.flowProjectTitle = entry.flowProjectTitle ?? remoteTitleByProject.get(pid) ?? null
     }
 
     const sceneCounts = db

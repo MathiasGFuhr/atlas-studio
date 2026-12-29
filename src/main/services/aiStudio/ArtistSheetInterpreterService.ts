@@ -353,7 +353,9 @@ export class ArtistSheetInterpreterService {
     expectedPoses?: number | null
     useSemanticVision?: boolean
     preserveManualCrops?: ExtractedSheetCropItem[]
+    visionAnalyzer?: SheetSemanticVisionAnalyzer | null
   }): Promise<CharacterSheetInterpretationOutput> {
+    const activeVisionAnalyzer = params.visionAnalyzer !== undefined ? params.visionAnalyzer : this.visionAnalyzer
     const resolved = path.resolve(params.sourcePath)
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
       throw new Error(`Prancha CharacterSheet não encontrada em disco: ${resolved}`)
@@ -576,9 +578,9 @@ export class ArtistSheetInterpreterService {
           }
         })
 
-        // Opcional: refino semântico multimodal via Antigravity (0 créditos Flow) quando solicitado
-        if (params.useSemanticVision && this.visionAnalyzer) {
-          const refined = await this.visionAnalyzer.refineDetectedPanels({
+        // Opcional: refino semântico multimodal pela IA selecionada (0 créditos Flow) quando solicitado
+        if (params.useSemanticVision && activeVisionAnalyzer) {
+          const refined = await activeVisionAnalyzer.refineDetectedPanels({
             sourcePath: resolved,
             sourceWidth: origW,
             sourceHeight: origH,
@@ -691,9 +693,9 @@ export class ArtistSheetInterpreterService {
         origW / origH >= 1.5 &&
         plan.poses[0]!.poseBox.width * plan.poses[0]!.poseBox.height > 0.78
 
-      if (isSingleFullBoardCollapse && params.useSemanticVision && this.visionAnalyzer) {
+      if (isSingleFullBoardCollapse && params.useSemanticVision && activeVisionAnalyzer) {
         // Layout irregular sem divisórias geométricas: tenta descoberta semântica multimodal!
-        const discovered = await this.visionAnalyzer.discoverRegionsOnSheet({
+        const discovered = await activeVisionAnalyzer.discoverRegionsOnSheet({
           sourcePath: resolved,
           sourceWidth: origW,
           sourceHeight: origH,

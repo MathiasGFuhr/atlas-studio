@@ -2,6 +2,26 @@ import type { ChannelVideo, ProjectType } from './types'
 import type { ContentLanguageSource } from './shortsLanguage'
 import type { ShortsFramingSample, ShortsFramingSettings } from './shortsFraming'
 import type { ShortsLogoSettings } from './shortsLogo'
+import type {
+  ShortExcerptAnalysis,
+  ShortMetadataPackage,
+  ShortRelatedVideoLink,
+  ShortResearchSummary,
+  ShortTitleOption,
+  ShortTitleStrategy,
+} from './shortsMetadata'
+
+export type {
+  ShortExcerptAnalysis,
+  ShortMetadataPackage,
+  ShortRelatedVideoLink,
+  ShortResearchSummary,
+  ShortTitleOption,
+  ShortTitleReview,
+  ShortTitleStrategy,
+  ShortTitleValidationChecks,
+  ShortsResearchCache,
+} from './shortsMetadata'
 
 export type { ShortsLogoPosition, ShortsLogoSettings } from './shortsLogo'
 export {
@@ -140,6 +160,12 @@ export interface ShortsClip {
   /** Identidade explícita do corte criado no editor (mesmo sem projeto musical). */
   publicationChannelId?: string
   publicationSongTitle?: string
+  /** Contexto preservado da direção criativa do Editor (gancho visual, ideia e CTA de encerramento). */
+  directionIdea?: string
+  directionHook?: string
+  visualCta?: string
+  /** Opções de título por estratégia, recomendação, pesquisa e vínculo com o videoclipe completo. */
+  metadata?: ShortMetadataPackage | null
   focusStrategy: ShortsFocusStrategy
   /** URL atlas-media do frame deste corte, gerada na apresentação. */
   posterUrl?: string | null
@@ -163,6 +189,8 @@ export interface ShortsPublicationInput {
   scheduledDate: string
   title: string
   description: string
+  /** Opcional: URL do videoclipe completo no YouTube para associação como vídeo relacionado quando disponível. */
+  relatedVideoYoutubeUrl?: string | null
 }
 
 export interface ShortsPublicationDraft {
@@ -175,6 +203,16 @@ export interface ShortsPublicationDraft {
   description: string
   exportedPath: string
   copySource?: ShortsClip['copySource']
+  /** 5 estratégias geradas para este Short com recomendação e revisão editorial. */
+  titleOptions?: ShortTitleOption[]
+  recommendedTitle?: string | null
+  recommendedStrategy?: ShortTitleStrategy | null
+  recommendedReason?: string | null
+  excerptAnalysis?: ShortExcerptAnalysis | null
+  research?: ShortResearchSummary | null
+  relatedVideo?: ShortRelatedVideoLink | null
+  limitations?: string[]
+  provider?: string | null
   /** Idioma efetivo resolvido para geração dos textos deste Short. */
   contentLanguage?: string
   /** Idioma detectado automaticamente (ignorando override manual). */
@@ -213,11 +251,24 @@ export interface ShortsEditorialContext {
   languageName: string
   languageSource: ContentLanguageSource
   languageConfidence: number
+  projectId?: string
+  channelId?: string
   channelName?: string
   artistName?: string
   songTitle?: string
   /** Letra completa da música vinculada (usada como referência de tema/idioma quando o recorte não tem legenda temporal). */
   songLyrics?: string
+  channelDescription?: string
+  projectDescription?: string
+  formationType?: 'solo' | 'band'
+  genres?: string[]
+  artistNotes?: string
+  bandNotes?: string
+  musicalStyleNotes?: string
+  equipmentNotes?: string
+  fullVideoTitle?: string
+  fullVideoContext?: string
+  relatedVideo?: ShortRelatedVideoLink | null
   sourceName: string
 }
 
@@ -287,6 +338,8 @@ export interface ShortsAnalyzeInput {
   allowExternalVideoAnalysis?: boolean
   modelDecision?: ShortsModelDecision
   modelOverride?: string | null
+  /** IA escolhida pelo usuário para análise do vídeo, seleção de trechos e textos. */
+  provider?: import('./ai/providers').AtlasAiProviderId | null
 }
 
 export interface ShortsExportInput {
@@ -455,7 +508,75 @@ export function normalizeShortsClip(value: unknown, fallbackIndex = 1): ShortsCl
       ? { copySource: record.copySource } : {}),
     ...(asText(record.publicationChannelId) ? { publicationChannelId: asText(record.publicationChannelId) } : {}),
     ...(asText(record.publicationSongTitle) ? { publicationSongTitle: asText(record.publicationSongTitle) } : {}),
+    ...(asText(record.directionIdea) ? { directionIdea: asText(record.directionIdea) } : {}),
+    ...(asText(record.directionHook) ? { directionHook: asText(record.directionHook) } : {}),
+    ...(asText(record.visualCta) ? { visualCta: asText(record.visualCta) } : {}),
+    ...(normalizeShortMetadataPackage(record.metadata)
+      ? { metadata: normalizeShortMetadataPackage(record.metadata) }
+      : {}),
     focusStrategy: isShortsFocusStrategy(record.focusStrategy) ? record.focusStrategy : 'center',
+  }
+}
+
+function normalizeShortMetadataPackage(value: unknown): ShortMetadataPackage | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const rawOptions = Array.isArray(record.titleOptions) ? record.titleOptions : []
+  const titleOptions: ShortTitleOption[] = []
+  for (const item of rawOptions) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as Record<string, unknown>
+    const title = asText(row.title)
+    const strategy = row.strategy as ShortTitleStrategy
+    if (
+      !title ||
+      ![
+        'emotional_hook',
+        'curiosity',
+        'musical_impact',
+        'narrative_personality',
+        'organic_discovery',
+      ].includes(strategy)
+    ) {
+      continue
+    }
+    titleOptions.push({
+      strategy,
+      title,
+      angle: asText(row.angle),
+      reason: asText(row.reason),
+      ...(row.recommended === true ? { recommended: true } : {}),
+      ...(row.review && typeof row.review === 'object' ? { review: row.review as ShortTitleOption['review'] } : {}),
+    })
+  }
+  const recommendedTitle = asText(record.recommendedTitle) || titleOptions.find((o) => o.recommended)?.title || titleOptions[0]?.title || ''
+  if (!titleOptions.length && !record.relatedVideo && !record.excerptAnalysis) return null
+  const recommendedStrategy =
+    typeof record.recommendedStrategy === 'string' &&
+    ['emotional_hook', 'curiosity', 'musical_impact', 'narrative_personality', 'organic_discovery'].includes(
+      record.recommendedStrategy,
+    )
+      ? (record.recommendedStrategy as ShortTitleStrategy)
+      : titleOptions.find((o) => o.recommended)?.strategy ?? titleOptions[0]?.strategy ?? null
+  return {
+    titleOptions,
+    recommendedTitle,
+    recommendedStrategy,
+    recommendedReason: asText(record.recommendedReason),
+    ...(record.excerptAnalysis && typeof record.excerptAnalysis === 'object'
+      ? { excerptAnalysis: record.excerptAnalysis as ShortExcerptAnalysis }
+      : {}),
+    ...(record.research && typeof record.research === 'object'
+      ? { research: record.research as ShortResearchSummary }
+      : {}),
+    ...(record.relatedVideo && typeof record.relatedVideo === 'object'
+      ? { relatedVideo: record.relatedVideo as ShortRelatedVideoLink }
+      : {}),
+    ...(Array.isArray(record.limitations)
+      ? { limitations: record.limitations.map((item) => asText(item)).filter(Boolean) }
+      : {}),
+    ...(asText(record.provider) ? { provider: asText(record.provider) } : {}),
+    generatedAt: asText(record.generatedAt) || new Date().toISOString(),
   }
 }
 

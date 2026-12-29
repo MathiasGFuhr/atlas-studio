@@ -215,7 +215,7 @@ import {
   exportMusicCutsToLipSync,
   type MusicCutLipSyncInput,
 } from '../services/audio/exportMusicCutsToLipSync'
-import type { ChatSendMessageRequest } from '../../shared/chat/types'
+import type { ChatAgentId, ChatSendMessageRequest } from '../../shared/chat/types'
 import type { AgentProviderId } from '../../shared/agents/types'
 import { ChatService } from '../services/chat/ChatService'
 import type { AgentModelCatalog } from '../services/agents/AgentModelCatalog'
@@ -247,6 +247,8 @@ import { isLiveDirectorManagedProject } from '../services/liveDirector/LiveDirec
 import { registerCreativeRuntimeHandlers } from './creativeRuntimeHandlers'
 import { registerLocalEnvironmentHandlers } from './localEnvironmentHandlers'
 import { registerAiModelsHandlers } from './aiModelsHandlers'
+import { getAtlasAiProvidersSnapshot } from '../services/production/releaseAi'
+import { analyzeQuickPromptWithAi, analyzeTitleWithAi } from '../services/production/titleAndPromptAi'
 import {
   deleteVoiceClip,
   getVoiceInputStatus,
@@ -362,11 +364,13 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.projects.productionGet, (_e, id: string, syncNamedArtworks?: boolean) => syncNamedArtworks === true ? productionCenterRepository.syncNamedArtworks(id) : productionCenterRepository.snapshot(id))
   ipcMain.handle(IPC.projects.productionMutate, (_e, id: string, action: ProductionCenterAction) => productionCenterRepository.mutate(id, action))
   ipcMain.handle(IPC.projects.productionImportArt, (_e, id: string, kind: ProductionArtworkKind, paths: string[]) => productionCenterRepository.importArtworks(id, kind, paths))
+  const aiModelsHub = registerAiModelsHandlers()
   const release = () => import('../services/production/releasePackageService')
-  const releaseDeps = { codexService, runtimeManager, claudeService, antigravityService }
-  ipcMain.handle(IPC.projects.releaseGet, async (_e, id: string) => (await release()).getRelease(id))
+  const releaseDeps = { codexService, runtimeManager, claudeService, antigravityService, aiModelsHub }
+  ipcMain.handle(IPC.projects.releaseGet, async (_e, id: string) => (await release()).getRelease(id, releaseDeps))
   ipcMain.handle(IPC.projects.releaseTexts, async (_e, id: string, request?: import('../../shared/releasePackage').ReleaseTextsRequest) => (await release()).generateReleaseTexts(id, releaseDeps, request))
   ipcMain.handle(IPC.projects.releaseSelectTitle, async (_e, id: string, title: string) => (await release()).selectReleaseTitle(id, title))
+  ipcMain.handle(IPC.projects.releaseGenres, async (_e, id: string, genres: string[]) => (await release()).setReleaseGenres(id, genres))
   ipcMain.handle(IPC.projects.releaseReferences, async (_e, id: string, paths: string[]) => (await release()).setReleaseReferences(id, paths))
   ipcMain.handle(IPC.projects.releaseArt, async (_e, id: string, request: import('../../shared/releasePackage').ReleaseArtRequest) => (await release()).generateReleaseArt(id, request, releaseDeps))
   ipcMain.handle(IPC.projects.releaseUseArt, async (_e, id: string, artId: string) => (await release()).applyReleaseArt(id, artId))
@@ -603,7 +607,7 @@ export function registerIpcHandlers(deps: {
   })
   ipcMain.handle(IPC.videos.analyzeTitle, async (_e, request: AnalyzeTitleRequest) => {
     try {
-      return await antigravityService.analyzeTitle(request)
+      return await analyzeTitleWithAi(request, releaseDeps)
     } catch (error) {
       throw error instanceof Error ? error : new Error('Não foi possível analisar o título.')
     }
@@ -762,11 +766,11 @@ export function registerIpcHandlers(deps: {
     IPC.antigravity.analyzeQuickPrompt,
     async (_e, request: AnalyzeQuickPromptRequest) => {
       try {
-        return await antigravityService.analyzeQuickPrompt(request)
+        return await analyzeQuickPromptWithAi(request, releaseDeps)
       } catch (error) {
         throw error instanceof Error
           ? error
-          : new Error('Não foi possível analisar com Antigravity.')
+          : new Error('Não foi possível analisar o prompt com IA.')
       }
     },
   )
@@ -1136,7 +1140,7 @@ export function registerIpcHandlers(deps: {
     return musicRepository.saveCaptions(id, cues, track.captionsLanguage ?? null)
   })
   ipcMain.handle(IPC.music.adviseCuts, async (_e, request: MusicAdviseRequest) => {
-    return adviseMusicCutsWithCodex(request, codexService)
+    return adviseMusicCutsWithCodex(request, releaseDeps)
   })
   ipcMain.handle(IPC.music.aiAutoCut, async (_e, request: MusicAiCutRequest) => {
     return planMusicCutsWithAntigravity(request, antigravityService)
@@ -1151,6 +1155,7 @@ export function registerIpcHandlers(deps: {
         optimizeOnly?: boolean
         forceRefreshInterpretation?: boolean
         applyToTimeline?: boolean
+        provider?: import('../../shared/ai/providers').AtlasAiProviderId | null
       },
     ) => {
       return runMusicIntelligenceAnalysis({
@@ -1162,6 +1167,8 @@ export function registerIpcHandlers(deps: {
           codexService,
           antigravityService,
         }),
+        provider: payload.provider ?? null,
+        aiDeps: releaseDeps,
         optimizeOnly: payload.optimizeOnly,
         forceRefreshInterpretation: payload.forceRefreshInterpretation,
         applyToTimeline: payload.applyToTimeline,
@@ -1351,6 +1358,7 @@ export function registerIpcHandlers(deps: {
     const job = await analyzeShortsJob({
       request,
       antigravity: antigravityService,
+      aiDeps: releaseDeps,
       catalog: agentModelCatalog,
       getWindow: getMainWindow,
     })
@@ -1382,13 +1390,15 @@ export function registerIpcHandlers(deps: {
   )
   ipcMain.handle(
     IPC.shorts.regenerateCopy,
-    async (_e, payload: { jobId: string; clipId: string; fields?: ShortsCopyFields; channelId?: string }) => {
+    async (_e, payload: { jobId: string; clipId: string; fields?: ShortsCopyFields; channelId?: string; provider?: import('../../shared/ai/providers').AtlasAiProviderId | null }) => {
       const job = await regenerateShortsClipCopy({
         jobId: payload.jobId,
         clipId: payload.clipId,
         fields: payload.fields === 'title' || payload.fields === 'description' ? payload.fields : 'all',
         channelId: payload.channelId,
+        provider: payload.provider ?? null,
         antigravity: antigravityService,
+        aiDeps: releaseDeps,
         getWindow: getMainWindow,
       })
       return presentShortsJob(job)
@@ -1682,6 +1692,7 @@ export function registerIpcHandlers(deps: {
   )
 
   ipcMain.handle(IPC.agents.getCapabilities, () => agentModelCatalog.getAll())
+  ipcMain.handle(IPC.agents.listProviders, () => getAtlasAiProvidersSnapshot(releaseDeps))
   ipcMain.handle(IPC.agents.refreshModels, (_e, provider?: AgentProviderId) =>
     provider ? agentModelCatalog.refresh(provider) : agentModelCatalog.refreshAll(),
   )
@@ -1702,7 +1713,7 @@ export function registerIpcHandlers(deps: {
         title?: string
         projectId?: string | null
         useProjectContext?: boolean
-        lastAgent?: 'codex' | 'antigravity' | null
+        lastAgent?: ChatAgentId | null
         modelOverride?: string | null
         effortOverride?: string | null
       },
@@ -1719,7 +1730,7 @@ export function registerIpcHandlers(deps: {
       patch: {
         projectId?: string | null
         useProjectContext?: boolean
-        lastAgent?: 'codex' | 'antigravity' | null
+        lastAgent?: ChatAgentId | null
         modelOverride?: string | null
         effortOverride?: string | null
       },
@@ -2219,8 +2230,8 @@ export function registerIpcHandlers(deps: {
     claudeService,
     codexService,
     antigravityService,
+    aiModelsHub,
   })))
-  const aiModelsHub = registerAiModelsHandlers()
   registerEditorHandlers(getMainWindow, {
     claudeService,
     codexService,
@@ -2232,6 +2243,7 @@ export function registerIpcHandlers(deps: {
     claudeService,
     codexService,
     antigravityService,
+    aiModelsHub,
   })
   registerCreativeRuntimeHandlers()
   registerLocalEnvironmentHandlers(getMainWindow)
@@ -2254,25 +2266,29 @@ export function registerIpcHandlers(deps: {
     codexService,
     runtimeManager,
     antigravityService,
+    aiModelsHub,
   })
   registerAtlasPreviewHandlers({
     claudeService,
     codexService,
     runtimeManager,
     antigravityService,
+    aiModelsHub,
   })
-  registerAtlasPreviewShowHandlers({ claudeService, codexService, runtimeManager, antigravityService })
+  registerAtlasPreviewShowHandlers({ claudeService, codexService, runtimeManager, antigravityService, aiModelsHub })
   registerLiveDirectorHandlers({
     claudeService,
     codexService,
     runtimeManager,
     antigravityService,
+    aiModelsHub,
   })
   registerCompilationHandlers({
     claudeService,
     codexService,
     runtimeManager,
     antigravityService,
+    aiModelsHub,
   })
   ipcHandlersRegistered = true
 }

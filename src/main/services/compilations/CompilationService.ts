@@ -27,6 +27,7 @@ import { localImageThumbUrl, localImageUrl } from '../media/localImageUrl'
 import { importChannelImage } from '../storage/channelMedia'
 import { sanitizeWindowsFolderName } from '../storage/projectFolders'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import type { AtlasAiProviderId } from '../../../shared/ai/providers'
 import { findThumbnailLibraryPrompt } from '../../../shared/libraryPromptLookup'
 import { extractDescriptionEditorialSnippet, isReleaseArtActive, RELEASE_ART_SIZE } from '../../../shared/releasePackage'
 import {
@@ -616,6 +617,7 @@ function collectRecentChannelDescriptions(channelId: string, excludeCompilationI
 export async function generateCompilationTexts(
   id: string,
   deps: NeuralChatRuntimeDeps,
+  options: { provider?: AtlasAiProviderId | null } = {},
 ): Promise<CompilationRecord> {
   return withBusy(id, 'texts', async () => {
     const compilation = requireCompilation(id)
@@ -660,6 +662,7 @@ export async function generateCompilationTexts(
       name: 'compilation-texts',
       schema: COMPILATION_TEXTS_SCHEMA,
       prompt,
+      ...(options.provider ? { provider: options.provider } : {}),
     })
 
     const rawTitles = Array.isArray(data.titles) ? data.titles : []
@@ -839,7 +842,7 @@ async function dispatchCompilationThumbs(compilationId: string, targetArtIds: st
 
 export async function generateCompilationThumbs(
   id: string,
-  request: { retryArtId?: string; confirmedPaidRun: boolean; uploadConsent: boolean },
+  request: { retryArtId?: string; provider?: AtlasAiProviderId | null; confirmedPaidRun: boolean; uploadConsent: boolean },
   deps: NeuralChatRuntimeDeps,
 ): Promise<CompilationRecord> {
   return withBusy(id, 'thumbs', async () => {
@@ -928,6 +931,7 @@ export async function generateCompilationThumbs(
       schema: COMPILATION_THUMBS_SCHEMA,
       images: recentThumbs,
       prompt,
+      ...(request.provider ? { provider: request.provider } : {}),
     })
 
     const rawList = Array.isArray(data.thumbnails) ? data.thumbnails : []

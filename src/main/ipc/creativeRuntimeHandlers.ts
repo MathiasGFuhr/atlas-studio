@@ -3,10 +3,14 @@
  * 100% aderente à auditoria `ipcRegistrationAudit.test.ts`.
  */
 
+import path from 'node:path'
 import { ipcMain } from 'electron'
 import { IPC } from '../../shared/types'
+import type { RemotionRenderRequest } from '../../shared/creativeRuntime/remotion'
 import type { StockSourceId } from '../../shared/creativeEngine/stockAndResearch'
 import type { StockApiProviderId } from '../../shared/creativeEngine/stockMediaConfig'
+import { editorRepository } from '../repositories/editorRepository'
+import { projectRepository } from '../repositories/projectRepository'
 import { defaultCreativeToolkitService } from '../services/creativeEngine/CreativeToolkitService'
 import {
   defaultStockFootageEngineService,
@@ -18,6 +22,7 @@ import { defaultDependencyManagerService } from '../services/creativeRuntime/Dep
 import { defaultCreativeJobQueueService } from '../services/creativeRuntime/CreativeJobQueueService'
 import { defaultDynamicMcpManagerService } from '../services/creativeRuntime/DynamicMcpManagerService'
 import { defaultCreativeCodeLabRuntimeService } from '../services/creativeRuntime/CreativeCodeLabRuntimeService'
+import { defaultRemotionCompositionEngine } from '../services/creativeRuntime/RemotionCompositionEngine'
 import { defaultMultiProjectCreativeScheduler } from '../services/creativeRuntime/MultiProjectCreativeScheduler'
 
 let registered = false
@@ -69,6 +74,74 @@ export function registerCreativeRuntimeHandlers(): void {
   ipcMain.handle(IPC.creativeRuntime.listReusableRecipes, () => {
     return defaultCreativeCodeLabRuntimeService.listReusableRecipes()
   })
+
+  ipcMain.handle(
+    IPC.creativeRuntime.listRemotionCompositions,
+    (_e, input: { editorProjectId: string; runId?: string }) => {
+      const editorProjectId = String(input?.editorProjectId ?? '').trim()
+      if (!editorProjectId) return []
+      return defaultRemotionCompositionEngine.listCompositions({
+        projectId: editorProjectId,
+        runId: input?.runId?.trim() || undefined,
+      })
+    },
+  )
+
+  ipcMain.handle(
+    IPC.creativeRuntime.getRemotionComposition,
+    (_e, input: { editorProjectId: string; compositionId: string; version?: number; runId?: string }) => {
+      const editorProjectId = String(input?.editorProjectId ?? '').trim()
+      const compositionId = String(input?.compositionId ?? '').trim()
+      if (!editorProjectId || !compositionId) return null
+      return defaultRemotionCompositionEngine.getComposition({
+        projectId: editorProjectId,
+        compositionId,
+        version: typeof input?.version === 'number' ? input.version : undefined,
+        runId: input?.runId?.trim() || undefined,
+      })
+    },
+  )
+
+  ipcMain.handle(
+    IPC.creativeRuntime.renderRemotionComposition,
+    async (_e, req: RemotionRenderRequest) => {
+      const editorProjectId = String(req?.editorProjectId ?? req?.projectId ?? '').trim()
+      if (!editorProjectId) {
+        throw new Error('Projeto do Editor obrigatório para renderizar composição Remotion.')
+      }
+      const authorizedInputRoots: string[] = []
+      const edProj = editorRepository.getProject(editorProjectId)
+      if (edProj?.musicProjectId) {
+        const musicProj = projectRepository.get(edProj.musicProjectId)
+        if (musicProj?.projectFolderPath) {
+          authorizedInputRoots.push(path.resolve(musicProj.projectFolderPath))
+        }
+      }
+      return defaultRemotionCompositionEngine.renderComposition(
+        {
+          ...req,
+          projectId: editorProjectId,
+          editorProjectId,
+        },
+        { authorizedInputRoots },
+      )
+    },
+  )
+
+  ipcMain.handle(
+    IPC.creativeRuntime.deleteRemotionComposition,
+    (_e, input: { editorProjectId: string; compositionId: string; version?: number; runId?: string }) => {
+      const editorProjectId = String(input?.editorProjectId ?? '').trim()
+      const compositionId = String(input?.compositionId ?? '').trim()
+      if (!editorProjectId || !compositionId) return { deleted: 0 }
+      return defaultRemotionCompositionEngine.deleteComposition({
+        projectId: editorProjectId,
+        compositionId,
+        version: typeof input?.version === 'number' ? input.version : undefined,
+        runId: input?.runId?.trim() || undefined,
+      })
+    },
+  )
 
   // --- Bancos de Mídia Externos & Acervo Pessoal (credenciais DPAPI exclusivas do Main) ---
   const parseApiProvider = (raw: unknown): StockApiProviderId => {

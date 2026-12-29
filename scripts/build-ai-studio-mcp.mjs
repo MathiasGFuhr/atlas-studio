@@ -40,7 +40,41 @@ const electronStandaloneShimPlugin = {
         export const BrowserWindow = {
           getAllWindows: () => [],
         }
-        export default { app, safeStorage, BrowserWindow }
+        export const dialog = {
+          showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+          showSaveDialog: async () => ({ canceled: true, filePath: undefined }),
+          showMessageBox: async () => ({ response: 0 }),
+        }
+        export const nativeImage = {
+          createFromPath: () => ({ isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }), toPNG: () => Buffer.alloc(0) }),
+          createFromBuffer: () => ({ isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }), toPNG: () => Buffer.alloc(0) }),
+          createEmpty: () => ({ isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }), toPNG: () => Buffer.alloc(0) }),
+        }
+        export const shell = {
+          openExternal: async () => undefined,
+          openPath: async () => '',
+          showItemInFolder: () => undefined,
+          trashItem: async () => undefined,
+        }
+        export class Notification {
+          static isSupported() { return false }
+          show() {}
+        }
+        export const ipcMain = {
+          handle: () => undefined,
+          handleOnce: () => undefined,
+          on: () => undefined,
+          once: () => undefined,
+          removeHandler: () => undefined,
+        }
+        export const net = {
+          fetch: (...args) => globalThis.fetch(...args),
+        }
+        export const protocol = {
+          registerSchemesAsPrivileged: () => undefined,
+          handle: () => undefined,
+        }
+        export default { app, safeStorage, BrowserWindow, dialog, nativeImage, shell, Notification, ipcMain, net, protocol }
       `,
       loader: 'js',
     }))

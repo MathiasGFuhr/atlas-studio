@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { initDatabase } from './db/database'
 import { registerIpcHandlers } from './ipc/handlers'
+import { getSharedAiModelsHub } from './ipc/aiModelsHandlers'
 import { registerMusicInboxHandlers } from './ipc/musicInboxHandlers'
 import { CodexService } from './services/codex/CodexService'
 import { CodexRuntimeManager } from './services/codex/CodexRuntimeManager'
@@ -160,6 +161,8 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
     codexService,
     runtimeManager,
     antigravityService,
+    claudeService,
+    aiModelsHub: getSharedAiModelsHub(),
     getMainWindow,
   })
 

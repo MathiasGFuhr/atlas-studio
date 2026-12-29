@@ -6,6 +6,13 @@ import type {
 } from '../shorts'
 import { formatShortsTimecode, normalizeHashtags } from '../shorts'
 import { contentLanguagePromptBlock } from '../shortsLanguage'
+import {
+  curateShortHashtags,
+  detectGenericShortTitleReason,
+  SHORTS_TITLE_STRATEGIES,
+  type ShortTitleOption,
+  type ShortTitleStrategy,
+} from '../shortsMetadata'
 
 export interface ShortsCopyClipInput {
   index: number
@@ -27,6 +34,9 @@ export interface ShortsCopyClipInput {
   watchedClip?: boolean
   rejectedTitle?: string
   rejectedDescription?: string
+  directionIdea?: string
+  directionHook?: string
+  visualCta?: string
 }
 
 export interface ShortsAiCopy {
@@ -35,6 +45,9 @@ export interface ShortsAiCopy {
   description: string
   hashtags: string[]
   hook?: string
+  titleOptions?: ShortTitleOption[]
+  recommendedStrategy?: ShortTitleStrategy | null
+  recommendedReason?: string
 }
 
 export const SHORTS_COPY_FAIL_MESSAGE = 'O Antigravity não devolveu título e descrição válidos.'
@@ -459,11 +472,15 @@ function copyFromClipContext(input: {
 
 export function groundShortsCopy(
   copy: ShortsAiCopy,
-  input: { transcript: TranscriptCue[]; songTitle?: string },
+  input: { transcript: TranscriptCue[]; songTitle?: string; artistName?: string },
 ): ShortsAiCopy {
   const lines = usableSpeechLines(input.transcript)
+  const genericReason = detectGenericShortTitleReason(copy.title, {
+    songName: input.songTitle ?? '',
+    artistName: input.artistName ?? '',
+  })
   if (lines.length === 0) {
-    const rawTitle = copy.title.trim()
+    const rawTitle = genericReason ? '' : copy.title.trim()
     const rawDescription = copy.description.trim()
     const title = looksLikeCutAnalysisCopy(rawTitle)
       ? extractViewerTheme(rawTitle)
@@ -482,7 +499,7 @@ export function groundShortsCopy(
     }
   }
   const local = clickableCopyFromSpeech(input.transcript, input.songTitle)
-  const titleOk = titleIsGrounded(copy.title, lines, input.songTitle)
+  const titleOk = !genericReason && titleIsGrounded(copy.title, lines, input.songTitle)
   const descriptionOk = descriptionIsGrounded(copy.description, lines)
   return {
     ...copy,
@@ -506,9 +523,10 @@ export function fallbackShortsCopy(input: {
       index: input.index,
       title: local.title,
       description: local.description || local.title,
-      hashtags: normalizeHashtags(
-        [input.artistName, input.songTitle].filter((item): item is string => Boolean(item?.trim())),
-      ).slice(0, 5),
+      hashtags: curateShortHashtags([], {
+        artistName: input.artistName,
+        songName: input.songTitle,
+      }),
       hook: local.title,
     }
   }
@@ -619,6 +637,12 @@ export function buildShortsCopiesPrompt(input: {
     input.editorial.channelName ? `canal: ${input.editorial.channelName}` : '',
     input.editorial.artistName ? `artistName: ${input.editorial.artistName}` : '',
     input.editorial.songTitle ? `songTitle: ${input.editorial.songTitle}` : '',
+    input.editorial.genres?.length ? `generoMusical: ${input.editorial.genres.join(', ')}` : '',
+    input.editorial.formationType ? `formacao: ${input.editorial.formationType === 'band' ? 'banda' : 'artista solo'}` : '',
+    input.editorial.musicalStyleNotes ? `estiloMusical: ${input.editorial.musicalStyleNotes.slice(0, 400)}` : '',
+    input.editorial.artistNotes ? `identidadeDoArtista: ${input.editorial.artistNotes.slice(0, 400)}` : '',
+    input.editorial.fullVideoTitle ? `videoclipeCompleto: "${input.editorial.fullVideoTitle}"` : '',
+    input.editorial.fullVideoContext ? `contextoDoVideoclipe: ${input.editorial.fullVideoContext.slice(0, 400)}` : '',
     `arquivoOriginal: ${input.fileName}`,
     `contentLanguage: ${contentLanguage || 'und'}`,
     `languageName: ${languageName}`,
@@ -696,6 +720,9 @@ export function buildShortsCopiesPrompt(input: {
     '- se houver 5 Shorts, quero 5 títulos realmente diferentes, cada um com palavras daquele trecho',
     '- proibido repetir o mesmo título ou variar só um adjetivo',
     '- proibido "Nome da música: abertura/clima/instrumento"',
+    '- PROIBIDO gerar título usando somente o nome do artista e o nome da música',
+    '- PROIBIDO estruturas genéricas ou paráfrases equivalentes: "Artist shares a piece of Song", "Listen to this excerpt", "Discover the new song", "A special moment with Artist", "Artist presents a look at Song"',
+    `- considere as 5 estratégias de Shorts (${SHORTS_TITLE_STRATEGIES.map((s) => s.label).join(', ')}) e entregue o mais forte para o trecho real`,
     `- proibido títulos genéricos como: ${GENERIC_TITLE_HINTS.map((item) => `"${item}"`).join(', ')}`,
     '',
     'Regras de descrição (texto do YouTube Short, para o espectador):',

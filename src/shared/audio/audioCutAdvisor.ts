@@ -1,4 +1,5 @@
 import { extractJsonValue } from '../extractJson'
+import type { AtlasAiProviderId } from '../ai/providers'
 import type { AutoCutPreset, MusicSegment } from '../musicAnalysis'
 import { makeSegment, segmentsFromTimes, sortCuts, fitCutsToExactDuration } from './audioCutService'
 import type { CutCandidate, MusicAnalysisSummary } from './audioAnalysisService'
@@ -15,6 +16,8 @@ export interface MusicAdviseRequest {
   candidates: CutCandidate[]
   requestedMode: MusicAdviseMode
   inputKind: 'analysis-summary'
+  /** IA escolhida pelo usuário para decidir os cortes editoriais. */
+  provider?: AtlasAiProviderId | null
 }
 
 export interface CodexCutChoice {

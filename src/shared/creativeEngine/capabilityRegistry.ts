@@ -154,7 +154,6 @@ const FORBIDDEN_ADAPTER_PATTERNS = [
   /execute_ffmpeg/i,
   /shell_exec/i,
   /arbitrary_cmd/i,
-  /remotion/i,
   /essentia/i,
   /youtube_rip/i,
 ]

@@ -5,11 +5,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
 import { getUserDataPath } from '../../paths'
 import { projectRepository } from '../../repositories/projectRepository'
-import { musicRepository } from '../../repositories/musicRepository'
 import { channelRepository } from '../../repositories/channelRepository'
 import { channelLinksRepository } from '../../repositories/channelLinksRepository'
 import { quickPromptRepository } from '../../repositories/quickPromptRepository'
 import { productionCenterRepository } from '../../repositories/productionCenterRepository'
+import { editorRepository } from '../../repositories/editorRepository'
 import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { flowVideoRepository } from '../../repositories/flowVideoRepository'
 import { flowVideoQueueService } from '../flow/video/FlowVideoQueueService'
@@ -21,19 +21,31 @@ import { extractBinaryImageDimensions } from '../aiStudio/referenceTransportOpti
 import { localImageThumbUrl } from '../media/localImageUrl'
 import { sharedPromptService } from '../quickPrompts/sharedPromptService'
 import { sanitizeWindowsFolderName } from '../storage/projectFolders'
-import { neuralReleaseMemories, runReleaseAi, verifyYoutubeExamples } from './releaseAi'
+import { neuralReleaseMemories, runReleaseAi } from './releaseAi'
+import { thumbWorkDir, type ThumbSubject } from './thumbnailDirector'
+import { chooseCandidateFrames, montageFrames, videoFrames } from './thumbnailFrames'
+import { finishThumbs, startThumbs, type ThumbPorts } from './thumbnailRun'
+import { forgetReleaseEvidence, readChannelLearning, readReleaseEvidence, saveArtistGenres } from './releaseEvidence'
+import { buildProfile, researchIsFresh, researchReferences, writeDescription, writeTitles, type StrategyInput } from './releaseStrategist'
+import { readOwnChannelResults } from './youtubeSignals'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import type { AtlasAiProviderId } from '../../../shared/ai/providers'
 import { findThumbnailLibraryPrompt, findTitleLibraryPrompt } from '../../../shared/libraryPromptLookup'
 import { contentLanguagePromptBlock, resolveContentLanguage } from '../../../shared/shortsLanguage'
 import type { ProductionArtworkKind } from '../../../shared/productionCenter'
 import type { Project } from '../../../shared/types'
-import { RELEASE_ART_SCHEMAS, RELEASE_ART_SIZE, RELEASE_DESCRIPTION_SCHEMA, RELEASE_RESEARCH_SCHEMA, RELEASE_TITLES_SCHEMA, RELEASE_TRANSLATION_SCHEMA, buildReleaseTranslationPrompt, withTranslations, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, buildReleaseTitlesPrompt, composeReleaseDescription, extractDescriptionEditorialSnippet, isReleaseArtActive,
-  matchReleaseTitle, normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTitles, releaseImagePrompt, selectedReleaseTitle,
-  type ReleaseArt, type ReleaseArtRequest, type ReleaseContext, type ReleaseReference, type ReleaseResearch, type ReleaseStage, type ReleaseTexts, type ReleaseTextsRequest, type ReleaseUseResult, type ReleaseView } from '../../../shared/releasePackage'
+import { isThumbProposal, thumbStateView, type ThumbProposal } from '../../../shared/thumbnailEngine'
+import { RELEASE_COVER_SCHEMA, RELEASE_ART_SIZE, RELEASE_TRANSLATION_SCHEMA, buildReleaseTranslationPrompt, withTranslations, artistBlock, buildReleaseCoverPrompt, composeReleaseDescription, extractDescriptionEditorialSnippet, isReleaseArtActive,
+  matchReleaseTitle, normalizeReleaseCovers, releaseCoverImagePrompt, releaseThumbStyleLabel, selectedReleaseTitle,
+  type ReleaseArt, type ReleaseArtRequest, type ReleaseReference, type ReleaseResearch, type ReleaseStage, type ReleaseTexts, type ReleaseTextsRequest, type ReleaseUseResult, type ReleaseView } from '../../../shared/releasePackage'
+import { EMPTY_RELEASE_LEARNING, type ReleaseLearning, type ReleaseProfile } from '../../../shared/releaseStrategy'
 
-type State = { texts: ReleaseTexts | null; research: ReleaseResearch | null; rejectedTitles: string[]; rejectedDescriptions?: string[]; art: ReleaseArt[]; references: string[]; flowProjectId: string | null; flowBatchId: string | null }
-const RESEARCH_TTL = 3 * 86_400_000
+type State = { texts: ReleaseTexts | null; research: ReleaseResearch | null; rejectedTitles: string[]; rejectedDescriptions?: string[]; art: ReleaseArt[]; references: string[]; flowProjectId: string | null; flowBatchId: string | null; profile?: ReleaseProfile | null; learning?: ReleaseLearning; researchLimitations?: string[]; thumbProvider?: AtlasAiProviderId | null }
 const KEY = 'release_package:v1:'
+/** Nome da referência que traz os músicos; as demais mostram o cantor. */
+const BAND_SHEET = 'Ficha da banda'
+/** O Flow aceita poucas referências por imagem; a thumb ainda leva a banda e os quadros do clipe. */
+const MAX_THUMB_FACES = 4
 const IMAGE = /\.(png|jpe?g|webp)$/i
 type Busy = { stage: ReleaseStage; kind: ProductionArtworkKind | null }
 const busy = new Map<string, Busy>()
@@ -67,11 +79,6 @@ async function exclusive<T>(id: string, now: Busy, task: () => Promise<T>): Prom
 function channelLanguageOf(channelId: string | null | undefined): string | null {
   const channel = channelId ? channelRepository.get(channelId) : null
   return channel?.language || (channel?.description ?? null)
-}
-function lyricsOf(project: Project): { lyrics: string; captionsLanguage: string | null } {
-  const tracks = musicRepository.list({ projectId: project.id })
-  const captioned = tracks.find(t => t.captions?.length)
-  return { lyrics: project.songLyrics?.trim() || captioned?.captions.map(c => c.text.trim()).filter(Boolean).join('\n') || '', captionsLanguage: captioned?.captionsLanguage ?? null }
 }
 function names(project: Project) {
   const cast = readArtistCastForChannel(project.channelId)
@@ -107,17 +114,17 @@ function recentDescriptionsOf(project: Project): string[] {
   return list.slice(0, 6)
 }
 function languageOf(project: Project, recentTitles: readonly string[]) {
-  const { lyrics, captionsLanguage } = lyricsOf(project)
+  const { evidence, captionsLanguage } = readReleaseEvidence(project)
   return resolveContentLanguage({
-    transcriptLanguage: captionsLanguage, transcriptText: project.songLyrics?.trim() ? '' : lyrics, lyricsText: project.songLyrics?.trim() ?? '',
+    transcriptLanguage: captionsLanguage, transcriptText: evidence.lyrics?.origin === 'transcribed' ? evidence.lyrics.text : '', lyricsText: evidence.lyrics?.origin === 'official' ? evidence.lyrics.text : '',
     title: project.name.trim(), channelLanguage: channelLanguageOf(project.channelId), channelHistoryText: recentTitles.join(' '),
   })
 }
-async function context(project: Project): Promise<ReleaseContext & { memoriesUsed: number; language: string }> {
+async function context(project: Project): Promise<StrategyInput & { memoriesUsed: number }> {
   const { cast, artistName, songName } = names(project)
   if (!artistName) throw new Error('Vincule o cantor em Editar projeto antes de gerar.')
   const channel = project.channelId ? channelRepository.get(project.channelId) : null
-  const { lyrics } = lyricsOf(project), recentTitles = recentTitlesOf(project), recentDescriptions = recentDescriptionsOf(project), language = languageOf(project, recentTitles)
+  const { evidence } = readReleaseEvidence(project), recentTitles = recentTitlesOf(project), recentDescriptions = recentDescriptionsOf(project), language = languageOf(project, recentTitles)
   const memories = await neuralReleaseMemories(project.id, `títulos, descrições, thumbnails e capas para ${songName}, de ${artistName}`)
   const isBand = cast?.formationType === 'band'
   const bandMembersLine = isBand && cast?.bandMembers?.length
@@ -127,7 +134,7 @@ async function context(project: Project): Promise<ReleaseContext & { memoriesUse
     ? [bandMembersLine, cast?.bandSheetSummary ? `Visual da ficha da banda: ${cast.bandSheetSummary}` : ''].filter(Boolean).join('\n')
     : ''
   return {
-    songName, artistName, lyrics, recentTitles, recentDescriptions,
+    songName, artistName, evidence, lyrics: evidence.lyrics?.text ?? '', recentTitles, recentDescriptions,
     channelDescription: channel?.description?.trim() ?? '',
     projectDescription: project.description?.trim() ?? '',
     formationType: cast?.formationType,
@@ -150,7 +157,7 @@ async function masterPrompt(projectId: string, kind: 'title' | 'thumb'): Promise
 
 function references(project: Project, state: State): ReleaseReference[] {
   const cast = readArtistCastForChannel(project.channelId)
-  const artist = [[cast?.characterSheetPath, 'Ficha do artista'], [cast?.primaryPhotoPath, 'Foto oficial'], [cast?.formationType === 'band' ? cast.bandSheetPath : null, 'Ficha da banda']] as const
+  const artist = [[cast?.characterSheetPath, 'Ficha do artista'], [cast?.primaryPhotoPath, 'Foto oficial'], [cast?.formationType === 'band' ? cast.bandSheetPath : null, BAND_SHEET]] as const
   const seen = new Set<string>(), result: ReleaseReference[] = []
   const add = (file: string | null | undefined, name: string, source: ReleaseReference['source']) => {
     if (!isFile(file) || seen.has(path.resolve(file).toLowerCase())) return
@@ -166,10 +173,17 @@ function sync(id: string): State {
   const state = read(id)
   let changed = false
   for (const art of state.art) {
+    // Depois da fotografia, a thumb segue por conta do Atlas: o Flow não muda mais o andamento dela.
+    if (art.thumb && art.thumb.step !== 'photo') continue
     if (art.status === 'held' || !art.flowSceneId || (art.status === 'ready' && isFile(art.filePath))) continue
     const scene = flowVideoRepository.getScene(art.flowSceneId)
     const own = scene && scene.projectId === state.flowProjectId ? scene : null
     const asset = own?.assets.find(a => a.kind === 'generated_image' && a.approvalStatus !== 'rejected' && isFile(a.filePath))
+    if (art.thumb && asset) {
+      art.thumb = { ...art.thumb, step: 'finish', photo: asset.filePath }; art.status = 'running'; delete art.error
+      changed = true
+      continue
+    }
     const status = resolveRemoteImageStatus(own, Boolean(asset), dispatching.has(id), true, art.status)
     // "ready" só vale com o arquivo no disco.
     const next = status === 'ready' && !asset ? 'uncertain' : status
@@ -192,9 +206,14 @@ function savedPublicationTitleOf(project: Project): string {
   } catch { /* configuração antiga inválida não interfere no pacote */ }
   return project.scheduledVideoTitle?.trim() ?? ''
 }
-export const getRelease = (id: string): ReleaseView => view(id, busy.get(id) ?? null)
+/** Com `deps`, retoma as thumbs que ficaram no meio do caminho, como depois de reabrir o Atlas. */
+export function getRelease(id: string, deps?: NeuralChatRuntimeDeps): ReleaseView {
+  const current = view(id, busy.get(id) ?? null)
+  if (deps && current.art.some(a => a.thumb && a.thumb.step !== 'done' && isReleaseArtActive(a.status))) finishInBackground(id, deps, undefined, read(id).thumbProvider)
+  return current
+}
 function view(id: string, now: Busy | null): ReleaseView {
-  const project = requireProject(id), state = sync(id), { artistName, songName } = names(project), links = channelLinksRepository.get(project.channelId)
+  const project = requireProject(id), state = sync(id), { artistName, songName } = names(project), { evidence } = readReleaseEvidence(project), links = channelLinksRepository.get(project.channelId)
   const resolvedTexts = state.texts ? (() => {
     const { selectedTitle: storedSelected, ...rest } = state.texts
     const matched = matchReleaseTitle(rest.titles, storedSelected) ?? matchReleaseTitle(rest.titles, savedPublicationTitleOf(project))
@@ -202,82 +221,88 @@ function view(id: string, now: Busy | null): ReleaseView {
       ...rest,
       ...(matched ? { selectedTitle: matched.title } : {}),
       // A letra publicada é só a cadastrada; a transcrição automática pode ter erros.
-      description: composeReleaseDescription(rest, { artistName, links, lyrics: project.songLyrics?.trim() ?? '', language: rest.language ?? languageOf(project, recentTitlesOf(project)).contentLanguage }),
+      description: composeReleaseDescription(rest, { artistName, links, lyrics: project.songLyrics?.trim() ?? '', credits: evidence.credits, language: rest.language ?? languageOf(project, recentTitlesOf(project)).contentLanguage }),
     }
   })() : null
   return {
-    projectId: id, stage: now?.stage ?? null, stageKind: now?.kind ?? null, research: state.research, songName, artistName, links, hasLyrics: Boolean(lyricsOf(project).lyrics), references: references(project, state),
+    projectId: id, stage: now?.stage ?? null, stageKind: now?.kind ?? null, research: state.research, songName, artistName, links, hasLyrics: Boolean(evidence.lyrics),
+    profile: state.profile ?? null, genres: evidence.genres, lyricsSource: evidence.lyrics ? { origin: evidence.lyrics.origin, source: evidence.lyrics.source } : null, learning: state.learning ?? EMPTY_RELEASE_LEARNING, references: references(project, state),
     texts: resolvedTexts,
-    art: state.art.map(({ filePath, prompt: _prompt, ...art }) => ({ ...art, previewUrl: isFile(filePath) ? localImageThumbUrl(filePath, 640) : null })),
+    art: state.art.map(({ filePath, prompt: _prompt, thumb, ...art }) => ({ ...art, ...(thumb ? { thumb: thumbStateView(thumb) } : {}), previewUrl: isFile(filePath) ? localImageThumbUrl(filePath, 640) : null })),
   }
 }
 
-/** Pesquisa real no YouTube antes de escrever: cobre títulos e descrições reais do nicho. */
-async function research(id: string, input: ReleaseContext, deps: NeuralChatRuntimeDeps): Promise<ReleaseResearch> {
-  const saved = read(id).research
-  // Pesquisas antigas sem padrões de descrição são refeitas para trazer referências reais de descrições do nicho.
-  if (saved && Date.now() - Date.parse(saved.checkedAt) < RESEARCH_TTL && (saved.descriptionPatterns?.length ?? 0) > 0) return saved
-  const { data, provider } = await runReleaseAi(deps, { name: 'release-research', schema: RELEASE_RESEARCH_SCHEMA, prompt: buildReleaseResearchPrompt(input), webSearch: true })
-  const found = normalizeReleaseResearch(data), examples = await verifyYoutubeExamples(found.candidates)
-  if (examples.length < 3 || !found.patterns.length) throw new Error('A pesquisa não encontrou vídeos suficientes que existam no YouTube. Tente novamente.')
-  const result: ReleaseResearch = {
-    examples, patterns: found.patterns, avoid: found.avoid,
-    descriptionPatterns: found.descriptionPatterns, descriptionAvoid: found.descriptionAvoid,
-    provider, checkedAt: new Date().toISOString(),
-  }
-  save(id, { ...read(id), research: result })
-  return result
+/** Entende a música e só então pesquisa. Perfil e pesquisa salvos valem enquanto os dados da música não mudarem. */
+async function strategy(id: string, input: StrategyInput, deps: NeuralChatRuntimeDeps, provider?: AtlasAiProviderId | null): Promise<{ profile: ReleaseProfile; research: ReleaseResearch; limitations: string[] }> {
+  const saved = read(id), profile = await buildProfile(input, saved.profile ?? null, deps, provider)
+  if (profile !== saved.profile) save(id, { ...read(id), profile })
+  if (researchIsFresh(saved.research, profile.key)) return { profile, research: saved.research, limitations: saved.researchLimitations ?? [] }
+  busy.set(id, { stage: 'research', kind: null })
+  const found = await researchReferences(input, profile, deps, provider)
+  save(id, { ...read(id), research: found.research, researchLimitations: found.limitations })
+  return { profile, ...found }
+}
+async function learningOf(project: Project): Promise<ReleaseLearning> {
+  const url = project.channelId ? channelRepository.get(project.channelId)?.youtubeUrl ?? '' : ''
+  return { ...readChannelLearning(project), ...await readOwnChannelResults(url) }
 }
 function collectRejectedDescriptions(before: State): string[] {
   const current = before.texts ? extractDescriptionEditorialSnippet([before.texts.description, before.texts.about].filter(Boolean).join('\n\n')) : ''
   return [...new Set([current, ...(before.rejectedDescriptions ?? [])].filter(Boolean))].slice(0, 6)
 }
 export function generateReleaseTexts(id: string, deps: NeuralChatRuntimeDeps, request?: ReleaseTextsRequest): Promise<ReleaseView> {
+  const provider = request?.provider ?? null
   if (request?.scope === 'translation') return exclusive(id, { stage: 'translation', kind: null }, async () => {
     requireProject(id)
     const titles = read(id).texts?.titles
     if (!titles?.length) throw new Error('Gere os títulos antes de traduzir.')
-    const { data } = await runReleaseAi(deps, { name: 'release-translation', schema: RELEASE_TRANSLATION_SCHEMA, prompt: buildReleaseTranslationPrompt(titles) })
+    const { data } = await runReleaseAi(deps, { name: 'release-translation', schema: RELEASE_TRANSLATION_SCHEMA, prompt: buildReleaseTranslationPrompt(titles), ...(provider ? { provider } : {}) })
     const translated = withTranslations(titles, data), latest = read(id)
     save(id, { ...latest, texts: { ...latest.texts!, titles: translated } })
     return view(id, null)
   })
-  return exclusive(id, { stage: 'research', kind: null }, async () => {
-    const project = requireProject(id), before = read(id)
+  return exclusive(id, { stage: 'profile', kind: null }, async () => {
+    const project = requireProject(id), before = read(id), progress = (stage: ReleaseStage) => { busy.set(id, { stage, kind: null }) }
     const descriptionOnly = request?.scope === 'description' && Boolean(before.texts?.titles.length)
+    forgetReleaseEvidence(id)
     const master = descriptionOnly ? '' : await masterPrompt(id, 'title')
-    const input = await context(project), found = await research(id, input, deps)
+    const learning = await learningOf(project), input: StrategyInput & { memoriesUsed: number } = { ...await context(project), learning }
+    const { profile, research, limitations } = await strategy(id, input, deps, provider)
     const rejectedDescriptions = collectRejectedDescriptions(before)
-    let titles = before.texts?.titles ?? []
-    let rejectedTitles = before.rejectedTitles
-    let provider = before.texts?.provider ?? found.provider
-    if (!descriptionOnly) {
-      busy.set(id, { stage: 'texts', kind: null })
-      rejectedTitles = [...new Set([...(before.texts?.titles.map(t => t.title) ?? []), ...before.rejectedTitles])].slice(0, 30)
-      const titlesResult = await runReleaseAi(deps, { name: 'release-texts', schema: RELEASE_TITLES_SCHEMA, prompt: buildReleaseTitlesPrompt(input, master, found, rejectedTitles) })
-      titles = normalizeReleaseTitles(titlesResult.data)
-      provider = titlesResult.provider
-    }
-    busy.set(id, { stage: 'description', kind: null })
+    const rejectedTitles = descriptionOnly ? before.rejectedTitles : [...new Set([...(before.texts?.titles.map(t => t.title) ?? []), ...before.rejectedTitles])].slice(0, 30)
+    const written = descriptionOnly ? null : await writeTitles(input, profile, research, master, rejectedTitles, deps, progress, provider)
+    const titles = written?.titles ?? before.texts!.titles
+    // Só vale o título pedido na tela quando ele não acabou de ser trocado por propostas novas.
     const activeTitle = (typeof request?.title === 'string' ? request.title.trim().slice(0, 250) : '')
       || (descriptionOnly ? productionCenterRepository.snapshot(id).data.publication.title || selectedReleaseTitle(before.texts, savedPublicationTitleOf(project))?.title : '')
-      || titles[0]?.title || ''
-    const descResult = await runReleaseAi(deps, {
-      name: 'release-description', schema: RELEASE_DESCRIPTION_SCHEMA,
-      prompt: buildReleaseDescriptionPrompt(input, found, { title: activeTitle, rejectedDescriptions }),
-    })
-    const descriptionParts = normalizeReleaseDescription(descResult.data)
-    const latest = read(id)
+      || written?.recommended.title || titles[0]!.title
+    const description = await writeDescription(input, profile, research, { title: activeTitle, rejectedDescriptions }, deps, progress, provider)
+    const latest = read(id), recommended = written?.recommended ?? before.texts?.recommended
     const keptSelected = descriptionOnly ? matchReleaseTitle(titles, latest.texts?.selectedTitle)?.title : undefined
     const texts: ReleaseTexts = {
       titles,
       ...(keptSelected ? { selectedTitle: keptSelected } : {}),
-      ...descriptionParts,
-      language: input.language, provider: descResult.provider || provider, memoriesUsed: input.memoriesUsed, generatedAt: new Date().toISOString(),
+      ...(recommended ? { recommended } : {}),
+      ...description.parts, descriptionTitle: activeTitle, descriptionReview: description.review,
+      limitations: [...new Set([
+        ...(input.evidence?.lyrics ? [] : ['Sem letra: os textos falam do som e do artista, sem contar a história da música.']),
+        ...limitations, ...(written?.limitations ?? []), ...description.limitations,
+      ])],
+      language: input.language, provider: description.provider, memoriesUsed: input.memoriesUsed, generatedAt: new Date().toISOString(),
     }
-    save(id, { ...latest, texts, rejectedTitles, rejectedDescriptions })
+    save(id, { ...latest, texts, learning, rejectedTitles, rejectedDescriptions })
     return view(id, null)
   })
+}
+
+/** Gênero informado pelo usuário: vira fato no cadastro do artista e refaz perfil e pesquisa na próxima geração. */
+export function setReleaseGenres(id: string, genres: string[]): ReleaseView {
+  const project = requireProject(id)
+  if (busy.has(id)) throw new Error('Espere a geração atual terminar antes de mudar o gênero.')
+  if (!project.channelId) throw new Error('Vincule o cantor em Editar projeto antes de informar o gênero.')
+  if (!Array.isArray(genres) || genres.some(g => typeof g !== 'string')) throw new Error('Informe os gêneros em texto.')
+  saveArtistGenres(project.channelId, names(project).artistName, genres)
+  return getRelease(id)
 }
 
 export function selectReleaseTitle(id: string, title: string): ReleaseView {
@@ -319,15 +344,18 @@ async function dispatch(project: Project, targets: string[]): Promise<void> {
   const id = project.id
   dispatching.add(id)
   try {
-    const state = read(id), batchId = ensureBatch(project, state), refs = references(project, state), { cast, artistName } = names(project), created: string[] = []
-    const hasBandSheet = refs.some(r => r.name === 'Ficha da banda')
-    const hasBand = cast?.formationType === 'band' || Boolean(cast?.bandMembers?.length) || hasBandSheet
-    const registeredRefs = refs.map(r => ({
-      ref: r,
-      id: flowImagesRegistry.registerImage({ projectId: state.flowProjectId!, localPath: r.path, name: r.name, type: r.name === 'Ficha da banda' ? 'banda' : 'cantor', origin: 'project_folder', approvalStatus: 'approved', reusable: true, uploadRightsConsented: true }).id,
-    }))
+    const state = read(id), batchId = ensureBatch(project, state), refs = references(project, state), { artistName } = names(project), created: string[] = []
+    const register = (localPath: string, name: string, type: 'banda' | 'cantor' | 'cenario') =>
+      flowImagesRegistry.registerImage({ projectId: state.flowProjectId!, localPath, name, type, origin: 'project_folder', approvalStatus: 'approved', reusable: true, uploadRightsConsented: true }).id
+    const registeredRefs = refs.map(r => ({ ref: r, id: register(r.path, r.name, r.name === BAND_SHEET ? 'banda' : 'cantor') }))
     const allRefIds = [...new Set(registeredRefs.map(item => item.id))]
-    const singerOnlyRefIds = [...new Set(registeredRefs.filter(item => item.ref.name !== 'Ficha da banda').map(item => item.id))]
+    const bandId = registeredRefs.find(item => item.ref.name === BAND_SHEET)?.id
+    /** Rosto, banda quando ela pode aparecer e os quadros que definem lugar, figurino e luz. */
+    const thumbRefIds = (art: ReleaseArt) => [...new Set([
+      ...registeredRefs.filter(item => item.id !== bandId).slice(0, MAX_THUMB_FACES).map(item => item.id),
+      ...(bandId && art.style !== 'cinematic' ? [bandId] : []),
+      ...(art.thumb?.frames ?? []).filter(isFile).map((file, i) => register(file, `Quadro do clipe ${i + 1}`, 'cenario')),
+    ])]
     const saveArtState = () => {
       const latest = read(id)
       const byId = new Map(state.art.filter(a => targets.includes(a.id)).map(a => [a.id, a]))
@@ -341,12 +369,8 @@ async function dispatch(project: Project, targets: string[]): Promise<void> {
     try {
       for (const art of state.art.filter(a => targets.includes(a.id))) {
         const before = new Set(flowVideoRepository.getBatch(batchId)?.scenes.map(s => s.id))
-        const includeIds = art.model === 'symbol'
-          ? []
-          : art.kind === 'thumbnail' && art.style === 'conceptual' && singerOnlyRefIds.length > 0
-            ? singerOnlyRefIds
-            : allRefIds
-        const scene = flowVideoQueueService.addScene(batchId, { mode: 'image_only', surface: 'images', imagePrompt: releaseImagePrompt(art, artistName, { hasBand, hasBandSheet }), videoPrompt: '',
+        const includeIds = art.thumb ? thumbRefIds(art) : art.model === 'symbol' ? [] : allRefIds
+        const scene = flowVideoQueueService.addScene(batchId, { mode: 'image_only', surface: 'images', imagePrompt: art.thumb ? art.prompt : releaseCoverImagePrompt(art, artistName), videoPrompt: '',
           refOverrides: { selectionMode: 'exact', includeIds, excludeIds: [] }, settings: { aspectRatio: art.kind === 'cover' ? '1:1' : '16:9', imageVariants: 1 } })?.scenes.find(s => !before.has(s.id))
         if (!scene) throw new Error('Falha ao reservar a imagem no Flow.')
         art.flowSceneId = scene.id; art.status = 'queued'; delete art.error; delete art.filePath
@@ -371,7 +395,7 @@ function usedDirections(project: Project): string[] {
   return rows.flatMap(row => {
     try {
       const other = projectRepository.get(row.key.slice(KEY.length)), state = JSON.parse(row.value) as Partial<State>
-      return (state.art ?? []).map(a => ({ same: other?.channelId === project.channelId, at: a.createdAt, line: `${a.style === 'musical' ? '[musical] ' : a.style === 'conceptual' ? '[conceitual] ' : ''}${a.concept} | paleta: ${a.palette} | letreiro: ${a.typography}`.slice(0, 500) }))
+      return (state.art ?? []).map(a => ({ same: other?.channelId === project.channelId, at: a.createdAt, line: `${a.style ? `[${releaseThumbStyleLabel(a.style).toLowerCase()}] ` : ''}${a.concept} | paleta: ${a.palette} | letreiro: ${a.typography || a.lettering || 'sem texto'}`.slice(0, 500) }))
     } catch { return [] }
   }).sort((a, b) => Number(b.same) - Number(a.same) || b.at.localeCompare(a.at)).slice(0, 20).map(d => d.line)
 }
@@ -380,8 +404,81 @@ function recentThumbs(project: Project): string[] {
   const rows = getDb().prepare("SELECT thumbnail_path FROM channel_videos WHERE channel_id = ? AND COALESCE(publication_kind,'video') <> 'short' AND thumbnail_path <> '' ORDER BY scheduled_date DESC LIMIT 20").all(project.channelId) as Array<{ thumbnail_path: string }>
   return rows.map(r => r.thumbnail_path).filter(isFile).slice(0, 6)
 }
+const publicationTitle = (id: string, project: Project, requested?: unknown): string =>
+  (typeof requested === 'string' ? requested.trim().slice(0, 250) : '') || productionCenterRepository.snapshot(id).data.publication.title || selectedReleaseTitle(read(id).texts, savedPublicationTitleOf(project))?.title || ''
+
+/** Imagens do próprio clipe: as cenas da montagem ou, sem ela, momentos do vídeo exportado. */
+async function clipFrames(project: Project, dir: string) {
+  const montage = montageFrames(path.join(getUserDataPath(), 'atlas-preview'), project.id)
+  if (montage.length) return chooseCandidateFrames(montage)
+  const video = editorRepository.listProjects().find(e => e.musicProjectId === project.id && isFile(e.lastExportPath))?.lastExportPath
+  if (!video) return []
+  return chooseCandidateFrames(await videoFrames(video, path.join(dir, 'quadros')).catch(error => { logger.warn('thumbs.video_frames_failed', { projectId: project.id, error: errorText(error) }); return [] }))
+}
+async function thumbSubject(project: Project, title: string): Promise<ThumbSubject> {
+  const input = await context(project), state = read(project.id), refs = references(project, state), dir = thumbWorkDir(getUserDataPath(), project.id)
+  return {
+    channelId: project.channelId ?? null, songName: input.songName, artistName: input.artistName, title, dir,
+    context: artistBlock({ ...input, profile: state.profile ?? null }), genres: input.evidence?.genres ?? [], lyrics: input.lyrics,
+    characterSheet: refs.find(r => r.name !== BAND_SHEET)?.path ?? null, bandSheet: refs.find(r => r.name === BAND_SHEET)?.path ?? null,
+    frames: await clipFrames(project, dir), recentThumbs: recentThumbs(project),
+  }
+}
+function thumbPorts(project: Project, title: string): ThumbPorts {
+  const id = project.id
+  let subject: Promise<ThumbSubject> | null = null
+  return {
+    arts: () => sync(id).art.filter(a => a.kind === 'thumbnail'),
+    insert: (fresh, after) => {
+      const latest = read(id), original = after ? latest.art.find(a => a.id === after) : undefined
+      // Só uma thumb pronta fica ao lado da versão nova; a que não saiu é substituída.
+      const art = original
+        ? latest.art.flatMap(a => a !== original ? [a] : a.status === 'ready' ? [a, ...fresh] : fresh)
+        : [...fresh, ...latest.art.filter(a => a.status === 'ready' || a.kind !== 'thumbnail')]
+      save(id, { ...latest, art: art.slice(0, 60) })
+    },
+    update: (artId, patch) => {
+      const latest = read(id)
+      // Projeto apagado no meio do caminho: não recriar o registro dele.
+      if (latest.art.some(a => a.id === artId)) save(id, { ...latest, art: latest.art.map(a => a.id === artId ? { ...a, ...patch } : a) })
+    },
+    send: ids => dispatch(project, ids),
+    subject: () => subject ??= thumbSubject(project, title),
+    used: () => usedDirections(project),
+  }
+}
+const finishing = new Set<string>()
+/** Composição e revisão seguem depois da resposta à tela, uma produção por música. */
+function finishInBackground(id: string, deps: NeuralChatRuntimeDeps, requestedTitle?: string, provider?: AtlasAiProviderId | null): void {
+  if (finishing.has(id)) return
+  finishing.add(id)
+  void (async () => { const project = requireProject(id); await finishThumbs(thumbPorts(project, publicationTitle(id, project, requestedTitle)), deps, undefined, provider) })()
+    .catch(error => logger.warn('thumbs.background_failed', { projectId: id, error: errorText(error) }))
+    .finally(() => finishing.delete(id))
+}
+/** Três propostas novas, ou outra versão de uma. As que já têm foto seguem mesmo se o envio de outra ao Flow falhar. */
+async function createThumbs(project: Project, deps: NeuralChatRuntimeDeps, title?: string, retry?: ReleaseArt, provider?: AtlasAiProviderId | null): Promise<void> {
+  const id = project.id, ports = thumbPorts(project, publicationTitle(id, project, title))
+  if (provider !== undefined) {
+    const latest = read(id)
+    save(id, { ...latest, thumbProvider: provider })
+  }
+  try {
+    if (retry?.thumb && retry.status !== 'ready') {
+      // A direção já existe: com a foto salva, falta só compor e revisar; sem ela, repete o mesmo pedido ao Flow.
+      if (retry.thumb.step === 'photo') await dispatch(project, [retry.id])
+      else ports.update(retry.id, { status: 'running', error: undefined })
+      return
+    }
+    // Thumbs antigas ganham a nova versão pela estratégia mais próxima.
+    const only: ThumbProposal | undefined = !retry ? undefined : isThumbProposal(retry.style) ? retry.style : retry.style === 'musical' ? 'performance' : 'cinematic'
+    busy.set(id, { stage: 'direction', kind: 'thumbnail' })
+    await startThumbs(ports, deps, { only, after: retry?.id, provider, onSending: () => { busy.set(id, { stage: 'sending', kind: 'thumbnail' }) } })
+  } finally { finishInBackground(id, deps, title, provider ?? read(id).thumbProvider) }
+}
 export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps: NeuralChatRuntimeDeps): Promise<ReleaseView> {
   const retried = request?.retryId ? read(id).art.find(a => a.id === request.retryId) : undefined
+  const provider = request?.provider ?? null
   return exclusive(id, { stage: request?.retryId ? 'sending' : 'direction', kind: retried?.kind ?? request?.scope ?? null }, async () => {
     if (request?.confirmedPaidRun !== true) throw new Error('Confirme a geração no Google Flow antes de continuar.')
     if (request.uploadConsent !== true) throw new Error('Confirme o direito de uso das referências do artista.')
@@ -391,6 +488,7 @@ export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps:
       const art = state.art.find(a => a.id === request.retryId)
       if (!art) throw new Error('Arte não encontrada.')
       if (isReleaseArtActive(art.status) || art.status === 'uncertain') throw new Error('Esta imagem ainda pode estar em geração no Flow. Confira antes de gerar outra.')
+      if (art.kind === 'thumbnail') { await createThumbs(project, deps, request.title, art, provider); return view(id, null) }
       // Uma imagem pronta é mantida; a nova tentativa entra ao lado.
       const target: ReleaseArt = art.status === 'ready' ? { ...art, id: randomUUID(), flowSceneId: null, status: 'queued', filePath: undefined, artworkId: undefined, createdAt: new Date().toISOString() } : art
       if (target !== art) { state.art.splice(state.art.indexOf(art) + 1, 0, { ...target, status: 'failed' }); save(id, state) }
@@ -400,21 +498,16 @@ export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps:
     const scope = request.scope
     if (scope !== 'thumbnail' && scope !== 'cover') throw new Error('Escolha gerar thumbs ou capas.')
     if (state.art.some(a => a.kind === scope && (isReleaseArtActive(a.status) || a.status === 'uncertain'))) throw new Error(`Há ${scope === 'cover' ? 'capas' : 'thumbs'} ainda em geração. Aguarde ou gere de novo a que ficou sem confirmação.`)
+    if (scope === 'thumbnail') { await createThumbs(project, deps, request.title, undefined, provider); return view(id, null) }
     const master = await masterPrompt(id, 'thumb'), input = await context(project), thumbs = recentThumbs(project)
-    const title = (typeof request.title === 'string' ? request.title.trim().slice(0, 250) : '') || productionCenterRepository.snapshot(id).data.publication.title || selectedReleaseTitle(state.texts, savedPublicationTitleOf(project))?.title || ''
-    const bandSheet = scope === 'thumbnail' ? references(project, state).find(r => r.name === 'Ficha da banda')?.path ?? null : null
     const { data } = await runReleaseAi(deps, {
-      name: scope === 'cover' ? 'release-covers' : 'release-thumbs',
-      schema: RELEASE_ART_SCHEMAS[scope],
-      images: bandSheet ? [...thumbs, bandSheet] : thumbs,
-      prompt: buildReleaseArtPrompt(input, master, {
-        title, used: usedDirections(project), hasRecentThumbs: thumbs.length > 0,
-        recentThumbsCount: thumbs.length, hasBandSheetImage: Boolean(bandSheet), scope,
-      }),
+      name: 'release-covers', schema: RELEASE_COVER_SCHEMA, images: thumbs,
+      prompt: buildReleaseCoverPrompt(input, master, { title: publicationTitle(id, project, request.title), used: usedDirections(project), hasRecentThumbs: thumbs.length > 0 }),
+      ...(provider ? { provider } : {}),
     })
     busy.set(id, { stage: 'sending', kind: scope })
     const createdAt = new Date().toISOString()
-    const fresh: ReleaseArt[] = normalizeReleaseArt(data, input.songName, scope).map(a => ({ ...a, id: randomUUID(), group: createdAt, flowSceneId: null, status: 'failed', createdAt }))
+    const fresh: ReleaseArt[] = normalizeReleaseCovers(data, input.songName).map(a => ({ ...a, id: randomUUID(), group: createdAt, flowSceneId: null, status: 'failed', createdAt }))
     const latest = read(id)
     save(id, { ...latest, art: [...fresh, ...latest.art.filter(a => a.status === 'ready' || a.kind !== scope)].slice(0, 60) })
     await dispatch(project, fresh.map(a => a.id))

@@ -29,6 +29,9 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import { MUSIC_LIPSYNC_PATH } from '@shared/workspaceCapabilities'
+import { atlasAiProviderLabel } from '@shared/ai/providers'
+import { AtlasAiSelect } from '../components/AtlasAiSelect'
+import { useAtlasAiProviders } from '../hooks/useAtlasAiProviders'
 import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import {
   MUSIC_CAPTION_LANGUAGES,
@@ -244,6 +247,7 @@ export function MusicEditorPage() {
   const activeProject = useOptionalActiveProject()
   const navigate = useNavigate()
   const { push, pushError } = useToast()
+  const musicAi = useAtlasAiProviders({ scopeKey: 'music-editor' })
   const [channels, setChannels] = useState<Channel[]>([])
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const objectUrlRef = useRef<string | null>(null)
@@ -823,8 +827,12 @@ export function MusicEditorPage() {
           : preset === 'silencio'
             ? candidateEdgeTrims(analysis)
             : candidateSplits(analysis, enriched, preset === 'estrutura' ? 'estrutura' : 'completo')
-      const request = buildMusicAdviseRequest(summary, candidates, preset)
-      setIaProgress('Codex avaliando cortes...')
+      const request = {
+        ...buildMusicAdviseRequest(summary, candidates, preset),
+        ...(musicAi.provider ? { provider: musicAi.provider } : {}),
+      }
+      const chosenLabel = atlasAiProviderLabel(musicAi.provider)
+      setIaProgress(`${chosenLabel} avaliando cortes...`)
       let result
       try {
         result = await api.music.adviseCuts(request)
@@ -832,8 +840,8 @@ export function MusicEditorPage() {
         result = adviseCutsLocally(request)
         result = {
           ...result,
-          error: 'Não foi possível analisar a faixa com o Codex.',
-          message: 'Não foi possível analisar a faixa com o Codex. Usando análise local.',
+          error: `Não foi possível analisar a faixa com ${chosenLabel}.`,
+          message: `Não foi possível analisar a faixa com ${chosenLabel}. Usando análise local.`,
         }
       }
       setIaProgress('Aplicando sugestões...')
@@ -893,6 +901,7 @@ export function MusicEditorPage() {
         optimizeOnly: opts?.optimizeOnly ?? false,
         forceRefreshInterpretation: opts?.forceRefresh ?? false,
         applyToTimeline: true,
+        ...(musicAi.provider ? { provider: musicAi.provider } : {}),
       })
       if (activeTrackIdRef.current !== startedTrackId) return
       const [updatedTrack, history] = await Promise.all([
@@ -910,7 +919,7 @@ export function MusicEditorPage() {
       }
       if (report.usedAntigravity) {
         push(
-          `Estudo Antigravity concluído · ${report.segments.length} cortes validados (≤ 30 s).`,
+          `Estudo musical com ${atlasAiProviderLabel(musicAi.provider)} concluído · ${report.segments.length} cortes validados (≤ 30 s).`,
           'success',
         )
       } else {
@@ -1820,7 +1829,7 @@ export function MusicEditorPage() {
                 <div role="group" aria-label="Modo do corte automático" className="grid grid-cols-2 gap-1 rounded-xl border border-border-soft bg-elevated/60 p-1">
                   {(
                     [
-                      { id: 'ia', label: 'IA Antigravity', icon: <Sparkles className="h-3.5 w-3.5" /> },
+                      { id: 'ia', label: 'Estudo com IA', icon: <Sparkles className="h-3.5 w-3.5" /> },
                       { id: 'tempo', label: 'Por tempo', icon: <Clock3 className="h-3.5 w-3.5" /> },
                     ] as Array<{ id: AutoMode; label: string; icon: ReactNode }>
                   ).map((option) => (
@@ -1840,6 +1849,19 @@ export function MusicEditorPage() {
                     </button>
                   ))}
                 </div>
+                {autoModeEffective === 'ia' ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-muted">IA do estudo e cortes</span>
+                    <AtlasAiSelect
+                      providers={musicAi.providers}
+                      value={musicAi.provider}
+                      loading={musicAi.loading}
+                      disabled={busy || intelBusy || captionBusy}
+                      onChange={musicAi.setProvider}
+                      ariaLabel="Escolher IA para estudo musical e cortes"
+                    />
+                  </div>
+                ) : null}
                 {agyReady === false && autoModeEffective === 'tempo' && autoMode === null ? (
                   <p className="flex items-start gap-2 rounded-xl border border-border-soft bg-topbar/75 px-3 py-2 text-xs leading-relaxed text-muted">
                     <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-info" />

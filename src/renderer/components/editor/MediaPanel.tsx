@@ -63,6 +63,7 @@ import { AnimationsLibraryPanel } from './AnimationsLibraryPanel'
 import { AiDirectorLibraryPanel } from './AiDirectorLibraryPanel'
 import { CaptionsLibraryPanel } from './CaptionsLibraryPanel'
 import { EffectsLibraryPanel } from './EffectsLibraryPanel'
+import { RemotionLibraryPanel } from './RemotionLibraryPanel'
 import { TextLibraryPanel, type MotionSelectionPayload } from './TextLibraryPanel'
 import { TransitionsLibraryPanel, type AppliedTransitionItem } from './TransitionsLibraryPanel'
 
@@ -439,6 +440,8 @@ export function MediaPanel({
   onUndoAiEdit,
   onOpenSettings,
   onAiToast,
+  onRefreshProjectAssets,
+  onOpenAiDirector,
 }: {
   tool: EditorLibraryTool
   assets: EditorAsset[]
@@ -503,6 +506,8 @@ export function MediaPanel({
   onUndoAiEdit?: () => void
   onOpenSettings?: () => void
   onAiToast?: (message: string, tone?: 'default' | 'success' | 'error') => void
+  onRefreshProjectAssets?: () => Promise<EditorAsset[]>
+  onOpenAiDirector?: () => void
 }) {
   const api = getAtlasApi()
   const [dragOver, setDragOver] = useState(false)
@@ -678,6 +683,20 @@ export function MediaPanel({
         onApplyTimeline={(nextTimeline, summary) => onApplyAiTimeline?.(nextTimeline, summary)}
         onUndo={() => onUndoAiEdit?.()}
         onOpenSettings={() => onOpenSettings?.()}
+        onToast={(message, tone) => onAiToast?.(message, tone)}
+      />
+    )
+  }
+
+  if (tool === 'remotion' && projectId && timeline) {
+    return (
+      <RemotionLibraryPanel
+        projectId={projectId}
+        timeline={timeline}
+        assets={assets}
+        onInsertAsset={onAdd}
+        onRefreshProjectAssets={onRefreshProjectAssets ?? (async () => assets)}
+        onOpenAiDirector={() => onOpenAiDirector?.()}
         onToast={(message, tone) => onAiToast?.(message, tone)}
       />
     )

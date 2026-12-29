@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -29,7 +30,8 @@ vi.mock('../editor/editorMedia',()=>({probeEditorMedia:mock.probe,importEditorMe
 vi.mock('../../repositories/editorRepository',()=>({editorRepository:{createProject:mock.editorCreate,getProject:mock.editorGet,listProjects:mock.editorList,updateProject:mock.editorUpdate,recordAiAssembledTimeline:mock.editorRecord,getAiOriginalTimeline:mock.editorOriginal}}))
 vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>'atlas-media://'+f}))
 import { getPreviewVideos,preparePreviewVideos,controlPreviewVideos,onPreviewDelivered,withPreviewVideoActivity } from './AtlasPreviewVideoProductionService'
-import { canRequeueComfyScene, isPreviewComfyRunning } from '../../../shared/atlasPreview/videoProduction'
+import { DEFAULT_VIDEO_GENERATION_SETTINGS } from '../../../shared/flowVideo'
+import { canRequeueComfyScene, isPreviewComfyRunning, planPreviewVideos } from '../../../shared/atlasPreview/videoProduction'
 
 let comfy:any,flow:any,editor:any,sourceVideo:string
 const tick=()=>vi.advanceTimersByTimeAsync(2000)
@@ -238,6 +240,83 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     await preparePreviewVideos('preview',1);await controlPreviewVideos('preview',1,'start',true);await tick()
     expect(mock.comfyRefresh).toHaveBeenCalled()
     expect(mock.comfyStart).toHaveBeenCalledTimes(1)
+    await controlPreviewVideos('preview',1,'pause',false);await tick()
+  })
+  /** LipSync pronto e só cenas do Flow na espera, com o lote de imagens usando `settings`. */
+  const onlyFlowLeft=async(settings:object)=>{
+    const frames=(patch:object)=>mock.ensureFlow.mockReturnValue({id:'frames',projectId:'flow-preview',flowProjectId:'remote-preview',defaultSettings:{videoModel:'Veo 3.1 - Lite [Lower Priority]',...patch}})
+    frames(settings)
+    await preparePreviewVideos('preview',1)
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    comfy.jobs[0]={...comfy.jobs[0],status:'done',outputPath:sourceVideo};comfy.batch.status='done'
+    return frames
+  }
+  it('trocar o modelo de imagem durante a produção não barra as cenas do Flow',async()=>{
+    const frames=await onlyFlowLeft({imageModel:'Nano Banana 2.1'})
+    frames({imageModel:'Nano Banana 3'})
+    await tick();await tick()
+    const state=await getPreviewVideos('preview')
+    expect(state?.error).toBeUndefined()
+    expect(mock.flowStart).toHaveBeenCalledTimes(1)
+    await controlPreviewVideos('preview',1,'pause',false);await tick()
+  })
+  it('plano travado por configuração antiga do Flow volta com Continuar, sem refazer o LipSync nem trocar o projeto do Editor',async()=>{
+    await onlyFlowLeft({imageModel:'Nano Banana 2.1'})
+    const file=path.join(mock.root,'video-production','state.json')
+    fs.writeFileSync(file,JSON.stringify({...JSON.parse(fs.readFileSync(file,'utf8')),flowSettingsKey:'chave-antiga'}))
+    await tick();await tick()
+    const stuck=await getPreviewVideos('preview')
+    expect(stuck).toMatchObject({status:'paused',error:expect.stringMatching(/Flow mudou.*"Continuar"/)})
+    expect(mock.flowStart).not.toHaveBeenCalled()
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    const state=await getPreviewVideos('preview')
+    expect(state?.error).toBeUndefined()
+    expect(state).toMatchObject({deliveryNumber:stuck!.deliveryNumber,editorProjectId:stuck!.editorProjectId})
+    expect(state?.scenes.find(s=>s.sceneId==='cantor')?.status).toBe('ready')
+    expect(mock.comfyStart).toHaveBeenCalledTimes(1)
+    expect(mock.flowStart).toHaveBeenCalledTimes(1)
+    await controlPreviewVideos('preview',1,'pause',false);await tick()
+  })
+  it('plano salvo com o modelo de imagem na chave não refaz vídeo pronto do Flow ao atualizar',async()=>{
+    const settings={imageModel:'Nano Banana 2.1',videoModel:'Veo 3.1 - Lite [Lower Priority]'}
+    mock.ensureFlow.mockReturnValue({id:'frames',projectId:'flow-preview',defaultSettings:settings})
+    const plan=await preparePreviewVideos('preview',1)
+    const sha=(...parts:string[])=>parts.reduce((h,x)=>h.update(x),createHash('sha256')).digest('hex')
+    const oldKey=sha(JSON.stringify([{...DEFAULT_VIDEO_GENERATION_SETTINGS,...settings},'flowpilot']))
+    const base=planPreviewVideos(mock.p,plan.comfyPreset).scenes.find(s=>s.sceneId==='plateia')!
+    const video={path:sourceVideo,url:'u',duration:8,width:1600,height:896,fps:30}
+    fs.writeFileSync(path.join(mock.root,'video-production','state.json'),JSON.stringify({...plan,flowSettingsKey:oldKey,scenes:plan.scenes.map(s=>s.sceneId==='plateia'?{...s,status:'ready',video,fingerprint:sha(base.fingerprint,oldKey)}:s)}))
+    const same=await preparePreviewVideos('preview',1)
+    expect(same.deliveryNumber).toBe(plan.deliveryNumber)
+    expect(same.scenes.find(s=>s.sceneId==='plateia')?.status).toBe('ready')
+    mock.p.revision=mock.p.approvedRevision=2
+    expect((await preparePreviewVideos('preview',2)).scenes.find(s=>s.sceneId==='plateia')?.status).toBe('ready')
+  })
+  it('Continuar gera o que falta com o modelo de LipSync escolhido agora e mantém o que já está pronto',async()=>{
+    mock.p.scenes.splice(1,0,{...mock.p.scenes[0],id:'pronta',title:'pronta',start:6,end:7});mock.p.scenes[2].start=7
+    const plan=await preparePreviewVideos('preview',1)
+    const video={path:sourceVideo,url:'u',duration:8,width:1600,height:896,fps:30}
+    fs.writeFileSync(path.join(mock.root,'video-production','state.json'),JSON.stringify({...plan,scenes:plan.scenes.map(s=>s.sceneId==='pronta'?{...s,status:'ready',video}:s)}))
+    mock.comfyConfig={...mock.comfyConfig,workflowPreset:'ltx-2.3'}
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    const state=await getPreviewVideos('preview')
+    expect(state?.error).toBeUndefined()
+    expect(state?.comfyPreset).toBe('ltx-2.3')
+    expect(mock.comfyStart.mock.calls[0][0].scenes.map((s:any)=>s.refId)).toEqual(['cantor'])
+    expect(state?.scenes.find(s=>s.sceneId==='pronta')?.status).toBe('ready')
+    await controlPreviewVideos('preview',1,'pause',false);await tick()
+  })
+  it('usa o modelo de vídeo escolhido na etapa Vídeos e avisa quando o Flow não o oferece',async()=>{
+    mock.p.scenes=[{...mock.p.scenes[1],start:0,end:10}]
+    mock.capabilities.mockResolvedValue({connected:true,authenticated:true,imageToVideo:{supported:true,models:[{id:'Veo 3.1 - Lite [Lower Priority]',durations:[4,6,8]},{id:'Veo 3.1 - Fast',durations:[4,6,8]}]}})
+    await preparePreviewVideos('preview',1)
+    mock.p.videoModel='Modelo antigo'
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    expect(await getPreviewVideos('preview')).toMatchObject({status:'paused',error:expect.stringMatching(/"Modelo antigo".*Escolha outro modelo/)})
+    expect(mock.flowCreate).not.toHaveBeenCalled()
+    mock.p.videoModel='Veo 3.1 - Fast'
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    expect(mock.flowAdd).toHaveBeenCalledWith('flow-videos',expect.objectContaining({settings:expect.objectContaining({videoModel:'Veo 3.1 - Fast'})}))
     await controlPreviewVideos('preview',1,'pause',false);await tick()
   })
   it('Continuar usa a placa escolhida agora; se a troca for recusada, segue pausado',async()=>{

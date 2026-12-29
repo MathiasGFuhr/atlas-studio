@@ -1,6 +1,11 @@
 import type { WorldClock } from './worldClocks'
 import type { AtlasMotionSavedPreset } from './editor/atlasMotion/types'
 import type {
+  AtlasAiProviderId,
+  AtlasAiProviderOption,
+  AtlasAiProvidersSnapshot,
+} from './ai/providers'
+import type {
   ClaudeIntegrationMode,
   ClaudeLoginStartResult,
   ClaudeProviderStatus,
@@ -21,6 +26,9 @@ export type DatabaseBackupStatus = {
 }
 
 export type {
+  AtlasAiProviderId,
+  AtlasAiProviderOption,
+  AtlasAiProvidersSnapshot,
   ClaudeIntegrationMode,
   ClaudeLoginStartResult,
   ClaudeProviderStatus,
@@ -318,6 +326,8 @@ export interface AnalyzeTitleRequest {
   thumbnailText?: string
   recentChannelTitles?: string[]
   performanceDataIfAvailable?: TitlePerformanceDatum[]
+  /** IA escolhida pelo usuário para analisar a força do título. */
+  provider?: AtlasAiProviderId | null
 }
 
 export interface AnalyzeTitleResult {
@@ -364,6 +374,8 @@ export interface AnalyzeQuickPromptRequest {
   lipSync: boolean
   target?: string
   purpose?: string
+  /** IA escolhida pelo usuário para auditar o prompt. */
+  provider?: AtlasAiProviderId | null
 }
 
 export interface QuickPromptOkItem {
@@ -557,6 +569,8 @@ export interface AppSettings {
   claudeBinaryPath?: string
   /** Modalidade oficial de integração do Claude (`auto`, `claude_cli`, `anthropic_api`). */
   claudeIntegrationMode?: ClaudeIntegrationMode
+  /** IA padrão global para operações do Atlas (títulos, thumbs, capas, coletâneas, Shorts, prompts, etc.). */
+  defaultAtlasAiProvider?: AtlasAiProviderId | null
   /** Diretor de edição padrão para novas produções (independente do provedor de planejamento). */
   defaultEditingDirectorProvider?: EditingDirectorProvider
   /** Nível de autonomia criativa padrão do diretor de edição. */
@@ -846,6 +860,7 @@ export const IPC = {
     releaseGet: 'projects:releaseGet',
     releaseTexts: 'projects:releaseTexts',
     releaseSelectTitle: 'projects:releaseSelectTitle',
+    releaseGenres: 'projects:releaseGenres',
     releaseReferences: 'projects:releaseReferences',
     releaseArt: 'projects:releaseArt',
     releaseUseArt: 'projects:releaseUseArt',
@@ -1246,6 +1261,7 @@ export const IPC = {
     setDefaultModel: 'agents:setDefaultModel',
     setReasoningEffort: 'agents:setReasoningEffort',
     capabilitiesChanged: 'agents:capabilitiesChanged',
+    listProviders: 'agents:listProviders',
   },
   chat: {
     listConversations: 'chat:listConversations',
@@ -1523,6 +1539,10 @@ export const IPC = {
     cancelJob: 'creativeRuntime:cancelJob',
     getMcpStatus: 'creativeRuntime:getMcpStatus',
     listReusableRecipes: 'creativeRuntime:listReusableRecipes',
+    listRemotionCompositions: 'creativeRuntime:listRemotionCompositions',
+    getRemotionComposition: 'creativeRuntime:getRemotionComposition',
+    renderRemotionComposition: 'creativeRuntime:renderRemotionComposition',
+    deleteRemotionComposition: 'creativeRuntime:deleteRemotionComposition',
   },
   stockMedia: {
     getSnapshot: 'stockMedia:getSnapshot',

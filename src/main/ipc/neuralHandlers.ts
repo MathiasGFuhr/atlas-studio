@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
+import { ATLAS_AI_PROVIDER_IDS } from '../../shared/ai/providers'
 import { IPC } from '../../shared/types'
 import { VoiceAudioMetaSchema } from '../../shared/voice/voiceInput'
 import { parseNeuralProductionAction, type NeuralProductionAction } from '../../shared/neural/productionActions'
@@ -54,7 +55,7 @@ const ChatQuerySchema = z.object({ expectedAccountId: scoped.expectedAccountId }
 const ChatSendSchema = z.object({
   ...scoped,
   mode: z.enum(['local', 'ai']),
-  provider: z.enum(['codex', 'claude', 'antigravity']).optional(),
+  provider: z.enum(ATLAS_AI_PROVIDER_IDS).optional(),
   text: z.string().trim().max(4000),
   action: z.enum(['chat', 'save_memory']).optional(),
   title: z.string().trim().max(180).optional(),
@@ -269,7 +270,7 @@ export function registerNeuralHandlers(deps?: NeuralChatRuntimeDeps): void {
     const parsed = z
       .object({
         ...scoped,
-        provider: z.enum(['codex', 'claude', 'antigravity']).optional(),
+        provider: z.enum(ATLAS_AI_PROVIDER_IDS).optional(),
         imagePaths: z.array(z.string().trim().min(1).max(1200)).min(1).max(10),
         directorNote: z.string().trim().max(1200).optional(),
         forceReanalyzeSimilar: z.boolean().optional(),

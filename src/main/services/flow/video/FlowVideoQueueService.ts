@@ -87,6 +87,30 @@ import { isLegacyNestedFlowVideo, publishGeneratedFlowVideo } from './flowVideoS
 import { getBulkFlowImageSelections, hasFlowImageBeenDownloaded, isFlowImageSceneReady, resolveFlowDownloadPlan, type FlowProjectDownloadRequest, type FlowQueuedDownloadRequest } from '../../../../shared/flowAssetDownload'
 import { FlowAssetDownloadQueue, type FlowDownloadQueueEntry } from './FlowAssetDownloadQueue'
 
+export type EnsureRemoteFlowProjectResult =
+  | {
+      status: 'linked'
+      flowProjectId: string
+      flowProjectTitle: string | null
+      created: boolean
+      source: 'local_batch' | 'explicit_binding' | 'remote_title_match' | 'remote_created' | 'mock_provisioned'
+    }
+  | {
+      status: 'deferred' | 'provider_unavailable' | 'conflict' | 'review'
+      reason: string
+      message: string
+    }
+
+function normalizeRemoteTitle(raw: string | null | undefined): string {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[—–−]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
 const SETTING_ACTIVE_PROVIDER = 'flow_video_active_provider'
 const SETTING_MCP_COMMAND = 'flow_video_mcp_command'
 const SETTING_MCP_ARGS = 'flow_video_mcp_args'
@@ -1004,6 +1028,7 @@ export class FlowVideoQueueService {
 
   createFlowProject(input: {
     name: string
+    channelId?: string | null
     autoApproveFolderReferences?: boolean
     projectFolderPath?: string | null
     useDefaultRoot?: boolean
@@ -1027,6 +1052,7 @@ export class FlowVideoQueueService {
       name: cleanName,
       projectType: 'music',
       workspace: 'flow',
+      ...(input.channelId ? { channelId: input.channelId } : {}),
       projectFolderPath: resolvedFolder,
     })
 
@@ -1139,6 +1165,298 @@ export class FlowVideoQueueService {
     })
     this.automaticProjectSyncs.set(projectId, task)
     return task
+  }
+
+  private propagateResolvedFlowProject(
+    projectId: string,
+    flowProjectId: string,
+    flowProjectTitle?: string | null,
+    onlyUnlinked = true,
+  ): void {
+    const cleanId = flowProjectId.trim()
+    if (!cleanId) return
+    const batches = flowVideoRepository.listBatches(projectId)
+    for (const b of batches) {
+      if (onlyUnlinked && b.flowProjectId && b.flowProjectId !== cleanId) continue
+      if (b.flowProjectMode === 'existing' && b.flowProjectId === cleanId) continue
+      flowVideoRepository.updateBatch(b.id, {
+        flowProjectMode: 'existing',
+        flowProjectId: cleanId,
+        flowProjectTitle: flowProjectTitle?.trim() || b.flowProjectTitle || null,
+      })
+    }
+    if (this.lastWatchedContext?.projectId === projectId) {
+      void this.emitSnapshot(projectId, this.lastWatchedContext.activeBatchId)
+    }
+  }
+
+  private isRemoteProjectOwnedByOtherLocalProject(remoteFlowProjectId: string, currentProjectId: string): boolean {
+    const target = remoteFlowProjectId.trim().toLowerCase()
+    if (!target) return false
+    try {
+      const rows = getDb()
+        .prepare(`SELECT DISTINCT project_id FROM flow_video_batches WHERE LOWER(TRIM(flow_project_id)) = ?`)
+        .all(target) as Array<{ project_id: string }>
+      return rows.some((r) => r.project_id && r.project_id !== currentProjectId)
+    } catch {
+      return false
+    }
+  }
+
+  private ensureRemoteSyncs = new Map<string, Promise<EnsureRemoteFlowProjectResult>>()
+
+  /**
+   * Garante exatamente UM projeto remoto no Google Flow para um projeto local do Atlas Flow:
+   * 1) Reutiliza vínculo remoto já persistido nos lotes do projeto;
+   * 2) Aplica vínculo explícito informado (validando isolamento entre projetos);
+   * 3) Verifica se já existe projeto remoto livre com título exato no Google Flow;
+   * 4) Provisiona UM único projeto remoto vazio (0 créditos, idempotente) e persiste em todos os lotes.
+   */
+  ensureRemoteFlowProject(
+    projectId: string,
+    opts: {
+      title?: string | null
+      remoteFlowProjectId?: string | null
+      remoteFlowProjectTitle?: string | null
+      isRemoteIdBoundElsewhere?: (remoteId: string) => boolean
+    } = {},
+  ): Promise<EnsureRemoteFlowProjectResult> {
+    const existing = this.ensureRemoteSyncs.get(projectId)
+    if (existing) return existing
+    const task = this.ensureRemoteFlowProjectImpl(projectId, opts).finally(() => {
+      this.ensureRemoteSyncs.delete(projectId)
+    })
+    this.ensureRemoteSyncs.set(projectId, task)
+    return task
+  }
+
+  private async ensureRemoteFlowProjectImpl(
+    projectId: string,
+    opts: {
+      title?: string | null
+      remoteFlowProjectId?: string | null
+      remoteFlowProjectTitle?: string | null
+      isRemoteIdBoundElsewhere?: (remoteId: string) => boolean
+    },
+  ): Promise<EnsureRemoteFlowProjectResult> {
+    const project = projectRepository.get(projectId)
+    if (!project) {
+      return { status: 'conflict', reason: 'project_not_found', message: 'Projeto local do Atlas Flow não encontrado.' }
+    }
+    const batches = flowVideoRepository.listBatches(projectId)
+    const existingIds = [...new Set(batches.map((b) => b.flowProjectId?.trim()).filter((id): id is string => Boolean(id)))]
+    if (existingIds.length > 1) {
+      return {
+        status: 'conflict',
+        reason: 'multiple_remote_bindings',
+        message: 'Este projeto possui múltiplos vínculos remotos conflitantes no Google Flow.',
+      }
+    }
+    const explicitId = opts.remoteFlowProjectId?.trim() || null
+    if (existingIds.length === 1) {
+      const boundId = existingIds[0]!
+      if (explicitId && explicitId !== boundId) {
+        return {
+          status: 'conflict',
+          reason: 'binding_mismatch',
+          message: `Projeto já está vinculado ao projeto remoto ${boundId}. Não é permitido trocar o vínculo ativo.`,
+        }
+      }
+      const boundTitle =
+        batches.find((b) => b.flowProjectId === boundId && b.flowProjectTitle?.trim())?.flowProjectTitle?.trim() ||
+        opts.remoteFlowProjectTitle?.trim() ||
+        opts.title?.trim() ||
+        project.name
+      this.propagateResolvedFlowProject(projectId, boundId, boundTitle)
+      return {
+        status: 'linked',
+        flowProjectId: boundId,
+        flowProjectTitle: boundTitle,
+        created: false,
+        source: 'local_batch',
+      }
+    }
+
+    const ownedElsewhere = (remoteId: string) =>
+      this.isRemoteProjectOwnedByOtherLocalProject(remoteId, projectId) ||
+      Boolean(opts.isRemoteIdBoundElsewhere?.(remoteId))
+
+    if (explicitId) {
+      if (ownedElsewhere(explicitId)) {
+        return {
+          status: 'conflict',
+          reason: 'cross_project_conflict',
+          message: `O projeto remoto ${explicitId} já pertence a outra produção do Atlas.`,
+        }
+      }
+      const boundTitle = opts.remoteFlowProjectTitle?.trim() || opts.title?.trim() || project.name
+      if (batches.length === 0) {
+        flowVideoRepository.createBatch({
+          projectId,
+          title: 'Lote Principal',
+          providerId: this.getActiveProviderId(),
+          flowProjectMode: 'existing',
+          flowProjectId: explicitId,
+          flowProjectTitle: boundTitle,
+        })
+      } else {
+        this.propagateResolvedFlowProject(projectId, explicitId, boundTitle)
+      }
+      this.scheduleReferencePrewarm(projectId)
+      return {
+        status: 'linked',
+        flowProjectId: explicitId,
+        flowProjectTitle: boundTitle,
+        created: false,
+        source: 'explicit_binding',
+      }
+    }
+
+    const plannedTitle = (
+      opts.title?.trim() ||
+      batches.find((b) => b.flowProjectTitle?.trim())?.flowProjectTitle?.trim() ||
+      project.name
+    ).slice(0, 240)
+    const provider = this.getActiveProvider()
+    if (provider.isMock) {
+      const mockRemoteId = `mock-flow-${projectId}`
+      if (batches.length === 0) {
+        flowVideoRepository.createBatch({
+          projectId,
+          title: 'Lote Principal',
+          providerId: provider.id,
+          flowProjectMode: 'existing',
+          flowProjectId: mockRemoteId,
+          flowProjectTitle: plannedTitle,
+        })
+      } else {
+        this.propagateResolvedFlowProject(projectId, mockRemoteId, plannedTitle)
+      }
+      return {
+        status: 'linked',
+        flowProjectId: mockRemoteId,
+        flowProjectTitle: plannedTitle,
+        created: true,
+        source: 'mock_provisioned',
+      }
+    }
+
+    if (['1', 'true'].includes(process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS ?? '')) {
+      return {
+        status: 'deferred',
+        reason: 'external_disabled',
+        message: 'Provisionamento externo desativado neste perfil de teste.',
+      }
+    }
+    if (!['flowpilot', 'atlas_flow'].includes(provider.id)) {
+      return {
+        status: 'deferred',
+        reason: 'unsupported_provider',
+        message: 'Provedor atual não suporta provisionamento automático de projeto remoto.',
+      }
+    }
+
+    let caps: FlowProviderCapabilities
+    try {
+      caps = await this.getCapabilities(provider.id)
+    } catch (error) {
+      return {
+        status: 'provider_unavailable',
+        reason: 'capabilities_failed',
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+    if (!caps.connected || !caps.authenticated) {
+      return {
+        status: 'provider_unavailable',
+        reason: caps.connected ? 'unauthenticated' : 'disconnected',
+        message: caps.authHint || caps.error || 'Conecte e faça login no Google Flow nas Configurações.',
+      }
+    }
+
+    try {
+      await this.refreshIdleFlowPilotHook()
+      const lease = acquireFlowSessionLease('video_queue', 150_000)
+      try {
+        // 1) Verifica se já existe projeto remoto livre com exatamente o mesmo título normalizado.
+        let remoteProjects: FlowPilotProjectSummary[] = []
+        try {
+          remoteProjects = await this.flowpilotProvider.listFlowProjects()
+        } catch {
+          remoteProjects = []
+        }
+        const targetNorm = normalizeRemoteTitle(plannedTitle)
+        const exactTitleMatches = remoteProjects.filter(
+          (rp) => rp.id?.trim() && normalizeRemoteTitle(rp.title) === targetNorm,
+        )
+        const freeExactMatches = exactTitleMatches.filter((rp) => !ownedElsewhere(rp.id.trim()))
+        if (exactTitleMatches.length === 1 && freeExactMatches.length === 1) {
+          const matched = freeExactMatches[0]!
+          this.propagateResolvedFlowProject(projectId, matched.id.trim(), matched.title.trim() || plannedTitle)
+          this.scheduleReferencePrewarm(projectId)
+          return {
+            status: 'linked',
+            flowProjectId: matched.id.trim(),
+            flowProjectTitle: matched.title.trim() || plannedTitle,
+            created: false,
+            source: 'remote_title_match',
+          }
+        }
+
+        // 2) Cria UM único projeto remoto vazio (0 créditos, recibo durável).
+        // Se já existir outro projeto com o mesmo título (ex.: de outra produção ou múltiplos homônimos),
+        // usa título único desambiguado para não colidir nem duplicar indevidamente.
+        const needsDisambiguatedTitle = exactTitleMatches.length > 0
+        const titleToCreate = needsDisambiguatedTitle
+          ? `${plannedTitle.slice(0, 210)} · ${projectId.slice(0, 8)}`
+          : plannedTitle
+        const receiptKey = needsDisambiguatedTitle ? `${projectId}-ed` : projectId
+        let receipt = await this.flowpilotProvider.createEmptyFlowProject(receiptKey, titleToCreate)
+        if (receipt.status === 'review' && receipt.reason === 'same_title_exists' && !needsDisambiguatedTitle) {
+          const fallbackTitle = `${plannedTitle.slice(0, 210)} · ${projectId.slice(0, 8)}`
+          receipt = await this.flowpilotProvider.createEmptyFlowProject(`${projectId}-ed`, fallbackTitle)
+        }
+
+        if (receipt.status === 'linked') {
+          if (ownedElsewhere(receipt.id)) {
+            return {
+              status: 'conflict',
+              reason: 'cross_project_conflict',
+              message: `O projeto remoto retornado (${receipt.id}) já pertence a outra produção.`,
+            }
+          }
+          this.propagateResolvedFlowProject(projectId, receipt.id, receipt.title)
+          this.scheduleReferencePrewarm(projectId)
+          return {
+            status: 'linked',
+            flowProjectId: receipt.id,
+            flowProjectTitle: receipt.title,
+            created: true,
+            source: 'remote_created',
+          }
+        }
+        if (receipt.status === 'pending') {
+          return {
+            status: 'deferred',
+            reason: receipt.reason || 'pending',
+            message: 'O FlowPilot está ocupado no momento; o projeto remoto único será criado ao enviar a primeira cena.',
+          }
+        }
+        return {
+          status: 'review',
+          reason: receipt.reason || 'uncertain_create',
+          message: 'Não foi possível confirmar o vínculo remoto sem risco de duplicação. Verifique o projeto no Google Flow.',
+        }
+      } finally {
+        lease.release()
+      }
+    } catch (error) {
+      return {
+        status: 'deferred',
+        reason: 'provision_error',
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
   }
 
   private async provisionAutomaticFlowProject(projectId: string): Promise<void> {
@@ -2373,11 +2691,13 @@ export class FlowVideoQueueService {
         externalJobId: submission.externalJobId,
       })
       if (submission.resolvedFlowProjectId && !batch.flowProjectId) {
+        const title = submission.resolvedFlowProjectTitle ?? batch.flowProjectTitle
         flowVideoRepository.updateBatch(batch.id, {
           flowProjectMode: 'existing',
           flowProjectId: submission.resolvedFlowProjectId,
-          flowProjectTitle: submission.resolvedFlowProjectTitle ?? batch.flowProjectTitle,
+          flowProjectTitle: title,
         })
+        this.propagateResolvedFlowProject(batch.projectId, submission.resolvedFlowProjectId, title)
       }
       if (submission.status === 'queued' || submission.status === 'running') {
         this.scenePipelineStages.set(scene.id, submission.status === 'queued' ? 'queued_in_flow' : 'generating_in_flow')
@@ -2575,11 +2895,13 @@ export class FlowVideoQueueService {
         externalJobId: submission.externalJobId,
       })
       if (submission.resolvedFlowProjectId && !batch.flowProjectId) {
+        const title = submission.resolvedFlowProjectTitle ?? batch.flowProjectTitle
         flowVideoRepository.updateBatch(batch.id, {
           flowProjectMode: 'existing',
           flowProjectId: submission.resolvedFlowProjectId,
-          flowProjectTitle: submission.resolvedFlowProjectTitle ?? batch.flowProjectTitle,
+          flowProjectTitle: title,
         })
+        this.propagateResolvedFlowProject(batch.projectId, submission.resolvedFlowProjectId, title)
       }
       if (submission.status === 'queued' || submission.status === 'running') {
         this.scenePipelineStages.set(scene.id, submission.status === 'queued' ? 'queued_in_flow' : 'generating_in_flow')
@@ -2640,6 +2962,7 @@ export class FlowVideoQueueService {
     if (batch.flowProjectMode === 'create_new' && !batch.flowProjectId) {
       if (resolvedId) {
         flowVideoRepository.updateBatch(batch.id, { flowProjectMode: 'existing', flowProjectId: resolvedId })
+        this.propagateResolvedFlowProject(batch.projectId, resolvedId, batch.flowProjectTitle)
       } else {
         this.pauseWithNotice(batch.id, 'O Flow gerou a cena, mas não informou em qual projeto. Vincule o projeto criado no Flow antes de continuar.')
         logger.warn('flow_video.project_binding_unconfirmed', { batchId: batch.id, jobId: job.id })

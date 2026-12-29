@@ -1,5 +1,6 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { z } from 'zod'
+import { ATLAS_AI_PROVIDER_IDS } from '../../shared/ai/providers'
 import { IPC } from '../../shared/types'
 import { ownerStationGate } from '../services/security/ownerStationGate'
 import type { NeuralChatRuntimeDeps } from '../services/neural/NeuralChatService'
@@ -91,10 +92,23 @@ const UpdateCompilationSchema = z
   })
   .strict()
 
+const AtlasAiProviderSchema = z.enum(ATLAS_AI_PROVIDER_IDS)
+
+const GenerateTextsSchema = z.union([
+  IdSchema.transform((id) => ({ id, provider: undefined as (typeof ATLAS_AI_PROVIDER_IDS)[number] | null | undefined })),
+  z
+    .object({
+      id: IdSchema,
+      provider: AtlasAiProviderSchema.nullable().optional(),
+    })
+    .strict(),
+])
+
 const GenerateThumbsSchema = z
   .object({
     id: IdSchema,
     retryArtId: z.string().trim().min(1).max(128).optional(),
+    provider: AtlasAiProviderSchema.nullable().optional(),
     confirmedPaidRun: z.boolean(),
     uploadConsent: z.boolean(),
   })
@@ -166,16 +180,16 @@ export function registerCompilationHandlers(deps: NeuralChatRuntimeDeps): void {
     return deleteCompilation(id)
   })
 
-  ipcMain.handle(IPC.compilations.generateTexts, async (_event, rawId: unknown) => {
+  ipcMain.handle(IPC.compilations.generateTexts, async (_event, rawInput: unknown) => {
     await ownerStationGate.assertAllowed()
-    const id = IdSchema.parse(rawId)
-    return generateCompilationTexts(id, deps)
+    const { id, provider } = GenerateTextsSchema.parse(rawInput)
+    return generateCompilationTexts(id, deps, { provider })
   })
 
   ipcMain.handle(IPC.compilations.generateThumbs, async (_event, rawInput: unknown) => {
     await ownerStationGate.assertAllowed()
-    const { id, retryArtId, confirmedPaidRun, uploadConsent } = GenerateThumbsSchema.parse(rawInput)
-    return generateCompilationThumbs(id, { retryArtId, confirmedPaidRun, uploadConsent }, deps)
+    const { id, retryArtId, provider, confirmedPaidRun, uploadConsent } = GenerateThumbsSchema.parse(rawInput)
+    return generateCompilationThumbs(id, { retryArtId, provider, confirmedPaidRun, uploadConsent }, deps)
   })
 
   ipcMain.handle(IPC.compilations.applyThumb, async (_event, rawInput: unknown) => {

@@ -143,6 +143,7 @@ const EDITOR_READ_ONLY_ALLOWED_TOOLS = [
   'stock_get_provenance_ledger',
   'expansion_get_session_status',
   'atlas_flow_context', 'atlas_flow_status', 'atlas_flow_preview',
+  'list_remotion_compositions', 'get_remotion_composition',
 ] as const
 
 const EDITOR_EDITORIAL_MUTATION_TOOLS = [
@@ -155,7 +156,7 @@ const EDITOR_EDITORIAL_MUTATION_TOOLS = [
   'get_creative_job_status',
 ] as const
 
-const EDITOR_CODE_LAB_TOOLS = ['execute_creative_code', 'render_blender_scene'] as const
+const EDITOR_CODE_LAB_TOOLS = ['execute_creative_code', 'render_remotion_video', 'render_blender_scene'] as const
 
 const EDITOR_ALWAYS_DENIED_INFRA_AND_PAID_TOOLS = [
   'runpod_start',
@@ -223,10 +224,11 @@ export function buildEditorMcpSessionToolPolicy(opts: {
   const allowEditorialMutations = !opts.consultationTurn && (!isAssisted || opts.interactiveChat === true)
   const allowFlow = p.allowFlowExpansion === true || p.allowFlowNewImages === true
   const forbidPaidEnv = process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1'
-  const atlasFlowMutationTools = ['atlas_flow_link', 'atlas_flow_plan', 'atlas_flow_create', 'atlas_flow_review', 'atlas_flow_import', 'atlas_flow_download']
+  const atlasFlowMutationTools = ['atlas_flow_link', 'atlas_flow_ref', 'atlas_flow_plan', 'atlas_flow_create', 'atlas_flow_review', 'atlas_flow_import', 'atlas_flow_download']
   for (const name of atlasFlowMutationTools) {
     const planningMutation = opts.allowBrollPlanning && ['atlas_flow_link','atlas_flow_plan'].includes(name)
-    if (allowFlow && (planningMutation || (!forbidPaidEnv && allowEditorialMutations && (!isAssisted || !['atlas_flow_create', 'atlas_flow_review', 'atlas_flow_plan'].includes(name))))) allowed.add(name)
+    const localReferenceTool = name === 'atlas_flow_ref'
+    if (allowFlow && (planningMutation || (allowEditorialMutations && (localReferenceTool || (!forbidPaidEnv && (!isAssisted || !['atlas_flow_create', 'atlas_flow_review', 'atlas_flow_plan'].includes(name))))))) allowed.add(name)
     else denied.add(name)
   }
 
@@ -305,6 +307,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     'get_storyboard_and_assets', 'get_editorial_reservations', 'get_visual_dependency_graph',
     'timeline_validate', 'preview_cut_plan', 'create_contact_sheet', 'extract_frames',
     'atlas_flow_context', 'atlas_flow_status', 'atlas_flow_preview',
+    'list_remotion_compositions', 'get_remotion_composition',
   ])
   const reviewTools = new Set([
     'get_project', 'get_timeline', 'get_full_lyrics_and_captions', 'get_music_intelligence_study',
@@ -312,6 +315,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     'render_timeline_proxy', 'inspect_render', 'extract_frames', 'create_contact_sheet',
     'inspect_video', 'detect_scenes', 'audit_timeline_originality', 'get_storyboard_and_assets',
     'update_editorial_reservation_status', 'get_editorial_reservations',
+    'list_remotion_compositions', 'get_remotion_composition',
   ])
   const unrelatedSegmentTools = new Set([
     'list_artists', 'get_artist_history', 'list_memory_items', 'align_lyrics', 'validate_scene_prompts',

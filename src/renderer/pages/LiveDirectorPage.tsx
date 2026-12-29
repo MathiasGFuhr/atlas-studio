@@ -115,7 +115,7 @@ export function LiveDirectorPage() {
     }
   }
 
-  const [provider, setProvider] = useState<NeuralChatProvider>('codex')
+  const [provider, setProvider] = useState<NeuralChatProvider>('antigravity')
   const [language, setLanguage] = useState<'pt' | 'en' | 'es' | 'auto'>('pt')
   const [maxCutSec, setMaxCutSec] = useState<number>(15)
   const [userBrief, setUserBrief] = useState('')
@@ -343,7 +343,9 @@ export function LiveDirectorPage() {
             ...ws.activeTasks!.filter((t) => t.status === 'running'),
           ])
         }
-        const ready = ws.providers.find((p) => p.ready)
+        const ready =
+          ws.providers.find((p) => p.id === 'antigravity' && p.ready) ??
+          ws.providers.find((p) => p.ready)
         if (ready) setProvider(ready.id)
         const trackId =
           ws.plan.trackId && trackList.some((t) => t.id === ws.plan.trackId)

@@ -1,4 +1,5 @@
-export type ChatAgentId = 'codex' | 'antigravity'
+import type { AtlasAiProviderId } from '../ai/providers'
+export type ChatAgentId = AtlasAiProviderId
 
 export type ChatActionCategory =
   | 'projects'

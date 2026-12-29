@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ATLAS_AI_PROVIDER_IDS, type AtlasAiProviderId } from '../ai/providers'
 
 /**
  * Contratos estruturados do Diretor Cinematográfico do Atlas Neural.
@@ -167,7 +168,7 @@ export const NeuralCinematographyProvenanceSchema = z.object({
   perceptualHash: z.string().regex(/^[a-f0-9]{16}$/),
   sourceFileName: z.string().trim().min(1).max(180),
   analyzedAt: z.string().min(10).max(40),
-  provider: z.enum(['codex', 'claude', 'antigravity', 'local_cache']),
+  provider: z.enum([...ATLAS_AI_PROVIDER_IDS, 'local_cache'] as [AtlasAiProviderId | 'local_cache', ...(AtlasAiProviderId | 'local_cache')[]]),
   modelReportedTokens: z.number().int().min(0).nullable(),
   reusedFromCache: z.boolean(),
   similarityHamming: z.number().int().min(0).max(64).optional(),
@@ -199,7 +200,7 @@ export interface NeuralVisualStudyInput {
   expectedAccountId: string
   scope: 'user' | 'artist' | 'project'
   targetId: string | null
-  provider?: 'codex' | 'claude' | 'antigravity'
+  provider?: AtlasAiProviderId
   imagePaths: string[]
   directorNote?: string
   /** Quando true, ignora match perceptual aproximado (ainda reaproveita SHA-256 idêntico se não forçado). */

@@ -1,3 +1,4 @@
+import type { AtlasAiProviderId } from '../ai/providers'
 import type { NeuralProductionAction } from './productionActions'
 import type { NeuralEditorAction } from './editorActions'
 import type { NeuralEditorPackagePreview } from './editorPackage'
@@ -346,7 +347,7 @@ export interface NeuralWebCandidateInput extends NeuralWebResearchQuery {
 }
 
 export type NeuralChatMode = 'local' | 'ai'
-export type NeuralChatProvider = 'codex' | 'claude' | 'antigravity'
+export type NeuralChatProvider = AtlasAiProviderId
 export type NeuralChatAction = 'chat' | 'save_memory'
 
 export const NEURAL_CHAT_CATEGORIES = [

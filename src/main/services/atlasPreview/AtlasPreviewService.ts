@@ -415,6 +415,11 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     }
     return save(p,false)
   }
+  if(op.kind==='videoModel'){
+    if((p.videoModel??null)===op.videoModel)return p
+    p.videoModel=op.videoModel
+    return save(p,false)
+  }
   if(op.kind==='aiCameras'){
     if((p.aiCameras??false)===op.allowed)return p
     p.aiCameras=op.allowed

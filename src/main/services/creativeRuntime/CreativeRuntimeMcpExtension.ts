@@ -51,6 +51,7 @@ import { defaultDependencyManagerService, type DependencyManagerService } from '
 import { defaultVisionAndMusicWorkerService, type VisionAndMusicWorkerService } from './VisionAndMusicWorkerService'
 import { defaultNeuralMediaWorkerService, type NeuralMediaWorkerService } from './NeuralMediaWorkerService'
 import { defaultCreativeCodeLabRuntimeService, type CreativeCodeLabRuntimeService } from './CreativeCodeLabRuntimeService'
+import { defaultRemotionCompositionEngine, type RemotionCompositionEngine } from './RemotionCompositionEngine'
 import { defaultUniversalAssetBridgeService, type UniversalAssetBridgeService } from './UniversalAssetBridgeService'
 import { defaultTypographyAndResourcesService, type TypographyAndResourcesService } from './TypographyAndResourcesService'
 import { defaultBlenderHeadlessService, type BlenderHeadlessService } from './BlenderHeadlessService'
@@ -318,6 +319,108 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         parameters: { type: 'object' },
         previewOnly: { type: 'boolean' },
         autoImportToEditor: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'render_remotion_video',
+    description:
+      'Compila e renderiza uma composição React/TSX com o motor oficial Remotion (remotion, @remotion/transitions, @remotion/shapes, @remotion/paths, @remotion/noise, @remotion/motion-blur, @remotion/media-utils, @remotion/captions, @remotion/layout-utils) em processo Node isolado local. Pode combinar mídias reais do projeto via `mediaBindings` (acessadas com `staticFile(props.atlas.media.<alias>)` em `<OffthreadVideo>`, `<Img>`, `<Audio>`), usar legendas/batidas do projeto injetadas em `props.atlas.captions` e `props.atlas.beats`, gerar MP4 H.264 completo ou WebM VP9 com canal alfa real (`transparentBackground: true`), validar qualidade alfa de títulos, importar automaticamente no Editor (`editorAssetId`), posicionar na timeline (`placeOnTimeline`) e retornar prévia visual em `mcpImages`.',
+    readOnly: false,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['compositionId', 'projectId', 'title', 'tsxSource', 'durationSec'],
+      properties: {
+        compositionId: {
+          type: 'string',
+          description: 'Identificador estável da composição (ex.: "abertura_remotion", "letra_refrao_1", "split_dueto"). Reutilizar o mesmo ID cria v2, v3… preservando histórico.',
+        },
+        projectId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        runId: { type: 'string' },
+        title: { type: 'string' },
+        tsxSource: {
+          type: 'string',
+          description:
+            'Código React/TSX do componente principal (use `export default function Main(props) { ... }` ou `export const Main = ...`). Imports permitidos: `remotion`, `@remotion/*`, `react`, `./*`. Use `useCurrentFrame()`, `useVideoConfig()`, `interpolate()`, `spring()`, `Sequence`, `Series`, `AbsoluteFill`, `OffthreadVideo`, `Img`, `Audio`, `staticFile(props.atlas.media.<alias>)`. Sem rede externa nem módulos Node.',
+        },
+        extraFiles: {
+          type: 'object',
+          description: 'Opcional: mapa de arquivos auxiliares dentro de `src/` (ex.: `{ "SceneA.tsx": "..." }`).',
+        },
+        inputProps: {
+          type: 'object',
+          description: 'Props JSON entregues ao componente. O Atlas injeta automaticamente `props.atlas` (`meta`, `media`, `captions`, `beats`, `fonts`).',
+        },
+        mediaBindings: {
+          type: 'array',
+          description: 'Mídias reais do projeto para usar dentro da composição Remotion via `staticFile(props.atlas.media.<alias>)`.',
+          items: {
+            type: 'object',
+            required: ['alias'],
+            properties: {
+              alias: { type: 'string', description: 'Nome curto usado em props.atlas.media.<alias> (ex.: "clipA", "cantor", "capa").' },
+              assetId: { type: 'string', description: 'ID do asset no projeto do Editor (preferencial).' },
+              filePath: { type: 'string', description: 'Caminho autorizado dentro da pasta do projeto (alternativa a assetId).' },
+            },
+          },
+        },
+        includeProjectTiming: { type: 'boolean', description: 'Padrão true: injeta legendas e seções musicais do projeto em props.atlas.' },
+        width: { type: 'number', description: 'Largura em pixels (padrão 1920; para Shorts 9:16 use 1080).' },
+        height: { type: 'number', description: 'Altura em pixels (padrão 1080; para Shorts 9:16 use 1920).' },
+        fps: { type: 'number', description: 'FPS da composição (padrão 24).' },
+        durationSec: { type: 'number', description: 'Duração em segundos (0.2 a 120s, máximo 3600 frames).' },
+        transparentBackground: { type: 'boolean', description: 'true para overlays transparentes (títulos, lower thirds, gráficos sobre o vídeo); false para cenas/edições completas opacas.' },
+        compositionRole: { type: 'string', enum: ['title_overlay', 'effect_overlay', 'full_frame'] },
+        outputFormat: { type: 'string', enum: ['mp4_h264', 'webm_vp9_alpha', 'mov_prores4444'] },
+        includeAudio: { type: 'boolean', description: 'Incluir áudio na saída (padrão true para mp4 opaco, false para overlays transparentes).' },
+        version: { type: 'number' },
+        previewOnly: { type: 'boolean', description: 'Render rápido em 50% de escala e até 15fps para testar antes do render final.' },
+        artisticRationale: { type: 'string' },
+        autoImportToEditor: { type: 'boolean', description: 'Padrão true: importa automaticamente na biblioteca do Editor e retorna editorAssetId.' },
+        placeOnTimeline: {
+          type: 'object',
+          description: 'Opcional: já posiciona o vídeo renderizado na timeline sem apagar camadas existentes.',
+          properties: {
+            trackName: { type: 'string' },
+            startSec: { type: 'number' },
+            durationSec: { type: 'number' },
+            replaceClipId: { type: 'string' },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'list_remotion_compositions',
+    description: 'Lista todas as composições Remotion (e suas versões v1, v2…) salvas no projeto atual do Editor.',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        runId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'get_remotion_composition',
+    description: 'Lê o código TSX, arquivos auxiliares, inputProps, bindings de mídia e prévia visual de uma composição Remotion existente para editar e gerar nova versão.',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['projectId', 'compositionId'],
+      properties: {
+        projectId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        runId: { type: 'string' },
+        compositionId: { type: 'string' },
+        version: { type: 'number' },
       },
     },
   },
@@ -627,6 +730,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
   visionWorker?: VisionAndMusicWorkerService
   neuralWorker?: NeuralMediaWorkerService
   codeLab?: CreativeCodeLabRuntimeService
+  remotionEngine?: RemotionCompositionEngine
   assetBridge?: UniversalAssetBridgeService
   typography?: TypographyAndResourcesService
   blender?: BlenderHeadlessService
@@ -643,6 +747,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
   const visionWorker = deps.visionWorker ?? defaultVisionAndMusicWorkerService
   const neuralWorker = deps.neuralWorker ?? defaultNeuralMediaWorkerService
   const codeLab = deps.codeLab ?? defaultCreativeCodeLabRuntimeService
+  const remotionEngine = deps.remotionEngine ?? defaultRemotionCompositionEngine
   const assetBridge = deps.assetBridge ?? defaultUniversalAssetBridgeService
   const typography = deps.typography ?? defaultTypographyAndResourcesService
   const blender = deps.blender ?? defaultBlenderHeadlessService
@@ -1044,6 +1149,266 @@ export function createCreativeRuntimeMcpExtension(deps: {
               },
               mcpImages,
               ...(res.ok ? {} : { error: { code: 'CODE_LAB_FAILED', message: res.error || 'Falha na execução.' } }),
+            }
+          }
+
+          case 'render_remotion_video': {
+            const projectId = String(input.projectId ?? '').trim() || 'default'
+            const explicitEditorProjectId =
+              typeof input.editorProjectId === 'string' && input.editorProjectId.trim()
+                ? input.editorProjectId.trim()
+                : ''
+            let resolvedEditorProject: ReturnType<typeof editorRepository.getProject> = null
+            try {
+              resolvedEditorProject = explicitEditorProjectId
+                ? editorRepository.getProject(explicitEditorProjectId)
+                : editorRepository.getProject(projectId) ?? editorRepository.findByMusicProjectId(projectId)
+              const projectOwner = resolvedEditorProject?.musicProjectId
+                ? aiStudioRepository.getProjectOwnerUserId(resolvedEditorProject.musicProjectId)
+                : null
+              if (
+                authContext?.authenticatedUserId &&
+                projectOwner &&
+                projectOwner !== authContext.authenticatedUserId
+              ) {
+                return {
+                  status: 'fatal_error',
+                  requestId,
+                  error: {
+                    code: 'PROJECT_ACCESS_DENIED',
+                    message: 'Projeto do Editor não pertence ao usuário autenticado desta sessão.',
+                  },
+                }
+              }
+            } catch {
+              /* testes unitários sem DB */
+            }
+
+            const storageProjectId = resolvedEditorProject?.id ?? projectId
+            const mediaBindings = Array.isArray(input.mediaBindings)
+              ? (input.mediaBindings
+                  .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+                  .map((b) => ({
+                    alias: String(b.alias ?? '').trim(),
+                    ...(typeof b.assetId === 'string' && b.assetId.trim() ? { assetId: b.assetId.trim() } : {}),
+                    ...(typeof b.filePath === 'string' && b.filePath.trim() ? { filePath: b.filePath.trim() } : {}),
+                  }))
+                  .filter((b) => Boolean(b.alias)))
+              : undefined
+
+            const extraFiles =
+              input.extraFiles && typeof input.extraFiles === 'object' && !Array.isArray(input.extraFiles)
+                ? Object.fromEntries(
+                    Object.entries(input.extraFiles as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]),
+                  )
+                : undefined
+
+            const placeOnTimelineRaw =
+              input.placeOnTimeline && typeof input.placeOnTimeline === 'object' && !Array.isArray(input.placeOnTimeline)
+                ? (input.placeOnTimeline as Record<string, unknown>)
+                : null
+            const placeOnTimeline =
+              placeOnTimelineRaw && typeof placeOnTimelineRaw.startSec === 'number'
+                ? {
+                    startSec: placeOnTimelineRaw.startSec,
+                    ...(typeof placeOnTimelineRaw.durationSec === 'number'
+                      ? { durationSec: placeOnTimelineRaw.durationSec }
+                      : {}),
+                    ...(typeof placeOnTimelineRaw.trackName === 'string' && placeOnTimelineRaw.trackName.trim()
+                      ? { trackName: placeOnTimelineRaw.trackName.trim() }
+                      : {}),
+                    ...(typeof placeOnTimelineRaw.replaceClipId === 'string' && placeOnTimelineRaw.replaceClipId.trim()
+                      ? { replaceClipId: placeOnTimelineRaw.replaceClipId.trim() }
+                      : {}),
+                  }
+                : null
+
+            const aspect = resolvedEditorProject?.timeline.aspect
+            const defaultWidth = aspect === '9:16' ? 1080 : aspect === '1:1' ? 1080 : 1920
+            const defaultHeight = aspect === '9:16' ? 1920 : aspect === '1:1' ? 1080 : 1080
+            const defaultFps = resolvedEditorProject?.timeline.fps || 24
+
+            const res = await remotionEngine.renderComposition(
+              {
+                compositionId: String(input.compositionId ?? `remotion_${Date.now()}`),
+                projectId: storageProjectId,
+                editorProjectId: resolvedEditorProject?.id ?? (explicitEditorProjectId || undefined),
+                runId: typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : undefined,
+                title: String(input.title ?? 'Composição Remotion'),
+                tsxSource: String(input.tsxSource ?? ''),
+                extraFiles,
+                inputProps:
+                  input.inputProps && typeof input.inputProps === 'object' && !Array.isArray(input.inputProps)
+                    ? (input.inputProps as Record<string, unknown>)
+                    : undefined,
+                mediaBindings,
+                includeProjectTiming: input.includeProjectTiming !== false,
+                width: typeof input.width === 'number' ? input.width : defaultWidth,
+                height: typeof input.height === 'number' ? input.height : defaultHeight,
+                fps: typeof input.fps === 'number' ? input.fps : defaultFps,
+                durationSec: typeof input.durationSec === 'number' ? input.durationSec : 4,
+                transparentBackground:
+                  typeof input.transparentBackground === 'boolean' ? input.transparentBackground : undefined,
+                compositionRole:
+                  input.compositionRole === 'title_overlay' ||
+                  input.compositionRole === 'effect_overlay' ||
+                  input.compositionRole === 'full_frame'
+                    ? input.compositionRole
+                    : undefined,
+                outputFormat:
+                  input.outputFormat === 'mp4_h264' ||
+                  input.outputFormat === 'webm_vp9_alpha' ||
+                  input.outputFormat === 'mov_prores4444'
+                    ? input.outputFormat
+                    : undefined,
+                includeAudio: typeof input.includeAudio === 'boolean' ? input.includeAudio : undefined,
+                version: typeof input.version === 'number' ? input.version : undefined,
+                previewOnly: Boolean(input.previewOnly),
+                artisticRationale: typeof input.artisticRationale === 'string' ? input.artisticRationale : undefined,
+                autoImportToEditor: input.autoImportToEditor !== false,
+                placeOnTimeline,
+                runtimeHomeOverride: homeOverride,
+              },
+              {
+                authorizedInputRoots: collectAuthorizedRoots(true, projectId),
+              },
+            )
+
+            const mcpImages: McpImageContentBlock[] = []
+            const previewCandidates = [
+              {
+                filePath: res.manifest?.previewStripPath,
+                mimeType: 'image/jpeg' as const,
+                label: `Remotion ${res.manifest?.compositionId} v${res.manifest?.version} — tira 3 quadros (15%, 50%, 85%)`,
+              },
+              {
+                filePath: res.manifest?.previewFramePath,
+                mimeType: 'image/png' as const,
+                label: `Remotion ${res.manifest?.compositionId} v${res.manifest?.version} — quadro central (${res.manifest?.width}x${res.manifest?.height})`,
+              },
+            ]
+            for (const cand of previewCandidates) {
+              if (!cand.filePath || !fs.existsSync(cand.filePath)) continue
+              try {
+                const raw = fs.readFileSync(cand.filePath)
+                if (raw.byteLength > 0 && raw.byteLength <= 1_800_000) {
+                  mcpImages.push({
+                    mimeType: cand.mimeType,
+                    dataBase64: raw.toString('base64'),
+                    label: cand.label,
+                  })
+                }
+              } catch {
+                /* ignora leitura de prévia */
+              }
+            }
+
+            const isRetryable = Boolean(
+              res.error &&
+                (res.error.startsWith('TITLE_ALPHA_') ||
+                  res.error.startsWith('REMOTION_RENDER_FAILED') ||
+                  res.error.startsWith('REMOTION_SANDBOX_BLOCKED')),
+            )
+
+            return {
+              status: res.ok ? 'ok' : isRetryable ? 'retryable_error' : 'fatal_error',
+              requestId,
+              data: res,
+              mcpImages,
+              ...(res.ok ? {} : { error: { code: 'REMOTION_RENDER_ERROR', message: res.error || 'Falha no render Remotion.' } }),
+            }
+          }
+
+          case 'list_remotion_compositions': {
+            const projectId = String(input.projectId ?? '').trim() || 'default'
+            const explicitEditorProjectId =
+              typeof input.editorProjectId === 'string' && input.editorProjectId.trim()
+                ? input.editorProjectId.trim()
+                : ''
+            let storageProjectId = explicitEditorProjectId || projectId
+            try {
+              const ed = explicitEditorProjectId
+                ? editorRepository.getProject(explicitEditorProjectId)
+                : editorRepository.getProject(projectId) ?? editorRepository.findByMusicProjectId(projectId)
+              if (ed) storageProjectId = ed.id
+            } catch {
+              /* sem DB */
+            }
+            const items = remotionEngine.listCompositions({
+              projectId: storageProjectId,
+              runId: typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : undefined,
+              runtimeHomeOverride: homeOverride,
+            })
+            return {
+              status: 'ok',
+              requestId,
+              data: { count: items.length, compositions: items },
+            }
+          }
+
+          case 'get_remotion_composition': {
+            const projectId = String(input.projectId ?? '').trim() || 'default'
+            const compositionId = String(input.compositionId ?? '').trim()
+            if (!compositionId) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: { code: 'INVALID_COMPOSITION_ID', message: 'Informe compositionId para inspecionar a composição Remotion.' },
+              }
+            }
+            const explicitEditorProjectId =
+              typeof input.editorProjectId === 'string' && input.editorProjectId.trim()
+                ? input.editorProjectId.trim()
+                : ''
+            let storageProjectId = explicitEditorProjectId || projectId
+            try {
+              const ed = explicitEditorProjectId
+                ? editorRepository.getProject(explicitEditorProjectId)
+                : editorRepository.getProject(projectId) ?? editorRepository.findByMusicProjectId(projectId)
+              if (ed) storageProjectId = ed.id
+            } catch {
+              /* sem DB */
+            }
+            const detail = remotionEngine.getComposition({
+              projectId: storageProjectId,
+              runId: typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : undefined,
+              compositionId,
+              version: typeof input.version === 'number' ? input.version : undefined,
+              runtimeHomeOverride: homeOverride,
+            })
+            if (!detail) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: { code: 'REMOTION_COMPOSITION_NOT_FOUND', message: `Composição Remotion "${compositionId}" não encontrada.` },
+              }
+            }
+            const mcpImages: McpImageContentBlock[] = []
+            if (detail.manifest.previewFramePath && fs.existsSync(detail.manifest.previewFramePath)) {
+              try {
+                const raw = fs.readFileSync(detail.manifest.previewFramePath)
+                if (raw.byteLength > 0 && raw.byteLength <= 1_800_000) {
+                  mcpImages.push({
+                    mimeType: 'image/png',
+                    dataBase64: raw.toString('base64'),
+                    label: `Remotion ${detail.manifest.compositionId} v${detail.manifest.version}`,
+                  })
+                }
+              } catch {
+                /* ignore */
+              }
+            }
+            return {
+              status: 'ok',
+              requestId,
+              data: {
+                manifest: detail.manifest,
+                tsxSource: detail.tsxSource,
+                extraFiles: detail.extraFiles,
+                inputProps: detail.inputProps,
+                versions: detail.versions,
+              },
+              mcpImages,
             }
           }
 

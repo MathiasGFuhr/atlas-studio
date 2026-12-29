@@ -3,6 +3,7 @@ import { Check, Loader2, Plus, SendHorizontal } from 'lucide-react'
 import type {
   NeuralChatMemoryProposal,
   NeuralChatMessage,
+  NeuralChatProvider,
   NeuralChatSnapshot,
   NeuralScopeTarget,
 } from '@shared/neural/contracts'
@@ -49,6 +50,7 @@ export function LiveDirectorNeuralChat({
   const [voiceDraft, setVoiceDraft] = useState<VoiceAudioMeta | null>(null)
   const [sending, setSending] = useState(false)
   const [savingId, setSavingId] = useState<string | null>(null)
+  const [selectedProviderId, setSelectedProviderId] = useState<NeuralChatProvider | null>(null)
   const [error, setError] = useState('')
   const voice = useVoiceRecorder()
   const threadRef = useRef<HTMLDivElement>(null)
@@ -72,7 +74,12 @@ export function LiveDirectorNeuralChat({
   }, [accountId, api])
 
   const messages = (snapshot?.messages ?? []).slice(-VISIBLE_MESSAGES)
-  const provider = snapshot?.providers.find((item) => item.ready) ?? null
+  const readyProviders = (snapshot?.providers ?? []).filter((item) => item.ready)
+  const provider =
+    (selectedProviderId ? readyProviders.find((item) => item.id === selectedProviderId) : null) ??
+    readyProviders.find((item) => item.id === 'antigravity') ??
+    readyProviders[0] ??
+    null
   const target = pickLiveDirectorChatTarget(snapshot?.targets ?? [], projectId)
   const blocked = disabled || sending || !provider
 
@@ -172,13 +179,37 @@ export function LiveDirectorNeuralChat({
 
   return (
     <section className="space-y-2.5" aria-labelledby="live-director-neural-chat-title">
-      <div>
-        <h3 id="live-director-neural-chat-title" className="text-body-sm font-semibold text-text">
-          Conversar com o Atlas Neural
-        </h3>
-        <p className="text-xs text-muted">
-          Escreva, mande um áudio ou converse por voz. Memória usada: {target.label}. Nada vira regra sem o seu clique.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 id="live-director-neural-chat-title" className="text-body-sm font-semibold text-text">
+            Conversar com o Atlas Neural
+          </h3>
+          <p className="text-xs text-muted">
+            Escreva, mande um áudio ou converse por voz. Memória usada: {target.label}. Nada vira regra sem o seu clique.
+          </p>
+        </div>
+        {snapshot && snapshot.providers.length > 0 ? (
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-input px-2 py-1 text-xs text-text">
+            <span className="text-muted">IA</span>
+            <select
+              aria-label="Escolher IA do chat Neural no Live Director"
+              value={provider?.id ?? ''}
+              disabled={sending || readyProviders.length === 0}
+              onChange={(event) => {
+                const next = event.target.value as NeuralChatProvider | ''
+                if (next) setSelectedProviderId(next)
+              }}
+              className="bg-transparent font-medium text-text focus:outline-none disabled:opacity-60"
+            >
+              {readyProviders.length === 0 ? <option value="" className="bg-surface text-text">Nenhuma conectada</option> : null}
+              {snapshot.providers.map((item) => (
+                <option key={item.id} value={item.id} disabled={!item.ready} className="bg-surface text-text">
+                  {item.ready ? item.label : `${item.label} (indisponível)`}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
       </div>
 
       {error ? (

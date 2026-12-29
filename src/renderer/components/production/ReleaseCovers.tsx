@@ -2,9 +2,11 @@ import { useState } from 'react'
 import { Check, ImagePlus, Loader2, RefreshCw, Sparkles, ZoomIn } from 'lucide-react'
 import type { ProductionCenterSnapshot } from '@shared/productionCenter'
 import { RELEASE_ART_SIZE, RELEASE_COVERS, RELEASE_COVER_MODELS, isReleaseArtActive, type ReleaseView } from '@shared/releasePackage'
+import { AtlasAiSelect } from '../AtlasAiSelect'
 import { Button } from '../Button'
 import { ConfirmDialog, Modal } from '../Modal'
 import { useToast } from '../Toast'
+import { useAtlasAiProviders } from '../../hooks/useAtlasAiProviders'
 import { cn } from '../../lib/utils'
 import { ART_STATUS, FLOW_CONSENT, FLOW_RESEND, StageLine, artStage } from './ReleaseStatus'
 import type { Release } from './useRelease'
@@ -19,6 +21,7 @@ const labelOf = (cover: Cover) => modelOf(cover)?.label ?? 'Capa'
 /** Três modelos de capa gerados por IA, para o usuário escolher um. Vive dentro do cartão Capa SomVibe. */
 export function ReleaseCovers({ release, primaryCoverId, onSnapshot }: { release: Release; primaryCoverId: string | null; onSnapshot: (snapshot: ProductionCenterSnapshot) => void }) {
   const { api, view, failed, load, run, busy, resend, addReferences } = release, { push } = useToast()
+  const coversAi = useAtlasAiProviders({ scopeKey: 'release-covers', requireVision: true })
   const [confirm, setConfirm] = useState<{ retryId?: string } | null>(null)
   const [resendId, setResendId] = useState<string | null>(null)
   const [zoomId, setZoomId] = useState<string | null>(null)
@@ -69,6 +72,15 @@ export function ReleaseCovers({ release, primaryCoverId, onSnapshot }: { release
     </>}
     {!view.references.length && <p className="text-sm text-warning">Este cantor não tem ficha nem foto oficial. Adicione uma foto para manter o rosto dele.</p>}
     <div className="flex flex-wrap items-center gap-2">
+      <AtlasAiSelect
+        providers={coversAi.providers}
+        value={coversAi.provider}
+        loading={coversAi.loading}
+        disabled={busy || waiting}
+        requireVision
+        onChange={coversAi.setProvider}
+        ariaLabel="Escolher IA para dirigir as capas"
+      />
       <Button variant={covers.length ? 'secondary' : 'primary'} disabled={busy || waiting || uncertain || !view.references.length} icon={<Sparkles className="h-4 w-4" />} onClick={() => setConfirm({})}>{covers.length ? `Gerar outras ${RELEASE_COVERS} capas` : `Gerar ${RELEASE_COVERS} capas`}</Button>
       {!view.references.length && <Button variant="secondary" disabled={busy} icon={<ImagePlus className="h-4 w-4" />} onClick={() => void addReferences()}>Adicionar foto do artista</Button>}
     </div>
@@ -78,7 +90,7 @@ export function ReleaseCovers({ release, primaryCoverId, onSnapshot }: { release
       {zoom?.previewUrl && <><img src={zoom.previewUrl} alt={`Capa ${labelOf(zoom)}: ${zoom.concept}`} className="mx-auto max-h-[62vh] w-full rounded-lg object-contain" /><p className="mt-3 text-sm text-muted">{zoom.concept}</p></>}
     </Modal>
     <ConfirmDialog open={confirm !== null} title={confirm?.retryId ? 'Gerar 1 capa no Google Flow?' : `Gerar ${RELEASE_COVERS} capas no Google Flow?`} message={FLOW_CONSENT} confirmLabel="Confirmar e gerar" onClose={() => setConfirm(null)}
-      onConfirm={() => { const retryId = confirm?.retryId; setConfirm(null); void run(() => api.projects.releaseArt(projectId, { ...(retryId ? { retryId } : { scope: 'cover' as const }), confirmedPaidRun: true, uploadConsent: true }), 'Não foi possível gerar as capas.') }} />
+      onConfirm={() => { const retryId = confirm?.retryId; setConfirm(null); void run(() => api.projects.releaseArt(projectId, { ...(retryId ? { retryId } : { scope: 'cover' as const }), ...(coversAi.provider ? { provider: coversAi.provider } : {}), confirmedPaidRun: true, uploadConsent: true }), 'Não foi possível gerar as capas.') }} />
     <ConfirmDialog open={resendId !== null} title="Gerar esta capa de novo?" message={FLOW_RESEND} confirmLabel="Gerar de novo" onClose={() => setResendId(null)}
       onConfirm={() => { const sceneId = resendId!; setResendId(null); void resend(sceneId, 'Não foi possível gerar esta capa de novo.') }} />
   </section>

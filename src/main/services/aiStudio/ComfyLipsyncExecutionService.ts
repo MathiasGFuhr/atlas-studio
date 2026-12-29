@@ -88,9 +88,11 @@ import { planIntelligentVideoRecovery } from '../../../shared/aiStudio/autonomou
 import { enqueueLipSyncQc, type LipSyncQcJobInput } from '../lipsyncQc'
 import {
   createAgyPerformanceMultimodalReviewer,
+  createRoutedPerformanceMultimodalReviewer,
   type PerformanceMultimodalReviewer,
   type PerformanceSceneKind,
 } from './performanceMultimodalReview'
+import type { AiStudioStructuredStepRunner } from './AiStudioStructuredAiRouter'
 import {
   resolveSafeProjectPath,
   toProjectRelativePath,
@@ -640,7 +642,12 @@ async function trimVideoToDuration(videoPath: string, targetDurationSec: number)
 
 export class ComfyLipsyncExecutionService {
   private defaultMultimodalReviewer: PerformanceMultimodalReviewer | null = null
+  private structuredAiRouter: Pick<AiStudioStructuredStepRunner, 'runStructuredStep'> | null = null
   private readonly deps: ComfyLipsyncDeps
+
+  setStructuredAiRouter(router: Pick<AiStudioStructuredStepRunner, 'runStructuredStep'> | null) {
+    this.structuredAiRouter = router
+  }
   /** Sessões ativas de Pods gerenciados pelo Atlas em RAM (indexadas por podId). */
   private readonly activeManagedSessions = new Map<string, ActiveLipsyncGpuSession>()
   /** Mapa de propriedade exclusiva Pod → runId em execução ativa (impede que outra produção sequestre o Pod ocupado). */
@@ -5971,12 +5978,21 @@ export class ComfyLipsyncExecutionService {
     let totalEstimatedUsd = 0
     const maxRegen = Math.max(0, input.maxQcRegenerationsPerScene ?? 1)
     const runQc = input.performanceQc ?? inspectPerformanceVideo
+    const runForQc =
+      input.performanceMultimodalReviewer === undefined && !process.env.VITEST
+        ? aiStudioRepository.getRun(input.runId)
+        : null
     const multimodalReviewer =
       input.performanceMultimodalReviewer !== undefined
         ? input.performanceMultimodalReviewer
         : process.env.VITEST
           ? null
-          : (this.defaultMultimodalReviewer ??= createAgyPerformanceMultimodalReviewer())
+          : runForQc?.productionConfig
+            ? createRoutedPerformanceMultimodalReviewer({
+                productionConfig: runForQc.productionConfig,
+                aiRouter: this.structuredAiRouter,
+              })
+            : (this.defaultMultimodalReviewer ??= createAgyPerformanceMultimodalReviewer())
 
     const batchId = input.batchId ?? input.batchRequestId
     let priorBatchRecord: ComfySceneBatchRecord | null = null

@@ -338,7 +338,8 @@ export function buildEditorExportPlan(input: {
           asset.hasAlpha ||
             clip.creativeMeta?.hasAlpha ||
             clip.creativeMeta?.origin === 'creative_code_lab' ||
-            /alpha|hyperframes|codelab|code_lab|compositions|creative-runtime|creativeruntime/i.test(asset.path),
+            clip.creativeMeta?.origin === 'remotion' ||
+            /alpha|hyperframes|codelab|code_lab|remotion|compositions|creative-runtime|creativeruntime/i.test(asset.path),
         )
       if (isWebmAlpha) {
         inputArgs.push('-c:v', 'libvpx-vp9')

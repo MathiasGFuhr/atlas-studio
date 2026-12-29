@@ -1,5 +1,6 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import { z } from 'zod'
+import { ATLAS_AI_PROVIDER_IDS } from '../../shared/ai/providers'
 import { IPC } from '../../shared/types'
 import type { LiveDirectorProjectPlan } from '../../shared/liveDirector/contracts'
 import { ownerStationGate } from '../services/security/ownerStationGate'
@@ -32,7 +33,7 @@ import {
 } from '../services/liveDirector/LiveDirectorService'
 
 const ProjectIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/)
-const ProviderSchema = z.enum(['codex', 'claude', 'antigravity'])
+const ProviderSchema = z.enum(ATLAS_AI_PROVIDER_IDS)
 
 const ProposeConceptsSchema = z
   .object({

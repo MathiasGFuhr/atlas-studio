@@ -36,7 +36,13 @@ import {
   EDITOR_SCENE_SLOT_STATUS_LABELS,
   type EditorSceneSlotStatus,
 } from '@shared/editor/progressiveEdit'
+import {
+  ATLAS_ASSISTANT_PROVIDER_IDS,
+  ATLAS_FREE_PROVIDER_IDS,
+  type AtlasAiProviderId,
+} from '@shared/ai/providers'
 import { getAtlasApi } from '../../../lib/api'
+import { useAtlasAiProviders } from '../../../hooks/useAtlasAiProviders'
 import { LocalImageThumb, toLocalAtlasMediaUrl } from '../AiStudioMediaPreview'
 import {
   StudioButton,
@@ -66,6 +72,7 @@ export function StudioEditingModule({
 }) {
   const api = getAtlasApi()
   const navigate = useNavigate()
+  const { providers: atlasProviders } = useAtlasAiProviders()
 
   const sceneVms = useMemo(() => buildSceneViewModels(snapshot), [snapshot])
   const [selectedSceneNum, setSelectedSceneNum] = useState<number | null>(
@@ -99,7 +106,7 @@ export function StudioEditingModule({
 
   const editingDirectorProvider = normalizeEditingDirectorProvider(
     snapshot.editingDirectorProvider ?? snapshot.run.productionConfig?.editingDirectorProvider,
-    'claude',
+    'antigravity',
   )
   const editingDirectorAutonomyMode = normalizeEditingDirectorAutonomyMode(
     snapshot.editingDirectorAutonomyMode ??
@@ -242,22 +249,41 @@ export function StudioEditingModule({
     }
   }, [api, onNotify, onSnapshotChange, snapshot.editorProject?.id, snapshot.run.id])
 
+  const mergedDirectorReadiness = useMemo<EditingDirectorReadinessMap>(() => {
+    const freeEntries = Object.fromEntries(
+      ATLAS_FREE_PROVIDER_IDS.map((id) => {
+        const found = atlasProviders.find((p) => p.id === id)
+        return [
+          id,
+          {
+            ready: Boolean(found?.ready),
+            detail: found?.detail || 'Configure sua chave em Configurações → Modelos gratuitos.',
+          },
+        ]
+      }),
+    ) as Record<Exclude<AtlasAiProviderId, 'claude' | 'codex' | 'antigravity'>, { ready: boolean; detail: string }>
+    return {
+      ...directorReadiness,
+      ...freeEntries,
+    }
+  }, [directorReadiness, atlasProviders])
+
   const resolvedDirector = useMemo(
     () =>
       resolveEditingDirectorSelection({
         selectedProvider: editingDirectorProvider,
         autonomyMode: editingDirectorAutonomyMode,
-        readiness: directorReadiness,
+        readiness: mergedDirectorReadiness,
       }),
-    [editingDirectorProvider, editingDirectorAutonomyMode, directorReadiness],
+    [editingDirectorProvider, editingDirectorAutonomyMode, mergedDirectorReadiness],
   )
 
   const readyAlternativeDirectors = useMemo(
     () =>
-      (['antigravity', 'codex', 'claude'] as const).filter(
-        (p) => p !== editingDirectorProvider && directorReadiness[p].ready,
+      ([...ATLAS_ASSISTANT_PROVIDER_IDS, ...ATLAS_FREE_PROVIDER_IDS] as const).filter(
+        (p) => p !== editingDirectorProvider && Boolean(mergedDirectorReadiness[p]?.ready),
       ),
-    [directorReadiness, editingDirectorProvider],
+    [mergedDirectorReadiness, editingDirectorProvider],
   )
 
   async function handleUpdateEditingDirector(patch: {
@@ -848,17 +874,25 @@ export function StudioEditingModule({
                 }
                 className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent disabled:opacity-60"
               >
-                {(
-                  ['claude', 'codex', 'antigravity', 'manual'] as EditingDirectorProvider[]
-                ).map((provider) => (
-                  <option key={provider} value={provider}>
-                    {provider === 'manual'
-                      ? EDITING_DIRECTOR_PROVIDER_LABELS[provider]
-                      : `${EDITING_DIRECTOR_PROVIDER_LABELS[provider]} · ${
-                          directorReadiness[provider]?.ready ? 'Pronto' : 'Offline'
-                        }`}
-                  </option>
-                ))}
+                <optgroup label="Assistentes conectados">
+                  {(['claude', 'codex', 'antigravity'] as const).map((provider) => (
+                    <option key={provider} value={provider}>
+                      {`${EDITING_DIRECTOR_PROVIDER_LABELS[provider]} · ${
+                        mergedDirectorReadiness[provider]?.ready ? 'Pronto' : 'Offline'
+                      }`}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Modelos gratuitos (API)">
+                  {ATLAS_FREE_PROVIDER_IDS.map((provider) => (
+                    <option key={provider} value={provider}>
+                      {`${EDITING_DIRECTOR_PROVIDER_LABELS[provider]} · ${
+                        mergedDirectorReadiness[provider]?.ready ? 'Pronto' : 'Offline'
+                      }`}
+                    </option>
+                  ))}
+                </optgroup>
+                <option value="manual">{EDITING_DIRECTOR_PROVIDER_LABELS.manual}</option>
               </select>
               <select
                 aria-label="Nível de autonomia criativa na edição"

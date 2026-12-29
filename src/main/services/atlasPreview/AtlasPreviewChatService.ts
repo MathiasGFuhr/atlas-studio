@@ -47,7 +47,11 @@ import { freshAngle, sceneAngle, SHOT_ANGLES, spreadAngles, type ShotAngle } fro
 import { retimeMotion, splitMotion } from '../../../shared/atlasPreview/timeline'
 import { captionsInRange, filterHallucinatedPreviewCaptions } from '../../../shared/atlasPreview/captions'
 import { projectRepository } from '../../repositories/projectRepository'
+import type { AiModelsHub } from '../aiModels/AiModelsHub'
 import type { AntigravityService } from '../antigravity/AntigravityService'
+import { isFreeAtlasAiProvider } from '../../../shared/ai/providers'
+import { listAtlasAiProviders, readDefaultAtlasAiProvider } from '../production/atlasAiCatalog'
+import { runReleaseAi } from '../production/releaseAi'
 import type { ClaudeService } from '../claude/ClaudeService'
 import type { CodexRuntimeManager } from '../codex/CodexRuntimeManager'
 import type { CodexService } from '../codex/CodexService'
@@ -88,6 +92,7 @@ export interface PreviewChatRuntimeDeps {
   codexService?: Pick<CodexService, 'runChatPrompt'> | null
   runtimeManager?: Pick<CodexRuntimeManager, 'getStatus'> | null
   antigravityService?: Pick<AntigravityService, 'getStatus' | 'runAiStudioStructuredStep'> | null
+  aiModelsHub?: Pick<AiModelsHub, 'getSnapshot' | 'getEditorReadiness' | 'getAutoPoolReadiness' | 'completeChatWithFailover'> | null
 }
 
 const MAX_MESSAGES = 40
@@ -148,41 +153,12 @@ function writeMessages(previewId: string, messages: PreviewAiChatMessage[]): voi
 }
 
 export function listPreviewAiProviders(deps: PreviewChatRuntimeDeps = {}): PreviewAiProviderStatus[] {
-  const codexStatus = deps.runtimeManager?.getStatus()
-  const claudeStatus = deps.claudeService?.getStatus()
-  const antigravityStatus = deps.antigravityService?.getStatus()
-  return [
-    {
-      id: 'codex',
-      label: 'Codex',
-      ready: Boolean(deps.codexService && codexStatus?.connected && codexStatus?.authenticated),
-      message: !deps.codexService
-        ? 'Indisponível nesta sessão'
-        : codexStatus?.connected && codexStatus?.authenticated
-          ? 'Conectado'
-          : codexStatus?.message || 'Desconectado',
-    },
-    {
-      id: 'claude',
-      label: 'Claude',
-      ready: Boolean(deps.claudeService && claudeStatus?.connected && claudeStatus.activeModality !== 'none'),
-      message: !deps.claudeService
-        ? 'Indisponível nesta sessão'
-        : claudeStatus?.connected && claudeStatus.activeModality !== 'none'
-          ? 'Conectado'
-          : claudeStatus?.message || 'Desconectado',
-    },
-    {
-      id: 'antigravity',
-      label: 'Antigravity',
-      ready: Boolean(deps.antigravityService && antigravityStatus?.connected && antigravityStatus?.authenticated),
-      message: !deps.antigravityService
-        ? 'Indisponível nesta sessão'
-        : antigravityStatus?.connected && antigravityStatus?.authenticated
-          ? 'Conectado'
-          : antigravityStatus?.message || 'Desconectado',
-    },
-  ]
+  return listAtlasAiProviders(deps).map((item) => ({
+    id: item.id,
+    label: item.label,
+    ready: item.ready,
+    message: item.detail,
+  }))
 }
 
 export function getPreviewChat(
@@ -356,6 +332,17 @@ async function runPreviewAiProvider(
   const status = listPreviewAiProviders(deps).find((item) => item.id === provider)
   if (!status?.ready) {
     throw new Error(`${status?.label ?? provider} não está conectado. Conecte em Configurações antes de usar o Chat IA.`)
+  }
+  if (isFreeAtlasAiProvider(provider)) {
+    const res = await runReleaseAi(deps, {
+      name: 'preview-chat',
+      schema: PREVIEW_AI_RESPONSE_SCHEMA,
+      prompt,
+      images: context.imagePaths,
+      provider,
+      taskId: 'atlas.preview',
+    })
+    return res.data
   }
   if (provider === 'codex') {
     return deps.codexService!.runChatPrompt(prompt, undefined, context.readableDirs, {
@@ -1909,9 +1896,12 @@ export async function sendPreviewChat(
   }
   const providers = listPreviewAiProviders(deps)
   const requestedProvider = input.provider ?? currentProject.aiProvider ?? undefined
+  const configuredDefault = !requestedProvider ? readDefaultAtlasAiProvider() : null
   const chosenProvider: PreviewAiProvider | undefined = requestedProvider
     ? providers.find((p) => p.id === requestedProvider && p.ready)?.id
-    : providers.find((p) => p.ready)?.id
+    : (configuredDefault ? providers.find((p) => p.id === configuredDefault && p.ready)?.id : undefined) ??
+      providers.find((p) => p.id === 'antigravity' && p.ready)?.id ??
+      providers.find((p) => p.ready)?.id
   if (!chosenProvider) {
     if (requestedProvider) {
       const status = providers.find((p) => p.id === requestedProvider)

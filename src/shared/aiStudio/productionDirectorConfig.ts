@@ -5,6 +5,7 @@ import {
 import type { LtxSupportedVersion } from './ltxPerformancePromptEngine'
 import type { AiStudioProductionConfig } from './types'
 import type { EditingDirectorProvider } from '../agents/claude'
+import { isAtlasAiProviderId, type AtlasAiProviderId } from '../ai/providers'
 
 export function usesAuthorialEditing(config: AiStudioProductionConfig | null | undefined): boolean {
   const mode = config?.editingDirectorAutonomyMode
@@ -12,9 +13,19 @@ export function usesAuthorialEditing(config: AiStudioProductionConfig | null | u
     (mode === 'autonomous_direction' || mode === 'full_creative_director')
 }
 
-export type AiStudioDirectorProvider = 'claude' | 'codex' | 'antigravity'
+export type AiStudioDirectorProvider = AtlasAiProviderId
 
-export const AI_STUDIO_DIRECTOR_PROVIDERS = ['claude', 'codex', 'antigravity'] as const
+export const AI_STUDIO_DIRECTOR_PROVIDERS = [
+  'claude',
+  'codex',
+  'antigravity',
+  'free_auto',
+  'groq',
+  'google',
+  'cloudflare',
+  'mistral',
+  'openrouter',
+] as const
 
 export type AiStudioDirectorStageId =
   | 'music_interpretation'
@@ -92,6 +103,7 @@ export type AiStudioMultimodalTransport =
   | 'cli_image_flag'
   | 'cli_read_tool_add_dir'
   | 'cli_scoped_media_dir'
+  | 'free_models_api'
   | 'none'
 
 export interface AiStudioProviderStaticCapabilities {
@@ -163,10 +175,88 @@ export const AI_STUDIO_PROVIDER_CAPABILITIES: Record<
     supportsScopedMcp: true,
     limitationNote: null,
   },
+  free_auto: {
+    provider: 'free_auto',
+    label: 'Grátis (Automático)',
+    vendor: 'Atlas Free Models',
+    supportsStructuredJson: true,
+    supportsMultimodalVision: true,
+    multimodalTransport: 'free_models_api',
+    supportedImageFormats: ['png', 'jpg', 'jpeg', 'webp'],
+    maxRecommendedImagesPerTurn: 10,
+    multimodalRealExecutionValidated: false,
+    supportsScopedMcp: false,
+    limitationNote: 'Roda via APIs gratuitas autorizadas com rodízio automático (sem CLI MCP local; edição via agente próprio do Editor).',
+  },
+  groq: {
+    provider: 'groq',
+    label: 'Groq (Grátis)',
+    vendor: 'Groq',
+    supportsStructuredJson: true,
+    supportsMultimodalVision: true,
+    multimodalTransport: 'free_models_api',
+    supportedImageFormats: ['png', 'jpg', 'jpeg', 'webp'],
+    maxRecommendedImagesPerTurn: 10,
+    multimodalRealExecutionValidated: false,
+    supportsScopedMcp: false,
+    limitationNote: 'API gratuita Groq (sem CLI MCP local; edição via agente próprio do Editor).',
+  },
+  google: {
+    provider: 'google',
+    label: 'Google Gemini (Grátis)',
+    vendor: 'Google AI Studio',
+    supportsStructuredJson: true,
+    supportsMultimodalVision: true,
+    multimodalTransport: 'free_models_api',
+    supportedImageFormats: ['png', 'jpg', 'jpeg', 'webp'],
+    maxRecommendedImagesPerTurn: 10,
+    multimodalRealExecutionValidated: false,
+    supportsScopedMcp: false,
+    limitationNote: 'API gratuita Google Gemini (sem CLI MCP local; edição via agente próprio do Editor).',
+  },
+  cloudflare: {
+    provider: 'cloudflare',
+    label: 'Cloudflare (Grátis)',
+    vendor: 'Cloudflare Workers AI',
+    supportsStructuredJson: true,
+    supportsMultimodalVision: true,
+    multimodalTransport: 'free_models_api',
+    supportedImageFormats: ['png', 'jpg', 'jpeg', 'webp'],
+    maxRecommendedImagesPerTurn: 10,
+    multimodalRealExecutionValidated: false,
+    supportsScopedMcp: false,
+    limitationNote: 'API gratuita Cloudflare Workers AI (sem CLI MCP local; edição via agente próprio do Editor).',
+  },
+  mistral: {
+    provider: 'mistral',
+    label: 'Mistral (Grátis)',
+    vendor: 'Mistral AI',
+    supportsStructuredJson: true,
+    supportsMultimodalVision: true,
+    multimodalTransport: 'free_models_api',
+    supportedImageFormats: ['png', 'jpg', 'jpeg', 'webp'],
+    maxRecommendedImagesPerTurn: 10,
+    multimodalRealExecutionValidated: false,
+    supportsScopedMcp: false,
+    limitationNote: 'API gratuita Mistral (sem CLI MCP local; edição via agente próprio do Editor).',
+  },
+  openrouter: {
+    provider: 'openrouter',
+    label: 'OpenRouter (Grátis)',
+    vendor: 'OpenRouter',
+    supportsStructuredJson: true,
+    supportsMultimodalVision: false,
+    multimodalTransport: 'none',
+    supportedImageFormats: ['png', 'jpg', 'jpeg', 'webp'],
+    maxRecommendedImagesPerTurn: 0,
+    multimodalRealExecutionValidated: false,
+    supportsScopedMcp: false,
+    limitationNote: 'API gratuita OpenRouter (focado em texto/JSON; sem visão de imagens nem CLI MCP local).',
+  },
 }
 
 export function isAiStudioDirectorProvider(raw: unknown): raw is AiStudioDirectorProvider {
-  return raw === 'claude' || raw === 'codex' || raw === 'antigravity'
+  return isAtlasAiProviderId(raw)
 }
 
 export function formatAiStudioDirectorProviderLabel(

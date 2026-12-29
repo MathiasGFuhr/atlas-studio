@@ -42,6 +42,8 @@ import { notifyProjectsChanged } from '../lib/projectEvents'
 import { notifyChannelsChanged } from '../lib/channelEvents'
 import { notifyTasksChanged } from '../lib/taskEvents'
 import { notifyPromptsChanged } from '../lib/promptEvents'
+import { atlasAiProviderLabel } from '@shared/ai/providers'
+import { onSettingsChanged } from '../lib/settingsEvents'
 import { useToast } from '../components/Toast'
 
 function formatTime(iso: string) {
@@ -49,9 +51,8 @@ function formatTime(iso: string) {
 }
 
 function agentLabel(agent: ChatAgentId | null) {
-  if (agent === 'antigravity') return 'Antigravity'
-  if (agent === 'codex') return 'Codex'
-  return 'Você'
+  if (!agent) return 'Você'
+  return atlasAiProviderLabel(agent)
 }
 
 function attachmentIcon(kind: ChatAttachment['kind']) {
@@ -84,7 +85,7 @@ export function ChatPage({
   const [activeId, setActiveId] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [actionLogs, setActionLogs] = useState<{ createdAt: string; summary: string }[]>([])
-  const [agent, setAgent] = useState<ChatAgentId>('codex')
+  const [agent, setAgent] = useState<ChatAgentId>('antigravity')
   const [modelOverride, setModelOverride] = useState<string | null>(null)
   const [effortOverride, setEffortOverride] = useState<string | null>(null)
   const [agentStatus, setAgentStatus] = useState<ChatAgentStatusSnapshot | null>(null)
@@ -151,7 +152,14 @@ export function ChatPage({
     void (async () => {
       const status = await api.chat.agentStatus()
       setAgentStatus(status)
-      const ready = status.agents.find((item) => item.ready)
+      const preferredDefault = await api.settings
+        .get()
+        .then((s) => s?.defaultAtlasAiProvider ?? 'antigravity')
+        .catch(() => 'antigravity' as const)
+      const ready =
+        (preferredDefault ? status.agents.find((item) => item.id === preferredDefault && item.ready) : null) ??
+        status.agents.find((item) => item.id === 'antigravity' && item.ready) ??
+        status.agents.find((item) => item.ready)
       if (ready) setAgent(ready.id)
 
       const list = await loadList()
@@ -220,9 +228,13 @@ export function ChatPage({
     }
     const offCodex = api.codex.onAuthStateChanged(refresh)
     const offAgy = api.antigravity.onAuthStateChanged(refresh)
+    const offClaude = api.claude?.onAuthStateChanged ? api.claude.onAuthStateChanged(refresh) : () => undefined
+    const offSettings = onSettingsChanged(refresh)
     return () => {
       offCodex()
       offAgy()
+      offClaude()
+      offSettings()
     }
   }, [api])
 
@@ -234,7 +246,14 @@ export function ChatPage({
   const lastAssistant = [...messages].reverse().find((item) => item.role === 'assistant')
 
   const selectedStatus = agentStatus?.agents.find((item) => item.id === agent)
-  const agentSnapshot = bundle[agent]
+  const agentSnapshot =
+    agent === 'codex' || agent === 'antigravity' || agent === 'claude'
+      ? (bundle[agent] ?? null)
+      : null
+  const agentLoading =
+    agent === 'codex' || agent === 'antigravity' || agent === 'claude'
+      ? Boolean(loading[agent])
+      : false
 
   async function persistConversationPatch(patch: {
     lastAgent?: ChatAgentId | null
@@ -585,10 +604,11 @@ export function ChatPage({
           <div className="flex flex-wrap items-center justify-end gap-2">
             <ChatAgentBar
               agent={agent}
+              agents={agentStatus?.agents}
               snapshot={agentSnapshot}
               modelOverride={modelOverride}
               effortOverride={effortOverride}
-              loading={loading[agent]}
+              loading={agentLoading}
               compact={compact}
               onAgentChange={(next) => void changeAgent(next)}
               onModelChange={(value) => void changeModelOverride(value)}

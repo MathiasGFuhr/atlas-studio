@@ -106,7 +106,6 @@ const FORBIDDEN_EXTERNAL_MCP_TOOL_PATTERNS = [
   /execute_ffmpeg/i,
   /run_shell|exec_cmd|bash_exec|powershell_exec/i,
   /mutate_atlas_timeline|overwrite_editor_db/i,
-  /remotion/i,
 ]
 
 /**

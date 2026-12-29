@@ -25,6 +25,13 @@ import { getDb, requestDatabasePersistSoon } from '../../db/database'
 import { getUserDataPath } from '../../paths'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { prepareVisionImageBatch } from '../aiStudio/visionDerivativeHelper'
+import {
+  ATLAS_AI_PROVIDER_LABELS,
+  isFreeAtlasAiProvider,
+} from '../../../shared/ai/providers'
+import { AI_PROVIDER_IDS } from '../../../shared/aiModels/contracts'
+import type { AiModelsHub } from '../aiModels/AiModelsHub'
+import { runReleaseAi } from '../production/releaseAi'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
 import type { CodexRuntimeManager } from '../codex/CodexRuntimeManager'
@@ -51,6 +58,7 @@ export interface NeuralChatRuntimeDeps {
   codexService?: Pick<CodexService, 'runChatPrompt'> | null
   runtimeManager?: Pick<CodexRuntimeManager, 'getStatus'> | null
   antigravityService?: Pick<AntigravityService, 'getStatus' | 'runAiStudioStructuredStep'> | null
+  aiModelsHub?: Pick<AiModelsHub, 'getSnapshot' | 'getEditorReadiness' | 'getAutoPoolReadiness' | 'completeChatWithFailover'> | null
   /** Revalidação de sessão após chamadas assíncronas de IA; injetável em testes. */
   resolveOwner?: () => Promise<string | null>
   /** Geração interna da autorização local; nunca enviada ao provedor ou ao renderer. */
@@ -230,7 +238,7 @@ export function listNeuralChatProviders(deps: NeuralChatRuntimeDeps = {}): Neura
   const claudeStatus = deps.claudeService?.getStatus()
   const antigravityStatus = deps.antigravityService?.getStatus()
 
-  return [
+  const base: NeuralChatProviderStatus[] = [
     {
       id: 'codex',
       label: 'Codex',
@@ -265,6 +273,30 @@ export function listNeuralChatProviders(deps: NeuralChatRuntimeDeps = {}): Neura
           : antigravityStatus?.message || 'Desconectado',
     },
   ]
+
+  if (!deps.aiModelsHub) return base
+
+  const autoPool = deps.aiModelsHub.getAutoPoolReadiness()
+  const freeEntries: NeuralChatProviderStatus[] = [
+    {
+      id: 'free_auto',
+      label: ATLAS_AI_PROVIDER_LABELS.free_auto,
+      ready: autoPool.ready,
+      editorProposalsReady: false,
+      message: autoPool.detail,
+    },
+    ...AI_PROVIDER_IDS.map((id): NeuralChatProviderStatus => {
+      const readiness = deps.aiModelsHub!.getEditorReadiness(id)
+      return {
+        id,
+        label: ATLAS_AI_PROVIDER_LABELS[id],
+        ready: readiness.ready,
+        editorProposalsReady: false,
+        message: readiness.detail,
+      }
+    }),
+  ]
+  return [...base, ...freeEntries]
 }
 
 function loadScopedMemories(
@@ -644,6 +676,18 @@ async function runNeuralAiProvider(
   const visionDirs = Array.from(new Set(visionPaths.map((p) => path.dirname(p))))
   const timeoutMs = hasVision ? AI_VISION_TIMEOUT_MS : webResearch ? AI_WEB_TIMEOUT_MS : AI_TIMEOUT_MS
   const schema = editorProposalMode ? NEURAL_EDITOR_PROPOSAL_SCHEMA : hasVision ? NEURAL_CHAT_VISUAL_STUDY_SCHEMA : NEURAL_CHAT_RESPONSE_SCHEMA
+
+  if (isFreeAtlasAiProvider(provider)) {
+    const res = await runReleaseAi(deps, {
+      name: hasVision ? 'neural-visual-study' : 'neural-chat',
+      schema,
+      prompt: hasVision ? `${prompt}\n${buildNeuralVisionDirective(visionImages, 'attached')}` : prompt,
+      images: visionPaths,
+      provider,
+      taskId: 'atlas.neural',
+    })
+    return { raw: res.data }
+  }
 
   if (provider === 'codex') {
     let capturedUsage: ProviderTokenUsage | null = null

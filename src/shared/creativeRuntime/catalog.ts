@@ -7,6 +7,7 @@
  * sempre resolvido dinamicamente em runtime pelo `CreativeRuntimeService`.
  */
 
+import { REMOTION_PINNED_VERSION } from './remotion'
 import {
   evaluateLicensePolicy,
   type CreativeResourceManifest,
@@ -173,7 +174,7 @@ export function createBaseCreativeResourceCatalog(): CreativeResourceManifest[] 
         headlessCapable: true,
         multiProjectShareable: true,
         localCpuCapable: true,
-        notes: 'Motor criativo principal HTML/CSS/SVG/GSAP determinístico por frame. Zero Remotion.',
+        notes: 'Motor criativo complementar HTML/CSS/SVG/GSAP determinístico por frame.',
       },
       permissions: ['read_project_assets', 'write_production_outputs', 'spawn_isolated_worker'],
       operationalCost: {
@@ -183,6 +184,51 @@ export function createBaseCreativeResourceCatalog(): CreativeResourceManifest[] 
       },
       installableOnDemand: true,
       reusesExistingAtlasComponent: 'src/main/services/editor/hyperframesPoc.ts',
+    }),
+    defineManifest({
+      id: 'remotion-video-engine',
+      name: 'Remotion React Video Engine (Editor IA)',
+      category: 'composition_engine',
+      version: REMOTION_PINNED_VERSION,
+      officialOrigin: 'https://www.remotion.dev/',
+      license: 'Remotion License (gratuita para uso individual e times de até 3 pessoas; licença comercial acima de 3)',
+      capabilities: [
+        'programmatic_video_editing',
+        'react_tsx_compositions',
+        'multiclip_video_assembly',
+        'transition_series',
+        'kinetic_lyrics_and_captions',
+        'audio_reactive_visualizers',
+        'cinematic_openings',
+        'transparent_alpha_overlays',
+        'picture_in_picture_and_split_screen',
+        'motion_blur_and_springs',
+        'end_credits',
+      ],
+      requirements: {
+        os: ['win32', 'darwin', 'linux'],
+        minRamGb: 4,
+        estimatedDiskMb: 320,
+        runtimeBoundary: 'isolated_node_env',
+        nodeVersion: '>=20',
+      },
+      dependencies: ['ffmpeg-static', 'chromium-headless-renderer'],
+      compatibility: {
+        windows: true,
+        electronCompatible: true,
+        headlessCapable: true,
+        multiProjectShareable: true,
+        localCpuCapable: true,
+        notes: 'Ambiente Node isolado (envs/remotion) com @remotion/bundler, @remotion/renderer, transitions, shapes, paths, noise, motion-blur, media-utils e captions.',
+      },
+      permissions: ['read_project_assets', 'write_production_outputs', 'spawn_isolated_worker'],
+      operationalCost: {
+        kind: 'free_local',
+        requiresExplicitAuthorization: false,
+        note: 'Renderização 100% local isolada em React/TSX com preservação de código-fonte e versões editáveis.',
+      },
+      installableOnDemand: true,
+      reusesExistingAtlasComponent: 'src/main/services/creativeRuntime/RemotionCompositionEngine.ts',
     }),
     defineManifest({
       id: 'gsap-css-svg-lottie',

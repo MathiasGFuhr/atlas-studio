@@ -324,6 +324,10 @@ export interface ApprovedDependencySpec {
   kind: DependencyInstallKind
   pinnedVersion: string
   packageSpecifier: string
+  /** Pacotes adicionais instalados no mesmo comando (ex.: ecossistema Remotion com versões sincronizadas). */
+  extraPackages?: readonly string[]
+  /** Subambiente Node isolado alvo quando `kind === 'node_isolated_package'`. */
+  targetNodeEnv?: 'node_motion' | 'remotion'
   importProbeName?: string
   officialOrigin: string
   license: string

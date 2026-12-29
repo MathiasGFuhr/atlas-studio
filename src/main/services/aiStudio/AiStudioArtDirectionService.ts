@@ -1324,7 +1324,7 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
     let durationMs = 0
     let cacheHit = false
     let realVisionExecuted = false
-    let multimodalTransportUsed: 'cli_image_flag' | 'cli_read_tool_add_dir' | 'cli_scoped_media_dir' | 'none' = 'none'
+    let multimodalTransportUsed: 'cli_image_flag' | 'cli_read_tool_add_dir' | 'cli_scoped_media_dir' | 'free_models_api' | 'none' = 'none'
     let canonicalModel: string | null = stageDirector.model ?? null
     let requestedModel: string | null = stageDirector.model ?? null
     let revisionsRequestedCount = 0

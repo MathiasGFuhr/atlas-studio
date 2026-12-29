@@ -8,13 +8,15 @@ import type {
 } from '../../../shared/aiStudio/videoQualityInspection'
 import { AntigravityService } from '../antigravity/AntigravityService'
 import {
+  AI_STUDIO_PROVIDER_CAPABILITIES,
   resolveEffectiveStageDirector,
   formatAiStudioDirectorProviderLabel,
   type AiStudioPrimaryDirectorConfig,
 } from '../../../shared/aiStudio/productionDirectorConfig'
 import type { EditingDirectorProvider } from '../../../shared/agents/claude'
 import { logger } from '../logging/logger'
-import { cleanupIsolatedSessionDir } from './AiStudioStructuredAiRouter'
+import { extractKeyframe } from '../media/ffmpegVideo'
+import { cleanupIsolatedSessionDir, type AiStudioStructuredStepRunner } from './AiStudioStructuredAiRouter'
 
 /**
  * Revisão multimodal EM MOVIMENTO das performances LTX-2.5 pelo agente Antigravity já integrado.
@@ -139,6 +141,7 @@ export function normalizePerformanceMultimodalReview(
   raw: Record<string, unknown>,
   input: Pick<PerformanceMultimodalReviewInput, 'sceneKind'>,
   inspectedAtIso = new Date().toISOString(),
+  meta?: { inspectorModelLabel?: string; inspectorNote?: string },
 ): PerformanceMultimodalReview {
   const criteriaRaw = (raw.criteria ?? {}) as Record<string, unknown>
   const crit = {} as Record<CriterionKey, QualitativeCriterionAssessment>
@@ -180,7 +183,7 @@ export function normalizePerformanceMultimodalReview(
   return {
     assessment: {
       assessmentKind: 'subjective_multimodal_ai_inspection',
-      inspectorModelLabel: MULTIMODAL_REVIEW_INSPECTOR_LABEL,
+      inspectorModelLabel: meta?.inspectorModelLabel ?? MULTIMODAL_REVIEW_INSPECTOR_LABEL,
       inspectedAtIso,
       inspectedFrameCount: Math.max(0, Math.floor(Number(raw.inspectedFrameCount) || 0)),
       inspectedMotionSegments,
@@ -189,6 +192,7 @@ export function normalizePerformanceMultimodalReview(
     },
     instrumentPerformance,
     inspectorNote:
+      meta?.inspectorNote ??
       'Avaliação visual em movimento a ~1 quadro/s pelo agente Antigravity; sincronia labial fina e ritmo instrumental não são avaliáveis com este recurso.',
   }
 }
@@ -219,25 +223,115 @@ function buildPrompt(input: PerformanceMultimodalReviewInput, stagedVideo: strin
 
 type StructuredStepRunner = Pick<AntigravityService, 'initialize' | 'runAiStudioStructuredStep'>
 
+function buildKeyframePrompt(
+  input: PerformanceMultimodalReviewInput,
+  keyframeTimestampsSec: number[],
+  stagedRefs: string[],
+): string {
+  const dur = input.durationSec.toFixed(2)
+  const tsList = keyframeTimestampsSec.map((s, idx) => `Quadro ${idx + 1}: ${s.toFixed(2)} s`).join(', ')
+  return [
+    `Você é o supervisor de QC de um videoclipe profissional. Avalie os ${keyframeTimestampsSec.length} quadros extraídos da cena ${input.sceneId} (${input.sceneKind === 'vocal' ? 'performance VOCAL do cantor' : 'performance INSTRUMENTAL de músico'}, ${dur} s): ${tsList}.`,
+    stagedRefs.length > 0
+      ? `Após os quadros do vídeo, há ${stagedRefs.length} imagem(ns) de referência oficial aprovada (identidade, figurino, tatuagens, instrumento, cenário). A primeira referência é o frame inicial aprovado da própria cena.`
+      : 'Não há referências anexadas: avalie a consistência interna entre os quadros.',
+    'Avalie SOMENTE o que é visível nesses quadros. Não use áudio para decidir nada.',
+    'Para cada critério, devolva verdict (pass | pass_with_observation | fail_regenerate | needs_human_review | not_applicable), os instantes (s) realmente inspecionados e uma observação objetiva em Português.',
+    '- facialIdentityStartMidEnd: o rosto é o mesmo artista da referência no início, meio e fim.',
+    '- temporalIdentityDrift: o rosto/corpo muda de identidade ao longo dos quadros?',
+    '- voiceMouthSynchrony e labialArticulation: você NÃO consegue medir sincronia labial fina por quadros espaçados. Use fail_regenerate SOMENTE para falha grosseira visível (boca deformada/derretida ou completamente fechada em todos os quadros numa cena vocal); caso contrário use needs_human_review.',
+    '- teethAnatomy, eyeMovement, absenceOfDeformations: dentes, olhos, mãos, dedos e membros sem deformações, fusões ou derretimentos.',
+    '- walkNaturalness: not_applicable se ninguém caminha.',
+    '- tattooStability, wardrobeConsistency: tatuagens (sem espelhamento) e figurino iguais à referência ao longo dos quadros.',
+    '- architecturalContinuity, cameraMotion, absenceOfVisualFlickering: cenário consistente, enquadramento estável, sem artefatos severos.',
+    '- atmosphericRealism: atmosfera natural, limpa e fisicamente plausível; reprove partículas artificiais flutuantes ou aparência artificial de IA.',
+    `- instrumentPerformance: ${input.sceneKind === 'instrumental' ? 'instrumento correto (modelo/cor da referência), mãos e dedos anatomicamente corretos, postura plausível.' : 'not_applicable (cena vocal).'}`,
+    `Informe inspectedFrameCount (${keyframeTimestampsSec.length}) e pelo menos 3 inspectedMotionSegments dentro de 0–${dur} s.`,
+    'Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
+  ].join('\n')
+}
+
 export function createRoutedPerformanceMultimodalReviewer(deps: {
   productionConfig?: {
     primaryAiDirector?: AiStudioPrimaryDirectorConfig | null
     editingDirectorProvider?: EditingDirectorProvider
   } | null
   agy?: StructuredStepRunner
+  aiRouter?: Pick<AiStudioStructuredStepRunner, 'runStructuredStep'> | null
 }): PerformanceMultimodalReviewer {
   const director = resolveEffectiveStageDirector(deps.productionConfig, 'visual_qc')
   if (director.provider !== 'antigravity') {
-    // Política fail-closed (P01): Claude e Codex não recebem MP4 nativo a 1 fps via CLI;
-    // nunca faz fallback silencioso para Antigravity. Retorna null para que o QC preserve
-    // revisão determinística/humana honesta até inspeção por keyframes dedicada.
+    const caps = AI_STUDIO_PROVIDER_CAPABILITIES[director.provider]
+    if (!deps.aiRouter || !caps?.supportsMultimodalVision) {
+      // Política fail-closed (P01): sem roteador ou sem visão no provedor escolhido,
+      // nunca faz fallback silencioso para Antigravity.
+      return async (input) => {
+        logger.info('ai_studio.performance_multimodal_review.native_video_unsupported_no_fallback', {
+          sceneId: input.sceneId,
+          selectedProvider: director.provider,
+          note: `${formatAiStudioDirectorProviderLabel(director.provider)} não suporta leitura direta de MP4 nativo sem extração de keyframes/visão; fallback silencioso para Antigravity bloqueado.`,
+        })
+        return null
+      }
+    }
+    const router = deps.aiRouter
     return async (input) => {
-      logger.info('ai_studio.performance_multimodal_review.native_video_unsupported_no_fallback', {
-        sceneId: input.sceneId,
-        selectedProvider: director.provider,
-        note: `${formatAiStudioDirectorProviderLabel(director.provider)} não suporta leitura direta de MP4 nativo no CLI; fallback silencioso para Antigravity bloqueado.`,
-      })
-      return null
+      if (!fs.existsSync(input.videoPath)) return null
+      const stagingDir = path.join(
+        input.workDir,
+        `_mm_kf_review_${input.sceneId.replace(/[^\w-]+/g, '_')}_${crypto.randomUUID().slice(0, 6)}`,
+      )
+      fs.mkdirSync(stagingDir, { recursive: true })
+      try {
+        const dur = Math.max(0.5, input.durationSec || 5)
+        const fractions = [0.08, 0.28, 0.5, 0.72, 0.92]
+        const timestamps = fractions.map((f) => Number((dur * f).toFixed(2)))
+        const keyframes: string[] = []
+        for (let i = 0; i < timestamps.length; i += 1) {
+          const out = path.join(stagingDir, `kf_${String(i + 1).padStart(2, '0')}.jpg`)
+          await extractKeyframe({
+            sourcePath: input.videoPath,
+            outputPath: out,
+            atSeconds: timestamps[i]!,
+            width: 960,
+          })
+          if (fs.existsSync(out)) keyframes.push(out)
+        }
+        if (keyframes.length === 0) return null
+        const stagedRefs: string[] = []
+        input.referenceImagePaths.slice(0, 3).forEach((ref, idx) => {
+          if (!ref || !fs.existsSync(ref)) return
+          const dest = path.join(stagingDir, `ref_${String(idx + 1).padStart(2, '0')}${path.extname(ref) || '.png'}`)
+          fs.copyFileSync(ref, dest)
+          stagedRefs.push(dest)
+        })
+        const outcome = await router.runStructuredStep({
+          provider: director.provider,
+          stageId: 'visual_qc',
+          model: director.model,
+          effort: director.effort ?? 'low',
+          schemaFile: 'ai-studio-performance-multimodal-review-schema.json',
+          schema: PERFORMANCE_MULTIMODAL_REVIEW_SCHEMA,
+          prompt: buildKeyframePrompt(input, timestamps.slice(0, keyframes.length), stagedRefs),
+          invalidMessage: 'Avaliador multimodal de performance por keyframes não retornou JSON válido.',
+          allowedProjectRoot: input.workDir,
+          imagePaths: [...keyframes, ...stagedRefs],
+          timeoutMs: 180_000,
+        })
+        return normalizePerformanceMultimodalReview(outcome.data, input, undefined, {
+          inspectorModelLabel: `${director.provider}_keyframes_${keyframes.length}`,
+          inspectorNote: `Avaliação visual em ${keyframes.length} quadros-chave por ${formatAiStudioDirectorProviderLabel(director.provider)}; sincronia labial fina e ritmo instrumental exigem revisão humana.`,
+        })
+      } catch (err) {
+        logger.warn('ai_studio.performance_multimodal_review.keyframe_failed', {
+          sceneId: input.sceneId,
+          provider: director.provider,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        return null
+      } finally {
+        cleanupIsolatedSessionDir(stagingDir)
+      }
     }
   }
   return createAgyPerformanceMultimodalReviewer(deps.agy)

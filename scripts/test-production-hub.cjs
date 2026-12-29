@@ -197,11 +197,11 @@ async function main() {
     // Thumbs e capas têm botões próprios: as capas em geração não travam as thumbs, nem o contrário.
     const setArt=kind=>evaluate(`(()=>{
       const art=n=>({id:'art-'+n,kind:${JSON.stringify(kind)},model:${JSON.stringify(kind)}==='cover'?['portrait','scene','symbol'][n]:undefined,group:'g',concept:'Conceito '+n,lettering:'FICA AQUI',typography:'t',palette:'p',flowSceneId:'s'+n,status:'running',createdAt:'2026-12-28T10:00:00.000Z',previewUrl:null})
-      window.testRelease={projectId:'music-1',songName:'O Céu Não Atrasou',artistName:'Daniel de Jesus',hasLyrics:true,stage:null,stageKind:null,research:null,texts:null,links:[],references:[{path:'D:/a.png',name:'Foto oficial',url:null,source:'artist'}],art:[0,1,2].map(art)};
+      window.testRelease={projectId:'music-1',songName:'O Céu Não Atrasou',artistName:'Daniel de Jesus',hasLyrics:true,profile:null,genres:['Gospel'],lyricsSource:{origin:'official',source:'letra cadastrada no projeto'},learning:{approved:[],rejected:[],results:[],resultsNote:null},stage:null,stageKind:null,research:null,texts:null,links:[],references:[{path:'D:/a.png',name:'Foto oficial',url:null,source:'artist'}],art:[0,1,2].map(art)};
       window.testArtRequests=[];return true
     })()`)
     const button=text=>`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(text)})`
-    for(const [running,blocked,free,scope] of [['cover','Gerar outras 3 capas','Gerar 4 thumbs','thumbnail'],['thumbnail','Gerar outras 4 thumbs','Gerar 3 capas','cover']]){
+    for(const [running,blocked,free,scope] of [['cover','Gerar outras 3 capas','Gerar 3 thumbs','thumbnail'],['thumbnail','Gerar outras 3 thumbs','Gerar 3 capas','cover']]){
       await openTab('files')
       await waitFor('document.body.textContent.includes("Pasta do projeto")')
       await setArt(running)
@@ -221,11 +221,32 @@ async function main() {
       assert.equal(await evaluate('window.testArtRequests[0].scope'),scope)
       await waitFor('!document.querySelector("[role=dialog]")')
     }
+    // Cada thumb diz de onde veio a foto e o que a revisão achou; a reprovada só entra por escolha explícita.
+    await openTab('files')
+    await waitFor('document.body.textContent.includes("Pasta do projeto")')
+    await evaluate(`(()=>{
+      const pixel='data:image/svg+xml;utf8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="1280" height="720" fill="#3b2f2a"/></svg>')
+      const review=(approved,note)=>({approved,failed:approved?[]:['identity'],note,provider:'Codex',checkedAt:''})
+      const art=(n,style,extra)=>({id:'thumb-'+n,kind:'thumbnail',style,group:'g',concept:'Conceito '+n,lettering:'',typography:'',palette:'',flowSceneId:null,status:'ready',createdAt:'2026-12-29T10:00:00.000Z',previewUrl:pixel,...extra})
+      window.testRelease={...window.testRelease,art:[
+        art(0,'performance',{lettering:'EU DECLARO PAZ',thumb:{source:'clip',step:'done',letteringReason:'r',review:review(true,'')}}),
+        art(1,'cinematic',{thumb:{source:'flow',step:'done',letteringReason:'r',review:review(false,'O rosto não é o da ficha.')}}),
+        art(2,'editorial',{status:'running',previewUrl:null,thumb:{source:'flow',step:'finish',letteringReason:'r'}}),
+      ]};return true
+    })()`)
+    await openTab('publication')
+    for(const text of ['Texto: “EU DECLARO PAZ”. Fotografia tirada do clipe, sem uso do Flow.','Sem texto. Fotografia nova, feita no Flow.','A revisão não aprovou esta thumb: O rosto não é o da ficha.','Compondo e revisando','Cinematográfica.'])await waitFor(`document.body.textContent.includes(${JSON.stringify(text)})`)
+    assert.equal(await evaluate(`${button('Usar como principal')}!==undefined&&${button('Usar mesmo assim')}!==undefined`),true)
+    if(process.env.ATLAS_HUB_SCREENSHOTS){
+      await evaluate(`${button('Usar mesmo assim')}.scrollIntoView({block:'center'});true`)
+      await win.webContents.capturePage();await sleep(500)
+      fs.writeFileSync(path.join(process.env.ATLAS_HUB_SCREENSHOTS,'publication-thumbs.png'),(await win.webContents.capturePage()).toPNG())
+    }
     // Escolha do título no Pacote de lançamento permanece marcada ao sair e voltar da aba Publicação.
     await evaluate(`(()=>{
       window.testSelectedTitles=[];
       window.testRelease={
-        projectId:'music-1',songName:'O Céu Não Atrasou',artistName:'Daniel de Jesus',hasLyrics:true,stage:null,stageKind:null,research:null,
+        projectId:'music-1',songName:'O Céu Não Atrasou',artistName:'Daniel de Jesus',hasLyrics:true,profile:null,genres:['Gospel'],lyricsSource:{origin:'official',source:'letra cadastrada no projeto'},learning:{approved:[],rejected:[],results:[],resultsNote:null},stage:null,stageKind:null,research:null,
         texts:{
           titles:[
             {title:'Primeira Opção | Daniel de Jesus',angle:'Direto',reason:'Motivo 1'},
@@ -259,6 +280,54 @@ async function main() {
     await openTab('publication')
     await waitFor('document.querySelectorAll("input[type=radio][name=\'release-title-music-1\']").length===3')
     assert.equal(await checkedIndex(),2)
+    // Análise da música: perfil com origem, recomendação, revisão, referências recusadas e gênero editável.
+    await evaluate(`(()=>{
+      const scores={fidelity:9,musical:8,identity:9,references:7,clarity:8,originality:8,language:9,discovery:7},review={approved:true,scores,score:8.4,problems:[],why:'ok'}
+      window.testGenres=[]
+      window.testRelease={
+        projectId:'music-1',songName:'Finish the Song',artistName:'Yrsa Hald',hasLyrics:true,stage:null,stageKind:null,genres:[],
+        lyricsSource:{origin:'transcribed',source:'legendas do Atlas Preview'},
+        profile:{key:'k',genre:'Nordic Folk',subgenre:'Viking Folk',genreOrigin:'inferred',genreConfidence:'high',genreWhy:'Tagelharpa e tambor de moldura cadastrados na banda.',searchTerms:[],comparableArtists:['Wardruna','Heilung'],incompatibleGenres:['Indie rock'],audience:'Quem ouve folk nórdico e cantos de trabalho.',market:'Inglês, internacional.',persona:'',vocal:'Voz feminina de comando.',vocalOrigin:'inferred',mood:'Áspera, com humor seco.',narrative:'Uma veterana comanda remadores exaustos até a praia.',keyPhrases:['pull like you mean it'],imagery:['palms','tide','sail'],misreadings:[],searchQueries:[],instruments:['Tagelharpa'],lyrics:null,provider:'Codex'},
+        learning:{approved:[{title:'Hold the Line | Yrsa Hald',strategy:'identity',edited:false}],rejected:['Row Harder'],results:[],resultsNote:'Sem resultados reais do canal: cadastre o endereço do YouTube deste artista para o Atlas comparar os vídeos publicados.'},
+        research:{profileKey:'k',provider:'Codex',checkedAt:'2026-12-29T10:00:00.000Z',patterns:['Verbo de comando no início'],avoid:[],descriptionPatterns:['Abre na cena'],queries:['viking rowing chant'],
+          examples:[{title:'Helvegen',channel:'Wardruna',url:'https://www.youtube.com/watch?v=aaaaaaaaaaa',why:'Nome curto e enigmático.',views:51200000,perDay:12000,channelRatio:2.4,likes:900000,publishedAt:'2014-01-01',fit:'same',fitReason:'folk nórdico com percussão ritual.'}],
+          rejected:[{title:'Hard Times',channel:'Paramore',url:'https://www.youtube.com/watch?v=bbbbbbbbbbb',reason:'É de indie rock, outro público.'}]},
+        texts:{titles:[
+          {strategy:'identity',title:'I Crossed This With a Child on My Back | Yrsa Hald',angle:'Autoridade',reason:'Verso da própria letra.',translation:'Atravessei isto com uma criança nas costas',review},
+          {strategy:'balance',title:'Shut Up and Row! | Yrsa Hald – Viking Rowing Anthem',angle:'Comando',reason:'Ordem clara e gênero.',translation:'Cale a boca e reme!',review}],
+          recommended:{title:'Shut Up and Row! | Yrsa Hald – Viking Rowing Anthem',reason:'Une a voz de comando dela ao termo que o público busca.'},
+          descriptionTitle:'Shut Up and Row! | Yrsa Hald – Viking Rowing Anthem',descriptionReview:{approved:false,problems:['O segundo parágrafo cita um lugar que não está na letra.']},limitations:['Só 2 de 5 títulos passaram na revisão. Os demais foram reprovados, e não preenchidos com opções fracas.'],
+          description:'Descrição',tags:'nordic folk, viking folk',language:'en',provider:'Codex',memoriesUsed:0,generatedAt:'2026-12-29T10:00:00.000Z'},
+        links:[],references:[],art:[],
+      };return true
+    })()`)
+    await openTab('files')
+    await waitFor('document.body.textContent.includes("Pasta do projeto")')
+    await openTab('publication')
+    await waitFor('document.body.textContent.includes("Shut Up and Row!")')
+    const has=text=>evaluate(`document.body.textContent.includes(${JSON.stringify(text)})`)
+    // Sem escolha do usuário, já vem marcado o recomendado, não o primeiro da lista.
+    assert.equal(await checkedIndex(),1)
+    for(const text of ['Perfil musical: Nordic Folk / Viking Folk (dedução da IA)','Letra recuperada de legendas do Atlas Preview','Recomendado','Identidade artística','Nota editorial 8,4 de 10, sem o nome da faixa','não previsão de cliques','a música continua se chamando “Finish the Song”','O segundo parágrafo cita um lugar','Só 2 de 5 títulos','Recusados por serem de outro público','51,2 mi visualizações','2,4x o ritmo diário típico do canal','YouTube Analytics'])assert.equal(await has(text),true,text)
+    assert.equal(await has('A descrição foi escrita para'),false)
+    await evaluate(`document.querySelectorAll("input[type=radio][name='release-title-music-1']")[0].click(); true`)
+    await waitFor('document.body.textContent.includes("A descrição foi escrita para “Shut Up and Row!")')
+    await evaluate('document.querySelectorAll("details").forEach(d=>{d.open=true});true')
+    for(const width of [1500,900]){
+      win.setContentSize(width,900);await sleep(200)
+      const overflow=await evaluate('document.documentElement.scrollWidth-document.documentElement.clientWidth')
+      assert.ok(overflow<=1,'rolagem horizontal em '+width+': '+overflow)
+      if(process.env.ATLAS_HUB_SCREENSHOTS)for(const [i,text] of ['Pacote de lançamento','Escolha o título','Pesquisa no YouTube:'].entries()){
+        await evaluate(`Array.from(document.querySelectorAll('h2,legend,summary')).find(e=>e.textContent.includes(${JSON.stringify(text)})).scrollIntoView({block:'start'});true`);await sleep(250)
+        fs.writeFileSync(path.join(process.env.ATLAS_HUB_SCREENSHOTS,`publication-analise-${width}-${i}.png`),(await win.webContents.capturePage()).toPNG())
+      }
+    }
+    win.setContentSize(1500,900)
+    await evaluate(`(()=>{const input=document.querySelector('#release-genres-music-1');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Nordic Folk, Viking Folk');input.dispatchEvent(new Event('input',{bubbles:true}));return true})()`)
+    await waitFor(`${button('Salvar gêneros')}?.disabled===false`)
+    await clickText('Salvar gêneros')
+    await waitFor('window.testGenres.length===1')
+    assert.deepEqual(await evaluate('window.testGenres[0]'),['Nordic Folk','Viking Folk'])
     await evaluate('delete window.testRelease;true')
     await openTab('files')
     await waitFor('document.body.textContent.includes("Pasta do projeto")')

@@ -35,4 +35,29 @@ describe('geração editorial explícita', () => {
     const [result] = await metadata.generate({ ...input, requireAi: true })
     expect(result).toMatchObject({ title: 'You are faithful', description: 'A song of hope', exportedPath: 'cut.mp4', copySource: 'ai' })
   })
+  it('no caminho direto do Antigravity, rejeita título genérico (“Artist shares a piece of Song”) e regenera', async () => {
+    const fn = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { index: 1, title: 'Yrsa Hald shares a piece of Finish the Song', description: 'Excerpt', hashtags: [] },
+      ])
+      .mockResolvedValueOnce([
+        { index: 1, title: 'Your Palms Are Bleeding — Hold the Oar', description: 'Cold fjord rowing chant. Watch the full music video.', hashtags: ['VikingFolk'] },
+      ])
+    const metadata = new ShortMetadataService({ generateShortsCopies: fn } as unknown as AntigravityService)
+    const yrsaEditorial = { language: 'en', songTitle: 'Finish the Song', artistName: 'Yrsa Hald' } as ShortsEditorialContext
+    const [result] = await metadata.generate({
+      job,
+      clips: [clip],
+      fields: 'all',
+      editorial: yrsaEditorial,
+      copyInputs: metadata.toCopyInputs({ clips: [clip], transcript: [], focus: clip }),
+      focus: clip,
+      requireAi: true,
+    })
+    expect(fn).toHaveBeenCalledTimes(2)
+    expect(fn.mock.calls[1]![0].clips[0].rejectedTitle).toContain('Yrsa Hald shares a piece of Finish the Song')
+    expect(result.title).toBe('Your Palms Are Bleeding — Hold the Oar')
+    expect(result.copySource).toBe('ai')
+  })
 })

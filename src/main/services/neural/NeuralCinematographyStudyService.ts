@@ -19,9 +19,11 @@ import {
   type NeuralVisualStudyProposal,
   type NeuralVisualStudyResult,
 } from '../../../shared/neural/cinematography'
-import { NEURAL_CHAT_CATEGORIES } from '../../../shared/neural/contracts'
+import { isFreeAtlasAiProvider } from '../../../shared/ai/providers'
+import { NEURAL_CHAT_CATEGORIES, type NeuralChatProvider } from '../../../shared/neural/contracts'
 import { getUserDataPath } from '../../paths'
 import { prepareVisionImageBatch } from '../aiStudio/visionDerivativeHelper'
+import { runReleaseAi } from '../production/releaseAi'
 import { isNeuralEnabled, requireNeuralEnabled } from './NeuralAccessPolicy'
 import { listNeuralChatProviders, type NeuralChatRuntimeDeps } from './NeuralChatService'
 import { recordVisualStudyExecutionMetric } from './NeuralCinematographyMetrics'
@@ -236,7 +238,7 @@ function normalizeTokenUsage(usage: ProviderTokenUsage | null | undefined) {
 function coerceAnalysisToKnowledge(
   rec: Record<string, unknown>,
   fp: ImageVisualFingerprint,
-  provider: 'codex' | 'claude' | 'antigravity',
+  provider: NeuralChatProvider,
   reportedTokens: number | null,
 ): { title: string; category: string; knowledge: NeuralCinematographyKnowledge } {
   const obsRaw = (rec.observed && typeof rec.observed === 'object' ? rec.observed : {}) as Record<string, unknown>
@@ -480,7 +482,18 @@ export async function studyVisualReferencesIncremental(
   let rawResult: string | Record<string, unknown>
   let tokenUsage: { totalTokens: number | null; inputTokens: number | null; cachedInputTokens: number | null } | undefined
 
-  if (chosenProvider === 'codex') {
+  if (isFreeAtlasAiProvider(chosenProvider)) {
+    const prompt = buildVisualReferenceStudyPrompt(visionEntries, input.directorNote ?? '', 'attached')
+    const res = await runReleaseAi(deps, {
+      name: 'neural-cinematography-study',
+      schema: STRUCTURED_STUDY_RESPONSE_SCHEMA,
+      prompt,
+      images: visionEntries.map((v) => v.visionPath),
+      provider: chosenProvider,
+      taskId: 'atlas.neural',
+    })
+    rawResult = res.data
+  } else if (chosenProvider === 'codex') {
     let capturedUsage: ProviderTokenUsage | null = null
     const prompt = buildVisualReferenceStudyPrompt(visionEntries, input.directorNote ?? '', 'attached')
     rawResult = await deps.codexService!.runChatPrompt(prompt, undefined, visionDirs, {

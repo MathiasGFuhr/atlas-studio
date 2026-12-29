@@ -3,6 +3,7 @@ import {
   Blend,
   Bot,
   Captions,
+  Code2,
   Film,
   Mic2,
   Music2,
@@ -15,6 +16,7 @@ import {
 export type EditorLibraryTool =
   | 'media'
   | 'ai'
+  | 'remotion'
   | 'audio'
   | 'text'
   | 'effects'
@@ -44,6 +46,13 @@ export const EDITOR_LIBRARY_TOOLS: Array<{
     panelTitle: 'Editar com IA',
     Icon: Bot,
     hint: 'Editar com IA (escolher Claude, Codex, Antigravity ou Local)',
+  },
+  {
+    id: 'remotion',
+    label: 'Remotion',
+    panelTitle: 'Remotion',
+    Icon: Code2,
+    hint: 'Composições de vídeo React/TSX criadas pela IA ou por código',
   },
   {
     id: 'audio',

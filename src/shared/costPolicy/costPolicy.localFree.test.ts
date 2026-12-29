@@ -38,11 +38,12 @@ const EXPECTED_LOCAL_FREE: readonly string[] = [
   'record_pilot_qc_acceptance',
   // Extensão Creative Runtime (CreativeRuntimeMcpExtension.ts): caminhos isolados comprovados.
   'execute_creative_code',
+  'render_remotion_video',
   'render_blender_scene',
 ]
 
 describe('KNOWN_LOCAL_FREE_OPERATIONS — registro canônico 01.4.1', () => {
-  it('contém exatamente as 19 operações locais comprovadas (nenhuma a mais, nenhuma a menos)', () => {
+  it('contém exatamente as 20 operações locais comprovadas (nenhuma a mais, nenhuma a menos)', () => {
     expect(Object.keys(KNOWN_LOCAL_FREE_OPERATIONS).sort()).toEqual([...EXPECTED_LOCAL_FREE].sort())
   })
 

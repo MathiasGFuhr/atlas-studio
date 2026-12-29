@@ -4,11 +4,14 @@ import { useNavigate } from 'react-router-dom'
 import type { EditorTimeline } from '@shared/editor/types'
 import { AUTOMATIC_WIDESCREEN_FOLDER_NAME, automaticCutBounds, planAutomaticShorts, type AutomaticCutFormat } from '@shared/editor/automaticShorts'
 import { shortPublicationPath } from '@shared/shortsPublication'
+import { AtlasAiSelect } from '../AtlasAiSelect'
 import { Modal } from '../Modal'
 import { Button } from '../Button'
 import { getAtlasApi } from '../../lib/api'
+import { useAtlasAiProviders } from '../../hooks/useAtlasAiProviders'
 import { useToast } from '../Toast'
 import { cn } from '../../lib/utils'
+import { ShortsTitleStrategiesList } from '../shorts/ShortsTitleStrategiesList'
 import { SongLanguageField, useSongLanguage } from './SongLanguageField'
 import { approveAutomaticShort, discardAutomaticShort, generateAutomaticShorts, LOCAL_COPY_NOTICE, patchAutomaticShort, resetAutomaticShorts, useAutomaticShorts, type AutomaticShort } from '../../lib/automaticShortsStore'
 import { notifyVideosChanged } from '../../lib/videoEvents'
@@ -37,6 +40,7 @@ export function AutomaticShortsModal({
   percent: number | null
 }) {
   const api = getAtlasApi(), navigate = useNavigate(), { push, pushError } = useToast()
+  const shortsAi = useAtlasAiProviders({ scopeKey: 'editor-auto-shorts', requireVision: true })
   const [count, setCount] = useState<2 | 3>(3), [saving, setSaving] = useState(false)
   const isWidescreen = format === '16:9'
   const bounds = automaticCutBounds(format)
@@ -50,7 +54,7 @@ export function AutomaticShortsModal({
 
   async function prepare() {
     let result
-    try { result = await generateAutomaticShorts({ projectId, timeline, count, format, begin: onBegin }) }
+    try { result = await generateAutomaticShorts({ projectId, timeline, count, format, provider: shortsAi.provider, begin: onBegin }) }
     catch (error) {
       pushError(error, isWidescreen ? 'Não foi possível preparar os trechos 16:9.' : 'Não foi possível preparar os Shorts.')
       return
@@ -71,7 +75,7 @@ export function AutomaticShortsModal({
     if (!d || !channelId || lock.current) return
     lock.current = true; setSaving(true)
     try {
-      await api.shorts.regenerateCopy({ jobId: d.jobId, clipId: d.clipId, channelId, fields: 'all' })
+      await api.shorts.regenerateCopy({ jobId: d.jobId, clipId: d.clipId, channelId, fields: 'all', ...(shortsAi.provider ? { provider: shortsAi.provider } : {}) })
       const next = await api.shorts.publicationDraft(d.jobId, d.clipId)
       patch(item.key, { draft: next, copyError: next.copySource === 'ai' ? undefined : LOCAL_COPY_NOTICE })
     } catch (error) {
@@ -215,13 +219,23 @@ export function AutomaticShortsModal({
                 ? `A IA dirige cada trecho horizontal (16:9, de ${bounds.minSec} a ${bounds.maxSec} s): escolhe os momentos mais fortes sem cortar versos, escreve a abertura e cria um encerramento próprio. Você assiste antes de exportar. Só os aprovados são salvos na pasta ${folderLabel}.`
                 : 'A IA dirige cada Short: escolhe o trecho, enquadra as cenas, escreve a abertura e cria um encerramento próprio. Você assiste antes de exportar. Só os aprovados são exportados para a pasta Shorts, com título e descrição.'}
             </p>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-muted">Quantidade</span>
               {([2, 3] as const).map((n) => (
                 <Button key={n} variant={count === n ? 'primary' : 'secondary'} onClick={() => setCount(n)}>
                   {n} {isWidescreen ? 'trechos' : 'Shorts'}
                 </Button>
               ))}
+              <AtlasAiSelect
+                providers={shortsAi.providers}
+                value={shortsAi.provider}
+                loading={shortsAi.loading}
+                disabled={busy}
+                requireVision
+                onChange={shortsAi.setProvider}
+                ariaLabel="Escolher IA para dirigir os cortes automáticos"
+                className="ml-auto"
+              />
             </div>
             <SongLanguageField {...language} />
             {otherFormatRunning && (
@@ -298,7 +312,7 @@ export function AutomaticShortsModal({
                     <Button variant="secondary" icon={<ThumbsDown className="h-4 w-4" />} onClick={() => void discardAutomaticShort(projectId, item, format)}>
                       Não exportar
                     </Button>
-                    <Button icon={<Download className="h-4 w-4" />} onClick={() => void approveAutomaticShort(projectId, item, format)}>
+                    <Button icon={<Download className="h-4 w-4" />} onClick={() => void approveAutomaticShort(projectId, item, format, shortsAi.provider)}>
                       {isWidescreen ? 'Exportar este trecho' : 'Exportar este Short'}
                     </Button>
                   </div>
@@ -306,6 +320,19 @@ export function AutomaticShortsModal({
               )}
               {!isWidescreen && item.draft && (
                 <>
+                  <ShortsTitleStrategiesList
+                    idPrefix={`auto-${item.key}`}
+                    options={item.draft.titleOptions}
+                    selectedTitle={item.draft.title}
+                    recommendedTitle={item.draft.recommendedTitle}
+                    recommendedReason={item.draft.recommendedReason}
+                    relatedVideo={item.draft.relatedVideo}
+                    limitations={item.draft.limitations}
+                    provider={item.draft.provider}
+                    disabled={busy || item.status === 'scheduled'}
+                    compact
+                    onSelect={(chosen) => patch(item.key, { draft: { ...item.draft!, title: chosen } })}
+                  />
                   <input
                     aria-label={'Título do Short ' + item.key}
                     maxLength={100}

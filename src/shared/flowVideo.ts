@@ -200,6 +200,11 @@ export const GOOGLE_FLOW_FALLBACK_IMAGE_MODELS: FlowProviderModelOption[] = [
   },
 ]
 
+/** Modelo que anima um frame quando ninguém escolheu: o Veo Lite de menor prioridade, que gasta menos. */
+export function defaultFlowAnimationModel<T extends { id: string }>(models: readonly T[]): T | undefined {
+  return models.find((m) => /veo 3\.1.*lite.*lower priority/i.test(m.id)) ?? models.find((m) => /veo 3\.1.*lite/i.test(m.id)) ?? models[0]
+}
+
 export const GOOGLE_FLOW_FALLBACK_VIDEO_MODELS: FlowProviderModelOption[] = [
   {
     id: 'Omni 1.2 Flash',

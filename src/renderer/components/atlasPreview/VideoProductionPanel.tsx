@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, Check, ExternalLink, Film, Loader2, Pause, Play, RefreshCw, Square } from 'lucide-react'
 import {
+  COMFY_BUILT_IN_PRESETS,
   COMFY_WORKFLOW_PRESET_LABELS,
   formatComfyDuration,
   isComfyBuiltInPreset,
@@ -10,11 +11,13 @@ import {
 import { displayImage, resolvePreviewVideoEngine, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { FLOW_VIDEO_MAX_SECONDS } from '../../../shared/atlasPreview/timeline'
 import { canRequeueComfyScene, lipsyncDoneText, previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
+import { defaultFlowAnimationModel, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS, type FlowProviderModelOption } from '../../../shared/flowVideo'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
 import { ComfyRunpodBar } from '../lipsync/ComfyRunpodBar'
 import { useConfirm } from '../../hooks/useConfirm'
 import type { ConfirmDetail } from '../Modal'
-import { Button, thumbUrl } from './controls'
+import { useToast } from '../Toast'
+import { Button, Field, thumbUrl } from './controls'
 import { StepAction } from './StepHeader'
 import { SceneVideos } from './SceneVideos'
 import type { ShowSongContext } from './useShow'
@@ -32,10 +35,12 @@ function comfyPresetLabel(preset:string|undefined,customName?:string):string{
   return isComfyBuiltInPreset(preset)?COMFY_WORKFLOW_PRESET_LABELS[preset]:preset
 }
 
-export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onControl,onPick,onShowScene,onGoScenes,show}:{p:PreviewProject;state:PreviewVideoProduction|null;selected:string|null;busy:boolean;slot:HTMLElement|null;onPrepare:()=>void;onControl:(action:Action,sceneId?:string)=>void;onPick:(id:string|null)=>void;onShowScene:(id:string)=>void;onGoScenes:()=>void;/** Num show, quem gera e monta é o botão do show. */show?:ShowSongContext}){
+export function VideoProductionPanel({p,liveModels,onFlowModel,state,selected,busy,slot,onPrepare,onControl,onPick,onShowScene,onGoScenes,show}:{p:PreviewProject;/** Modelos que o Flow oferece agora; vazio usa a lista conhecida. */liveModels:FlowProviderModelOption[];onFlowModel:(model:string|null)=>void;state:PreviewVideoProduction|null;selected:string|null;busy:boolean;slot:HTMLElement|null;onPrepare:()=>void;onControl:(action:Action,sceneId?:string)=>void;onPick:(id:string|null)=>void;onShowScene:(id:string)=>void;onGoScenes:()=>void;/** Num show, quem gera e monta é o botão do show. */show?:ShowSongContext}){
   const comfyQueue=useComfyQueue()
   const {ask,dialog}=useConfirm()
   const refreshComfyQueue=comfyQueue.refresh
+  const {push,pushError}=useToast()
+  const [savingPreset,setSavingPreset]=useState(false)
   const [expanded,setExpanded]=useState(false)
   const [advanced,setAdvanced]=useState(false)
   const [now,setNow]=useState(()=>Date.now())
@@ -97,6 +102,23 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
     }
   }
 
+  const changePreset=async(preset:string)=>{
+    if(!isComfyBuiltInPreset(preset))return
+    setSavingPreset(true)
+    try{
+      const next=await getAtlasApi().comfy.saveConfig({workflowPreset:preset})
+      comfyQueue.setConfig(next);handleComfyConfigChange(next)
+      push(`LipSync com ${COMFY_WORKFLOW_PRESET_LABELS[preset]}.`,'success')
+    }catch(e){pushError(e,'Não foi possível trocar o modelo do LipSync.')}
+    finally{setSavingPreset(false)}
+  }
+  const pending=current?current.scenes.filter(s=>!['ready','skipped'].includes(s.status)).map(s=>s.engine):p.scenes.map(resolvePreviewVideoEngine)
+  const flowModels=liveModels.length?liveModels:GOOGLE_FLOW_FALLBACK_VIDEO_MODELS.filter(m=>m.supportsImageToVideo)
+  const flowDefault=defaultFlowAnimationModel(flowModels)
+  const flowModelLabel=p.videoModel?flowModels.find(m=>m.id===p.videoModel)?.label??p.videoModel:flowDefault?.label??'modelo ativo'
+  const modelsLocked=busy||running||Boolean(state?.batch)
+  const modelsLockedTitle=running?'Pause a produção para trocar o modelo.':state?.batch?'Encerre a geração atual para trocar o modelo.':undefined
+
   const authorize=(action:'start'|'retry',sceneId?:string)=>{
     const retry=action==='retry'
     const targets=current?.scenes.filter(s=>sceneId?s.sceneId===sceneId:s.status===(retry?'failed':'waiting'))??[]
@@ -107,7 +129,9 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
     if(targets.length)details.push({label:retry?'Vídeos a regenerar':'Vídeos a gerar',value:[comfy?`${comfy} no ComfyUI`:null,flow?`${flow} no Flow`:null].filter(Boolean).join(' · ')})
     const slow=targets.filter(s=>s.engine==='flow'&&s.end-s.start>FLOW_VIDEO_MAX_SECONDS+1e-6).length
     if(slow)details.push({label:'Câmera lenta',value:`${slow} ${slow===1?'cena passa':'cenas passam'} dos ${FLOW_VIDEO_MAX_SECONDS} s do Flow`})
+    if(flow)details.push({label:'Modelo no Flow',value:flowModelLabel})
     if(usesComfy&&comfyConfig){
+      if(!show&&comfy)details.push({label:'Modelo do LipSync',value:comfyPresetLabel(comfyConfig.workflowPreset,comfyConfig.workflowName)})
       details.push({label:'Execução do ComfyUI',value:comfyConfig.lipsyncRunpodAutomatic?'GPU automática (RunPod)':'URL manual'})
       if(comfyConfig.lipsyncRunpodAutomatic)details.push({label:'Preço máximo da GPU',value:`US$ ${comfyConfig.runpodMaxUsdPerHour.toFixed(2)} por hora`})
       else if(comfyConfig.baseUrl)details.push({label:'Servidor',value:comfyConfig.baseUrl.replace(/^https?:\/\//,'').replace(/\/+$/,'')})
@@ -183,7 +207,16 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
       {primary==='editor'&&editorLink&&<Link className="ap-button ap-editor-link" to={editorLink}><ExternalLink size={15}/> Abrir no Editor</Link>}
     </StepAction>
     <div className="ap-step-intro"><div><h2>{title}</h2><p role="status">{text}</p></div>
-      <div className="ap-stage-toolbar">
+      <div className="ap-stage-toolbar ap-video-models">
+        {videoStep&&pending.includes('flow')&&<div title={modelsLockedTitle}><Field label="Modelo de vídeo (Flow)"><select value={p.videoModel??''} disabled={modelsLocked} onChange={e=>onFlowModel(e.target.value||null)}>
+          <option value="">Automático{flowDefault?` (${flowDefault.label})`:''}</option>
+          {p.videoModel&&!flowModels.some(m=>m.id===p.videoModel)&&<option value={p.videoModel}>{p.videoModel}</option>}
+          {flowModels.map(m=><option key={m.id} value={m.id}>{m.label||m.id}</option>)}
+        </select></Field></div>}
+        {videoStep&&!show&&comfyConfig&&pending.includes('comfy')&&<div title={modelsLockedTitle}><Field label="Modelo do LipSync"><select value={comfyConfig.workflowPreset} disabled={modelsLocked||savingPreset} onChange={e=>void changePreset(e.target.value)}>
+          {comfyConfig.workflowPreset==='custom'&&<option value="custom">{comfyPresetLabel('custom',comfyConfig.workflowName)}</option>}
+          {COMFY_BUILT_IN_PRESETS.map(preset=><option key={preset} value={preset}>{COMFY_WORKFLOW_PRESET_LABELS[preset]}</option>)}
+        </select></Field></div>}
         {canRetry&&primary!=='retry'&&<Button secondary disabled={busy||!approved} onClick={retry}><RefreshCw size={14}/> Tentar de novo ({failed})</Button>}
         {canDeliver&&primary!=='deliver'&&<Button secondary disabled={busy||!approved} onClick={()=>onControl('deliver')}>{deliverText}</Button>}
         {editorLink&&primary!=='editor'&&<Link className="ap-button ap-secondary ap-editor-link" to={editorLink}><ExternalLink size={14}/> Abrir no Editor</Link>}
@@ -199,7 +232,7 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
       <p><strong>Falta configurar a GPU.</strong> {comfyConfig?.lipsyncRunpodAutomatic?'Salve a chave do RunPod nas Configurações e escolha um modelo LTX oficial.':'Informe o endereço do ComfyUI ou use a GPU automática.'}</p>
       {comfyConfig?.lipsyncRunpodAutomatic&&!comfyConfig.hasRunpodApiKey?<Link className="ap-button ap-secondary ap-editor-link" to="/configuracoes#comfy">Abrir Configurações</Link>:<Button secondary onClick={()=>setAdvanced(true)}>Abrir modelo e GPU</Button>}
     </div>}
-    {presetChangedAfterReady&&<div role="status" className="ap-notice-line"><p><strong>O modelo mudou para {comfyPresetLabel(comfyConfig?.workflowPreset,comfyConfig?.workflowName)}.</strong> Atualize o plano para usar nas próximas cenas.</p><Button secondary disabled={busy} onClick={onPrepare}>Atualizar plano</Button></div>}
+    {presetChangedAfterReady&&<div role="status" className="ap-notice-line"><p><strong>O modelo mudou para {comfyPresetLabel(comfyConfig?.workflowPreset,comfyConfig?.workflowName)}.</strong> Os próximos LipSyncs usam ele. Os prontos ficam como estão.</p></div>}
     {gpuGone&&<div role="status" className="ap-notice-line"><p><strong>A placa que estava gerando não responde.</strong> {running?(comfyConfig?.hasRunpodApiKey?'Se ela foi desligada, ligue outra na RunPod: em alguns minutos o Atlas continua nela sozinho.':'Se ela foi desligada, pause para escolher outra.'):'Ligue outra, clique em Atualizar e depois em Continuar. Só as cenas que faltam vão para ela.'}</p>{!running&&!advanced&&<Button secondary onClick={()=>setAdvanced(true)}>Trocar placa</Button>}</div>}
     {comfyProgress?.message&&!gpuGone&&!(comfyProgress.managedRunpod&&comfyProgress.batchStatus==='running')&&<div role="status" className="ap-notice-line"><p>{comfyProgress.message}</p></div>}
     {comfyProgress?.message&&comfyProgress.managedRunpod&&comfyProgress.batchStatus==='running'&&<p className="ap-hint" role="status"><Loader2 size={13} className="ap-spin"/> {comfyProgress.message} {comfyTimingText}</p>}
@@ -223,12 +256,12 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
       <span>{videoStep&&lipsyncDone?lipsyncDone:videoStep&&hasComfyScenes&&comfyConfig?(comfyConfig.lipsyncRunpodAutomatic?`GPU automática, até US$ ${comfyConfig.runpodMaxUsdPerHour.toFixed(2)} por hora cada. Desliga ao terminar.`:'GPU ligada por você, no endereço informado.'):current?'Clique numa cena para ver os detalhes.':''}{skipped>0?` ${skipped} ${skipped===1?'cena coberta por outra não precisa':'cenas cobertas por outras não precisam'} de vídeo.`:''}</span>
       {comfyBatchId&&<Button secondary onClick={()=>comfyQueue.expand(comfyBatchId)}><Film size={14}/> Acompanhar fila</Button>}
     </footer>
-    {videoStep&&<details className="ap-advanced" open={advanced} onToggle={e=>setAdvanced(e.currentTarget.open)}><summary>Opções avançadas: modelo, GPU e plano</summary><div>
+    {videoStep&&<details className="ap-advanced" open={advanced} onToggle={e=>setAdvanced(e.currentTarget.open)}><summary>Opções avançadas: LipSync, GPU e plano</summary><div>
       {hasComfyScenes&&<ComfyRunpodBar embedded locked={comfyBatchActive||!!show} gpuLocked={gpuLocked} onConfigChange={handleComfyConfigChange}/>}
       {current&&<div className="ap-stage-toolbar">
         {current.scenes.some(s=>s.engine==='comfy'&&s.status!=='skipped')&&current.comfyPreset&&<span className="ap-tag">ComfyUI · {comfyPresetLabel(current.comfyPreset,comfyConfig?.workflowName)} · {comfyModeLabel}</span>}
         {running&&!comfyProgress?.managedRunpod&&comfyTimingText&&<span className="ap-hint">{comfyTimingText}</span>}
-        {current.scenes.some(s=>s.engine==='flow'&&s.status!=='skipped')&&<span className="ap-tag">Flow · {current.flowModel??'modelo ativo'}</span>}
+        {current.scenes.some(s=>s.engine==='flow'&&s.status!=='skipped')&&<span className="ap-tag">Flow · {flowModelLabel}</span>}
         {!show&&idle&&approved&&current.status!=='uncertain'&&<Button secondary disabled={busy} onClick={onPrepare}>Atualizar plano</Button>}
         <Button secondary onClick={()=>setExpanded(v=>!v)} aria-expanded={expanded}>{expanded?'Esconder o plano':'Ver o plano com os textos'}</Button>
       </div>}

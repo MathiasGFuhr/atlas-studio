@@ -6,12 +6,16 @@ import type { Channel } from '@shared/types'
 import { channelCalendarPath, todayDateKey } from '@shared/channelVideos'
 import { contentLanguageLabel, SHORTS_CONTENT_LANGUAGE_OPTIONS } from '@shared/shortsLanguage'
 import { buildShortPublicationDraft } from '@shared/shortsPublication'
+import { AtlasAiSelect } from '../AtlasAiSelect'
 import { Button } from '../Button'
+import { Input } from '../Input'
 import { Textarea } from '../Textarea'
 import { Select } from '../Select'
 import { Modal } from '../Modal'
 import { PublicationDatePicker } from '../production/PublicationDatePicker'
+import { ShortsTitleStrategiesList } from './ShortsTitleStrategiesList'
 import { useToast } from '../Toast'
+import { useAtlasAiProviders } from '../../hooks/useAtlasAiProviders'
 import { getAtlasApi } from '../../lib/api'
 import { notifyVideosChanged } from '../../lib/videoEvents'
 
@@ -38,12 +42,14 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
   const api = getAtlasApi()
   const navigate = useNavigate()
   const { push, pushError } = useToast()
+  const copyAi = useAtlasAiProviders({ scopeKey: 'shorts-copy' })
   const [draft, setDraft] = useState<ShortsPublicationDraft | null>(null)
   const [channels, setChannels] = useState<Channel[]>([])
   const [channelId, setChannelId] = useState('')
   const [date, setDate] = useState(todayDateKey())
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
+  const [relatedYoutubeUrl, setRelatedYoutubeUrl] = useState('')
   const [languageOverride, setLanguageOverride] = useState<string | null>(null)
   const [detectedLanguage, setDetectedLanguage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -66,6 +72,7 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
         setDate(next.existing?.scheduledDate ?? todayDateKey())
         setTitle(next.title)
         setDescription(next.description)
+        setRelatedYoutubeUrl(next.relatedVideo?.youtubeUrl ?? '')
         setLanguageOverride(next.languageOverride ?? null)
         setDetectedLanguage(next.detectedLanguage || next.contentLanguage || null)
       })
@@ -93,21 +100,32 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
           setDetectedLanguage(updated.detectedLanguage || updated.contentLanguage || null)
         }
       }
-      const job = await api.shorts.regenerateCopy({ jobId, clipId, fields: 'all', channelId })
+      const job = await api.shorts.regenerateCopy({ jobId, clipId, fields: 'all', channelId, ...(copyAi.provider ? { provider: copyAi.provider } : {}) })
       const clip = job.clips.find((item) => item.id === clipId)
       if (!clip) throw new Error('Short não encontrado.')
       setLanguageOverride(job.languageOverride ?? null)
       setDetectedLanguage(job.detectedLanguage || job.contentLanguage || null)
-      const next = buildShortPublicationDraft({ job, clip, channel: artist ?? null, songTitle: draft.songTitle, existing: null })
+      const next = buildShortPublicationDraft({
+        job,
+        clip,
+        channel: artist ?? null,
+        songTitle: draft.songTitle,
+        existing: null,
+        relatedVideo: clip.metadata?.relatedVideo ?? draft.relatedVideo ?? null,
+      })
+      setDraft((current) => (current ? { ...current, ...next, existing: current.existing } : next))
       setTitle(next.title)
       setDescription(next.description)
+      if (next.relatedVideo?.youtubeUrl) {
+        setRelatedYoutubeUrl((current) => current || next.relatedVideo?.youtubeUrl || '')
+      }
     } catch (reason) {
       setCopyError(reason instanceof Error ? reason.message : 'Não foi possível gerar textos com IA. Tente novamente.')
     } finally {
       actionRef.current = false
       setRegenerating(false)
     }
-  }, [api, artist, channelId, clipId, draft, jobId, published])
+  }, [api, artist, channelId, clipId, copyAi.provider, draft, jobId, published])
 
   async function handleLanguageChange(value: string) {
     const nextOverride = value === 'auto' ? null : value
@@ -145,7 +163,15 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
       const publicationDescription = !draft?.channelId && artist && !description.toLowerCase().includes(artist.name.toLowerCase())
         ? [description.trim(), artist.name].join('\n\n')
         : description
-      const saved = await api.shorts.schedulePublication({ jobId, clipId, channelId, scheduledDate: date, title, description: publicationDescription })
+      const saved = await api.shorts.schedulePublication({
+        jobId,
+        clipId,
+        channelId,
+        scheduledDate: date,
+        title,
+        description: publicationDescription,
+        ...(relatedYoutubeUrl.trim() ? { relatedVideoYoutubeUrl: relatedYoutubeUrl.trim() } : {}),
+      })
       notifyVideosChanged()
       push(draft?.existing ? 'Agendamento do Short atualizado.' : 'Short adicionado ao calendário.', 'success')
       navigate(`${channelCalendarPath(saved.channelId)}?data=${encodeURIComponent(saved.scheduledDate)}`, { replace: true })
@@ -218,16 +244,45 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
                   <option value={detectedLanguage}>{contentLanguageLabel(detectedLanguage)}</option>
                 ) : null}
               </select>
+              <AtlasAiSelect
+                providers={copyAi.providers}
+                value={copyAi.provider}
+                loading={copyAi.loading}
+                disabled={disabled}
+                onChange={copyAi.setProvider}
+                ariaLabel="Escolher IA para título e descrição do Short"
+              />
               <Button variant="secondary" className="h-8 px-2.5 text-xs" icon={<Sparkles className="h-3.5 w-3.5" />} disabled={disabled || !channelId} onClick={() => void regenerate()}>{regenerating ? 'Gerando com IA…' : 'Gerar novos textos'}</Button>
             </div>
           </div>
           {regenerating && <p role="status" className="text-xs text-muted">A IA está preparando os textos. Você já pode escolher a data.</p>}
           {copyError && <p role="alert" className="text-xs text-warning">{copyError} O MP4 está salvo. Tente gerar novamente ou ajuste os textos manualmente.</p>}
+          <ShortsTitleStrategiesList
+            idPrefix={`pub-${clipId}`}
+            options={draft.titleOptions}
+            selectedTitle={title}
+            recommendedTitle={draft.recommendedTitle}
+            recommendedReason={draft.recommendedReason}
+            excerptAnalysis={draft.excerptAnalysis}
+            research={draft.research}
+            relatedVideo={draft.relatedVideo}
+            limitations={draft.limitations}
+            provider={draft.provider}
+            disabled={disabled}
+            onSelect={(chosen) => setTitle(chosen)}
+          />
           <div>
             <Textarea label="Título do Short" rows={2} className="min-h-[62px]" value={title} maxLength={100} disabled={disabled} onChange={(event) => setTitle(event.target.value)} />
             <p className="mt-1 text-right text-xs tabular-nums text-muted">{title.length}/100</p>
           </div>
           <Textarea label="Descrição" rows={5} value={description} disabled={disabled} onChange={(event) => setDescription(event.target.value)} />
+          <Input
+            label="Link do videoclipe completo no YouTube (vídeo relacionado, opcional)"
+            placeholder="https://www.youtube.com/watch?v=..."
+            value={relatedYoutubeUrl}
+            disabled={disabled}
+            onChange={(event) => setRelatedYoutubeUrl(event.target.value)}
+          />
           {published && <p className="text-sm text-muted">Este Short já foi registrado como publicado.</p>}
         </div>
       )}

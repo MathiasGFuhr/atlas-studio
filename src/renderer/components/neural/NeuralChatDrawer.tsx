@@ -88,7 +88,7 @@ export function NeuralChatDrawer({
   const api = getAtlasApi()
   const [snapshot, setSnapshot] = useState<NeuralChatSnapshot | null>(null)
   const [mode, setMode] = useState<NeuralChatMode>('ai')
-  const [provider, setProvider] = useState<NeuralChatProvider>('codex')
+  const [provider, setProvider] = useState<NeuralChatProvider>('antigravity')
   const [target, setTarget] = useState('user:')
   const [contextConsentKey, setContextConsentKey] = useState<string | null>(null)
   const currentContextKey = JSON.stringify([accountId, target, provider, mode, contextEnabled])
@@ -146,7 +146,9 @@ export function NeuralChatDrawer({
     setSnapshot(next)
     if (!providerInitialized.current) {
       providerInitialized.current = true
-      const readyProvider = next.providers.find((item) => item.ready)
+      const readyProvider =
+        next.providers.find((item) => item.id === 'antigravity' && item.ready) ??
+        next.providers.find((item) => item.ready)
       if (readyProvider) {
         setProvider(readyProvider.id)
       } else {

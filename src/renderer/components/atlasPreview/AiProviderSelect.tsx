@@ -1,4 +1,5 @@
 import { Bot } from 'lucide-react'
+import { isFreeAtlasAiProvider } from '@shared/ai/providers'
 import type { PreviewAiProvider, PreviewAiProviderStatus } from '../../../shared/atlasPreview/chat'
 
 export interface AiProviderSelectProps {
@@ -15,10 +16,12 @@ export function AiProviderSelect({ providers, value, loading = false, disabled =
   const isDisabled = disabled || loading || ready.length === 0
   const selectedStatus = providers.find((item) => item.id === value)
   const disconnectedChoice = Boolean(selectedStatus && !selectedStatus.ready && ready.length > 0)
+  const assistants = providers.filter((item) => !isFreeAtlasAiProvider(item.id))
+  const freeModels = providers.filter((item) => isFreeAtlasAiProvider(item.id))
   const title = ready.length === 0
-    ? 'Conecte Codex, Claude ou Antigravity em Configurações'
+    ? 'Conecte Codex, Claude, Antigravity ou Modelos gratuitos em Configurações'
     : disconnectedChoice
-      ? `${selectedStatus!.label} está desconectado. Troque para outra IA conectada.`
+      ? `${selectedStatus!.label} está indisponível. Troque para outra IA conectada.`
       : 'IA usada para criar ideia, prompts, revisar imagens e conversar sobre as cenas'
 
   return (
@@ -36,11 +39,24 @@ export function AiProviderSelect({ providers, value, loading = false, disabled =
       >
         {providers.length === 0 && <option value="">Carregando…</option>}
         {providers.length > 0 && ready.length === 0 && <option value="">Nenhuma conectada</option>}
-        {providers.map((item) => (
-          <option key={item.id} value={item.id} disabled={!item.ready}>
-            {item.ready ? item.label : `${item.label} (desconectado)`}
-          </option>
-        ))}
+        {assistants.length > 0 && (
+          <optgroup label="Assistentes conectados">
+            {assistants.map((item) => (
+              <option key={item.id} value={item.id} disabled={!item.ready}>
+                {item.ready ? item.label : `${item.label} (desconectado)`}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {freeModels.length > 0 && (
+          <optgroup label="Modelos gratuitos">
+            {freeModels.map((item) => (
+              <option key={item.id} value={item.id} disabled={!item.ready}>
+                {item.ready ? item.label : `${item.label} (indisponível)`}
+              </option>
+            ))}
+          </optgroup>
+        )}
       </select>
     </label>
   )

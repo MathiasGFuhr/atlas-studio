@@ -2,6 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, ExternalLink, Compass, Clapperboard, Image as ImageIcon, FolderOpen, Film, Cpu, LibraryBig, Download, Activity, Video } from 'lucide-react'
 import type { AiModelsSnapshot } from '@shared/aiModels/contracts'
+import {
+  ATLAS_AI_PROVIDER_FULL_LABELS,
+  ATLAS_AI_PROVIDER_IDS,
+  type AtlasAiProviderId,
+} from '@shared/ai/providers'
 import type { AntigravityStatus, AppSettings, ClaudeProviderStatus } from '@shared/types'
 import {
   EDITING_DIRECTOR_AUTONOMY_LABELS,
@@ -34,6 +39,7 @@ import { FreeModelsCard } from '../components/settings/FreeModelsCard'
 import { LocalEnvironmentCard } from '../components/settings/LocalEnvironmentCard'
 import { StockMediaSettingsCard } from '../components/settings/StockMediaSettingsCard'
 import { useAgentModels } from '../hooks/useAgentModels'
+import { useAtlasAiProviders } from '../hooks/useAtlasAiProviders'
 import { cn } from '../lib/utils'
 import { SettingsTabPanel, SettingsTabs } from '../components/settings/SettingsTabs'
 import { mergeSavedSettingsDraft, resolveSettingsTab, settingsDraftPatch, SETTINGS_TABS, type SettingsTabId } from '../lib/settingsNavigation'
@@ -82,6 +88,7 @@ export function SettingsPage({
   }
 
   const agentModels = useAgentModels()
+  const atlasAi = useAtlasAiProviders()
 
   const {
     loading: loadingFlowModels,
@@ -601,6 +608,60 @@ export function SettingsPage({
             </SettingsTabPanel>
             <SettingsTabPanel group="settings" id="ia" active={activeTab === 'ia'}>
               <div className="space-y-4">
+                <SettingsCard title="IA padrão do Atlas" icon={Sparkles}>
+                  <p className="text-xs leading-relaxed text-muted">
+                    Escolha qual IA o Atlas usa por padrão em todo o estúdio (títulos, descrições, thumbs, capas, coletâneas, Shorts, Editor, Atlas Preview, Neural, Live Director, AI Studio, prompts e cortes). Por padrão, o Atlas inicia com Antigravity; você sempre pode trocar na hora em cada tela se o limite de uma IA acabar.
+                  </p>
+                  <Row
+                    label="IA padrão global"
+                    control={
+                      <Select
+                        aria-label="IA padrão global do Atlas"
+                        data-testid="default-atlas-ai-provider-select"
+                        value={settings.defaultAtlasAiProvider ?? ''}
+                        onChange={(event) => {
+                          const raw = event.target.value
+                          const next = (raw ? raw : null) as AtlasAiProviderId | null
+                          void api.settings
+                            .update(
+                              next
+                                ? { defaultAtlasAiProvider: next, defaultEditingDirectorProvider: next }
+                                : { defaultAtlasAiProvider: null },
+                            )
+                            .then((saved) => {
+                              acceptSavedSettings(
+                                saved,
+                                next
+                                  ? ['defaultAtlasAiProvider', 'defaultEditingDirectorProvider']
+                                  : ['defaultAtlasAiProvider'],
+                              )
+                              notifySettingsChanged()
+                              push(
+                                next
+                                  ? `IA padrão do Atlas definida para ${ATLAS_AI_PROVIDER_FULL_LABELS[next]}.`
+                                  : 'IA padrão do Atlas definida como Automático (prioriza Antigravity ou primeira conectada).',
+                                'success',
+                              )
+                            })
+                            .catch((error) => {
+                              pushError(error, 'Não foi possível salvar a IA padrão do Atlas.')
+                            })
+                        }}
+                        options={[
+                          { value: '', label: 'Automático (primeira IA conectada)' },
+                          ...ATLAS_AI_PROVIDER_IDS.map((id) => {
+                            const info = atlasAi.providers.find((p) => p.id === id)
+                            const ready = Boolean(info?.ready)
+                            return {
+                              value: id,
+                              label: `${ATLAS_AI_PROVIDER_FULL_LABELS[id]}${ready ? ' (pronto)' : ' (indisponível)'}`,
+                            }
+                          }),
+                        ]}
+                      />
+                    }
+                  />
+                </SettingsCard>
                 <SettingsTabs id="settings-provider" label="Assistentes de IA" variant="providers" items={providerTabs} selected={activeProvider} onSelect={setActiveProvider} />
                 <SettingsTabPanel group="settings-provider" id="codex" active={activeProvider === 'codex'}>
         <SettingsCard title="Codex" icon={Bot}>

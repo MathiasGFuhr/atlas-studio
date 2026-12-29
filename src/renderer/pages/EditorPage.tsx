@@ -424,14 +424,14 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [restoringAiOriginal, setRestoringAiOriginal] = useState(false)
   const [selectedAiProvider, setSelectedAiProvider] = useState<EditingDirectorProvider>(() =>
     project.editingDirectorProvider
-      ? normalizeEditingDirectorProvider(project.editingDirectorProvider, 'claude')
-      : 'claude',
+      ? normalizeEditingDirectorProvider(project.editingDirectorProvider, 'antigravity')
+      : 'antigravity',
   )
 
   useEffect(() => {
     if (project.editingDirectorProvider) {
       setSelectedAiProvider(
-        normalizeEditingDirectorProvider(project.editingDirectorProvider, 'claude'),
+        normalizeEditingDirectorProvider(project.editingDirectorProvider, 'antigravity'),
       )
       return
     }
@@ -440,7 +440,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       .then((settings) => {
         if (!mountedRef.current || !settings) return
         setSelectedAiProvider(
-          normalizeEditingDirectorProvider(settings.defaultEditingDirectorProvider, 'claude'),
+          normalizeEditingDirectorProvider(
+            settings.defaultEditingDirectorProvider ?? settings.defaultAtlasAiProvider,
+            'antigravity',
+          ),
         )
       })
       .catch(() => undefined)
@@ -2488,6 +2491,15 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               void flush().finally(() => navigate('/settings'))
             }}
             onAiToast={(message, tone) => push(message, tone ?? 'default')}
+            onOpenAiDirector={() => setLibraryTool('ai')}
+            onRefreshProjectAssets={async () => {
+              const fresh = await api.editor.get(project.id)
+              if (mountedRef.current && fresh?.assets) {
+                setAssets(fresh.assets)
+                return fresh.assets
+              }
+              return assetsRef.current
+            }}
             onImportDialog={() => void importDialog()}
             onImportFiles={(files) => void importPaths(filesToPaths(files), 'file')}
             onImportLipsync={(paths, add) => void importLipsync(paths, add)}

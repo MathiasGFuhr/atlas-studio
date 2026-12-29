@@ -5,6 +5,7 @@ import { formatHashtags, normalizeHashtags } from '@shared/shorts'
 import { Button } from '../Button'
 import { Textarea } from '../Textarea'
 import { cn } from '../../lib/utils'
+import { ShortsTitleStrategiesList } from './ShortsTitleStrategiesList'
 
 export function ShortsClipCopyEditor({
   clip,
@@ -62,6 +63,27 @@ export function ShortsClipCopyEditor({
 
   return (
     <div className="space-y-3">
+      {clip.metadata ? (
+        <ShortsTitleStrategiesList
+          idPrefix={clip.id}
+          options={clip.metadata.titleOptions}
+          selectedTitle={title}
+          recommendedTitle={clip.metadata.recommendedTitle}
+          recommendedReason={clip.metadata.recommendedReason}
+          excerptAnalysis={clip.metadata.excerptAnalysis}
+          research={clip.metadata.research}
+          relatedVideo={clip.metadata.relatedVideo}
+          limitations={clip.metadata.limitations}
+          provider={clip.metadata.provider}
+          disabled={disabled || regenerating}
+          onSelect={(chosenTitle) => {
+            setTitle(chosenTitle)
+            if (chosenTitle.trim() !== clip.title) {
+              onPersist({ title: chosenTitle.trim() })
+            }
+          }}
+        />
+      ) : null}
       <Textarea
         label="Título sugerido"
         value={title}

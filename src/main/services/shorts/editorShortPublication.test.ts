@@ -26,12 +26,30 @@ describe('registro do MP4 exportado pelo editor', () => {
     mocks.draft.mockReturnValue({ channelId: 'maggie' })
     const project = { id: 'editor', name: 'Clipping session', channelId: 'maggie', musicProjectId: null, musicTrackId: 'song' } as EditorProject
     const timeline = { clips: [], tracks: [] } as unknown as EditorTimeline
-    const result = await registerEditorShortPublication(project, timeline, outputPath)
+    const result = await registerEditorShortPublication(project, timeline, outputPath, {
+      idea: 'Refrão íntimo na varanda',
+      hook: 'Porch light faith',
+      look: 'warm',
+      shots: {},
+      outro: {
+        layout: 'poster',
+        accent: '#e8b765',
+        font: 'serif',
+        eyebrow: 'Faithful God',
+        headline: 'You never let my hands go',
+        subline: 'Watch the full music video on the channel',
+        button: 'Watch full',
+        clipId: null,
+      },
+    })
     expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({
       sourcePath: outputPath, projectId: null, status: 'ready',
       clips: [expect.objectContaining({
         start: 0, end: 19.8, exportedPath: outputPath, accepted: true,
         publicationChannelId: 'maggie', publicationSongTitle: 'Faithful God',
+        directionIdea: 'Refrão íntimo na varanda',
+        directionHook: 'Porch light faith',
+        visualCta: 'You never let my hands go · Watch the full music video on the channel · Watch full',
       })],
     }))
     expect(mocks.draft).toHaveBeenCalledWith('job', result.clipId)

@@ -104,8 +104,8 @@ export function resolveApprovedReferencesForDispatch(projectId: string): Array<{
  * Outside-location intent must be explicit; no automatic performer attachments.
  */
 export function inferEditorFlowSceneContext(text: string, sameStage = false, identity = false): EditorAtlasFlowSceneContext {
-  if (/\b(plateia|p[úu]blico|audience|crowd)\b/i.test(text)) return 'audience'
-  if (identity || /\[(cantor|cantora|banda)\]|\b(cantor|cantora|banda|vocalista|singer|performer|guitarist)\b/i.test(text)) return 'performance'
+  if (/\b(plateia|p[úu]blico|audience|crowd|f[ãa]s?)\b/i.test(text)) return 'audience'
+  if (identity || /\[(cantor|cantora|banda)\]|\b(cantor|cantora|banda|vocalista|singer|performer|m[úu]sicos?|guitarrista|baterista|baixista|tecladista|violonista|pianista|violinista|instrumentista|percussionista|guitarist|drummer|bassist)\b/i.test(text)) return 'performance'
   if (!sameStage && /\b(outro local|fora do show|fora do palco|fora do festival|cena independente|outro ambiente|different location|outside the venue|independent scene|standalone location)\b/i.test(text)) return 'independent'
   return 'venue'
 }
@@ -120,7 +120,13 @@ export async function dispatchStructuredEditorAtlasFlow(input: { projectId: stri
   let owner=input.ownerUserId || 'local_default'
   try { owner=input.ownerUserId || resolveLinkedProductionRun(p)?.ownerUserId || (p.musicProjectId && aiStudioRepository.getProjectOwnerUserId(p.musicProjectId)) || owner } catch { /* independent project */ }
   const auth={authVerified:true,authenticatedUserId:owner,editorDirectionContext:{editorProjectId:p.id,getAudiovisualFormat:()=>undefined}}
-  const result=await executeEditorAtlasFlowTool(input.planOnly?'atlas_flow_plan':'atlas_flow_create',{scenes:input.scenes},auth)
+  let result=await executeEditorAtlasFlowTool(input.planOnly?'atlas_flow_plan':'atlas_flow_create',{scenes:input.scenes},auth)
+  if(result.status!=='ok' && /atlas_flow_link/i.test(result.error?.message || '')) {
+    const linked=await executeEditorAtlasFlowTool('atlas_flow_link',{create:true},auth)
+    if(linked.status==='ok') {
+      result=await executeEditorAtlasFlowTool(input.planOnly?'atlas_flow_plan':'atlas_flow_create',{scenes:input.scenes},auth)
+    }
+  }
   if(result.status!=='ok')return fail(result.error?.message || 'Atlas Flow não confirmou a operação.')
   const data=result.data as {id?:string;references?:Array<{id:string;name:string}>}
   const plan=input.planOnly?getPendingEditorAtlasFlowPlan(p.id):null

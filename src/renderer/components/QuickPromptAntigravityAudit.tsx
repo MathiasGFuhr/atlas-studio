@@ -7,12 +7,14 @@ import type {
   QuickPromptIssue,
 } from '@shared/types'
 import { qualityLabelForScore } from '@shared/antigravity/quickPromptAnalysis'
+import { AtlasAiSelect } from './AtlasAiSelect'
 import { Button } from './Button'
 import { Modal } from './Modal'
 import { getAtlasApi } from '../lib/api'
+import { useAtlasAiProviders, type UseAtlasAiProvidersResult } from '../hooks/useAtlasAiProviders'
 import { cn } from '../lib/utils'
 
-const FAIL_MESSAGE = 'Não foi possível analisar com Antigravity.'
+const FAIL_MESSAGE = 'Não foi possível analisar o prompt com a IA escolhida.'
 
 export function useQuickPromptAntigravity(opts: {
   context: Omit<AnalyzeQuickPromptRequest, 'prompt' | 'intent'>
@@ -21,6 +23,7 @@ export function useQuickPromptAntigravity(opts: {
   onApplyPrompt: (text: string) => void
 }) {
   const api = getAtlasApi()
+  const ai = useAtlasAiProviders({ scopeKey: 'quick-prompt-audit' })
   const latest = useRef(opts)
   latest.current = opts
   const [busy, setBusy] = useState<QuickPromptAuditIntent | null>(null)
@@ -45,17 +48,18 @@ export function useQuickPromptAntigravity(opts: {
           ...context,
           prompt,
           intent,
+          ...(ai.provider ? { provider: ai.provider } : {}),
         })
         setAnalysis(result.analysis)
         if (intent === 'clean') setPreview('cleaned')
-      } catch {
+      } catch (err) {
         setAnalysis(null)
-        setError(FAIL_MESSAGE)
+        setError(err instanceof Error && err.message ? err.message : FAIL_MESSAGE)
       } finally {
         setBusy(null)
       }
     },
-    [api],
+    [ai.provider, api],
   )
 
   const applyPreview = useCallback(() => {
@@ -69,6 +73,7 @@ export function useQuickPromptAntigravity(opts: {
   }, [analysis, preview])
 
   return {
+    ai,
     busy,
     analysis,
     error,
@@ -92,23 +97,35 @@ export function useQuickPromptAntigravity(opts: {
 }
 
 export function QuickPromptAntigravityButtons({
+  ai,
   busy,
   onAnalyze,
   onClean,
 }: {
+  ai?: Pick<UseAtlasAiProvidersResult, 'providers' | 'provider' | 'loading' | 'setProvider'>
   busy: QuickPromptAuditIntent | null
   onAnalyze: () => void
   onClean: () => void
 }) {
   return (
     <>
+      {ai ? (
+        <AtlasAiSelect
+          providers={ai.providers}
+          value={ai.provider}
+          loading={ai.loading}
+          disabled={Boolean(busy)}
+          onChange={ai.setProvider}
+          ariaLabel="Escolher IA para auditar o prompt"
+        />
+      ) : null}
       <Button
         variant="secondary"
         icon={<Sparkles className={cn('h-4 w-4', busy ? 'animate-pulse' : '')} />}
         onClick={onAnalyze}
         disabled={Boolean(busy)}
       >
-        {busy === 'audit' ? 'Analisando...' : 'Analisar com Antigravity'}
+        {busy === 'audit' ? 'Analisando...' : 'Analisar com IA'}
       </Button>
       <Button
         variant="ghost"

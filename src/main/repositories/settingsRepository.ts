@@ -6,6 +6,7 @@ import { normalizeNotificationReadKeys } from '../../shared/notifications'
 import { DEFAULT_WORLD_CLOCKS, normalizeWorldClocks } from '../../shared/worldClocks'
 import { motionModelMetaById, normalizeSavedPresets, validateMotionModelId } from '../../shared/editor/atlasMotion'
 import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '../../shared/aiStudio/flowImageModels'
+import { DEFAULT_ATLAS_AI_PROVIDER, normalizeAtlasAiProvider } from '../../shared/ai/providers'
 import {
   normalizeClaudeIntegrationMode,
   normalizeEditingDirectorAutonomyMode,
@@ -62,6 +63,7 @@ const PUBLIC_APP_SETTING_KEYS = new Set<string>([
   'defaultClaudeEffort',
   'claudeBinaryPath',
   'claudeIntegrationMode',
+  'defaultAtlasAiProvider',
   'defaultEditingDirectorProvider',
   'defaultEditingDirectorAutonomyMode',
   'defaultAiStudioImageModel',
@@ -136,7 +138,8 @@ const DEFAULTS: AppSettings = {
   defaultClaudeEffort: 'high',
   claudeBinaryPath: '',
   claudeIntegrationMode: 'auto',
-  defaultEditingDirectorProvider: 'claude',
+  defaultAtlasAiProvider: DEFAULT_ATLAS_AI_PROVIDER,
+  defaultEditingDirectorProvider: 'antigravity',
   defaultEditingDirectorAutonomyMode: 'assisted',
   defaultAiStudioImageModel: DEFAULT_AI_STUDIO_IMAGE_MODEL,
   flowAccountProbeTimeoutMs: 75_000,
@@ -174,10 +177,12 @@ export const settingsRepository = {
     }>
     const settings = { ...DEFAULTS } as AppSettings & Record<string, unknown>
     let hasWorldClocks = false
+    let hasDefaultAtlasAiProvider = false
     for (const row of rows) {
       if (isPrivateSecretSettingKey(row.key)) continue
       if (!PUBLIC_APP_SETTING_KEYS.has(row.key)) continue
       if (row.key === 'worldClocks') hasWorldClocks = true
+      if (row.key === 'defaultAtlasAiProvider') hasDefaultAtlasAiProvider = true
       try {
         settings[row.key] = JSON.parse(row.value)
       } catch {
@@ -213,9 +218,12 @@ export const settingsRepository = {
     settings.defaultClaudeEffort = String(settings.defaultClaudeEffort || '').trim() || 'high'
     settings.claudeBinaryPath = String(settings.claudeBinaryPath || '')
     settings.claudeIntegrationMode = normalizeClaudeIntegrationMode(settings.claudeIntegrationMode)
+    settings.defaultAtlasAiProvider = hasDefaultAtlasAiProvider
+      ? normalizeAtlasAiProvider(settings.defaultAtlasAiProvider)
+      : DEFAULT_ATLAS_AI_PROVIDER
     settings.defaultEditingDirectorProvider = normalizeEditingDirectorProvider(
       settings.defaultEditingDirectorProvider,
-      'claude',
+      'antigravity',
     )
     settings.defaultEditingDirectorAutonomyMode = normalizeEditingDirectorAutonomyMode(
       settings.defaultEditingDirectorAutonomyMode,
