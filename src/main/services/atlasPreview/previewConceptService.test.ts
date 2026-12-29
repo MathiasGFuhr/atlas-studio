@@ -46,6 +46,26 @@ describe('ideia do clipe', () => {
     expect(m.ai.mock.calls[0][1].prompt).toContain('Porteira | fazenda ao entardecer')
     expect(m.ai.mock.calls[0][1].prompt).toContain('Super-realista')
   })
+
+  it('alinha a regra de B-roll do prompt da ideia com o tipo de apresentação', async () => {
+    m.ai.mockResolvedValue(answer())
+    await askPreviewConcept({ previewId: 'p', config, idea: null })
+    const showPrompt = m.ai.mock.calls[0][1].prompt as string
+    expect(showPrompt).toContain('As imagens de respiro (B-roll) mostram o lugar do show e a luz dele')
+    expect(showPrompt).not.toContain('o mundo da letra')
+    expect(showPrompt).not.toContain('microfone ou palco vazio')
+
+    m.ai.mockResolvedValue(answer({}, { presentation: 'clip', withBand: false, audience: false }))
+    await askPreviewConcept({ previewId: 'p', config: { ...config, presentation: 'clip', audience: false }, idea: null })
+    const clipPrompt = m.ai.mock.calls[1][1].prompt as string
+    expect(clipPrompt).toContain('o mundo da letra')
+
+    m.ai.mockResolvedValue(answer({}, { presentation: 'studio', withBand: false, audience: false }))
+    await askPreviewConcept({ previewId: 'p', config: { ...config, autoPresentation: true }, idea: null })
+    const autoPrompt = m.ai.mock.calls[2][1].prompt as string
+    expect(autoPrompt).toContain('seguem o tipo escolhido')
+    expect(autoPrompt).toContain('em show, DVD, estúdio, acústico ou solo, mostram o lugar real e a luz')
+  })
   it('na dupla, a IA recebe quem canta cada trecho', async () => {
     m.ai.mockResolvedValue(answer())
     const duo: PreviewAutomaticConfig = { ...config, formation: 'duo', secondaryChannelId: 'c2' }
@@ -131,7 +151,7 @@ describe('ideia do clipe', () => {
     expect(m.ai).toHaveBeenCalledOnce()
     m.ai.mockClear()
     m.ai.mockResolvedValue(answer({ wardrobeBand: 'Ana usa túnica de linho crua; Léo veste jaqueta de sarja' }))
-    expect((await askPreviewConcept({ previewId: 'p', config: comBanda, idea: null })).messages[0].text).not.toContain('figurino da banda')
+    expect((await askPreviewConcept({ previewId: 'p', config: comBanda, idea: null })).messages.at(-1)?.text).not.toContain('figurino da banda')
   })
 
   describe('figurino único em cada clipe', () => {

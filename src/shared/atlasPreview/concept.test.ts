@@ -24,6 +24,30 @@ describe('momentos cobrindo a música', () => {
   it('momento que começa no fim da música é descartado em vez de zerar', () => {
     expect(coverDurationWithMoments([{ start: 0, end: 30 }, { start: 60, end: 60 }], 60).map((m) => [m.start, m.end])).toEqual([[0, 60]])
   })
+
+  it('momento totalmente contido no anterior é descartado sem deixar sobreposição no seguinte', () => {
+    const out = coverDurationWithMoments(
+      [
+        { start: 0, end: 80, title: 'A' },
+        { start: 10, end: 50, title: 'B' },
+        { start: 60, end: 90, title: 'C' },
+      ],
+      100,
+    )
+    expect(out.map((m) => [m.start, m.end, m.title])).toEqual([[0, 80, 'A'], [80, 100, 'C']])
+
+    const atEnd = coverDurationWithMoments(
+      [{ start: 0, end: 80, title: 'A' }, { start: 10, end: 50, title: 'B' }],
+      100,
+    )
+    expect(atEnd.map((m) => [m.start, m.end, m.title])).toEqual([[0, 100, 'A']])
+
+    const zeroMiddle = coverDurationWithMoments(
+      [{ start: 0, end: 30, title: 'A' }, { start: 55, end: 55, title: 'X' }, { start: 40, end: 60, title: 'C' }],
+      60,
+    )
+    expect(zeroMiddle.map((m) => [m.start, m.end, m.title])).toEqual([[0, 40, 'A'], [40, 60, 'C']])
+  })
 })
 
 describe('figurino que a ideia deixou de fora', () => {

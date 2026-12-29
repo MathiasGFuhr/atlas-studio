@@ -92,14 +92,24 @@ export function coverDurationWithMoments<T extends { start: number; end: number 
   duration: number,
 ): T[] {
   if (!moments.length || !(duration > 0)) return [...moments]
-  const out = moments.map((m) => ({ ...m }))
-  out[0].start = 0
-  for (let i = 1; i < out.length; i += 1) {
-    if (out[i].start > out[i - 1].end) out[i - 1].end = out[i].start
-    else if (out[i].start < out[i - 1].end) out[i].start = out[i - 1].end
+  const kept: T[] = []
+  for (const raw of moments) {
+    const start = Math.min(duration, Math.max(0, raw.start))
+    const end = Math.min(duration, Math.max(0, raw.end))
+    if (end <= start) continue
+    if (!kept.length) {
+      kept.push({ ...raw, start: 0, end })
+      continue
+    }
+    const prev = kept[kept.length - 1]
+    const nextStart = Math.max(start, prev.end)
+    if (end <= nextStart) continue
+    if (nextStart > prev.end) prev.end = nextStart
+    kept.push({ ...raw, start: nextStart, end })
   }
-  out[out.length - 1].end = duration
-  return out.filter((m) => m.end > m.start)
+  if (!kept.length) return [{ ...moments[0], start: 0, end: duration }]
+  kept[kept.length - 1].end = duration
+  return kept
 }
 
 /** Ajusta tamanhos e tempos da resposta da IA; o essencial em branco mantém o que já existia ou é recusado. */
