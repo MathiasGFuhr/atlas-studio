@@ -36,6 +36,7 @@ import { applyReleaseArt, generateReleaseArt, generateReleaseTexts, getRelease }
 const deps = {}, consent = { confirmedPaidRun: true, uploadConsent: true }
 const thumbs = { ...consent, scope: 'thumbnail' as const }, coversOnly = { ...consent, scope: 'cover' as const }
 const dir = { concept: 'c', lettering: 'FICA', typography: 't', palette: 'p', prompt: 'x' }
+const thumbReply = { musical: [dir, dir], conceptual: [dir, dir] }
 const covers = { portrait: dir, scene: dir, symbol: dir }
 const example = { title: 'Real', channel: 'Canal', url: 'https://www.youtube.com/watch?v=a', why: 'w' }
 beforeEach(() => {
@@ -52,7 +53,7 @@ beforeEach(() => {
       ? { titles: [{ title: 'Título forte', angle: 'a', reason: 'r' }] }
       : r.name === 'release-description'
         ? { hook: 'Texto', about: 'História', invite: '', hashtags: ['#fe'], tags: ['fé'] }
-        : { thumbnails: [dir, dir, dir], covers } }))
+        : { ...thumbReply, covers } }))
   m.options.mockReset().mockResolvedValue({ items: [{ choices: [{ quality: 'saved', label: '' }] }] }); m.download.mockReset(); m.approve.mockReset()
 })
 afterEach(() => fs.rmSync(m.root, { recursive: true, force: true }))
@@ -125,21 +126,68 @@ describe('Pacote de lançamento', () => {
     await expect(generateReleaseArt('m', consent, deps)).rejects.toThrow(/foto de referência/)
     expect(m.ai).not.toHaveBeenCalled(); expect(m.start).not.toHaveBeenCalled()
   })
-  it('o pedido de thumb gera só thumbs e o de capa gera só capas, com as referências exatas', async () => {
+  it('o pedido de thumb gera só 4 thumbs (2 musicais + 2 conceituais) e o de capa gera só capas, com as referências exatas', async () => {
     const first = await generateReleaseArt('m', thumbs, deps)
-    expect(m.add.mock.calls.map(c => c[1].settings.aspectRatio)).toEqual(['16:9', '16:9', '16:9'])
+    expect(m.add.mock.calls.map(c => c[1].settings.aspectRatio)).toEqual(['16:9', '16:9', '16:9', '16:9'])
     expect(m.add.mock.calls[0]![1].refOverrides).toMatchObject({ selectionMode: 'exact', includeIds: ['ref:' + path.join(m.root, 'artist.png')] })
-    expect(m.ai.mock.calls[0]![1].schema.required).toEqual(['thumbnails'])
-    expect(first.art.map(a => [a.kind, a.status])).toEqual(Array(3).fill(['thumbnail', 'queued']))
+    expect(m.ai.mock.calls[0]![1].schema.required).toEqual(['musical', 'conceptual'])
+    expect(first.art.map(a => [a.kind, a.style, a.status])).toEqual([
+      ['thumbnail', 'musical', 'queued'],
+      ['thumbnail', 'musical', 'queued'],
+      ['thumbnail', 'conceptual', 'queued'],
+      ['thumbnail', 'conceptual', 'queued'],
+    ])
     // As capas não esperam as thumbs que ainda estão no Flow, nem mexem nelas.
     const both = await generateReleaseArt('m', coversOnly, deps)
-    expect(m.add.mock.calls.slice(3).map(c => c[1].settings.aspectRatio)).toEqual(['1:1', '1:1', '1:1'])
+    expect(m.add.mock.calls.slice(4).map(c => c[1].settings.aspectRatio)).toEqual(['1:1', '1:1', '1:1'])
     // A capa de símbolo não mostra pessoas: enviar o rosto faria o Flow colocar o artista nela.
-    expect(m.add.mock.calls.slice(3).map(c => c[1].refOverrides.includeIds.length)).toEqual([1, 1, 0])
+    expect(m.add.mock.calls.slice(4).map(c => c[1].refOverrides.includeIds.length)).toEqual([1, 1, 0])
     expect(m.ai.mock.calls[1]![1].schema.required).toEqual(['covers'])
     expect(both.art.filter(a => a.kind === 'thumbnail').map(a => a.id)).toEqual(first.art.map(a => a.id))
     expect(both.art.filter(a => a.kind === 'cover').map(a => a.model)).toEqual(['portrait', 'scene', 'symbol'])
     expect(m.start).toHaveBeenCalledTimes(2)
+  })
+  it('para banda, envia a ficha da banda e os integrantes para a IA e anexa a banda nas 2 thumbs musicais (preservando só o cantor nas 2 conceituais)', async () => {
+    const artistPhoto = path.join(m.root, 'artist.png')
+    const bandSheet = path.join(m.root, 'band.png'); fs.writeFileSync(bandSheet, 'b')
+    m.cast.mockReturnValue({
+      stageName: 'Stonehound',
+      primaryPhotoPath: artistPhoto,
+      characterSheetPath: null,
+      bandSheetPath: bandSheet,
+      formationType: 'band',
+      bandMembers: [
+        { name: 'Luke', instrument: 'Guitarra elétrica', appearanceNotes: 'jaqueta jeans' },
+        { name: 'Sam', instrument: 'Bateria' },
+      ],
+      bandSheetSummary: 'Guitarrista em pé à esquerda e baterista à direita',
+      musicalStyleNotes: 'Southern rock clássico',
+      officialEquipmentNotes: 'Les Paul sunburst e bateria vintage',
+    })
+    const view = await generateReleaseArt('m', thumbs, deps)
+    expect(m.ai.mock.calls[0]![1].images).toContain(bandSheet)
+    const aiPrompt = m.ai.mock.calls[0]![1].prompt as string
+    for (const part of ['Luke (Guitarra elétrica — jaqueta jeans)', 'Sam (Bateria)', 'Guitarrista em pé à esquerda', 'Southern rock clássico', 'FICHA DA BANDA']) {
+      expect(aiPrompt).toContain(part)
+    }
+    // As 2 musicais recebem cantor + banda e instrução explícita da ficha da banda; as 2 conceituais recebem só o cantor.
+    expect(m.add.mock.calls.slice(0, 2).map(c => c[1].refOverrides.includeIds)).toEqual([
+      ['ref:' + artistPhoto, 'ref:' + bandSheet],
+      ['ref:' + artistPhoto, 'ref:' + bandSheet],
+    ])
+    expect(m.add.mock.calls.slice(2, 4).map(c => c[1].refOverrides.includeIds)).toEqual([
+      ['ref:' + artistPhoto],
+      ['ref:' + artistPhoto],
+    ])
+    expect(m.add.mock.calls[0]![1].imagePrompt).toContain('attached band reference sheet')
+    expect(m.add.mock.calls[2]![1].imagePrompt).not.toContain('attached band reference sheet')
+    // Gerar outra versão de uma thumb musical pronta mantém o estilo musical e continua enviando a ficha da banda.
+    const out = path.join(m.root, 'ready.png'); fs.writeFileSync(out, 'img')
+    m.scenes[0]!.status = 'completed'; m.scenes[0]!.assets = [{ kind: 'generated_image', approvalStatus: 'pending', filePath: out }]
+    const retried = await generateReleaseArt('m', { ...consent, retryId: view.art[0]!.id }, deps)
+    expect(retried.art[1]!.style).toBe('musical')
+    expect(m.add.mock.calls[4]![1].refOverrides.includeIds).toEqual(['ref:' + artistPhoto, 'ref:' + bandSheet])
+    expect(m.add.mock.calls[4]![1].imagePrompt).toContain('attached band reference sheet')
   })
   it('não duplica envios ativos do mesmo tipo e recusa pedido sem tipo', async () => {
     const { art } = await generateReleaseArt('m', thumbs, deps)
@@ -148,7 +196,7 @@ describe('Pacote de lançamento', () => {
     await generateReleaseArt('m', coversOnly, deps)
     await expect(generateReleaseArt('m', coversOnly, deps)).rejects.toThrow(/Há capas ainda em geração/)
     await expect(generateReleaseArt('m', consent, deps)).rejects.toThrow(/thumbs ou capas/)
-    expect(m.add).toHaveBeenCalledTimes(6)
+    expect(m.add).toHaveBeenCalledTimes(7)
   })
   it('gerar novas thumbs preserva as capas, mesmo as que falharam', async () => {
     const covers = (await generateReleaseArt('m', coversOnly, deps)).art.map(a => a.id)
@@ -165,11 +213,11 @@ describe('Pacote de lançamento', () => {
     expect(getRelease('m').stageKind).toBeNull()
   })
   it('envia todas as thumbs direto ao Flow sem bloqueio, mesmo quando o letreiro repete palavras do título ou passa de 4 palavras', async () => {
-    m.ai.mockResolvedValue({ provider: 'Codex', data: { thumbnails: [{ ...dir, lettering: 'PORTA ABERTA' }, { ...dir, lettering: 'UMA FRASE MUITO LONGA DEMAIS' }, dir] } })
+    m.ai.mockResolvedValue({ provider: 'Codex', data: { musical: [{ ...dir, lettering: 'PORTA ABERTA' }, dir], conceptual: [{ ...dir, lettering: 'UMA FRASE MUITO LONGA DEMAIS' }, dir] } })
     const view = await generateReleaseArt('m', { ...thumbs, title: 'A Porta Que Você Deixou' }, deps)
     expect(m.ai.mock.calls[0]![1].prompt).toContain('TÍTULO DO VÍDEO: A Porta Que Você Deixou')
-    expect(m.add).toHaveBeenCalledTimes(3)
-    expect(view.art.map(a => a.status)).toEqual(['queued', 'queued', 'queued'])
+    expect(m.add).toHaveBeenCalledTimes(4)
+    expect(view.art.map(a => a.status)).toEqual(['queued', 'queued', 'queued', 'queued'])
   })
   it('ainda permite gerar manualmente uma thumb legada salva como held', async () => {
     const legacyId = 'legacy-held-thumb'
@@ -188,10 +236,10 @@ describe('Pacote de lançamento', () => {
     for (const s of m.scenes) { s.status = 'completed'; s.assets = [{ kind: 'generated_image', approvalStatus: 'pending', filePath: file }] }
     expect(getRelease('m').art.every(a => a.status === 'ready' && a.previewUrl)).toBe(true)
     const next = await generateReleaseArt('m', { ...consent, retryId: art[0]!.id }, deps)
-    expect(next.art).toHaveLength(4)
-    expect(next.art.filter(a => a.status === 'ready')).toHaveLength(3)
+    expect(next.art).toHaveLength(5)
+    expect(next.art.filter(a => a.status === 'ready')).toHaveLength(4)
     await generateReleaseArt('outra', thumbs, deps)
-    expect(m.ai.mock.calls.at(-1)![1].prompt).toContain('c | paleta: p | letreiro: t')
+    expect(m.ai.mock.calls.at(-1)![1].prompt).toContain('[musical] c | paleta: p | letreiro: t')
   })
   it.each([['1376x768', 'thumbnail', 1280, 720], ['1024x1024', 'cover', 3000, 3000]] as const)('finaliza WebP %s do Flow na medida de publicação e define como principal', async (size, scope, width, height) => {
     const { art } = await generateReleaseArt('m', { ...consent, scope }, deps), file = path.join(m.root, 'out.webp')

@@ -1,17 +1,18 @@
 import { useState } from 'react'
 import { Check, ExternalLink, ImagePlus, Languages, Loader2, RefreshCw, Sparkles } from 'lucide-react'
 import type { ProductionCenterSnapshot } from '@shared/productionCenter'
-import { RELEASE_THUMBS, checkReleasePair, canTranslateTitles, isReleaseArtActive, mobileTitleCut, titleTranslation, type ReleaseView } from '@shared/releasePackage'
+import { RELEASE_THUMBS, RELEASE_THUMBS_CONCEPTUAL, RELEASE_THUMBS_MUSICAL, RELEASE_THUMB_STYLES, checkReleasePair, canTranslateTitles, isReleaseArtActive, mobileTitleCut, titleTranslation, type ReleaseThumbStyle, type ReleaseView } from '@shared/releasePackage'
 import { Button } from '../Button'
 import { Card } from '../Card'
 import { ConfirmDialog } from '../Modal'
 import { useToast } from '../Toast'
 import { cn } from '../../lib/utils'
-import { ART_STATUS, FLOW_CONSENT, FLOW_RESEND, StageLine, artStage } from './ReleaseStatus'
+import { ART_STATUS, FLOW_RESEND, StageLine, artStage } from './ReleaseStatus'
 import { useRelease, type Release } from './useRelease'
 
 export type ReleaseFill = { title: string; description: string; tags: string }
 const heading = 'font-display text-lg font-semibold tracking-tight text-ivory'
+const thumbStyleLabel = (style: ReleaseThumbStyle) => RELEASE_THUMB_STYLES.find(s => s.id === style)?.label ?? style
 
 function Texts({ release, title, onUse }: { release: Release; title?: string; onUse: (fill: ReleaseFill) => void }) {
   const { api, view, run, busy, chosen, setPicked } = release
@@ -61,7 +62,6 @@ export function ReleaseTextsBox({ projectId, onUse }: { projectId: string; onUse
 
 export function ReleasePackage({ release, title, onUse, onSnapshot }: { release: Release; title: string; onUse: (fill: ReleaseFill) => void; onSnapshot: (snapshot: ProductionCenterSnapshot) => void }) {
   const { api, view, failed, load, run, busy, chosen, resend, addReferences } = release, { push } = useToast()
-  const [confirm, setConfirm] = useState<{ retryId?: string } | null>(null)
   const [resendId, setResendId] = useState<string | null>(null)
   if (!view) return <Card className="flex items-center gap-3 text-sm text-muted">{failed ? <>Não foi possível abrir o pacote de lançamento.<Button variant="secondary" icon={<RefreshCw className="h-4 w-4" />} onClick={() => void load()}>Tentar novamente</Button></> : <><Loader2 className="h-4 w-4 animate-spin" aria-hidden />Carregando pacote de lançamento...</>}</Card>
   // Vale o título escrito na publicação; sem ele, a sugestão marcada.
@@ -74,14 +74,21 @@ export function ReleasePackage({ release, title, onUse, onSnapshot }: { release:
     const result = await run(() => api.projects.releaseUseArt(projectId, id), 'Não foi possível usar esta arte.')
     if (result) { onSnapshot(result.snapshot); push('Thumb salva em 1280 × 720 e definida como principal.', 'success') }
   }
+  /** Thumbs começam direto no clique, sem modal de confirmação a cada geração. */
+  function generateThumbs(retryId?: string) {
+    void run(
+      () => api.projects.releaseArt(projectId, { ...(retryId ? { retryId } : { scope: 'thumbnail' as const }), title: pairTitle, confirmedPaidRun: true, uploadConsent: true }),
+      'Não foi possível gerar as thumbs.',
+    )
+  }
   return <Card className="space-y-6">
     <div><h2 className={heading}>Pacote de lançamento</h2><p className="mt-1 text-sm text-muted">Títulos pesquisados no YouTube, descrição com os links do cantor e artes próprias desta música.</p></div>
     <Texts release={release} title={pairTitle} onUse={onUse} />
     <section aria-label="Thumbs" className="space-y-4 border-t border-border-soft pt-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div><h3 className="text-sm font-semibold text-text">Thumbs</h3><p className="mt-1 text-xs text-muted">{RELEASE_THUMBS} thumbs, cada uma com conceito, paleta e letreiro próprios. As capas são geradas em Capa SomVibe.</p>
+        <div><h3 className="text-sm font-semibold text-text">Thumbs</h3><p className="mt-1 text-xs text-muted">{RELEASE_THUMBS} thumbs ({RELEASE_THUMBS_MUSICAL} musicais e {RELEASE_THUMBS_CONCEPTUAL} conceituais), cada uma com conceito, paleta e letreiro próprios. As capas são geradas em Capa SomVibe.</p>
           {pairTitle && <p className="mt-1 break-words text-xs text-muted">Letreiros conferidos com o título “{pairTitle}”.{titleCut && <span className="text-warning"> No celular pode aparecer só até “{titleCut}…”.</span>}</p>}</div>
-        <Button variant={view.texts ? 'primary' : 'secondary'} disabled={busy || waiting || uncertain || !view.references.length} icon={<Sparkles className="h-4 w-4" />} onClick={() => setConfirm({})}>{thumbs.length ? `Gerar outras ${RELEASE_THUMBS} thumbs` : `Gerar ${RELEASE_THUMBS} thumbs`}</Button>
+        <Button variant={view.texts ? 'primary' : 'secondary'} disabled={busy || waiting || uncertain || !view.references.length} icon={<Sparkles className="h-4 w-4" />} onClick={() => generateThumbs()}>{thumbs.length ? `Gerar outras ${RELEASE_THUMBS} thumbs` : `Gerar ${RELEASE_THUMBS} thumbs`}</Button>
       </div>
       {uncertain && <p className="text-xs text-warning">Uma thumb ficou sem confirmação do Google Flow. Gere-a de novo para liberar outras.</p>}
       <div className="flex flex-wrap items-center gap-2">
@@ -97,22 +104,21 @@ export function ReleasePackage({ release, title, onUse, onSnapshot }: { release:
             {a.previewUrl ? <img src={a.previewUrl} alt={`Thumb: ${a.concept}`} loading="lazy" className="h-full w-full object-contain" />
               : <span className="flex items-center gap-2 text-sm text-muted">{isReleaseArtActive(a.status) && <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden />}{ART_STATUS[a.status]}</span>}
           </div>
-          <p className="text-sm text-text"><span className="font-semibold">Thumb “{a.lettering}”.</span> {a.concept}</p>
+          <p className="text-sm text-text">
+            {a.style && <span className={cn('mr-2 inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium align-middle', a.style === 'musical' ? 'bg-accent-subtle text-gold-hi' : 'bg-elevated text-muted')}>{thumbStyleLabel(a.style)}</span>}
+            <span className="font-semibold">Thumb “{a.lettering}”.</span> {a.concept}
+          </p>
           {warningsOf(a).map(w => <p key={w} className="break-words text-xs text-warning">{w}</p>)}
           {a.status === 'held' && <p className="text-xs text-muted">Nenhum crédito foi usado nesta thumb.</p>}
           {a.error && <p className="break-words text-xs text-warning">{a.error}</p>}
           <div className="flex flex-wrap gap-2">
             {a.status === 'ready' && a.previewUrl && <Button className="h-8 px-3 text-xs" disabled={busy} onClick={() => void apply(a.id)}>Usar como principal</Button>}
-            {['held', 'ready', 'failed', 'cancelled'].includes(a.status) && <Button variant="secondary" className="h-8 px-3 text-xs" disabled={busy} onClick={() => setConfirm({ retryId: a.id })}>{a.status === 'held' ? 'Gerar esta thumb' : a.status === 'ready' ? 'Gerar outra versão' : 'Gerar de novo'}</Button>}
+            {['held', 'ready', 'failed', 'cancelled'].includes(a.status) && <Button variant="secondary" className="h-8 px-3 text-xs" disabled={busy} onClick={() => generateThumbs(a.id)}>{a.status === 'held' ? 'Gerar esta thumb' : a.status === 'ready' ? 'Gerar outra versão' : 'Gerar de novo'}</Button>}
             {a.status === 'uncertain' && a.flowSceneId && <Button variant="secondary" className="h-8 px-3 text-xs" disabled={busy} onClick={() => setResendId(a.flowSceneId)}>Gerar de novo</Button>}
           </div>
         </li>)}</ul>
       </>}
     </section>
-    <ConfirmDialog open={confirm !== null} title={confirm?.retryId ? 'Gerar 1 thumb no Google Flow?' : `Gerar ${RELEASE_THUMBS} thumbs no Google Flow?`}
-      message={FLOW_CONSENT}
-      confirmLabel="Confirmar e gerar" onClose={() => setConfirm(null)}
-      onConfirm={() => { const retryId = confirm?.retryId; setConfirm(null); void run(() => api.projects.releaseArt(projectId, { ...(retryId ? { retryId } : { scope: 'thumbnail' as const }), title: pairTitle, confirmedPaidRun: true, uploadConsent: true }), 'Não foi possível gerar as thumbs.') }} />
     <ConfirmDialog open={resendId !== null} title="Gerar esta thumb de novo?" message={FLOW_RESEND} confirmLabel="Gerar de novo" onClose={() => setResendId(null)}
       onConfirm={() => { const sceneId = resendId!; setResendId(null); void resend(sceneId, 'Não foi possível gerar esta thumb de novo.') }} />
   </Card>

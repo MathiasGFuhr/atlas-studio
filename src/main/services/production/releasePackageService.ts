@@ -119,13 +119,24 @@ async function context(project: Project): Promise<ReleaseContext & { memoriesUse
   const channel = project.channelId ? channelRepository.get(project.channelId) : null
   const { lyrics } = lyricsOf(project), recentTitles = recentTitlesOf(project), recentDescriptions = recentDescriptionsOf(project), language = languageOf(project, recentTitles)
   const memories = await neuralReleaseMemories(project.id, `títulos, descrições, thumbnails e capas para ${songName}, de ${artistName}`)
+  const isBand = cast?.formationType === 'band'
+  const bandMembersLine = isBand && cast?.bandMembers?.length
+    ? 'Integrantes cadastrados: ' + cast.bandMembers.map(m => `${m.name} (${m.instrument}${m.appearanceNotes ? ` — ${m.appearanceNotes}` : ''})`).join('; ')
+    : ''
+  const bandNotes = isBand
+    ? [bandMembersLine, cast?.bandSheetSummary ? `Visual da ficha da banda: ${cast.bandSheetSummary}` : ''].filter(Boolean).join('\n')
+    : ''
   return {
     songName, artistName, lyrics, recentTitles, recentDescriptions,
     channelDescription: channel?.description?.trim() ?? '',
     projectDescription: project.description?.trim() ?? '',
     formationType: cast?.formationType,
+    hasBandSheet: Boolean(isBand && isFile(cast?.bandSheetPath)),
     neuralBlock: memories.block, memoriesUsed: memories.count, languageBlock: contentLanguagePromptBlock(language), language: language.contentLanguage,
     artistNotes: [cast?.immutableTraits, cast?.distinctiveMarks, cast?.wardrobeNotes].filter(Boolean).join('\n'),
+    musicalStyleNotes: cast?.musicalStyleNotes?.trim() ?? '',
+    equipmentNotes: cast?.officialEquipmentNotes?.trim() ?? '',
+    bandNotes,
   }
 }
 /** Sempre o prompt vivo da biblioteca. Sem ele a geração para, em vez de usar uma regra inventada. */
@@ -274,13 +285,25 @@ async function dispatch(project: Project, targets: string[]): Promise<void> {
   const id = project.id
   dispatching.add(id)
   try {
-    const state = read(id), batchId = ensureBatch(project, state), refs = references(project, state), { artistName } = names(project), created: string[] = []
-    const refIds = refs.map(r => flowImagesRegistry.registerImage({ projectId: state.flowProjectId!, localPath: r.path, name: r.name, type: r.name === 'Ficha da banda' ? 'banda' : 'cantor', origin: 'project_folder', approvalStatus: 'approved', reusable: true, uploadRightsConsented: true }).id)
+    const state = read(id), batchId = ensureBatch(project, state), refs = references(project, state), { cast, artistName } = names(project), created: string[] = []
+    const hasBandSheet = refs.some(r => r.name === 'Ficha da banda')
+    const hasBand = cast?.formationType === 'band' || Boolean(cast?.bandMembers?.length) || hasBandSheet
+    const registeredRefs = refs.map(r => ({
+      ref: r,
+      id: flowImagesRegistry.registerImage({ projectId: state.flowProjectId!, localPath: r.path, name: r.name, type: r.name === 'Ficha da banda' ? 'banda' : 'cantor', origin: 'project_folder', approvalStatus: 'approved', reusable: true, uploadRightsConsented: true }).id,
+    }))
+    const allRefIds = [...new Set(registeredRefs.map(item => item.id))]
+    const singerOnlyRefIds = [...new Set(registeredRefs.filter(item => item.ref.name !== 'Ficha da banda').map(item => item.id))]
     try {
       for (const art of state.art.filter(a => targets.includes(a.id))) {
         const before = new Set(flowVideoRepository.getBatch(batchId)?.scenes.map(s => s.id))
-        const scene = flowVideoQueueService.addScene(batchId, { mode: 'image_only', surface: 'images', imagePrompt: releaseImagePrompt(art, artistName), videoPrompt: '',
-          refOverrides: { selectionMode: 'exact', includeIds: art.model === 'symbol' ? [] : [...new Set(refIds)], excludeIds: [] }, settings: { aspectRatio: art.kind === 'cover' ? '1:1' : '16:9', imageVariants: 1 } })?.scenes.find(s => !before.has(s.id))
+        const includeIds = art.model === 'symbol'
+          ? []
+          : art.kind === 'thumbnail' && art.style === 'conceptual' && singerOnlyRefIds.length > 0
+            ? singerOnlyRefIds
+            : allRefIds
+        const scene = flowVideoQueueService.addScene(batchId, { mode: 'image_only', surface: 'images', imagePrompt: releaseImagePrompt(art, artistName, { hasBand, hasBandSheet }), videoPrompt: '',
+          refOverrides: { selectionMode: 'exact', includeIds, excludeIds: [] }, settings: { aspectRatio: art.kind === 'cover' ? '1:1' : '16:9', imageVariants: 1 } })?.scenes.find(s => !before.has(s.id))
         if (!scene) throw new Error('Falha ao reservar a imagem no Flow.')
         art.flowSceneId = scene.id; art.status = 'queued'; delete art.error; delete art.filePath
         created.push(scene.id); save(id, state)
@@ -304,7 +327,7 @@ function usedDirections(project: Project): string[] {
   return rows.flatMap(row => {
     try {
       const other = projectRepository.get(row.key.slice(KEY.length)), state = JSON.parse(row.value) as Partial<State>
-      return (state.art ?? []).map(a => ({ same: other?.channelId === project.channelId, at: a.createdAt, line: `${a.concept} | paleta: ${a.palette} | letreiro: ${a.typography}`.slice(0, 500) }))
+      return (state.art ?? []).map(a => ({ same: other?.channelId === project.channelId, at: a.createdAt, line: `${a.style === 'musical' ? '[musical] ' : a.style === 'conceptual' ? '[conceitual] ' : ''}${a.concept} | paleta: ${a.palette} | letreiro: ${a.typography}`.slice(0, 500) }))
     } catch { return [] }
   }).sort((a, b) => Number(b.same) - Number(a.same) || b.at.localeCompare(a.at)).slice(0, 20).map(d => d.line)
 }
@@ -335,8 +358,16 @@ export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps:
     if (state.art.some(a => a.kind === scope && (isReleaseArtActive(a.status) || a.status === 'uncertain'))) throw new Error(`Há ${scope === 'cover' ? 'capas' : 'thumbs'} ainda em geração. Aguarde ou gere de novo a que ficou sem confirmação.`)
     const master = await masterPrompt(id, 'thumb'), input = await context(project), thumbs = recentThumbs(project)
     const title = (typeof request.title === 'string' ? request.title.trim().slice(0, 250) : '') || productionCenterRepository.snapshot(id).data.publication.title || state.texts?.titles[0]?.title || ''
-    const { data } = await runReleaseAi(deps, { name: scope === 'cover' ? 'release-covers' : 'release-thumbs', schema: RELEASE_ART_SCHEMAS[scope], images: thumbs,
-      prompt: buildReleaseArtPrompt(input, master, { title, used: usedDirections(project), hasRecentThumbs: thumbs.length > 0, scope }) })
+    const bandSheet = scope === 'thumbnail' ? references(project, state).find(r => r.name === 'Ficha da banda')?.path ?? null : null
+    const { data } = await runReleaseAi(deps, {
+      name: scope === 'cover' ? 'release-covers' : 'release-thumbs',
+      schema: RELEASE_ART_SCHEMAS[scope],
+      images: bandSheet ? [...thumbs, bandSheet] : thumbs,
+      prompt: buildReleaseArtPrompt(input, master, {
+        title, used: usedDirections(project), hasRecentThumbs: thumbs.length > 0,
+        recentThumbsCount: thumbs.length, hasBandSheetImage: Boolean(bandSheet), scope,
+      }),
+    })
     busy.set(id, { stage: 'sending', kind: scope })
     const createdAt = new Date().toISOString()
     const fresh: ReleaseArt[] = normalizeReleaseArt(data, input.songName, scope).map(a => ({ ...a, id: randomUUID(), group: createdAt, flowSceneId: null, status: 'failed', createdAt }))
