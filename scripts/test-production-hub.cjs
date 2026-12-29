@@ -201,7 +201,7 @@ async function main() {
       window.testArtRequests=[];return true
     })()`)
     const button=text=>`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(text)})`
-    for(const [running,blocked,free,scope] of [['cover','Gerar outras 3 capas','Gerar 3 thumbs','thumbnail'],['thumbnail','Gerar outras 3 thumbs','Gerar 3 capas','cover']]){
+    for(const [running,blocked,free,scope] of [['cover','Gerar outras 3 capas','Gerar 4 thumbs','thumbnail'],['thumbnail','Gerar outras 4 thumbs','Gerar 3 capas','cover']]){
       await openTab('files')
       await waitFor('document.body.textContent.includes("Pasta do projeto")')
       await setArt(running)
@@ -213,8 +213,10 @@ async function main() {
         fs.writeFileSync(path.join(process.env.ATLAS_HUB_SCREENSHOTS,`publication-gerar-${scope}.png`),(await win.webContents.capturePage()).toPNG())
       }
       await clickText(free)
-      await waitFor(`document.querySelector('[role=dialog]')?.textContent.includes(${JSON.stringify(scope==='cover'?'Gerar 3 capas no Google Flow?':'Gerar 3 thumbs no Google Flow?')})`)
-      await clickText('Confirmar e gerar')
+      if(scope==='cover'){
+        await waitFor(`document.querySelector('[role=dialog]')?.textContent.includes('Gerar 3 capas no Google Flow?')`)
+        await clickText('Confirmar e gerar')
+      }
       await waitFor('window.testArtRequests.length===1')
       assert.equal(await evaluate('window.testArtRequests[0].scope'),scope)
       await waitFor('!document.querySelector("[role=dialog]")')

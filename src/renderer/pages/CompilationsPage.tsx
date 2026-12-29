@@ -383,31 +383,23 @@ export function CompilationsPage() {
     }
   }
 
-  function requestGenerateThumbs(retryArtId?: string) {
+  async function requestGenerateThumbs(retryArtId?: string) {
     if (!selected || generatingThumbs) return
-    ask({
-      title: retryArtId ? 'Gerar esta thumbnail no Google Flow?' : 'Gerar 3 thumbnails no Google Flow?',
-      message:
-        'As referências oficiais do cantor serão enviadas ao Google Flow para gerar thumbnails 16:9 inéditas. Confirme o uso das referências e eventual consumo de créditos do Flow.',
-      confirmLabel: retryArtId ? 'Confirmar e gerar' : 'Confirmar e gerar 3 thumbs',
-      onConfirm: async () => {
-        setGeneratingThumbs(true)
-        try {
-          const updated = await api.compilations.generateThumbs({
-            id: selected.id,
-            retryArtId,
-            confirmedPaidRun: true,
-            uploadConsent: true,
-          })
-          applyUpdatedCompilation(updated)
-          push('Thumbnails enviadas para geração no Flow.', 'success')
-        } catch (error) {
-          pushError(error, 'Falha ao gerar thumbnails no Flow.')
-        } finally {
-          setGeneratingThumbs(false)
-        }
-      },
-    })
+    setGeneratingThumbs(true)
+    try {
+      const updated = await api.compilations.generateThumbs({
+        id: selected.id,
+        retryArtId,
+        confirmedPaidRun: true,
+        uploadConsent: true,
+      })
+      applyUpdatedCompilation(updated)
+      push('Thumbnails enviadas para geração no Flow.', 'success')
+    } catch (error) {
+      pushError(error, 'Falha ao gerar thumbnails no Flow.')
+    } finally {
+      setGeneratingThumbs(false)
+    }
   }
 
   async function handleApplyThumb(artId: string) {
@@ -1479,7 +1471,7 @@ export function CompilationsPage() {
                           <Button
                             icon={generatingThumbs ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
                             disabled={generatingThumbs || !workspace.hasArtistReferences}
-                            onClick={() => requestGenerateThumbs()}
+                            onClick={() => void requestGenerateThumbs()}
                           >
                             {generatingThumbs ? 'Enviando ao Flow...' : 'Gerar 3 thumbs no Flow'}
                           </Button>
@@ -1546,7 +1538,7 @@ export function CompilationsPage() {
                                     <Button
                                       variant="secondary"
                                       disabled={generatingThumbs}
-                                      onClick={() => requestGenerateThumbs(art.id)}
+                                      onClick={() => void requestGenerateThumbs(art.id)}
                                     >
                                       {art.status === 'held' ? 'Gerar esta thumb' : 'Tentar novamente'}
                                     </Button>
