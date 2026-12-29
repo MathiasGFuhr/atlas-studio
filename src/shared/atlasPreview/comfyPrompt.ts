@@ -3,6 +3,7 @@ import { dropClauses, withoutNegatives } from '../aiStudio/affirmativePrompt'
 import { beatStage, crowdSinging, stageDetailCameraName, type PreviewProject, type PreviewScene, type StageEntity } from './contracts'
 import { instrumentEnglish, instrumentOf } from './instruments'
 import { englishOnly, stageNameInEnglish } from './promptLanguage'
+import { stripWardrobeAndIdentityDescriptions } from './referenceConsistency'
 import { beatLightsPrompt } from './sceneRealism'
 import { seedHash } from './shotGrammar'
 
@@ -259,9 +260,12 @@ function withMovingCamera(s: ReturnType<typeof englishScene>, move: string, repl
 const PHOTO_STILL_PREFIX = /^Photorealistic\s+(?:live\s+)?concert(?:\s+DVD)?\s+(?:frame|still)[^.]*\.\s*/gi
 
 /** O que a cena pede, em inglês, com câmera e ação ditas uma vez só. */
-function sceneDirection(p: PreviewProject, original: PreviewScene, fallback: string, move = '', opts: { replaceCamera?: (part: string) => boolean; cameraFirst?: boolean; stripPhotoPrefix?: boolean } = {}): string {
+function sceneDirection(p: PreviewProject, original: PreviewScene, fallback: string, move = '', opts: { replaceCamera?: (part: string) => boolean; cameraFirst?: boolean; stripPhotoPrefix?: boolean; stripWardrobe?: boolean } = {}): string {
   const read = englishScene(p, original), s = move ? withMovingCamera(read, move, opts.replaceCamera) : read, { written } = s
-  const cleanAction = (text: string) => (opts.stripPhotoPrefix ? text.replace(PHOTO_STILL_PREFIX, '').trim() : text.trim())
+  const cleanAction = (text: string) => {
+    const base = opts.stripPhotoPrefix ? text.replace(PHOTO_STILL_PREFIX, '').trim() : text.trim()
+    return opts.stripWardrobe ? stripWardrobeAndIdentityDescriptions(base) : base
+  }
   const whole = coversScene(s)
   const motion = whole
     ? (() => {
@@ -329,7 +333,7 @@ function singerDirection(p: PreviewProject, original: PreviewScene): string {
   const s = englishScene(p, original), seen = new Set<string>()
   const timed = !coversScene(s)
   const cameras = new Set(s.motion.map((m) => key(m.camera)))
-  const acting = (text: string) => text.split(/(?<=[.!?])\s+/).filter((part) => !cameras.has(key(part)))
+  const acting = (text: string) => stripWardrobeAndIdentityDescriptions(text).split(/(?<=[.!?])\s+/).filter((part) => !cameras.has(key(part)))
     .flatMap((part) => dropClauses(withoutNegatives(stripSingerFraming(part)), FRAMING).split(/(?<=[.!?])\s+/))
     // Um nome solto é o que restou de "Fulano, rosto e boca grandes".
     .filter((part) => key(part).split(' ').length > 2 && !seen.has(key(part)) && seen.add(key(part))).map(sentence).join(' ')
@@ -390,7 +394,7 @@ const AROUND: Partial<Record<NonNullable<PreviewScene['angle']>, string>> = {
 export function buildPreviewComfyPrompt(p: PreviewProject, s: PreviewScene, preset?: string): string {
   const join = (...parts: string[]) => parts.filter(Boolean).join('\n')
   if (beatStage(s)) {
-    const direction = withoutNegatives(sceneDirection(p, s, '', stageCameraMove(s.videoPrompt, s.id, 'the stage', ['slide', 'rise'])))
+    const direction = withoutNegatives(sceneDirection(p, s, '', stageCameraMove(s.videoPrompt, s.id, 'the stage', ['slide', 'rise']), { stripWardrobe: true }))
     const lights = withoutNegatives(sentence(s.videoPrompt.match(LIGHTS)?.[0] ?? beatLightsPrompt(null)))
     return join(
       lights, direction,
@@ -401,7 +405,7 @@ export function buildPreviewComfyPrompt(p: PreviewProject, s: PreviewScene, pres
     )
   }
   if (crowdSinging(s)) {
-    const direction = withoutNegatives(sceneDirection(p, s, '', stageCameraMove(s.videoPrompt, s.id, 'the audience', ['slide', 'float', 'handheld'])))
+    const direction = withoutNegatives(sceneDirection(p, s, '', stageCameraMove(s.videoPrompt, s.id, 'the audience', ['slide', 'float', 'handheld']), { stripWardrobe: true }))
     return join(
       'The audience members already in the frame sing along together with the vocals heard in the provided audio: natural mouths opening and closing in time with the words, varied expressions, relaxed jaws. When the vocals pause, the crowd closes their mouths and sways. Any performer on stage stays distant or out of focus.',
       direction, FRAME, REAL_FOOTAGE,
@@ -432,7 +436,7 @@ export function buildPreviewComfyPrompt(p: PreviewProject, s: PreviewScene, pres
   const rawCam = s.motion.map((m) => m.camera).join(' ').trim() || s.videoPrompt || ''
   const repetitive = isRepetitiveBandCamera(p, s, rawCam)
   const replaceBandCamera = (partText: string) => stillCamera(partText) || LEGACY_BAND_CAMERA.test(cameraOnly(partText).trim()) || (repetitive && (bandMoveFamily(partText) === 'slide' || bandMoveFamily(partText) === 'arc'))
-  const bandDirection = withoutNegatives(sceneDirection(p, s, '', bandCameraMove(p, s, rawCam, repetitive), { replaceCamera: replaceBandCamera, cameraFirst: true, stripPhotoPrefix: true }))
+  const bandDirection = withoutNegatives(sceneDirection(p, s, '', bandCameraMove(p, s, rawCam, repetitive), { replaceCamera: replaceBandCamera, cameraFirst: true, stripPhotoPrefix: true, stripWardrobe: true }))
   return join(
     part?.blown ? act.replace('plays with a relaxed, closed mouth', 'blows into the instrument') : act,
     part?.how ?? '', bandDirection,

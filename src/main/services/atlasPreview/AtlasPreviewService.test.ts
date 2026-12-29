@@ -1638,4 +1638,47 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    expect(p.automation?.error).toMatch(/Nenhuma cena foi concluída/)
    expect(p.scenes.every(s=>!s.images.length)).toBe(true)
  })
+ it('limpa figurino antigo de motion e videoPrompt ao editar imagePrompt manualmente ou regenerar look',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+   for(let i=0;i<30&&p.automation?.status!=='review';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.status).toBe('review')
+   const singerScene=p.scenes.find(s=>s.track==='singer')!
+   p=await patchPreview(p.id,p.revision,{
+     kind:'updateScene',
+     sceneId:singerScene.id,
+     scene:{
+       ...toSceneDraft(singerScene),
+       videoPrompt:'Slow dolly. He wears the approved lime-green ribbed silk pullover with a small white ceramic brooch.',
+       motion:[{start:0,end:singerScene.end-singerScene.start,camera:'Slow dolly',action:'Catch him mid-word. He wears the approved lime-green ribbed silk pullover with a small white ceramic brooch.'}],
+     },
+   })
+   // Ao regenerar a referência do cantor, cleanScenesForChangedReferences limpa também motion e videoPrompt
+   p=await regenerateAutomaticReference(p.id,p.revision,{key:'singer',adjustment:'burgundy suede jacket over dark t-shirt',includeDependents:false,confirmedPaidRun:true,uploadConsent:true})
+   for(let i=0;i<10&&p.automation?.status!=='review';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.status).toBe('review')
+   const afterRef=p.scenes.find(s=>s.id===singerScene.id)!
+   expect(afterRef.videoPrompt).not.toMatch(/lime-green|pullover|brooch/i)
+   expect(afterRef.motion[0]!.action).not.toMatch(/lime-green|pullover|brooch/i)
+   expect(afterRef.motion[0]!.action).toContain('Catch him mid-word.')
+
+   // Edição manual de imagePrompt (como no SceneInspector, sem mexer em motion) limpa motion[0].action vencido mantendo camera
+   p=await patchPreview(p.id,p.revision,{
+     kind:'updateScene',
+     sceneId:singerScene.id,
+     scene:{...toSceneDraft(afterRef),imagePrompt:'Completely rewritten burgundy concert frame.'},
+   })
+   const afterManual=p.scenes.find(s=>s.id===singerScene.id)!
+   expect(afterManual.motion[0]!.camera).toBe('Slow dolly')
+   expect(afterManual.motion[0]!.action).toBe('')
+ })
 })

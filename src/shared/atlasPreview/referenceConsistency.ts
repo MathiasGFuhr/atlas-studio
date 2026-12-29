@@ -1,3 +1,4 @@
+import { dropClauses } from '../aiStudio/affirmativePrompt'
 import type {
   PreviewAutomation,
   PreviewConceptIdea,
@@ -308,4 +309,79 @@ export function stripStaleConceptFromScenePrompt(
     out = stripConceptClausesForReferenceChange(out, key)
   }
   return out
+}
+
+const GARMENT_NOUN =
+  '(?:pullovers?|sweaters?|sweatshirts?|hoodies?|jackets?(?!\\s+height)|overcoats?|trench\\s+coats?|raincoats?|coats?|blazers?|suits?|tuxedos?|waistcoats?|vests?|cardigans?|overshirts?|undershirts?|t-?shirts?|shirts?|polos?|blouses?|tunics?|dresses?|gowns?|jumpsuits?|overalls|trousers|pants|jeans|skirts?|shorts|sneakers|boots|shoes|loafers|heels|sandals|beanies?|fedoras?|scarves|scarf|neckties?|bowties?|brooch(?:es)?|lapel\\s+pins?|lapels?|ceramic\\s+pins?|enamel\\s+pins?|floral\\s+pins?|flower\\s+pins?|cloaks?|capes?|mantles?|ponchos?|kimonos?|jerseys?|tank\\s+tops?|crop\\s+tops?|turtlenecks?|mock[- ]?necks?|stand[- ]?collars?|crewnecks?|quarter[- ]?zips?|knitwear|outfits?|wardrobe|attire|garments?|costumes?|clothing|apparel|footwear|pul[oô]ver(?:es)?|su[eé]ter(?:es)?|moletom|moletons|jaquetas?|casacos?|sobretudos?|ternos?|coletes?|camisas?|camisetas?|blusas?|t[uú]nicas?|vestidos?|macac[oõ]es|macac[aã]o|cal[cç]as?|saias?|t[eê]nis|sapatos?|broches?|figurinos?|roupas?|vestimentas?|trajes?|cal[cç]ados?|mantos?)'
+
+const EXPLICIT_WEARING_CLAUSE =
+  `\\b(?:wears?|wearing|dressed\\s+in|clad\\s+in|sporting\\s+(?:a|an|the|his|her|their)\\s+(?:[\\w-]+\\s+){0,3}${GARMENT_NOUN}|vestindo|usando\\s+(?:um|uma|o|a|os|as)\\s+(?:[\\w-]+\\s+){0,3}${GARMENT_NOUN})\\b`
+
+const IDENTITY_SHEET_CLAUSE =
+  '\\b(?:official\\s+(?:face|facial|identity|sheet|band\\s+reference|reference|look)|facial\\s+(?:features?|identity)|skin\\s+texture|mustaches?|moustaches?|forelocks?|front\\s+streaks?|apparent\\s+age|distinctive\\s+marks?|stage\\s+wardrobe|wardrobe\\s+reference|sole\\s+wardrobe|character\\s+sheet|band\\s*sheet|look\\s*·\\s*\\S+|wardrobe\\s+lock|approved\\s+(?:outfit|wardrobe|look))\\b'
+
+/** Sentença inteira dedicada a vestir roupa ou descrever ficha/traços fixos de identidade (nunca pertence a vídeo I2V). */
+const FULL_WARDROBE_OR_IDENTITY_SENTENCE = new RegExp(
+  [
+    `^(?:(?:he|she|they|the\\s+(?:lead\\s+)?(?:singer|vocalist|performer|musician|guitarist|bassist|drummer)|[A-Z][\\w'’-]+(?:\\s+[A-Z][\\w'’-]+)?)\\s+(?:is\\s+|are\\s+)?(?:wears?|wearing|dressed\\s+in|clad\\s+in|sporting)\\b)`,
+    `^(?:(?:match|preserve|keep|maintain|reproduce|follow|use)\\b[^.!?]*\\b(?:official\\s+(?:face|facial|identity|sheet|band\\s+reference|reference|look)|facial\\s+(?:features?|identity)|skin\\s+texture|mustaches?|moustaches?|forelocks?|front\\s+streaks?|apparent\\s+age|mature\\s+(?:face|facial|build|features?)|distinctive\\s+marks?|stage\\s+wardrobe|wardrobe\\s+reference|sole\\s+wardrobe|character\\s+sheet|band\\s*sheet|look\\s*·|attached\\s+(?:look|sheet|reference)|approved\\s+(?:outfit|wardrobe|look)|${GARMENT_NOUN})\\b)`,
+    `^(?:wardrobe\\s+lock|wardrobe\\s+notes?|approved\\s+(?:band\\s+)?outfits?)\\b`,
+  ].join('|'),
+  'i',
+)
+
+const FULL_WARDROBE_CLAUSE = new RegExp(
+  [
+    EXPLICIT_WEARING_CLAUSE,
+    `\\b${GARMENT_NOUN}\\b`,
+    `\\b(?:fitted\\s+cuffs?|short\\s+(?:stand|mock)\\s+collar|high[- ]?collar|ribbed\\s+silk|ceramic\\s+(?:brooch|pin)|white\\s+ceramic\\s+pin)\\b`,
+    IDENTITY_SHEET_CLAUSE,
+  ].join('|'),
+  'i',
+)
+
+const PROPS_SAFE_WARDROBE_CLAUSE = new RegExp(
+  [
+    EXPLICIT_WEARING_CLAUSE,
+    `\\b(?:outfits?|wardrobe|attire|garments?|costumes?|clothing|apparel|figurinos?|roupas?|vestimentas?|trajes?)\\b`,
+    IDENTITY_SHEET_CLAUSE,
+  ].join('|'),
+  'i',
+)
+
+/**
+ * Remove descrições de roupa, acessórios de figurino e instruções de ficha de identidade que pertencem
+ * apenas à geração de imagem. Em vídeos I2V (ComfyUI/Flow), o frame inicial já define rosto e roupa;
+ * repetir ou contradizer o figurino em texto faz o modelo cortar e trocar de look no meio da cena.
+ */
+export function stripWardrobeAndIdentityDescriptions(
+  text: string,
+  options: { preserveProps?: boolean } = {},
+): string {
+  const trimmed = text.trim()
+  if (!trimmed) return ''
+  const clauseRule = options.preserveProps ? PROPS_SAFE_WARDROBE_CLAUSE : FULL_WARDROBE_CLAUSE
+  const kept: string[] = []
+  for (const rawSentence of trimmed.split(/(?<=[.!?])\s+|\n+/)) {
+    const sentence = rawSentence.trim()
+    if (!sentence) continue
+    if (FULL_WARDROBE_OR_IDENTITY_SENTENCE.test(sentence)) continue
+    if (!clauseRule.test(sentence)) {
+      kept.push(sentence)
+      continue
+    }
+    const cleaned = dropClauses(sentence, clauseRule).trim()
+    if (cleaned) kept.push(cleaned)
+  }
+  return kept
+    .join(' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
+/** Indica se o texto contém descrição de figurino ou ficha de identidade que conflita com vídeos I2V. */
+export function hasWardrobeOrIdentityDescription(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  return stripWardrobeAndIdentityDescriptions(trimmed) !== trimmed
 }

@@ -498,4 +498,44 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     mock.flowPause.mockImplementation(()=>{flow.status='paused'})
     await controlPreviewVideos('preview',1,'pause',false)
   })
+  it('recalcula o prompt limpo em retry e requeue mesmo quando state.json tem prompt em cache com roupa antiga',async()=>{
+    mock.p.scenes=[
+      {
+        ...mock.p.scenes[0],
+        motion:[{start:0,end:6,camera:'Slow dolly',action:'Catch him mid-word. He wears the approved lime-green ribbed silk pullover with a small white ceramic brooch.'}],
+      },
+      {...mock.p.scenes[0],id:'cantor2',title:'Cantor 2',start:6,end:10},
+    ]
+    const stateFile=path.join(mock.root,'video-production','state.json')
+    const poisonedPrompt='One continuous cinema take starting directly on the supplied opening frame.\nAction: Catch him mid-word. He wears the approved lime-green ribbed silk pullover with a small white ceramic brooch.\nCamera: a slow vertical crane rise.'
+
+    // 1. Requeue durante ComfyUI rodando recalcula prompt limpo mesmo sem marcador antigo
+    await preparePreviewVideos('preview',1)
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    comfy.jobs[0]={...comfy.jobs[0],status:'done',outputPath:sourceVideo}
+    comfy.jobs[1]={...comfy.jobs[1],status:'queued'}
+    await tick()
+    const runningState=JSON.parse(fs.readFileSync(stateFile,'utf8'))
+    runningState.scenes.find((s:any)=>s.sceneId==='cantor').prompt=poisonedPrompt
+    fs.writeFileSync(stateFile,JSON.stringify(runningState))
+    await controlPreviewVideos('preview',1,'requeue',true,'cantor')
+    expect(mock.comfyRequeue).toHaveBeenCalledWith('comfy-batch',expect.objectContaining({
+      refId:'cantor',
+      prompt:expect.not.stringMatching(/lime-green|pullover|brooch/i),
+    }))
+    comfy.jobs[0]={...comfy.jobs[0],status:'done',outputPath:sourceVideo}
+    comfy.jobs[1]={...comfy.jobs[1],status:'done',outputPath:sourceVideo}
+    comfy.batch.status='done'
+    await tick()
+
+    // 2. Retry após término também substitui o prompt envenenado em cache antes de reenviar
+    const completedState=JSON.parse(fs.readFileSync(stateFile,'utf8'))
+    completedState.scenes.find((s:any)=>s.sceneId==='cantor').prompt=poisonedPrompt
+    fs.writeFileSync(stateFile,JSON.stringify(completedState))
+    await controlPreviewVideos('preview',1,'retry',true,'cantor');await tick()
+    const lastStartArg=mock.comfyStart.mock.calls.at(-1)?.[0]
+    expect(lastStartArg.scenes[0].prompt).not.toMatch(/lime-green|pullover|brooch/i)
+    expect(lastStartArg.scenes[0].prompt).toContain('Catch him mid-word.')
+    await controlPreviewVideos('preview',1,'pause',false)
+  })
 })

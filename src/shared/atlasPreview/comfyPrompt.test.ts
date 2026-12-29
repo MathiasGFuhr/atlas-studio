@@ -289,3 +289,91 @@ describe('vídeo dos ângulos novos', () => {
     expect(at('through')).toMatch(/foreground[^.]*clear of the face/)
   })
 })
+
+describe('figurino antigo em motion ou videoPrompt nunca vaza para o LipSync nem para vídeos Flow', () => {
+  it('remove roupa antiga e ficha de identidade no ComfyUI do cantor mantendo a atuação e a luz', () => {
+    const base = of((s) => s.draft.track === 'singer').draft
+    const out = buildPreviewVideoPrompt(
+      project,
+      {
+        ...base,
+        id: 'cena-17',
+        imagePrompt: 'Match STONEHOUND appearance to the attached burgundy Look sheet.',
+        videoPrompt: 'Very slow dolly-in. Preserve the exact position, identity and appearance in the frame.',
+        motion: [
+          {
+            start: 0,
+            end: base.end - base.start,
+            camera: 'Very slow dolly-in',
+            action:
+              'The pale banked wooden track picks up a steady violet wash farther back. Catch him mid-word. Preserve his mature facial features, thick mustache, two gray forelocks, and natural skin texture. He wears the approved lime-green ribbed silk pullover with its short stand collar and small white ceramic brooch. Soft bounced white side light keeps his eyes clear.',
+          },
+        ],
+      } as unknown as PreviewScene,
+      'ltx-2.3-hq-a',
+    )
+    expect(out).not.toMatch(/lime-green|pullover|brooch|mustache|forelocks|skin texture|stand collar/i)
+    expect(out).toContain('Catch him mid-word.')
+    expect(out).toContain('Soft bounced white side light keeps his eyes clear.')
+    expect(out).toContain('exact same face, hair and clothes as the opening frame')
+  })
+
+  it('remove roupa antiga no ComfyUI da banda preservando instrumento, alça e luz', () => {
+    const base = of((s) => s.draft.track === 'band').draft
+    const out = buildPreviewVideoPrompt(
+      project,
+      {
+        ...base,
+        id: 'cena-1-band',
+        title: 'A primeira palhetada de Leo',
+        videoPrompt: 'Gentle drift with natural movement of air and light.',
+        motion: [
+          {
+            start: 0,
+            end: base.end - base.start,
+            camera: 'Gentle drift with natural movement of air and light',
+            action:
+              'Leo is already striking the strings of his tobacco sunburst Les Paul with a brown leather strap. Match his face, hair, and build to the official band reference. He wears the violet high-collar quarter-zip sweatshirt. Lime-green light traces the bridge.',
+          },
+        ],
+      } as unknown as PreviewScene,
+      'ltx-2.3-hq-a',
+    )
+    expect(out).not.toMatch(/sweatshirt|quarter-zip|official band reference|high-collar/i)
+    expect(out).toContain('tobacco sunburst Les Paul with a brown leather strap')
+    expect(out).toContain('Lime-green light traces the bridge.')
+  })
+
+  it('remove roupa antiga em cena Flow com referência de cantor, mas preserva objetos em B-roll vazio', () => {
+    const projWithRefs = {
+      ...project,
+      references: [{ id: 'ref-singer', name: 'Look', role: 'singer', path: 'x.jpg', url: 'atlas-media://x' }],
+    } as unknown as PreviewProject
+    const livingScene = {
+      ...of((s) => s.draft.track === 'broll').draft,
+      id: 'living-1',
+      engine: 'flow' as const,
+      referenceIds: ['ref-singer'],
+      videoPrompt: 'Slow Steadicam follow.',
+      motion: [
+        {
+          start: 0,
+          end: 4,
+          camera: 'Slow Steadicam follow',
+          action: 'He walks past the window. He wears the approved lime-green ribbed silk pullover with a white ceramic brooch.',
+        },
+      ],
+    } as unknown as PreviewScene
+    const livingPrompt = buildPreviewVideoPrompt(projWithRefs, livingScene)
+    expect(livingPrompt).not.toMatch(/lime-green|pullover|brooch/i)
+    expect(livingPrompt).toContain('He walks past the window.')
+
+    const emptyBroll = {
+      ...livingScene,
+      id: 'empty-broll',
+      referenceIds: [],
+      motion: [{ start: 0, end: 4, camera: 'Slow drift', action: 'Dusty leather boots standing beside an old wooden porch door.' }],
+    } as unknown as PreviewScene
+    expect(buildPreviewVideoPrompt(projWithRefs, emptyBroll)).toContain('Dusty leather boots')
+  })
+})

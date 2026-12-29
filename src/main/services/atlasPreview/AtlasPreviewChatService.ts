@@ -15,6 +15,7 @@ import {
   applyReferenceRevisionNote,
   isReferenceDependentStale,
   replaceSupersededReferences,
+  stripWardrobeAndIdentityDescriptions,
 } from '../../../shared/atlasPreview/referenceConsistency'
 import { PreviewAiActionSchema } from '../../../shared/atlasPreview/chat'
 import { usableVoiceTurns, voiceFromText, voiceTakes, type PreviewVoice } from '../../../shared/atlasPreview/voices'
@@ -686,6 +687,21 @@ function fitAiMotion(motion: SceneDraft['motion'], sceneStart: number, length: n
   return fitted
 }
 
+function motionPreserveProps(project: PreviewProject, track: PreviewTrack, referenceIds: readonly string[]): boolean {
+  if (track !== 'broll') return false
+  return !referenceIds.some((rid) => {
+    const role = project.references.find((r) => r.id === rid)?.role
+    return role === 'singer' || role === 'band'
+  })
+}
+
+function sanitizeMotionSegments(segments: SceneDraft['motion'], preserveProps: boolean): SceneDraft['motion'] {
+  return segments.map((m) => ({
+    ...m,
+    action: stripWardrobeAndIdentityDescriptions(m.action, { preserveProps }).slice(0, 1000),
+  }))
+}
+
 function isSceneBusy(scene: PreviewScene): boolean {
   return ['queued', 'running', 'uncertain'].includes(scene.generation?.status ?? '')
 }
@@ -853,7 +869,10 @@ export function executePreviewAiActions(params: {
           layoutId: layout.id,
           cameraId,
           referenceIds,
-          motion: retimeMotion(fitAiMotion(action.motion ?? [], action.start, action.end - action.start), action.end - action.start, fitted.end - fitted.start),
+          motion: sanitizeMotionSegments(
+            retimeMotion(fitAiMotion(action.motion ?? [], action.start, action.end - action.start), action.end - action.start, fitted.end - fitted.start),
+            motionPreserveProps(project, action.track, referenceIds),
+          ),
           locked: false,
         }
         helpers.validateScene(draft)
@@ -929,13 +948,30 @@ export function executePreviewAiActions(params: {
               : target.imagePrompt
         const voice = nextSceneVoice(nextLayout, nextTrack, action.voice, target.voice, action.imagePrompt ?? null)
         const nextVideoPrompt = (action.videoPrompt ?? target.videoPrompt).slice(0, 8000)
+        const finalRefIds = voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds
+        const preserveProps = motionPreserveProps(project, nextTrack, finalRefIds)
         const baseRetimed = retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start)
-        const syncedMotion =
-          action.motion
-            ? retimeMotion(fitAiMotion(action.motion, wantStart, wantEnd - wantStart), wantEnd - wantStart, fitted.end - fitted.start)
-            : action.videoPrompt != null && nextVideoPrompt.trim() !== target.videoPrompt.trim() && baseRetimed.length === 1
-              ? [{ ...baseRetimed[0], camera: (nextVideoPrompt.split(/(?<=[.!?])\s+/)[0] ?? nextVideoPrompt).replace(/[.!?]+$/, '').trim().slice(0, 200) }]
-              : baseRetimed
+        const imagePromptChanged = action.imagePrompt != null && nextImagePrompt.trim() !== target.imagePrompt.trim()
+        const trackChanged = nextTrack !== target.track
+        const refsChanged = JSON.stringify(finalRefIds) !== JSON.stringify(target.referenceIds)
+        const videoCameraSynced =
+          action.videoPrompt != null && nextVideoPrompt.trim() !== target.videoPrompt.trim() && baseRetimed.length === 1
+            ? [{ ...baseRetimed[0], camera: (nextVideoPrompt.split(/(?<=[.!?])\s+/)[0] ?? nextVideoPrompt).replace(/[.!?]+$/, '').trim().slice(0, 200) }]
+            : baseRetimed
+        const syncedMotion = action.motion
+          ? sanitizeMotionSegments(
+              retimeMotion(fitAiMotion(action.motion, wantStart, wantEnd - wantStart), wantEnd - wantStart, fitted.end - fitted.start),
+              preserveProps,
+            )
+          : imagePromptChanged || trackChanged
+            ? videoCameraSynced.map((m) =>
+                videoCameraSynced.length === 1 || trackChanged
+                  ? { ...m, action: '' }
+                  : { ...m, action: stripWardrobeAndIdentityDescriptions(m.action, { preserveProps }).slice(0, 1000) },
+              )
+            : refsChanged
+              ? sanitizeMotionSegments(videoCameraSynced, preserveProps)
+              : videoCameraSynced
         const nextDraft: SceneDraft = {
           ...toSceneDraft(target),
           track: nextTrack,
@@ -950,7 +986,7 @@ export function executePreviewAiActions(params: {
           voice,
           angle: nextSceneAngle(nextTrack, action, target.angle, showCameras(project.automation?.config)),
           cameraId: nextCameraId,
-          referenceIds: voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds,
+          referenceIds: finalRefIds,
           motion: syncedMotion,
           locked: action.locked ?? target.locked,
         }
@@ -1059,6 +1095,30 @@ export function executePreviewAiActions(params: {
             ? `${action.titlePrefix}${target.title}`.slice(0, 160)
             : target.title
           const voice = nextSceneVoice(nextLayout, nextTrack, action.voice, target.voice, action.imagePrompt ?? action.appendImagePrompt ?? null)
+          const finalRefIds = voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds
+          const preserveProps = motionPreserveProps(project, nextTrack, finalRefIds)
+          const bulkRetimed = retimeMotion(
+            action.videoPrompt != null && nextVideoPrompt.trim() !== target.videoPrompt.trim() && target.motion.length === 1
+              ? [{ ...target.motion[0], camera: (nextVideoPrompt.split(/(?<=[.!?])\s+/)[0] ?? nextVideoPrompt).replace(/[.!?]+$/, '').trim().slice(0, 200) }]
+              : target.motion,
+            target.end - target.start,
+            fitted.end - fitted.start,
+          )
+          const bulkFullRewrite = action.imagePrompt != null && nextImagePrompt.trim() !== target.imagePrompt.trim()
+          const bulkTrackChanged = nextTrack !== target.track
+          const bulkRefsOrAppend =
+            JSON.stringify(finalRefIds) !== JSON.stringify(target.referenceIds) ||
+            (Boolean(action.appendImagePrompt) && nextImagePrompt.trim() !== target.imagePrompt.trim())
+          const bulkMotion =
+            bulkFullRewrite || bulkTrackChanged
+              ? bulkRetimed.map((m) =>
+                  bulkRetimed.length === 1 || bulkTrackChanged
+                    ? { ...m, action: '' }
+                    : { ...m, action: stripWardrobeAndIdentityDescriptions(m.action, { preserveProps }).slice(0, 1000) },
+                )
+              : bulkRefsOrAppend
+                ? sanitizeMotionSegments(bulkRetimed, preserveProps)
+                : bulkRetimed
           const nextDraft: SceneDraft = {
             ...toSceneDraft(target),
             track: nextTrack,
@@ -1073,15 +1133,8 @@ export function executePreviewAiActions(params: {
             voice,
             angle: nextSceneAngle(nextTrack, { ...action, angle: action.angle === 'vary' ? varied.get(target.id) : action.angle }, target.angle, showCameras(project.automation?.config)),
             cameraId: nextCameraId,
-            referenceIds: voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds,
-            motion:
-              action.videoPrompt != null && nextVideoPrompt.trim() !== target.videoPrompt.trim() && target.motion.length === 1
-                ? retimeMotion(
-                    [{ ...target.motion[0], camera: (nextVideoPrompt.split(/(?<=[.!?])\s+/)[0] ?? nextVideoPrompt).replace(/[.!?]+$/, '').trim().slice(0, 200) }],
-                    target.end - target.start,
-                    fitted.end - fitted.start,
-                  )
-                : retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start),
+            referenceIds: finalRefIds,
+            motion: bulkMotion,
             locked: action.locked ?? target.locked,
           }
           helpers.validateScene(nextDraft, target.id)

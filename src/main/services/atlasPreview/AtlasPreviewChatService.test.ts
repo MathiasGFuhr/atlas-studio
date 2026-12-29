@@ -1047,4 +1047,115 @@ describe('Atlas Preview Chat IA — a imagem da cena pedida é criada sozinha', 
     expect(assistantMsg?.actions?.some((a) => a.status === 'applied' && /Criando a nova imagem/.test(a.summary))).toBe(true)
     expect(assistantMsg?.recommendedRegenerateRefKeys).toBeUndefined()
   })
+
+  it('limpa motion.action antigo quando update_scene ou bulk_update_scenes reescreve imagePrompt sem novo motion e remove roupa de motion enviado pela IA', async () => {
+    const p = await createPreview({ projectId: 'proj-motion-clean', trackId: 'track-motion-clean', mode: 'manual', importLive: false })
+    const layout = p.layouts[0]!
+    const added = await patchPreview(p.id, p.revision, {
+      kind: 'addScene',
+      scene: {
+        track: 'singer',
+        title: 'A frase encontra destino',
+        start: 10,
+        end: 19,
+        imagePrompt: 'Old prompt with green pullover.',
+        videoPrompt: 'Very slow dolly-in.',
+        engine: 'comfy',
+        layoutId: layout.id,
+        cameraId: layout.cameras[0]!.id,
+        referenceIds: [],
+        motion: [
+          {
+            start: 0,
+            end: 9,
+            camera: 'Very slow dolly-in',
+            action: 'Catch him mid-word. He wears the approved lime-green ribbed silk pullover with its short stand collar and small white ceramic brooch.',
+          },
+        ],
+        locked: false,
+      },
+    })
+    const sceneId = added.scenes[0]!.id
+
+    // 1. Chat IA corrige imagePrompt sem mandar action.motion: preserva câmera, mas limpa o action antigo vencido
+    const res1 = await sendPreviewChat(
+      { previewId: added.id, revision: added.revision, text: 'a referencia de roupa ta errado', provider: 'codex', selectedSceneId: sceneId },
+      {
+        runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: '' }) as never },
+        codexService: {
+          runChatPrompt: async () =>
+            JSON.stringify({
+              reply: 'Corrigi a referência de roupa.',
+              actions: [
+                {
+                  kind: 'update_scene',
+                  sceneId,
+                  imagePrompt: 'Waist-up concert shot matching the active Look sheet.',
+                  requestGenerate: false,
+                },
+              ],
+            }),
+        },
+      },
+    )
+    const afterUpdate = res1.project.scenes.find((s) => s.id === sceneId)!
+    expect(afterUpdate.motion).toHaveLength(1)
+    expect(afterUpdate.motion[0]!.camera).toBe('Very slow dolly-in')
+    expect(afterUpdate.motion[0]!.action).toBe('')
+
+    // 2. Chat IA manda motion explícito com roupa embutida: roupa é removida e atuação é preservada
+    const res2 = await sendPreviewChat(
+      { previewId: res1.project.id, revision: res1.project.revision, text: 'ajusta gesto', provider: 'codex', selectedSceneId: sceneId },
+      {
+        runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: '' }) as never },
+        codexService: {
+          runChatPrompt: async () =>
+            JSON.stringify({
+              reply: 'Ajustei o gesto.',
+              actions: [
+                {
+                  kind: 'update_scene',
+                  sceneId,
+                  motion: [
+                    {
+                      start: 0,
+                      end: 9,
+                      camera: 'Slow vertical crane rise',
+                      action: 'He lifts his chin on the chorus. He wears a lime-green pullover with a white ceramic brooch.',
+                    },
+                  ],
+                  requestGenerate: false,
+                },
+              ],
+            }),
+        },
+      },
+    )
+    const afterExplicit = res2.project.scenes.find((s) => s.id === sceneId)!
+    expect(afterExplicit.motion[0]!.action).toBe('He lifts his chin on the chorus.')
+    expect(afterExplicit.motion[0]!.action).not.toMatch(/lime-green|pullover|brooch/i)
+
+    // 3. bulk_update_scenes reescrevendo imagePrompt também limpa motion.action vencido
+    const res3 = await sendPreviewChat(
+      { previewId: res2.project.id, revision: res2.project.revision, text: 'reescreve todas do cantor', provider: 'codex' },
+      {
+        runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: '' }) as never },
+        codexService: {
+          runChatPrompt: async () =>
+            JSON.stringify({
+              reply: 'Reescrevi.',
+              actions: [
+                {
+                  kind: 'bulk_update_scenes',
+                  filterTrack: 'singer',
+                  imagePrompt: 'Clean concert close shot following active look.',
+                  requestGenerate: false,
+                },
+              ],
+            }),
+        },
+      },
+    )
+    expect(res3.project.scenes.find((s) => s.id === sceneId)!.motion[0]!.action).toBe('')
+  })
 })

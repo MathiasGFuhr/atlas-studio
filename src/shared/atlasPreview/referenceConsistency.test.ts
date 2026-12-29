@@ -12,6 +12,7 @@ import {
   staleDependentReferenceJobs,
   stripConceptClausesForReferenceChange,
   stripStaleConceptFromScenePrompt,
+  stripWardrobeAndIdentityDescriptions,
   supersededReferenceIds,
 } from './referenceConsistency'
 
@@ -209,5 +210,40 @@ describe('referenceConsistency — herança zero ao trocar referência no iníci
     expect(msg).toContain('1:48 PM')
     expect(msg).not.toContain('Reading prompt from stdin')
     expect(msg).not.toContain('Diretor Executivo IA')
+  })
+
+  it('remove descrições de roupa e ficha de identidade para vídeos I2V preservando atuação, luz, cenário e instrumentos', () => {
+    const poisonedSinger =
+      "The pale banked wooden track picks up a steady violet wash farther back. Catch him mid-word. Preserve his mature facial features, thick mustache, two gray forelocks, and natural skin texture. He wears the approved lime-green ribbed silk pullover with its short stand collar and small white ceramic brooch. Soft bounced white side light keeps his eyes clear."
+    const cleanSinger = stripWardrobeAndIdentityDescriptions(poisonedSinger)
+    expect(cleanSinger).not.toMatch(/lime-green|pullover|brooch|mustache|forelocks|skin texture|wears/i)
+    expect(cleanSinger).toContain('The pale banked wooden track picks up a steady violet wash farther back.')
+    expect(cleanSinger).toContain('Catch him mid-word.')
+    expect(cleanSinger).toContain('Soft bounced white side light keeps his eyes clear.')
+
+    const truncated =
+      'Its flat glass shows one optically consistent reflection. He wears the approved lime-green ribbed silk pullover with a short mock neck, fitted cuffs, and a small whi.'
+    expect(stripWardrobeAndIdentityDescriptions(truncated)).toBe('Its flat glass shows one optically consistent reflection.')
+
+    const mixed = 'She leans forward warmly, wearing a crimson velvet dress with gold earrings, eyes glistening under the key light.'
+    expect(stripWardrobeAndIdentityDescriptions(mixed)).toBe('She leans forward warmly, eyes glistening under the key light.')
+
+    const band =
+      'Wyatt Cross strikes the strings of his tobacco sunburst Les Paul with a brown leather strap. Match his face, hair, and build to the official band reference. He wears the violet high-collar quarter-zip sweatshirt. Lime-green light traces the bridge.'
+    const cleanBand = stripWardrobeAndIdentityDescriptions(band)
+    expect(cleanBand).not.toMatch(/sweatshirt|quarter-zip|official band reference|wears/i)
+    expect(cleanBand).toContain('tobacco sunburst Les Paul with a brown leather strap')
+    expect(cleanBand).toContain('Lime-green light traces the bridge.')
+
+    expect(stripWardrobeAndIdentityDescriptions('He opens one palm at jacket height. A green curtain fold sits behind his cheek.')).toBe(
+      'He opens one palm at jacket height. A green curtain fold sits behind his cheek.',
+    )
+
+    // B-roll vazio (preserveProps) preserva objetos da letra como botas sem deixar vazar "He wears..."
+    expect(
+      stripWardrobeAndIdentityDescriptions('Worn leather boots rest beside a rain-streaked wooden doorway. He wears a lime-green pullover.', {
+        preserveProps: true,
+      }),
+    ).toBe('Worn leather boots rest beside a rain-streaked wooden doorway.')
   })
 })

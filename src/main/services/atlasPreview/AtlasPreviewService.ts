@@ -36,7 +36,7 @@ import { extraImageLimit } from '../../../shared/atlasPreview/imageReview'
 import { REVIEW_BATCH, type PreviewImageReviewer } from './previewImageReview'
 import { acceptReference,prepareReferenceRedos,prepareSceneRedos,recordReferenceReview,recordSceneReview,referencesForPerson,referencesToReview,scenesToReview,settleSceneRedos } from './previewAutoReview'
 import { readJsonDurable, tryReadJsonDurable, writeJsonDurable, writeJsonFsync } from './durableJson'
-import { applyReferenceRevisionNote,backfillDependentParentsBeforeChange,clearSupersededConceptFields,findMatchingHistoricalDependentVersion,isReferenceDependentStale,replaceSupersededReferences,stripConceptClausesForReferenceChange,stripStaleConceptFromScenePrompt,WARDROBE_LOCK_PROMPT } from '../../../shared/atlasPreview/referenceConsistency'
+import { applyReferenceRevisionNote,backfillDependentParentsBeforeChange,clearSupersededConceptFields,findMatchingHistoricalDependentVersion,isReferenceDependentStale,replaceSupersededReferences,stripConceptClausesForReferenceChange,stripStaleConceptFromScenePrompt,stripWardrobeAndIdentityDescriptions,WARDROBE_LOCK_PROMPT } from '../../../shared/atlasPreview/referenceConsistency'
 
 const root=()=>path.join(getUserDataPath(),'atlas-preview')
 const safeId=(id:string)=>{if(!/^[a-zA-Z0-9_-]{1,96}$/.test(id))throw new Error('ID de Preview inválido.');return id}
@@ -475,6 +475,17 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     const draft=toSceneDraft(s)
     const next={...op.scene,engine:resolvePreviewVideoEngine(op.scene)}
     if(s.locked&&!same({...draft,locked:false},next))throw new Error('Destrave a cena antes de editar.')
+    if(same(draft.motion,next.motion)&&next.motion.length){
+      const promptOrTrackChanged=draft.imagePrompt!==next.imagePrompt||draft.track!==next.track
+      const refsChanged=!same(draft.referenceIds,next.referenceIds)
+      if(promptOrTrackChanged){
+        const preserveProps=next.track==='broll'&&!next.referenceIds.some(rid=>{const role=p.references.find(r=>r.id===rid)?.role;return role==='singer'||role==='band'})
+        next.motion=next.motion.map(m=>next.motion.length===1||draft.track!==next.track?{...m,action:''}:{...m,action:stripWardrobeAndIdentityDescriptions(m.action,{preserveProps}).slice(0,1000)})
+      }else if(refsChanged){
+        const preserveProps=next.track==='broll'&&!next.referenceIds.some(rid=>{const role=p.references.find(r=>r.id===rid)?.role;return role==='singer'||role==='band'})
+        next.motion=next.motion.map(m=>({...m,action:stripWardrobeAndIdentityDescriptions(m.action,{preserveProps}).slice(0,1000)}))
+      }
+    }
     validateScene(p,next,s.id)
     const visual=(d:SceneDraft)=>({track:d.track,stageLights:beatStage(d),imagePrompt:d.imagePrompt,layoutId:d.layoutId,cameraId:d.cameraId,angle:d.angle,referenceIds:d.referenceIds})
     const changed=!same(visual(draft),visual(next))
@@ -984,11 +995,12 @@ async function queueReferenceWave(p:PreviewProject,jobs:PreviewReferenceJob[],fi
 function currentReferenceVersions(a:PreviewAutomation,ids:string[]):string[]{
   return replaceSupersededReferences(a,ids)
 }
-/** Remove cláusulas vencidas da ideia inicial somente nas cenas afetadas pela referência alterada. */
+/** Remove cláusulas vencidas da ideia inicial (e descrições antigas de figurino em motion/videoPrompt) nas cenas afetadas pela referência alterada. */
 function cleanScenesForChangedReferences(p:PreviewProject,changedKeys:readonly string[]){
   const a=p.automation
   if(!a||!changedKeys.length)return
   const keySet=new Set(changedKeys)
+  const wardrobeChanged=keySet.has('singer')||keySet.has('singer2')||keySet.has('duo')||keySet.has('band')
   for(const s of p.scenes){
     if(s.locked)continue
     const planned=a.sceneReferences[s.id]??[]
@@ -999,6 +1011,19 @@ function cleanScenesForChangedReferences(p:PreviewProject,changedKeys:readonly s
     if(!touches)continue
     const cleaned=stripStaleConceptFromScenePrompt(s.imagePrompt,changedKeys)
     if(cleaned!==s.imagePrompt)s.imagePrompt=cleaned
+    const preserveProps=s.track==='broll'&&!s.referenceIds.some(rid=>{const role=p.references.find(r=>r.id===rid)?.role;return role==='singer'||role==='band'})
+    const cleanText=(text:string)=>{
+      const step1=stripStaleConceptFromScenePrompt(text,changedKeys)
+      return wardrobeChanged?stripWardrobeAndIdentityDescriptions(step1,{preserveProps}):step1
+    }
+    const cleanedVideo=cleanText(s.videoPrompt)
+    if(cleanedVideo!==s.videoPrompt)s.videoPrompt=cleanedVideo.slice(0,8000)
+    if(s.motion.length){
+      s.motion=s.motion.map(m=>{
+        const cleanedAction=cleanText(m.action).slice(0,1000)
+        return cleanedAction===m.action?m:{...m,action:cleanedAction}
+      })
+    }
   }
 }
 /**
