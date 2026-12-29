@@ -112,7 +112,7 @@ export function normalizeConceptIdea(raw: unknown, duration: number, current: Pr
     : current?.objects
   return PreviewConceptIdeaSchema.parse({
     title: field('title', 120, true), story: field('story', 1500, true), mood: field('mood', 500),
-    wardrobeSinger: field('wardrobeSinger', 700, true), wardrobeSecond: field('wardrobeSecond', 700), wardrobeBand: field('wardrobeBand', 700),
+    wardrobeSinger: field('wardrobeSinger', 1000, true), wardrobeSecond: field('wardrobeSecond', 1000), wardrobeBand: field('wardrobeBand', 1800),
     scenery: field('scenery', 900, true), props: field('props', 500), lighting: field('lighting', 500), palette: field('palette', 300),
     camera: field('camera', 600), audience: field('audience', 500), moments, ...(objects ? { objects } : {}),
   })
