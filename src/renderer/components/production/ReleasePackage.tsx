@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Check, ExternalLink, ImagePlus, Loader2, RefreshCw, Sparkles } from 'lucide-react'
+import { Check, ExternalLink, ImagePlus, Languages, Loader2, RefreshCw, Sparkles } from 'lucide-react'
 import type { ProductionCenterSnapshot } from '@shared/productionCenter'
-import { RELEASE_THUMBS, checkReleasePair, isReleaseArtActive, mobileTitleCut, type ReleaseView } from '@shared/releasePackage'
+import { RELEASE_THUMBS, checkReleasePair, canTranslateTitles, isReleaseArtActive, mobileTitleCut, titleTranslation, type ReleaseView } from '@shared/releasePackage'
 import { Button } from '../Button'
 import { Card } from '../Card'
 import { ConfirmDialog } from '../Modal'
@@ -23,9 +23,9 @@ function Texts({ release, title, onUse }: { release: Release; title?: string; on
     {texts && <>
       <fieldset className="space-y-1">
         <legend className="mb-2 text-sm font-medium text-text">Escolha o título</legend>
-        {texts.titles.map((item, index) => { const cut = mobileTitleCut(item.title); return <label key={item.title} className={cn('flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2.5 hover:bg-hover', item === chosen && 'bg-elevated')}>
+        {texts.titles.map((item, index) => { const cut = mobileTitleCut(item.title), translated = titleTranslation(item); return <label key={item.title} className={cn('flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2.5 hover:bg-hover', item === chosen && 'bg-elevated')}>
           <input type="radio" name={'release-title-' + view.projectId} className="mt-1 accent-[var(--color-accent)]" checked={item === chosen} onChange={() => setPicked(index)} />
-          <span className="min-w-0"><span className="block text-sm font-semibold text-text">{item.title}</span><span className="mt-0.5 block text-xs text-muted">{item.angle} · {item.title.length} caracteres. {item.reason}</span>{cut && <span className="mt-0.5 block text-xs text-warning">No celular pode aparecer só até “{cut}…”.</span>}</span>
+          <span className="min-w-0"><span className="block text-sm font-semibold text-text">{item.title}</span>{translated && <span className="mt-0.5 block text-sm text-text"><span className="text-muted">Em português:</span> {translated}</span>}<span className="mt-0.5 block text-xs text-muted">{item.angle} · {item.title.length} caracteres. {item.reason}</span>{cut && <span className="mt-0.5 block text-xs text-warning">No celular pode aparecer só até “{cut}…”.</span>}</span>
         </label> })}
       </fieldset>
       <details className="text-sm"><summary className="cursor-pointer text-muted hover:text-text">Ver descrição e tags</summary><p className="mt-2 whitespace-pre-wrap break-words text-text">{texts.description}</p><p className="mt-3 break-words text-xs text-muted">{texts.tags}</p></details>
@@ -39,11 +39,12 @@ function Texts({ release, title, onUse }: { release: Release; title?: string; on
         <ul className="mt-1 list-disc space-y-1 pl-4 text-xs text-muted">{view.research.descriptionPatterns!.map(p => <li key={p}>{p}</li>)}</ul>
       </>}
     </details>}
-    <StageLine stage={view.stage === 'research' || view.stage === 'texts' || view.stage === 'description' ? view.stage : null} />
+    <StageLine stage={view.stage === 'research' || view.stage === 'texts' || view.stage === 'description' || view.stage === 'translation' ? view.stage : null} />
     <div className="flex flex-wrap items-center gap-2">
       {texts && chosen && <Button disabled={busy} icon={<Check className="h-4 w-4" />} onClick={() => onUse({ title: chosen.title, description: texts.description, tags: texts.tags })}>Usar nos campos</Button>}
       <Button variant={texts ? 'secondary' : 'primary'} disabled={busy} icon={<Sparkles className="h-4 w-4" />} onClick={() => void run(() => api.projects.releaseTexts(view.projectId), 'Não foi possível gerar os textos.')}>{texts ? 'Buscar outros títulos' : 'Pesquisar e gerar títulos'}</Button>
       {texts && <Button variant="secondary" disabled={busy} icon={<RefreshCw className="h-4 w-4" />} onClick={() => void run(() => api.projects.releaseTexts(view.projectId, { scope: 'description', title: activeTitle }), 'Não foi possível gerar outra descrição.')}>Gerar outra descrição</Button>}
+      {texts && canTranslateTitles(texts) && <Button variant="secondary" disabled={busy} icon={<Languages className="h-4 w-4" />} onClick={() => void run(() => api.projects.releaseTexts(view.projectId, { scope: 'translation' }), 'Não foi possível traduzir os títulos.')}>Traduzir títulos</Button>}
       {texts && <span className="text-xs text-muted">{texts.provider}{texts.memoriesUsed ? ` · ${texts.memoriesUsed} memórias do Neural` : ''}</span>}
     </div>
   </div>

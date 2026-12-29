@@ -27,7 +27,7 @@ import { findThumbnailLibraryPrompt, findTitleLibraryPrompt } from '../../../sha
 import { contentLanguagePromptBlock, resolveContentLanguage } from '../../../shared/shortsLanguage'
 import type { ProductionArtworkKind } from '../../../shared/productionCenter'
 import type { Project } from '../../../shared/types'
-import { RELEASE_ART_SCHEMAS, RELEASE_ART_SIZE, RELEASE_DESCRIPTION_SCHEMA, RELEASE_RESEARCH_SCHEMA, RELEASE_TITLES_SCHEMA, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, buildReleaseTitlesPrompt, checkReleasePair, composeReleaseDescription, extractDescriptionEditorialSnippet, isReleaseArtActive,
+import { RELEASE_ART_SCHEMAS, RELEASE_ART_SIZE, RELEASE_DESCRIPTION_SCHEMA, RELEASE_RESEARCH_SCHEMA, RELEASE_TITLES_SCHEMA, RELEASE_TRANSLATION_SCHEMA, buildReleaseTranslationPrompt, withTranslations, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, buildReleaseTitlesPrompt, checkReleasePair, composeReleaseDescription, extractDescriptionEditorialSnippet, isReleaseArtActive,
   normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTitles, releaseImagePrompt,
   type ReleaseArt, type ReleaseArtRequest, type ReleaseContext, type ReleaseReference, type ReleaseResearch, type ReleaseStage, type ReleaseTexts, type ReleaseTextsRequest, type ReleaseUseResult, type ReleaseView } from '../../../shared/releasePackage'
 
@@ -204,6 +204,15 @@ function collectRejectedDescriptions(before: State): string[] {
   return [...new Set([current, ...(before.rejectedDescriptions ?? [])].filter(Boolean))].slice(0, 6)
 }
 export function generateReleaseTexts(id: string, deps: NeuralChatRuntimeDeps, request?: ReleaseTextsRequest): Promise<ReleaseView> {
+  if (request?.scope === 'translation') return exclusive(id, { stage: 'translation', kind: null }, async () => {
+    requireProject(id)
+    const titles = read(id).texts?.titles
+    if (!titles?.length) throw new Error('Gere os títulos antes de traduzir.')
+    const { data } = await runReleaseAi(deps, { name: 'release-translation', schema: RELEASE_TRANSLATION_SCHEMA, prompt: buildReleaseTranslationPrompt(titles) })
+    const translated = withTranslations(titles, data), latest = read(id)
+    save(id, { ...latest, texts: { ...latest.texts!, titles: translated } })
+    return view(id, null)
+  })
   return exclusive(id, { stage: 'research', kind: null }, async () => {
     const project = requireProject(id), before = read(id)
     const descriptionOnly = request?.scope === 'description' && Boolean(before.texts?.titles.length)

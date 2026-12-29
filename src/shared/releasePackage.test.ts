@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { RELEASE_COVER_RULES, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, extractDescriptionEditorialSnippet, filledChannelLinks, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTexts, normalizeReleaseTitles, releaseImagePrompt, youtubeVideoId } from './releasePackage'
+import { RELEASE_COVER_RULES, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, extractDescriptionEditorialSnippet, filledChannelLinks, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTexts, canTranslateTitles, normalizeReleaseTitles, releaseImagePrompt, titleTranslation, youtubeVideoId } from './releasePackage'
 
 describe('Links do cantor', () => {
   it('aceita nomes livres, completa https e ignora linhas vazias', () => {
@@ -105,6 +105,16 @@ describe('Descrição profissional', () => {
   })
 })
 describe('Textos e pesquisa', () => {
+  it('mostra a tradução só quando o título é de outro idioma e oferece traduzir os antigos', () => {
+    const [title] = normalizeReleaseTitles({ titles: [{ title: 'Good Mood', angle: 'a', reason: 'r', translation: ' Bom humor ' }] })
+    expect(titleTranslation(title!)).toBe('Bom humor')
+    const old = { title: 'Good Mood', angle: 'a', reason: 'r' }
+    expect([titleTranslation(old), titleTranslation({ ...old, translation: '' }), titleTranslation({ ...old, translation: 'good mood' })]).toEqual([null, null, null])
+    expect(canTranslateTitles({ titles: [old], language: 'en' })).toBe(true)
+    expect(canTranslateTitles({ titles: [old] })).toBe(true)
+    expect(canTranslateTitles({ titles: [old], language: 'pt-BR' })).toBe(false)
+    expect(canTranslateTitles({ titles: [{ ...old, translation: '' }], language: 'en' })).toBe(false)
+  })
   it('descarta títulos longos e repetidos, tira links inventados e respeita o limite das tags', () => {
     const texts = normalizeReleaseTexts({ titles: [{ title: 'x'.repeat(101) }, { title: 'Bom <título>', angle: 'a', reason: 'b' }, { title: 'bom título' }], hook: 'Ouça em https://falso.com/x agora', about: 'Sobre', invite: '', hashtags: [], tags: Array.from({ length: 90 }, (_, i) => 'tag longa ' + i) })
     expect(texts.titles.map(t => t.title)).toEqual(['Bom título'])

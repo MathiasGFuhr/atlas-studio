@@ -99,6 +99,19 @@ describe('Pacote de lançamento', () => {
     await generateReleaseTexts('outra', deps)
     expect(m.ai.mock.calls[2]![1].prompt).toContain('Nova abertura Novo texto humano')
   })
+  it('traduz os títulos já escritos sem pesquisar nem trocar título e descrição', async () => {
+    await expect(generateReleaseTexts('m', deps, { scope: 'translation' })).rejects.toThrow(/títulos/)
+    const before = (await generateReleaseTexts('m', deps)).texts!
+    expect(before.titles[0]!.translation).toBeUndefined()
+    m.ai.mockClear().mockResolvedValue({ provider: 'Claude', data: { translations: ['Não leve meu bom humor'] } })
+    const after = (await generateReleaseTexts('m', deps, { scope: 'translation' })).texts!
+    expect(m.ai.mock.calls.map(c => [c[1].name, Boolean(c[1].webSearch)])).toEqual([['release-translation', false]])
+    expect(m.ai.mock.calls[0]![1].prompt).toContain('Título forte')
+    expect(after).toEqual({ ...before, titles: [{ ...before.titles[0], translation: 'Não leve meu bom humor' }] })
+    m.ai.mockResolvedValue({ provider: 'Claude', data: { translations: [] } })
+    await expect(generateReleaseTexts('m', deps, { scope: 'translation' })).rejects.toThrow(/tradução/)
+    expect(getRelease('m').texts).toEqual(after)
+  })
   it('não escreve títulos quando a pesquisa não traz vídeos reais', async () => {
     m.verify.mockResolvedValue([example])
     await expect(generateReleaseTexts('m', deps)).rejects.toThrow(/não encontrou vídeos/)
