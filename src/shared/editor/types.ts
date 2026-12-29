@@ -1,4 +1,5 @@
 import type { AtlasMotionProperties } from './atlasMotion/types'
+import type { AutomaticCutFormat } from './automaticShorts'
 import type { ShortDirection, ShortReframe } from './shortDirection'
 import type {
   EditorClipAiSlotMeta,
@@ -441,21 +442,23 @@ export type EditorMakeShortRequest = {
   clipIds?: string[]
   startSec?: number
   endSec?: number
+  /** Proporção do corte automático ou manual ('9:16' Short vertical ou '16:9' trecho horizontal). Padrão: '9:16'. */
+  aspect?: AutomaticCutFormat
   resolution?: EditorExportResolution
   /** Aplica fade final de música/imagem + chamada única para o canal. Padrão: true. */
   includeClosingOutro?: boolean
-  /** Gera uma prévia para o usuário assistir; o arquivo só vai para a pasta Shorts em `approveShort`. */
+  /** Gera uma prévia para o usuário assistir; o arquivo só vai para a pasta de entrega em `approveShort`. */
   preview?: boolean
   /** Montagem do momento do pedido; sem ela, vale a salva no projeto. */
   timeline?: EditorTimeline
-  /** Direção própria deste Short (IA ou local). */
+  /** Direção própria deste corte (IA ou local). */
   direction?: ShortDirection
 }
 
-/** Idioma dos textos dos Shorts. `source` nulo: não deu para saber e o usuário precisa escolher. */
+/** Idioma dos textos dos cortes automáticos. `source` nulo: não deu para saber e o usuário precisa escolher. */
 export type EditorSongLanguage = { code: string | null; label: string; source: 'chosen' | 'channel' | 'lyrics' | null }
 
-export type EditorDirectShortsRequest = { projectId: string; timeline: EditorTimeline; count: 2 | 3 }
+export type EditorDirectShortsRequest = { projectId: string; timeline: EditorTimeline; count: 2 | 3; aspect?: AutomaticCutFormat }
 
 export type EditorMakeShortResult = {
   outputPath: string

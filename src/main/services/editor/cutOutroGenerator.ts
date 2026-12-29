@@ -114,7 +114,7 @@ export function editorSongLanguage(project: EditorProject): EditorSongLanguage {
   return languageSource && language ? { code: language, label: contentLanguageLabel(language), source: languageSource } : { code: null, label: '', source: null }
 }
 export function assertSongLanguageKnown(context: CutOutroMetadataContext): void {
-  if (!context.languageSource) throw new Error('O Atlas não achou a letra desta música para saber o idioma. Escolha o idioma antes de fazer o Short.')
+  if (!context.languageSource) throw new Error('O Atlas não achou a letra desta música para saber o idioma. Escolha o idioma antes de continuar.')
 }
 
 /**

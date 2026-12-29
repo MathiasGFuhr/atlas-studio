@@ -63,4 +63,14 @@ describe('lugar nos ângulos do show', () => {
     expect(at('crowd')).toContain('down in the audience'); expect(at('edge')).toContain('front edge of the stage'); expect(at('edge')).not.toContain('well inside its edges')
   })
   it('de trás, o rosto vira para a câmera', () => { expect(at('turned')).toContain('head turned back'); expect(at('turned')).not.toContain('they are seen from behind') })
+  it('nunca induz arquibancada atrás do palco nem permite cantor ou banda de costas para a plateia', () => {
+    for (const track of ['singer', 'band'] as const) {
+      const closeText = locationPrompt(track, false, true, false, false, true, 'left')
+      expect(closeText).not.toContain('Any stands behind the stage')
+      expect(closeText).toContain('NEVER place the singer or any band member with their backs turned to the audience')
+      expect(closeText).toContain('IGNORE that error and show only the dark out-of-focus rear stage backdrop')
+    }
+    const crowdShot = at('crowd')
+    expect(crowdShot).toContain('NEVER any crowd, seats or stadium tiers behind their backs')
+  })
 })

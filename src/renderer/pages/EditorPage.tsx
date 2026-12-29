@@ -1,4 +1,5 @@
 import { editorBackTarget } from '../lib/editorNavigation'
+import type { AutomaticCutFormat } from '@shared/editor/automaticShorts'
 import { useAutomaticShorts } from '../lib/automaticShortsStore'
 import { AutomaticShortsModal } from '../components/editor/AutomaticShortsModal'
 import { SongLanguageField, useSongLanguage } from '../components/editor/SongLanguageField'
@@ -366,10 +367,17 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const rangeFormatRef = useRef<TimelineRangeExportFormat>('9:16')
   rangeFormatRef.current = rangeFormat
   const [manualShortBusy, setShortBusy] = useState(false)
-  const autoShorts = useAutomaticShorts(project.id)
-  const shortBusy = manualShortBusy || autoShorts.running
+  const autoShorts = useAutomaticShorts(project.id, '9:16')
+  const autoWidescreen = useAutomaticShorts(project.id, '16:9')
+  const shortBusy = manualShortBusy || autoShorts.running || autoWidescreen.running
   const shortsToReview = autoShorts.items.filter((item) => item.status === 'review').length
-  const [automaticShortsOpen,setAutomaticShortsOpen]=useState(false)
+  const widescreenToReview = autoWidescreen.items.filter((item) => item.status === 'review').length
+  const [automaticShortsOpen, setAutomaticShortsOpen] = useState(false)
+  const [automaticShortsFormat, setAutomaticShortsFormat] = useState<AutomaticCutFormat>('9:16')
+  const openAutomaticCuts = (format: AutomaticCutFormat) => {
+    setAutomaticShortsFormat(format)
+    setAutomaticShortsOpen(true)
+  }
   const [askShortLanguage,setAskShortLanguage]=useState(false)
   const shortLanguage=useSongLanguage(project.id,askShortLanguage)
   const [shortPercent, setShortPercent] = useState<number | null>(null)
@@ -3056,9 +3064,58 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             <span className="hidden xl:inline">Trecho 16:9</span>
           </button>
 
-          <button type="button" title="Gerar 2 ou 3 Shorts automáticos" className={tlBtn}
-            disabled={!autoShorts.running&&autoShorts.items.length===0&&(shortBusy||busy||isExportingProject||duration<12)} onClick={()=>setAutomaticShortsOpen(true)}>
-            {autoShorts.running?<Loader2 className="h-3.5 w-3.5 animate-spin"/>:<Sparkles className="h-3.5 w-3.5 text-accent"/>}<span className={autoShorts.running||shortsToReview?'':'hidden xl:inline'}>{autoShorts.running&&!autoShorts.items.length?'Dirigindo Shorts':autoShorts.running?`Shorts ${Math.min(autoShorts.items.filter((item)=>item.status!=='pending').length||1,autoShorts.items.length)} de ${autoShorts.items.length}`:shortsToReview?`Assistir Shorts (${shortsToReview})`:'Shorts automáticos'}</span>
+          <button
+            type="button"
+            title="Gerar 2 ou 3 Shorts automáticos"
+            className={tlBtn}
+            disabled={!autoShorts.running && autoShorts.items.length === 0 && (shortBusy || busy || isExportingProject || duration < 12)}
+            onClick={() => openAutomaticCuts('9:16')}
+          >
+            {autoShorts.running ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5 text-accent" />
+            )}
+            <span className={autoShorts.running || shortsToReview ? '' : 'hidden xl:inline'}>
+              {autoShorts.running && !autoShorts.items.length
+                ? 'Dirigindo Shorts'
+                : autoShorts.running
+                  ? `Shorts ${Math.min(autoShorts.items.filter((item) => item.status !== 'pending').length || 1, autoShorts.items.length)} de ${autoShorts.items.length}`
+                  : shortsToReview
+                    ? `Assistir Shorts (${shortsToReview})`
+                    : 'Shorts automáticos'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="editor-automatic-16x9"
+            title={
+              duration < 45 && !autoWidescreen.running && autoWidescreen.items.length === 0
+                ? 'A montagem precisa ter pelo menos 45 segundos para gerar trechos 16:9 automáticos'
+                : 'Gerar 2 ou 3 trechos 16:9 automáticos (45 a 90 s)'
+            }
+            className={tlBtn}
+            disabled={!autoWidescreen.running && autoWidescreen.items.length === 0 && (shortBusy || busy || isExportingProject || duration < 45)}
+            onClick={() => openAutomaticCuts('16:9')}
+          >
+            {autoWidescreen.running ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5 text-accent" />
+            )}
+            {!(autoWidescreen.running || widescreenToReview) && (
+              <span className="font-mono text-xs font-semibold xl:hidden">16:9</span>
+            )}
+            <span className={autoWidescreen.running || widescreenToReview ? '' : 'hidden xl:inline'}>
+              {autoWidescreen.running && !autoWidescreen.items.length
+                ? 'Dirigindo 16:9'
+                : autoWidescreen.running
+                  ? `16:9 ${Math.min(autoWidescreen.items.filter((item) => item.status !== 'pending').length || 1, autoWidescreen.items.length)} de ${autoWidescreen.items.length}`
+                  : widescreenToReview
+                    ? `Assistir 16:9 (${widescreenToReview})`
+                    : 'Trechos 16:9 automáticos'}
+            </span>
           </button>
 
           </div>
@@ -3196,9 +3253,22 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         <Button variant="secondary" onClick={()=>setAskShortLanguage(false)}>Cancelar</Button>
         <Button disabled={shortLanguage.saving||!shortLanguage.value?.code} onClick={()=>{setAskShortLanguage(false);void makeShort()}}>Fazer Short</Button>
       </>}><SongLanguageField {...shortLanguage}/></Modal>
-      <AutomaticShortsModal open={automaticShortsOpen} projectId={project.id} timeline={timeline} percent={shortPercent}
-        onClose={()=>setAutomaticShortsOpen(false)}
-        onBegin={async()=>{store.pause();store.clearPlayRange();setShortPercent(0);await flushForExport()}}/>
+      <AutomaticShortsModal
+        open={automaticShortsOpen}
+        projectId={project.id}
+        timeline={timeline}
+        format={automaticShortsFormat}
+        onChangeFormat={setAutomaticShortsFormat}
+        otherFormatRunning={automaticShortsFormat === '16:9' ? autoShorts.running : autoWidescreen.running}
+        percent={shortPercent}
+        onClose={() => setAutomaticShortsOpen(false)}
+        onBegin={async () => {
+          store.pause()
+          store.clearPlayRange()
+          setShortPercent(0)
+          await flushForExport()
+        }}
+      />
 
 
       <ExportModal

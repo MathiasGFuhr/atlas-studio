@@ -43,13 +43,13 @@ export function editorShortSong(project: EditorProject, timeline: EditorTimeline
 }
 
 /** Nomes para o arquivo: um verso do trecho; sem letra, o nome da música. */
-export function editorShortFileNames(project: EditorProject, timeline: EditorTimeline): string[] {
+export function editorShortFileNames(project: EditorProject, timeline: EditorTimeline, fallbackName = 'Short'): string[] {
   const { transcript, songTitle } = editorShortSong(project, timeline)
   const names = shortFileNames(transcript.map((cue) => cue.text))
   if (names.length) return names
   const onScreen = timeline.clips.filter(isTextClip).sort((a, b) => a.start - b.start).map((clip) => clip.text?.title ?? '')
   const fromText = shortFileNames(onScreen)
-  return fromText.length ? fromText : [sanitizeWindowsFolderName(songTitle, 'Short')]
+  return fromText.length ? fromText : [sanitizeWindowsFolderName(songTitle, fallbackName)]
 }
 
 /** Registers the already-rendered MP4, not a second editing/rendering job. */

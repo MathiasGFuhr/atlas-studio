@@ -690,6 +690,8 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       const fullStage=freshJobRef('front')
       if(far&&fullStage)explicitRefs.add(fullStage)
       if(s.track==='band'&&cameraFacesHouse(camera)&&setRef&&houseRef&&explicitRefs.has(setRef)&&explicitRefs.size<3)explicitRefs.add(houseRef)
+      // Com a câmera voltada para o palco, a foto da plateia nunca entra em cenas de cantor ou banda (evita público atrás das costas deles).
+      if((s.track==='singer'||s.track==='band')&&!cameraFacesHouse(camera)&&angle!=='crowd'&&angle!=='edge'&&houseRef)explicitRefs.delete(houseRef)
       // A banda aparece atrás do cantor: sem a prancha e a foto do palco completo, o gerador inventa outros músicos.
       const bandRef=p.automation?.config.withBand===false?undefined:freshJobRef('band')??p.references.find(r=>r.role==='band')?.id
       const withBand=!!bandRef&&!story&&(s.track==='singer'||s.track==='band')&&layout.entities.some(e=>e.kind==='musician')
