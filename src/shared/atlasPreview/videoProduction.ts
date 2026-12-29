@@ -1,5 +1,6 @@
 import { REALISM_MOTION } from './sceneRealism'
 import { buildPreviewComfyPrompt, formerSceneDirection, heldSceneDirections, orbitalSceneDirections } from './comfyPrompt'
+import { stripWardrobeAndIdentityDescriptions } from './referenceConsistency'
 import type { ComfyBatchStatus, ComfyBatchView, ComfyJobStatus, ComfyTiming } from '../comfy'
 import { PREVIEW_TRACKS, selectedImage, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
 import { productionManifest } from './timeline'
@@ -56,8 +57,16 @@ export function fullyCovered(scene:PreviewScene,scenes:PreviewScene[]):boolean {
 export function buildPreviewVideoPrompt(p:PreviewProject,s:PreviewScene,preset?:string):string {
   if(resolvePreviewVideoEngine(s)==='comfy')return buildPreviewComfyPrompt(p,s,preset)
   const camera=p.layouts.find(l=>l.id===s.layoutId)?.cameras.find(c=>c.id===s.cameraId)
-  const motion=s.motion.map(m=>`${m.start.toFixed(2)}–${m.end.toFixed(2)}s: ${m.camera}; ${m.action}`).join('\n')
-  const direction=[s.videoPrompt.trim()||s.imagePrompt.trim()||s.title,motion].filter(Boolean).join('\n')
+  const hasPerformerRef=s.track==='singer'||s.track==='band'||s.referenceIds.some(rid=>{
+    const role=p.references.find(r=>r.id===rid)?.role
+    return role==='singer'||role==='band'
+  })
+  const clean=(text:string)=>stripWardrobeAndIdentityDescriptions(text,{preserveProps:s.track==='broll'&&!hasPerformerRef})
+  const motion=s.motion.map(m=>{
+    const body=[m.camera.trim(),clean(m.action)].filter(Boolean).join('; ')
+    return body?`${m.start.toFixed(2)}–${m.end.toFixed(2)}s: ${body}`:''
+  }).filter(Boolean).join('\n')
+  const direction=[clean(s.videoPrompt.trim()||s.imagePrompt.trim())||s.title,motion].filter(Boolean).join('\n')
   const continuity='Animate the exact approved first frame. Preserve every visible identity, wardrobe, instrument, microphone, stage layout, lighting and spatial relationship. Do not relocate performers or create new people or props. Maintain a continuous shot and follow only the requested camera movement. '+REALISM_MOTION
   return [direction,continuity,s.track==='audience'?'Natural audience reactions timed to the musical energy; no invented dialogue.':s.track==='broll'?'Natural cinematic motion; no invented dialogue.':'',camera?`Starting camera: ${camera.name}.`:''].filter(Boolean).join('\n')
 }

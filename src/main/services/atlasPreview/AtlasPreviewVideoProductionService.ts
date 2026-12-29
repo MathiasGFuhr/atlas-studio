@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
-import { formerComfyPrompt, planPreviewVideos, sameSceneInFormerPrompt, type PreviewComfyProgress, type PreviewVideoAction, type PreviewVideoFile, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
+import { planPreviewVideos, sameSceneInFormerPrompt, type PreviewComfyProgress, type PreviewVideoAction, type PreviewVideoFile, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
 import { countComfyJobs, getBuiltInComfyWorkflow, type ComfyBatchView } from '../../../shared/comfy'
 import { projectTimeline } from '../../../shared/atlasPreview/timeline'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
@@ -101,8 +101,8 @@ function alignEngines(p:PreviewProject,state:PreviewVideoProduction,statuses:Pre
   let changed=false
   for(const s of pending){
     const next=planned.get(s.sceneId)
-    // O texto do ComfyUI foi reescrito: o que ainda não saiu já vai com o novo.
-    if(!next||next.engine===s.engine&&!(s.engine==='comfy'&&formerComfyPrompt(s.prompt)))continue
+    // Reaplica motor e texto atuais em cenas pendentes/falhas para nunca enviar prompt vencido (ex.: câmera ou figurino antigo).
+    if(!next||(next.engine===s.engine&&next.prompt===s.prompt))continue
     s.engine=next.engine;s.prompt=next.prompt
     s.fingerprint=fingerprint(next,next.engine==='comfy'?state.comfySettingsKey:state.flowSettingsKey)
     changed=true
@@ -605,12 +605,10 @@ export async function controlPreviewVideos(id:string,revision:number,action:Prev
         fs.mkdirSync(path.dirname(audio),{recursive:true})
         await runFfmpeg(['-y','-ss',s.start.toFixed(6),'-i',p.masterPath,'-t',(s.end-s.start).toFixed(6),'-vn','-c:a','pcm_s16le',audio])
       }
-      if(formerComfyPrompt(s.prompt)){
-        const fresh=planPreviewVideos(p,state.comfyPreset).scenes.find(x=>x.sceneId===s.sceneId)
-        if(fresh&&fresh.engine==='comfy'){
-          s.prompt=fresh.prompt
-          s.fingerprint=fingerprint(fresh,state.comfySettingsKey)
-        }
+      const fresh=planPreviewVideos(p,state.comfyPreset).scenes.find(x=>x.sceneId===s.sceneId)
+      if(fresh&&fresh.engine==='comfy'){
+        s.prompt=fresh.prompt
+        s.fingerprint=fingerprint(fresh,state.comfySettingsKey)
       }
       const updatedView=comfyQueueService.requeueJobToEnd(state.batch.id,{
         refId:s.sceneId,
