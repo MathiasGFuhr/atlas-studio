@@ -69,6 +69,14 @@ describe('referenceConsistency — herança zero ao trocar referência no iníci
     expect(revised).toContain('Set and scenery: Velódromo')
     expect(revised).toContain('OVERRIDE PREVIOUS REFERENCE:')
     expect(revised).toContain('Director revision note: jaqueta preta de couro sem broche')
+
+    const studioLook =
+      "Professional photorealistic CHARACTER SHEET for Yrsa Hald. Wardrobe reference for one original cinematic live concert. Mood: Intenso. Approved outfit for this performer, reproduce exactly: Sobretudo de lã cinza-tempestade com fecho oxidado. Do NOT copy the clothing worn in the attached official sheet: use it strictly as an immutable reference."
+    const revisedStudio = applyReferenceRevisionNote(studioLook, 'singer', 'manto longo de veludo vinho com cinto de couro')
+    expect(revisedStudio).not.toContain('cinza-tempestade')
+    expect(revisedStudio).toContain('Mood: Intenso')
+    expect(revisedStudio).toContain('Do NOT copy the clothing')
+    expect(revisedStudio).toContain('Director revision note: manto longo de veludo vinho com cinto de couro')
   })
 
   it('limpa cláusulas antigas de paleta/cenário nos prompts de cenas e dependentes afetados', () => {

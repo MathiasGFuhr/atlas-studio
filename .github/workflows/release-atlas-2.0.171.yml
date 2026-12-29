@@ -1,13 +1,13 @@
-name: Validar e publicar Atlas Studio 2.0.170 (Windows)
+name: Validar e publicar Atlas Studio 2.0.171 (Windows)
 
 on:
   push:
     branches:
-      - release/atlas-2.0.170
-      - test/atlas-2.0.170
+      - release/atlas-2.0.171
+      - test/atlas-2.0.171
 
 concurrency:
-  group: atlas-release-2.0.170
+  group: atlas-release-2.0.171
   cancel-in-progress: false
 
 permissions:
@@ -16,7 +16,7 @@ permissions:
 jobs:
   # As 4 partes juntas são a suíte inteira: o Vitest divide todos os arquivos de src entre elas.
   testes:
-    if: github.repository == 'MathiasGFuhr/atlas-studio' && (github.ref == 'refs/heads/release/atlas-2.0.170' || github.ref == 'refs/heads/test/atlas-2.0.170')
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && (github.ref == 'refs/heads/release/atlas-2.0.171' || github.ref == 'refs/heads/test/atlas-2.0.171')
     runs-on: windows-2025
     timeout-minutes: 40
     strategy:
@@ -34,7 +34,7 @@ jobs:
       - name: Conferir versão e instalar dependências
         shell: pwsh
         run: |
-          if ((node -p "require('./package.json').version") -ne '2.0.170') { throw 'Versão inesperada' }
+          if ((node -p "require('./package.json').version") -ne '2.0.171') { throw 'Versão inesperada' }
           npm ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force workspace | Out-Null
@@ -91,7 +91,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows:
-    if: github.repository == 'MathiasGFuhr/atlas-studio' && (github.ref == 'refs/heads/release/atlas-2.0.170' || github.ref == 'refs/heads/test/atlas-2.0.170')
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && (github.ref == 'refs/heads/release/atlas-2.0.171' || github.ref == 'refs/heads/test/atlas-2.0.171')
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -105,11 +105,11 @@ jobs:
       - name: Conferir as notas da versão
         shell: pwsh
         run: |
-          if (Select-String -Path .github/workflows/release-atlas-2.0.170.yml -Pattern 'body=[P]REENCHER' -Quiet) { throw 'Escreva as notas da versão no campo body antes de publicar.' }
+          if (Select-String -Path .github/workflows/release-atlas-2.0.171.yml -Pattern 'body=[P]REENCHER' -Quiet) { throw 'Escreva as notas da versão no campo body antes de publicar.' }
       - name: Conferir versão e instalar dependências
         shell: pwsh
         run: |
-          if ((node -p "require('./package.json').version") -ne '2.0.170') { throw 'Versão inesperada' }
+          if ((node -p "require('./package.json').version") -ne '2.0.171') { throw 'Versão inesperada' }
           npm ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force workspace | Out-Null
@@ -222,7 +222,7 @@ jobs:
       - name: Preservar captura da moldura validada
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: AtlasStudio-2.0.170-moldura
+          name: AtlasStudio-2.0.171-moldura
           path: atlas-window-caption.png
           if-no-files-found: error
           retention-days: 7
@@ -233,12 +233,12 @@ jobs:
           const fs = require('node:fs');
           const crypto = require('node:crypto');
           const yaml = require('js-yaml');
-          const base = 'AtlasStudio-Setup-2.0.170.exe';
+          const base = 'AtlasStudio-Setup-2.0.171.exe';
           const installer = 'release/' + base;
           const manifest = yaml.load(fs.readFileSync('release/latest.yml', 'utf8'));
           const file = manifest.files?.find(f => f.url === base);
           const hash = crypto.createHash('sha512').update(fs.readFileSync(installer)).digest('base64');
-          if (manifest.version !== '2.0.170' || manifest.path !== base || manifest.sha512 !== hash || !file || file.sha512 !== hash || file.size !== fs.statSync(installer).size || fs.statSync(installer + '.blockmap').size <= 0) {
+          if (manifest.version !== '2.0.171' || manifest.path !== base || manifest.sha512 !== hash || !file || file.sha512 !== hash || file.size !== fs.statSync(installer).size || fs.statSync(installer + '.blockmap').size <= 0) {
             throw new Error('Manifesto ou artefatos de atualização inválidos.');
           }
           const config = yaml.load(fs.readFileSync('release/win-unpacked/resources/app-update.yml', 'utf8'));
@@ -258,16 +258,16 @@ jobs:
               throw new Error('Runtime embutido obrigatório ausente no pacote: ' + rel);
             }
           }
-          console.log('Instalador, manifesto, canal estável e runtimes embutidos (FFmpeg + FlowPilot + uv) 2.0.170 verificados.');
+          console.log('Instalador, manifesto, canal estável e runtimes embutidos (FFmpeg + FlowPilot + uv) 2.0.171 verificados.');
           '@ | node
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Preservar instalador validado como artefato de recuperação
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: AtlasStudio-2.0.170-Windows-verificado
+          name: AtlasStudio-2.0.171-Windows-verificado
           path: |
-            release/AtlasStudio-Setup-2.0.170.exe
-            release/AtlasStudio-Setup-2.0.170.exe.blockmap
+            release/AtlasStudio-Setup-2.0.171.exe
+            release/AtlasStudio-Setup-2.0.171.exe.blockmap
             release/latest.yml
           if-no-files-found: error
           retention-days: 7
@@ -276,7 +276,7 @@ jobs:
   # Só começa se as 4 partes dos testes e o instalador passarem.
   publicar:
     needs: [testes, windows]
-    if: github.repository == 'MathiasGFuhr/atlas-studio' && github.ref == 'refs/heads/release/atlas-2.0.170'
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && github.ref == 'refs/heads/release/atlas-2.0.171'
     runs-on: windows-2025
     timeout-minutes: 15
     permissions:
@@ -291,7 +291,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name AtlasStudio-2.0.170-Windows-verificado --dir release
+          gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name AtlasStudio-2.0.171-Windows-verificado --dir release
           if ($LASTEXITCODE -ne 0) { throw 'Falha ao baixar o instalador validado.' }
       - name: Criar release rascunho e publicar somente após conferir os três arquivos
         shell: pwsh
@@ -299,8 +299,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $repo = $env:GITHUB_REPOSITORY
-          $tag = 'v2.0.170'
-          # Validação e promoção exatas da base 2.0.169 (main), que também é a última release publicada.
+          $tag = 'v2.0.171'
+          # Validação e promoção exatas da main atual (00711730) sobre a última release publicada (v2.0.169).
           $headBefore = gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha'
           if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar main.' }
           $latest = gh api "repos/$repo/releases/latest" --jq '.tag_name'
@@ -325,13 +325,13 @@ jobs:
               if (!$draft.isDraft -or $draft.tagName -ne $tag) { throw 'Release não é um rascunho esperado; não modificar.' }
               break
             }
-            gh api --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "name=Atlas Studio 2.0.170" -F draft=true -F prerelease=false -f 'body=Atlas Studio 2.0.170 sobre a base 2.0.169. (1) Show com várias músicas no Atlas Preview: de 2 a 4 músicas do mesmo cantor em um vídeo só, com o mesmo palco, roupa e banda, fade entre as músicas, volume e cor iguais e montagem completa no Editor. (2) Prova antes de gastar: três cenas do refrão em Full HD, com comparação no modo comum, para aprovar antes de gerar o show; a IA confere os vídeos prontos e aponta defeitos. (3) Sete ângulos novos do cantor: de cima, por trás de um primeiro plano, quase do chão, contraluz e de trás com o rosto virado, em todos os clipes; do meio da plateia e na beira do palco, em show e DVD com plateia. A sequência alterna impacto e plano limpo, sem repetir nem cruzar o eixo, sempre com a boca visível. (4) Pausar e continuar o show retoma a música certa. As cenas já criadas não mudam. (5) Cena de B-roll com mais de 8 s não trava mais os vídeos: o Flow gera 8 s e o Atlas estica em câmera lenta até o fim da cena. Nenhum dado de projeto é apagado.' --jq '.id'
+            gh api --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "name=Atlas Studio 2.0.171" -F draft=true -F prerelease=false -f 'body=Atlas Studio 2.0.171 sobre a base 2.0.169 (main 00711730). Reúne: (1) Figurinos autorais e marcantes para todos os cantores e bandas no Atlas Preview e Live Director — isola o histórico de looks estritamente ao mesmo artista, impede contaminação por looks antigos quebrados, preserva o DNA visual das fotos oficiais e dos instrumentos em silhuetas novas, bloqueia automaticamente figurinos genéricos ou caricatos/fora do personagem, amplia o limite da banda (1800 caracteres) e limpa os prompts de estúdio de Look e BandSheet sem vazamento da luz/paleta do palco; (2) Show com várias músicas no Atlas Preview (mesmo palco, figurino e banda, prova antes do gasto, conferência de vídeos e montagem no Editor com nivelamento de volume e cor); (3) 7 novos ângulos de câmera do cantor com sequência cinematográfica sem cruzar o eixo. Nenhum dado de projeto é apagado.' --jq '.id'
             if ($LASTEXITCODE -ne 0) { Start-Sleep -Seconds (5 * ($i + 1)); continue }
             $existing = gh release view $tag --repo $repo --json isDraft,tagName,targetCommitish
             if ($LASTEXITCODE -eq 0) { $draft = $existing | ConvertFrom-Json; break }
           }
           if (!$draft -or !$draft.isDraft -or $draft.tagName -ne $tag) { throw 'GitHub não criou rascunho verificável. Artefato validado preservado.' }
-          $files = @('AtlasStudio-Setup-2.0.170.exe', 'AtlasStudio-Setup-2.0.170.exe.blockmap', 'latest.yml')
+          $files = @('AtlasStudio-Setup-2.0.171.exe', 'AtlasStudio-Setup-2.0.171.exe.blockmap', 'latest.yml')
           $remote = gh release view $tag --repo $repo --json assets | ConvertFrom-Json
           foreach ($file in $files) {
             if ($remote.assets.name -contains $file) { throw "Artefato existente inesperado: $file. Não sobrescrever." }

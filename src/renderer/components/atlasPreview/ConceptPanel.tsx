@@ -22,9 +22,9 @@ function ideaFields(concept: Pick<PreviewConceptState, 'config'>, singer: string
   return [
     { key: 'story', label: 'O que vai acontecer', max: 1500 },
     { key: 'mood', label: 'Sentimento e energia', max: 500 },
-    { key: 'wardrobeSinger', label: `Roupa · ${singer}`, max: 700 },
-    ...(formation === 'duo' ? [{ key: 'wardrobeSecond' as const, label: 'Roupa · segundo cantor', max: 700 }] : []),
-    ...(withBand ? [{ key: 'wardrobeBand' as const, label: 'Roupa · banda', max: 700 }] : []),
+    { key: 'wardrobeSinger', label: `Roupa · ${singer}`, max: 1000 },
+    ...(formation === 'duo' ? [{ key: 'wardrobeSecond' as const, label: 'Roupa · segundo cantor', max: 1000 }] : []),
+    ...(withBand ? [{ key: 'wardrobeBand' as const, label: 'Roupa · banda', max: 1800 }] : []),
     { key: 'scenery', label: 'Cenário', max: 900 },
     { key: 'props', label: 'Microfone e objetos de cena', max: 500 },
     { key: 'lighting', label: 'Luz', max: 500 },
