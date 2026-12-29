@@ -366,6 +366,7 @@ export function registerIpcHandlers(deps: {
   const releaseDeps = { codexService, runtimeManager, claudeService, antigravityService }
   ipcMain.handle(IPC.projects.releaseGet, async (_e, id: string) => (await release()).getRelease(id))
   ipcMain.handle(IPC.projects.releaseTexts, async (_e, id: string, request?: import('../../shared/releasePackage').ReleaseTextsRequest) => (await release()).generateReleaseTexts(id, releaseDeps, request))
+  ipcMain.handle(IPC.projects.releaseSelectTitle, async (_e, id: string, title: string) => (await release()).selectReleaseTitle(id, title))
   ipcMain.handle(IPC.projects.releaseReferences, async (_e, id: string, paths: string[]) => (await release()).setReleaseReferences(id, paths))
   ipcMain.handle(IPC.projects.releaseArt, async (_e, id: string, request: import('../../shared/releasePackage').ReleaseArtRequest) => (await release()).generateReleaseArt(id, request, releaseDeps))
   ipcMain.handle(IPC.projects.releaseUseArt, async (_e, id: string, artId: string) => (await release()).applyReleaseArt(id, artId))

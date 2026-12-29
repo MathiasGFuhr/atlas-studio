@@ -845,6 +845,7 @@ export const IPC = {
     productionCreateFlow: 'projects:productionCreateFlow',
     releaseGet: 'projects:releaseGet',
     releaseTexts: 'projects:releaseTexts',
+    releaseSelectTitle: 'projects:releaseSelectTitle',
     releaseReferences: 'projects:releaseReferences',
     releaseArt: 'projects:releaseArt',
     releaseUseArt: 'projects:releaseUseArt',

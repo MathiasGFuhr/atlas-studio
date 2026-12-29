@@ -28,7 +28,7 @@ import { contentLanguagePromptBlock, resolveContentLanguage } from '../../../sha
 import type { ProductionArtworkKind } from '../../../shared/productionCenter'
 import type { Project } from '../../../shared/types'
 import { RELEASE_ART_SCHEMAS, RELEASE_ART_SIZE, RELEASE_DESCRIPTION_SCHEMA, RELEASE_RESEARCH_SCHEMA, RELEASE_TITLES_SCHEMA, RELEASE_TRANSLATION_SCHEMA, buildReleaseTranslationPrompt, withTranslations, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, buildReleaseTitlesPrompt, composeReleaseDescription, extractDescriptionEditorialSnippet, isReleaseArtActive,
-  normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTitles, releaseImagePrompt,
+  matchReleaseTitle, normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTitles, releaseImagePrompt, selectedReleaseTitle,
   type ReleaseArt, type ReleaseArtRequest, type ReleaseContext, type ReleaseReference, type ReleaseResearch, type ReleaseStage, type ReleaseTexts, type ReleaseTextsRequest, type ReleaseUseResult, type ReleaseView } from '../../../shared/releasePackage'
 
 type State = { texts: ReleaseTexts | null; research: ReleaseResearch | null; rejectedTitles: string[]; rejectedDescriptions?: string[]; art: ReleaseArt[]; references: string[]; flowProjectId: string | null; flowBatchId: string | null }
@@ -183,13 +183,31 @@ function sync(id: string): State {
   if (changed) save(id, state)
   return state
 }
+function savedPublicationTitleOf(project: Project): string {
+  try {
+    const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get('production_center:v1:' + project.id) as { value: string } | undefined
+    const parsed = row ? JSON.parse(row.value) as { publication?: { title?: unknown } } : null
+    const draft = typeof parsed?.publication?.title === 'string' ? parsed.publication.title.trim() : ''
+    if (draft) return draft
+  } catch { /* configuração antiga inválida não interfere no pacote */ }
+  return project.scheduledVideoTitle?.trim() ?? ''
+}
 export const getRelease = (id: string): ReleaseView => view(id, busy.get(id) ?? null)
 function view(id: string, now: Busy | null): ReleaseView {
   const project = requireProject(id), state = sync(id), { artistName, songName } = names(project), links = channelLinksRepository.get(project.channelId)
+  const resolvedTexts = state.texts ? (() => {
+    const { selectedTitle: storedSelected, ...rest } = state.texts
+    const matched = matchReleaseTitle(rest.titles, storedSelected) ?? matchReleaseTitle(rest.titles, savedPublicationTitleOf(project))
+    return {
+      ...rest,
+      ...(matched ? { selectedTitle: matched.title } : {}),
+      // A letra publicada é só a cadastrada; a transcrição automática pode ter erros.
+      description: composeReleaseDescription(rest, { artistName, links, lyrics: project.songLyrics?.trim() ?? '', language: rest.language ?? languageOf(project, recentTitlesOf(project)).contentLanguage }),
+    }
+  })() : null
   return {
     projectId: id, stage: now?.stage ?? null, stageKind: now?.kind ?? null, research: state.research, songName, artistName, links, hasLyrics: Boolean(lyricsOf(project).lyrics), references: references(project, state),
-    // A letra publicada é só a cadastrada; a transcrição automática pode ter erros.
-    texts: state.texts ? { ...state.texts, description: composeReleaseDescription(state.texts, { artistName, links, lyrics: project.songLyrics?.trim() ?? '', language: state.texts.language ?? languageOf(project, recentTitlesOf(project)).contentLanguage }) } : null,
+    texts: resolvedTexts,
     art: state.art.map(({ filePath, prompt: _prompt, ...art }) => ({ ...art, previewUrl: isFile(filePath) ? localImageThumbUrl(filePath, 640) : null })),
   }
 }
@@ -242,20 +260,36 @@ export function generateReleaseTexts(id: string, deps: NeuralChatRuntimeDeps, re
     }
     busy.set(id, { stage: 'description', kind: null })
     const activeTitle = (typeof request?.title === 'string' ? request.title.trim().slice(0, 250) : '')
-      || (descriptionOnly ? productionCenterRepository.snapshot(id).data.publication.title : '')
+      || (descriptionOnly ? productionCenterRepository.snapshot(id).data.publication.title || selectedReleaseTitle(before.texts, savedPublicationTitleOf(project))?.title : '')
       || titles[0]?.title || ''
     const descResult = await runReleaseAi(deps, {
       name: 'release-description', schema: RELEASE_DESCRIPTION_SCHEMA,
       prompt: buildReleaseDescriptionPrompt(input, found, { title: activeTitle, rejectedDescriptions }),
     })
     const descriptionParts = normalizeReleaseDescription(descResult.data)
+    const latest = read(id)
+    const keptSelected = descriptionOnly ? matchReleaseTitle(titles, latest.texts?.selectedTitle)?.title : undefined
     const texts: ReleaseTexts = {
-      titles, ...descriptionParts,
+      titles,
+      ...(keptSelected ? { selectedTitle: keptSelected } : {}),
+      ...descriptionParts,
       language: input.language, provider: descResult.provider || provider, memoriesUsed: input.memoriesUsed, generatedAt: new Date().toISOString(),
     }
-    save(id, { ...read(id), texts, rejectedTitles, rejectedDescriptions })
+    save(id, { ...latest, texts, rejectedTitles, rejectedDescriptions })
     return view(id, null)
   })
+}
+
+export function selectReleaseTitle(id: string, title: string): ReleaseView {
+  requireProject(id)
+  const state = read(id)
+  if (!state.texts?.titles.length) throw new Error('Gere os títulos antes de escolher um.')
+  const matched = matchReleaseTitle(state.texts.titles, title)
+  if (!matched) throw new Error('O título escolhido não está nas sugestões atuais.')
+  if (state.texts.selectedTitle !== matched.title) {
+    save(id, { ...state, texts: { ...state.texts, selectedTitle: matched.title } })
+  }
+  return getRelease(id)
 }
 
 export function setReleaseReferences(id: string, paths: string[]): ReleaseView {
@@ -294,6 +328,16 @@ async function dispatch(project: Project, targets: string[]): Promise<void> {
     }))
     const allRefIds = [...new Set(registeredRefs.map(item => item.id))]
     const singerOnlyRefIds = [...new Set(registeredRefs.filter(item => item.ref.name !== 'Ficha da banda').map(item => item.id))]
+    const saveArtState = () => {
+      const latest = read(id)
+      const byId = new Map(state.art.filter(a => targets.includes(a.id)).map(a => [a.id, a]))
+      save(id, {
+        ...latest,
+        flowProjectId: state.flowProjectId ?? latest.flowProjectId,
+        flowBatchId: state.flowBatchId ?? latest.flowBatchId,
+        art: latest.art.map(a => byId.get(a.id) ?? a),
+      })
+    }
     try {
       for (const art of state.art.filter(a => targets.includes(a.id))) {
         const before = new Set(flowVideoRepository.getBatch(batchId)?.scenes.map(s => s.id))
@@ -306,7 +350,7 @@ async function dispatch(project: Project, targets: string[]): Promise<void> {
           refOverrides: { selectionMode: 'exact', includeIds, excludeIds: [] }, settings: { aspectRatio: art.kind === 'cover' ? '1:1' : '16:9', imageVariants: 1 } })?.scenes.find(s => !before.has(s.id))
         if (!scene) throw new Error('Falha ao reservar a imagem no Flow.')
         art.flowSceneId = scene.id; art.status = 'queued'; delete art.error; delete art.filePath
-        created.push(scene.id); save(id, state)
+        created.push(scene.id); saveArtState()
       }
       await flowVideoQueueService.startBatch(batchId, { onlySceneIds: created, confirmedPaidRun: true, bulk: created.length > 1 })
     } catch (error) {
@@ -316,7 +360,7 @@ async function dispatch(project: Project, targets: string[]): Promise<void> {
         const sent = scene && scene.status !== 'failed' && !(scene.status === 'draft' && !scene.jobs.length)
         art.status = sent ? 'uncertain' : 'failed'; art.error = errorText(error)
       }
-      save(id, state)
+      saveArtState()
       throw error
     }
   } finally { dispatching.delete(id) }
@@ -357,7 +401,7 @@ export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps:
     if (scope !== 'thumbnail' && scope !== 'cover') throw new Error('Escolha gerar thumbs ou capas.')
     if (state.art.some(a => a.kind === scope && (isReleaseArtActive(a.status) || a.status === 'uncertain'))) throw new Error(`Há ${scope === 'cover' ? 'capas' : 'thumbs'} ainda em geração. Aguarde ou gere de novo a que ficou sem confirmação.`)
     const master = await masterPrompt(id, 'thumb'), input = await context(project), thumbs = recentThumbs(project)
-    const title = (typeof request.title === 'string' ? request.title.trim().slice(0, 250) : '') || productionCenterRepository.snapshot(id).data.publication.title || state.texts?.titles[0]?.title || ''
+    const title = (typeof request.title === 'string' ? request.title.trim().slice(0, 250) : '') || productionCenterRepository.snapshot(id).data.publication.title || selectedReleaseTitle(state.texts, savedPublicationTitleOf(project))?.title || ''
     const bandSheet = scope === 'thumbnail' ? references(project, state).find(r => r.name === 'Ficha da banda')?.path ?? null : null
     const { data } = await runReleaseAi(deps, {
       name: scope === 'cover' ? 'release-covers' : 'release-thumbs',

@@ -31,7 +31,7 @@ vi.mock('../media/localImageUrl', () => ({ localImageThumbUrl: (f: string) => 'a
 vi.mock('../quickPrompts/sharedPromptService', () => ({ sharedPromptService: { listShared: async () => ({ items: [] }) } }))
 vi.mock('./releaseAi', () => ({ neuralReleaseMemories: async () => ({ block: 'gosta de títulos curtos', count: 1 }), runReleaseAi: m.ai, verifyYoutubeExamples: m.verify }))
 import { runFfmpeg } from '../audio/ffmpeg'
-import { applyReleaseArt, generateReleaseArt, generateReleaseTexts, getRelease } from './releasePackageService'
+import { applyReleaseArt, generateReleaseArt, generateReleaseTexts, getRelease, selectReleaseTitle } from './releasePackageService'
 
 const deps = {}, consent = { confirmedPaidRun: true, uploadConsent: true }
 const thumbs = { ...consent, scope: 'thumbnail' as const }, coversOnly = { ...consent, scope: 'cover' as const }
@@ -112,6 +112,68 @@ describe('Pacote de lançamento', () => {
     m.ai.mockResolvedValue({ provider: 'Claude', data: { translations: [] } })
     await expect(generateReleaseTexts('m', deps, { scope: 'translation' })).rejects.toThrow(/tradução/)
     expect(getRelease('m').texts).toEqual(after)
+  })
+  it('salva o título escolhido pelo usuário, mantém em recargas, descrição e tradução e reseta ao gerar novos títulos', async () => {
+    await expect(Promise.resolve().then(() => selectReleaseTitle('m', 'Qualquer'))).rejects.toThrow(/Gere os títulos/)
+    const defaultImpl = m.ai.getMockImplementation()!
+    let titleBatch = 0
+    m.ai.mockImplementation(async (d: unknown, r: { name: string }) => {
+      if (r.name === 'release-texts') {
+        titleBatch++
+        return {
+          provider: 'Codex',
+          data: {
+            titles: titleBatch === 1
+              ? [
+                  { title: 'Primeira Opção', angle: 'a', reason: 'r1' },
+                  { title: 'Segunda Opção', angle: 'b', reason: 'r2' },
+                  { title: 'Terceira Opção', angle: 'c', reason: 'r3' },
+                ]
+              : [
+                  { title: 'Novo Título 1', angle: 'a', reason: 'r1' },
+                  { title: 'Novo Título 2', angle: 'b', reason: 'r2' },
+                ],
+          },
+        }
+      }
+      if (r.name === 'release-translation') {
+        return { provider: 'Claude', data: { translations: ['First', 'Second', 'Third'] } }
+      }
+      return defaultImpl(d, r)
+    })
+
+    const initial = await generateReleaseTexts('m', deps)
+    expect(initial.texts?.selectedTitle).toBeUndefined()
+
+    // Fallback para projetos antigos: se a publicação já salvou a segunda opção, ela já vem marcada.
+    m.values.set('production_center:v1:m', JSON.stringify({ publication: { title: 'Segunda Opção' } }))
+    expect(getRelease('m').texts?.selectedTitle).toBe('Segunda Opção')
+
+    // Escolha explícita do usuário persiste e prevalece mesmo se voltar para a primeira opção.
+    const pickedThird = selectReleaseTitle('m', 'Terceira Opção')
+    expect(pickedThird.texts?.selectedTitle).toBe('Terceira Opção')
+    expect(getRelease('m').texts?.selectedTitle).toBe('Terceira Opção')
+
+    // Traduzir títulos e gerar outra descrição preservam o título marcado (e usam ele na descrição).
+    const translated = await generateReleaseTexts('m', deps, { scope: 'translation' })
+    expect(translated.texts?.selectedTitle).toBe('Terceira Opção')
+    m.ai.mockClear()
+    const newDesc = await generateReleaseTexts('m', deps, { scope: 'description' })
+    expect(newDesc.texts?.selectedTitle).toBe('Terceira Opção')
+    expect(m.ai.mock.calls[0]![1].prompt).toContain('Terceira Opção')
+
+    // Escolher explicitamente a primeira opção sobrepõe o fallback salvo na publicação.
+    expect(selectReleaseTitle('m', 'Primeira Opção').texts?.selectedTitle).toBe('Primeira Opção')
+    expect(getRelease('m').texts?.selectedTitle).toBe('Primeira Opção')
+
+    // Título inexistente nas sugestões atuais é recusado sem perder o atual.
+    expect(() => selectReleaseTitle('m', 'Inexistente')).toThrow(/não está nas sugestões/)
+    expect(getRelease('m').texts?.selectedTitle).toBe('Primeira Opção')
+
+    // Buscar outros títulos limpa a seleção antiga para a nova lista começar limpa.
+    const regenerated = await generateReleaseTexts('m', deps)
+    expect(regenerated.texts?.titles.map(t => t.title)).toEqual(['Novo Título 1', 'Novo Título 2'])
+    expect(regenerated.texts?.selectedTitle).toBeUndefined()
   })
   it('não escreve títulos quando a pesquisa não traz vídeos reais', async () => {
     m.verify.mockResolvedValue([example])

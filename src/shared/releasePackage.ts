@@ -33,7 +33,7 @@ export function filledChannelLinks(links: readonly ChannelLink[]): ChannelLink[]
 /** `translation`: só para o usuário ler na tela; nunca vai para os campos do vídeo. Falta em títulos antigos e em português. */
 export type ReleaseTitle = { title: string; angle: string; reason: string; translation?: string }
 /** `description` guarda a abertura; na tela, chega já montada em seções. As partes novas faltam em textos antigos. */
-export type ReleaseTexts = { titles: ReleaseTitle[]; description: string; about?: string; invite?: string; hashtags?: string; language?: string; tags: string; provider: string; memoriesUsed: number; generatedAt: string }
+export type ReleaseTexts = { titles: ReleaseTitle[]; selectedTitle?: string; description: string; about?: string; invite?: string; hashtags?: string; language?: string; tags: string; provider: string; memoriesUsed: number; generatedAt: string }
 /** Vídeos reais, com título e canal lidos do próprio YouTube, e o que a pesquisa aprendeu com eles. */
 export type ReleaseResearchExample = { title: string; channel: string; url: string; why: string }
 export type ReleaseResearch = {
@@ -176,6 +176,26 @@ export function withTranslations(titles: readonly ReleaseTitle[], raw: Record<st
   const list = Array.isArray(raw.translations) ? raw.translations.map(item => text(item, 200)) : []
   if (list.length !== titles.length || list.some(item => !item)) throw new Error('A IA não devolveu a tradução dos títulos. Tente de novo.')
   return titles.map((item, index) => ({ ...item, translation: list[index]! }))
+}
+/** Encontra na lista de sugestões o título correspondente ao texto informado. */
+export function matchReleaseTitle(
+  titles: readonly ReleaseTitle[] | null | undefined,
+  candidate: unknown,
+): ReleaseTitle | undefined {
+  if (!titles?.length || typeof candidate !== 'string') return undefined
+  const clean = candidate.trim()
+  if (!clean) return undefined
+  const key = clean.toLocaleLowerCase()
+  return titles.find(item => item.title === clean) ?? titles.find(item => item.title.trim().toLocaleLowerCase() === key)
+}
+/** Título escolhido pelo usuário entre as sugestões do pacote, com fallback opcional ou primeira opção. */
+export function selectedReleaseTitle(
+  texts: Pick<ReleaseTexts, 'titles' | 'selectedTitle'> | null | undefined,
+  fallbackTitle?: string | null,
+): ReleaseTitle | undefined {
+  const titles = texts?.titles
+  if (!titles?.length) return undefined
+  return matchReleaseTitle(titles, texts?.selectedTitle) ?? matchReleaseTitle(titles, fallbackTitle) ?? titles[0]
 }
 /** Tradução que acrescenta algo: a de um título já em português seria só repetição. */
 export const titleTranslation = (item: ReleaseTitle): string | null => {

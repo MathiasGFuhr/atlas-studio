@@ -369,6 +369,10 @@ export const mockApi = {
       return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
     },
     releaseTexts:async(_id:string,_request?:ReleaseTextsRequest):Promise<ReleaseView>=>{throw new Error('Geração de textos disponível no aplicativo desktop.')},
+    releaseSelectTitle:async(id:string,_title:string):Promise<ReleaseView>=>{
+      const project=projects.find(p=>p.id===id)
+      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
+    },
     releaseReferences:async(_id:string,_paths:string[]):Promise<ReleaseView>=>{throw new Error('Referências disponíveis no aplicativo desktop.')},
     releaseArt:async(_id:string,_request:ReleaseArtRequest):Promise<ReleaseView>=>{throw new Error('Geração de imagens disponível no aplicativo desktop.')},
     releaseUseArt:async(_id:string,_artId:string):Promise<ReleaseUseResult>=>{throw new Error('Arte disponível no aplicativo desktop.')},

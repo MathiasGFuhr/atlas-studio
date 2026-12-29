@@ -253,6 +253,7 @@ const api = {
       ipcRenderer.invoke(IPC.projects.productionImportArt, id, kind, paths) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
     releaseGet: (id: string) => ipcRenderer.invoke(IPC.projects.releaseGet, id) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseTexts: (id: string, request?: import('../shared/releasePackage').ReleaseTextsRequest) => ipcRenderer.invoke(IPC.projects.releaseTexts, id, request) as Promise<import('../shared/releasePackage').ReleaseView>,
+    releaseSelectTitle: (id: string, title: string) => ipcRenderer.invoke(IPC.projects.releaseSelectTitle, id, title) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseReferences: (id: string, paths: string[]) => ipcRenderer.invoke(IPC.projects.releaseReferences, id, paths) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseArt: (id: string, request: import('../shared/releasePackage').ReleaseArtRequest) => ipcRenderer.invoke(IPC.projects.releaseArt, id, request) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseUseArt: (id: string, artId: string) => ipcRenderer.invoke(IPC.projects.releaseUseArt, id, artId) as Promise<import('../shared/releasePackage').ReleaseUseResult>,

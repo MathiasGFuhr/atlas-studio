@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { RELEASE_COVER_RULES, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, extractDescriptionEditorialSnippet, filledChannelLinks, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTexts, canTranslateTitles, normalizeReleaseTitles, releaseImagePrompt, titleTranslation, youtubeVideoId } from './releasePackage'
+import { RELEASE_COVER_RULES, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, extractDescriptionEditorialSnippet, filledChannelLinks, matchReleaseTitle, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTexts, canTranslateTitles, normalizeReleaseTitles, releaseImagePrompt, selectedReleaseTitle, titleTranslation, youtubeVideoId } from './releasePackage'
 
 describe('Links do cantor', () => {
   it('aceita nomes livres, completa https e ignora linhas vazias', () => {
@@ -114,6 +114,23 @@ describe('Textos e pesquisa', () => {
     expect(canTranslateTitles({ titles: [old] })).toBe(true)
     expect(canTranslateTitles({ titles: [old], language: 'pt-BR' })).toBe(false)
     expect(canTranslateTitles({ titles: [{ ...old, translation: '' }], language: 'en' })).toBe(false)
+  })
+  it('resolve o título escolhido respeitando seleção explícita, fallback salvo e primeira opção', () => {
+    const titles = [
+      { title: 'Say It While They\'re Here | STONEHOUND', angle: 'a', reason: 'r1' },
+      { title: 'Who Comes to Mind? — Say It While They\'re Here | STONEHOUND', angle: 'b', reason: 'r2' },
+      { title: 'Words Left Unsaid — Say It While They\'re Here | STONEHOUND', angle: 'c', reason: 'r3' },
+    ]
+    expect(selectedReleaseTitle(null)).toBeUndefined()
+    expect(selectedReleaseTitle({ titles: [] })).toBeUndefined()
+    expect(selectedReleaseTitle({ titles })).toBe(titles[0])
+    expect(selectedReleaseTitle({ titles, selectedTitle: titles[1]!.title })).toBe(titles[1])
+    expect(selectedReleaseTitle({ titles, selectedTitle: '  words left unsaid — say it while they\'re here | stonehound  ' })).toBe(titles[2])
+    expect(selectedReleaseTitle({ titles }, titles[1]!.title)).toBe(titles[1])
+    // Escolha explícita do usuário prevalece sobre o título salvo anteriormente na publicação.
+    expect(selectedReleaseTitle({ titles, selectedTitle: titles[0]!.title }, titles[1]!.title)).toBe(titles[0])
+    expect(selectedReleaseTitle({ titles, selectedTitle: 'Título que não existe mais' })).toBe(titles[0])
+    expect(matchReleaseTitle(titles, 123)).toBeUndefined()
   })
   it('descarta títulos longos e repetidos, tira links inventados e respeita o limite das tags', () => {
     const texts = normalizeReleaseTexts({ titles: [{ title: 'x'.repeat(101) }, { title: 'Bom <título>', angle: 'a', reason: 'b' }, { title: 'bom título' }], hook: 'Ouça em https://falso.com/x agora', about: 'Sobre', invite: '', hashtags: [], tags: Array.from({ length: 90 }, (_, i) => 'tag longa ' + i) })

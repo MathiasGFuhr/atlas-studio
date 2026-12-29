@@ -67,6 +67,11 @@ window.atlas = {
       return structuredClone(snapshot)
     },
     releaseGet:async(id)=>structuredClone(window.testRelease??{projectId:id,songName:project.name,artistName:'Daniel de Jesus',hasLyrics:Boolean(project.songLyrics.trim()),stage:null,stageKind:null,research:null,texts:null,links:[],references:[],art:[]}),
+    releaseSelectTitle:async(_id,title)=>{
+      (window.testSelectedTitles??=[]).push(title)
+      if(window.testRelease?.texts)window.testRelease.texts.selectedTitle=title
+      return structuredClone(window.testRelease)
+    },
     releaseArt:async(id,request)=>{(window.testArtRequests??=[]).push(request);return structuredClone(window.testRelease)},
     openFolder:async(id)=>{window.testOpens.push(id)},
     productionMutate:async(id,action)=>{

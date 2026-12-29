@@ -221,6 +221,44 @@ async function main() {
       assert.equal(await evaluate('window.testArtRequests[0].scope'),scope)
       await waitFor('!document.querySelector("[role=dialog]")')
     }
+    // Escolha do título no Pacote de lançamento permanece marcada ao sair e voltar da aba Publicação.
+    await evaluate(`(()=>{
+      window.testSelectedTitles=[];
+      window.testRelease={
+        projectId:'music-1',songName:'O Céu Não Atrasou',artistName:'Daniel de Jesus',hasLyrics:true,stage:null,stageKind:null,research:null,
+        texts:{
+          titles:[
+            {title:'Primeira Opção | Daniel de Jesus',angle:'Direto',reason:'Motivo 1'},
+            {title:'Segunda Opção — O Céu Não Atrasou | Daniel de Jesus',angle:'Pergunta',reason:'Motivo 2'},
+            {title:'Terceira Opção — O Céu Não Atrasou | Daniel de Jesus',angle:'Tensão',reason:'Motivo 3'},
+          ],
+          description:'Descrição',tags:'gospel',provider:'Codex',memoriesUsed:0,generatedAt:'2026-12-29T10:00:00.000Z',
+        },
+        links:[],references:[],art:[],
+      };
+      return true
+    })()`)
+    await openTab('files')
+    await waitFor('document.body.textContent.includes("Pasta do projeto")')
+    await openTab('publication')
+    await waitFor('document.querySelectorAll("input[type=radio][name=\'release-title-music-1\']").length===3')
+    const checkedIndex=()=>evaluate(`Array.from(document.querySelectorAll("input[type=radio][name='release-title-music-1']")).findIndex(i=>i.checked)`)
+    assert.equal(await checkedIndex(),0)
+    await evaluate(`document.querySelectorAll("input[type=radio][name='release-title-music-1']")[1].click(); true`)
+    await waitFor('window.testSelectedTitles.includes("Segunda Opção — O Céu Não Atrasou | Daniel de Jesus")')
+    assert.equal(await checkedIndex(),1)
+    await openTab('files')
+    await waitFor('document.body.textContent.includes("Pasta do projeto")')
+    await openTab('publication')
+    await waitFor('document.querySelectorAll("input[type=radio][name=\'release-title-music-1\']").length===3')
+    assert.equal(await checkedIndex(),1)
+    await evaluate(`document.querySelectorAll("input[type=radio][name='release-title-music-1']")[2].click(); true`)
+    await waitFor('window.testSelectedTitles.includes("Terceira Opção — O Céu Não Atrasou | Daniel de Jesus")')
+    await openTab('editor')
+    await waitFor('document.body.textContent.includes("Montagens do projeto")')
+    await openTab('publication')
+    await waitFor('document.querySelectorAll("input[type=radio][name=\'release-title-music-1\']").length===3')
+    assert.equal(await checkedIndex(),2)
     await evaluate('delete window.testRelease;true')
     await openTab('files')
     await waitFor('document.body.textContent.includes("Pasta do projeto")')
