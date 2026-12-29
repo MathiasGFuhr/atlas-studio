@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { normalizeShortDirection, reframeMoveFilter, shortVisualClips, textOnAccent } from '../../../shared/editor/shortDirection'
 import { createEmptyTimeline, insertAssetClip } from '../../../shared/editor/timelineOps'
 import type { EditorAsset } from '../../../shared/editor/types'
-import { fitShortRange, resolveDirectedShorts } from './shortDirectorService'
+import { buildShortDirectorPrompt, fitShortRange, resolveDirectedShorts } from './shortDirectorService'
 
 const asset = (id: string) => ({ id, projectId: 'p', kind: 'video', origin: 'file', name: id, sourcePath: id, duration: 10, width: 1920, height: 1080, fps: 24, hasAudio: false }) as unknown as EditorAsset
 let timeline = createEmptyTimeline('16:9')
@@ -52,5 +52,61 @@ describe('direção dos Shorts', () => {
     expect(direction.outro!.accent).toMatch(/^#[0-9a-f]{6}$/)
     expect(textOnAccent('#ffe08a')).toBe('#14100c')
     expect(reframeMoveFilter({ focusX: 0.5, focusY: 0.5, move: 'still' }, 4, 30)).toBe('')
+  })
+
+  it('dirige trechos 16:9 entre 45 e 90 s sem sobreposição, sem cortar verso e sem recorte vertical', () => {
+    let longTimeline = createEmptyTimeline('16:9')
+    for (let i = 0; i < 24; i++) longTimeline = insertAssetClip(longTimeline, asset(`w${i}`), { start: i * 10 }).timeline
+    const longScenes = shortVisualClips(longTimeline)
+    const longCues = Array.from({ length: 48 }, (_, i) => ({ start: i * 5 + 0.2, end: i * 5 + 4.6, text: `Verso completo de número ${i}` }))
+
+    expect(fitShortRange({ start: 22, end: 72 }, longCues, 240, '16:9')).toEqual({ start: 20.05, end: 74.9 })
+    expect(fitShortRange({ start: 210, end: 235 }, longCues, 240, '16:9')).toEqual({ start: 195, end: 240 })
+
+    const prompt = buildShortDirectorPrompt({
+      title: 'Minha Canção',
+      artist: 'Daniel',
+      language: 'pt-BR',
+      total: 240,
+      count: 3,
+      format: '16:9',
+      scenes: longScenes,
+      cues: longCues,
+      markers: [],
+      lyrics: '',
+      used: [],
+      memories: '',
+    })
+    expect(prompt).toContain('16:9')
+    expect(prompt).toContain('45 a 90 s')
+    expect(prompt).toContain('lista vazia []')
+
+    const directed = resolveDirectedShorts({
+      raw: [
+        { start: 10, end: 68, idea: 'Primeiro refrão', hook: 'Ouça essa parte', look: 'warm', shots: [{ scene: 2, focusX: 0.9, focusY: 0.2, move: 'still' }], outro: outro('Primeiro final') },
+        { start: 95, end: 155, idea: 'Ponte intensa', hook: '', look: 'rich', shots: [], outro: outro('Segundo final') },
+        { start: 170, end: 228, idea: 'Clímax final', hook: '', look: 'natural', shots: [], outro: outro('Terceiro final') },
+      ],
+      timeline: longTimeline,
+      count: 3,
+      format: '16:9',
+      scenes: longScenes,
+      cues: longCues,
+      usedHeadlines: [],
+      seed: 0,
+    })
+    expect(directed).toHaveLength(3)
+    for (const [i, item] of directed.entries()) {
+      expect(item.end - item.start).toBeGreaterThanOrEqual(45)
+      expect(item.end - item.start).toBeLessThanOrEqual(90)
+      if (i > 0) expect(item.start).toBeGreaterThanOrEqual(directed[i - 1]!.end - 0.02)
+    }
+    expect(directed[0]!.direction.shots[longScenes[1]!.id]).toEqual({ focusX: 0.5, focusY: 0.5, move: 'still' })
+    expect(new Set(directed.map((s) => s.direction.outro!.layout)).size).toBe(3)
+
+    const fallback = resolveDirectedShorts({ raw: null, timeline: longTimeline, count: 3, format: '16:9', scenes: longScenes, cues: longCues, usedHeadlines: [], seed: 1 })
+    expect(fallback).toHaveLength(3)
+    expect(fallback.every((item) => item.end - item.start >= 45 && item.end - item.start <= 90)).toBe(true)
+    expect(fallback.every((item) => Object.keys(item.direction.shots).length === 0)).toBe(true)
   })
 })

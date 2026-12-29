@@ -128,4 +128,34 @@ describe('conferência da produção automática', () => {
     expect(m.ai.mock.calls[0]![1].provider).toBe('antigravity')
     expect(m.ai.mock.calls[1]![1].provider).toBe('antigravity')
   })
+
+  it('conferência de referências e cenas detecta cantor ou banda de costas para a plateia', async () => {
+    m.ai.mockReset().mockResolvedValue({
+      provider: 'Codex',
+      data: { flags: [{ n: 1, problem: 'backs', note: 'Cantora e banda estão de costas para a plateia atrás deles.', replace: '', with: '' }] },
+    })
+    let k = 0
+    const layout = defaultStage(() => `b${++k}`, ['Clara'], [{ name: 'Léo', instrument: 'Bateria' }])
+    addDetailCameras(layout, true)
+    const close = layout.cameras.find((c) => c.name.startsWith('Close · Clara'))!.id
+    const base = build()
+    const p = {
+      ...base,
+      layouts: [layout],
+      scenes: [{ ...base.scenes[0]!, track: 'singer', layoutId: layout.id, cameraId: close, angle: 'left' }],
+      automation: { ...base.automation!, config: { presentation: 'show', audience: true } },
+    } as unknown as PreviewProject
+    const reviewer = createPreviewImageReviewer({})
+
+    const sceneFlags = await reviewer.scenes(p, p.scenes)
+    expect(sceneFlags).toEqual([{ sceneId: 's1', problem: 'backs', note: 'Cantora e banda estão de costas para a plateia atrás deles.' }])
+    const scenePrompt = m.ai.mock.calls[0]![1].prompt as string
+    expect(scenePrompt).toContain('- backs:')
+    expect(scenePrompt).toContain('PROIBIDO plateia, multidão ou arquibancadas atrás das costas deles')
+
+    m.ai.mockClear()
+    const refFlags = await reviewer.references(p, p.automation!.references)
+    expect(refFlags).toEqual([{ sceneId: 'singer', problem: 'backs', note: 'Cantora e banda estão de costas para a plateia atrás deles.' }])
+    expect(m.ai.mock.calls[0]![1].prompt as string).toContain('- backs:')
+  })
 })

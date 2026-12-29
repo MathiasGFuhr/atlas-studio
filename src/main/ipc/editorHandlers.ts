@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { beginManualObservation, observeCommittedManualEdit } from '../services/neural/NeuralLearningService'
-import { centerShortWatermark, SHORT_NAME_WATERMARK_SCALE } from '../../shared/editor/automaticShorts'
+import { AUTOMATIC_WIDESCREEN_FOLDER_NAME, centerShortWatermark, SHORT_NAME_WATERMARK_SCALE, type AutomaticCutFormat } from '../../shared/editor/automaticShorts'
 import { fitShortCaptions } from '../../shared/shortCaptions'
 import { getUserDataPath } from '../paths'
 import { ensureShortNameWatermarkAsset } from '../services/shorts/shortNameWatermark'
@@ -25,6 +25,7 @@ import { editorShortFileNames, registerEditorShortPublication } from '../service
 import { ensurePublicationProjectForEditor } from '../services/editor/editorPublicationLink'
 import { transcribeLocalAudio } from '../services/shorts/transcribeLocal'
 import {
+  clipEnd,
   extractShortTimeline,
   extractShortTimelineByRange,
   extractTimelineRange,
@@ -36,6 +37,7 @@ import {
   EDITOR_AUDIO_EXTENSIONS,
   EDITOR_IMAGE_EXTENSIONS,
   EDITOR_VIDEO_EXTENSIONS,
+  editorOutputSize,
   formatTimecode,
   isEditorExportResolution,
   type EditorAspect,
@@ -928,14 +930,15 @@ export function registerEditorHandlers(
     throw new Error('Não foi possível encontrar um nome disponível para o Short.')
   }
 
-  const shortPreviews = new Map<string, { projectId: string; timeline: EditorTimeline; path: string }>()
+  const shortPreviews = new Map<string, { projectId: string; timeline: EditorTimeline; path: string; aspect: AutomaticCutFormat }>()
   // Prévias de uma sessão anterior não têm mais como ser aprovadas.
   try { fs.rmSync(shortPreviewFolder(), { recursive: true, force: true }) } catch { /* arquivo em uso: fica para a próxima abertura */ }
 
   ipcMain.handle(IPC.editor.directShorts, async (_e, request: EditorDirectShortsRequest): Promise<DirectShortsResult> => {
     const project = requireProject(request?.projectId)
     const timeline = Array.isArray(request.timeline?.clips) && Array.isArray(request.timeline.tracks) ? request.timeline : project.timeline
-    return directAutomaticShorts({ project, timeline, count: request.count === 2 ? 2 : 3, deps: shortDirectorDeps })
+    const format: AutomaticCutFormat = request.aspect === '16:9' ? '16:9' : '9:16'
+    return directAutomaticShorts({ project, timeline, count: request.count === 2 ? 2 : 3, format, deps: shortDirectorDeps })
   })
 
   ipcMain.handle(IPC.editor.songLanguage, async (_e, projectId: string, choice?: string) => {
@@ -946,15 +949,16 @@ export function registerEditorHandlers(
 
   ipcMain.handle(IPC.editor.approveShort, async (_e, previewId: string): Promise<EditorMakeShortResult> => {
     const preview = shortPreviews.get(previewId)
-    if (!preview || !fs.existsSync(preview.path)) throw new Error('A prévia deste Short não está mais disponível. Gere de novo.')
+    if (!preview || !fs.existsSync(preview.path)) throw new Error('A prévia deste corte não está mais disponível. Gere de novo.')
     const project = requireProject(preview.projectId)
     shortPreviews.delete(previewId)
-    const folder = path.join(resolveEditorDeliveryFolder(project), 'Shorts')
+    const isWidescreen = preview.aspect === '16:9'
+    const folder = path.join(resolveEditorDeliveryFolder(project), isWidescreen ? AUTOMATIC_WIDESCREEN_FOLDER_NAME : 'Shorts')
     let reservedKey: string | null = null
     let outputPath: string
     try {
       fs.mkdirSync(folder, { recursive: true })
-      outputPath = reserveNextShortPath(folder, editorShortFileNames(project, preview.timeline))
+      outputPath = reserveNextShortPath(folder, editorShortFileNames(project, preview.timeline, isWidescreen ? 'Trecho' : 'Short'))
       reservedKey = path.resolve(outputPath).toLowerCase()
       try {
         await fs.promises.rename(preview.path, outputPath)
@@ -976,6 +980,9 @@ export function registerEditorHandlers(
     } finally {
       if (reservedKey) reservedShortPaths.delete(reservedKey)
     }
+    if (isWidescreen) {
+      return { outputPath, publication: null }
+    }
     try {
       return { outputPath, publication: await registerEditorShortPublication(project, preview.timeline, outputPath) }
     } catch (error) {
@@ -994,6 +1001,8 @@ export function registerEditorHandlers(
 
   ipcMain.handle(IPC.editor.makeShort, async (_e, request: EditorMakeShortRequest): Promise<EditorMakeShortResult> => {
     const project = requireProject(request?.projectId)
+    const aspect: AutomaticCutFormat = request?.aspect === '16:9' ? '16:9' : '9:16'
+    const isWidescreen = aspect === '16:9'
     const sourceTimeline = Array.isArray(request?.timeline?.clips) && Array.isArray(request.timeline.tracks) ? request.timeline : project.timeline
     const hasExplicitRange =
       typeof request?.startSec === 'number' &&
@@ -1001,35 +1010,73 @@ export function registerEditorHandlers(
       Number.isFinite(request.startSec) &&
       Number.isFinite(request.endSec)
     const clipIds = Array.isArray(request?.clipIds) ? request.clipIds : []
-    let shortTimeline = hasExplicitRange
-      ? extractShortTimelineByRange(sourceTimeline, request.startSec!, request.endSec!)
-      : extractShortTimeline(sourceTimeline, clipIds)
+    let shortTimeline: EditorTimeline | null
+    if (isWidescreen) {
+      if (hasExplicitRange) {
+        shortTimeline = extractTimelineRange(sourceTimeline, request.startSec!, request.endSec!, {
+          aspect: '16:9',
+          forceMediaCover: false,
+        })
+      } else {
+        const idSet = new Set(clipIds)
+        const selected = sourceTimeline.clips.filter((clip) => idSet.has(clip.id))
+        shortTimeline = selected.length
+          ? extractTimelineRange(
+              sourceTimeline,
+              Math.min(...selected.map((clip) => clip.start)),
+              Math.max(...selected.map((clip) => clipEnd(clip))),
+              { aspect: '16:9', forceMediaCover: false },
+            )
+          : null
+      }
+    } else {
+      shortTimeline = hasExplicitRange
+        ? extractShortTimelineByRange(sourceTimeline, request.startSec!, request.endSec!)
+        : extractShortTimeline(sourceTimeline, clipIds)
+    }
     if (!shortTimeline) {
       throw new Error(
         hasExplicitRange
-          ? 'Nenhum conteúdo ativo encontrado no intervalo selecionado para gerar o Short.'
-          : 'Selecione um trecho válido na timeline para fazer o Short.',
+          ? isWidescreen
+            ? 'Nenhum conteúdo ativo encontrado no intervalo selecionado para gerar o trecho 16:9.'
+            : 'Nenhum conteúdo ativo encontrado no intervalo selecionado para gerar o Short.'
+          : isWidescreen
+            ? 'Selecione um trecho válido na timeline para gerar o trecho 16:9.'
+            : 'Selecione um trecho válido na timeline para fazer o Short.',
       )
     }
-    // Shorts recebem marca central fixa. Não altere as marcas do vídeo horizontal.
-    // Imagem escolhida pelo usuário vence; sem ela, entra o nome do cantor.
-    const ownMark = shortTimeline.watermarks[0]
-    const generated = ownMark && editorRepository.listAssets(project.id).find((a) => a.id === ownMark.assetId)?.name.startsWith("Marca d'água ·")
-    if (ownMark && !generated) shortTimeline = centerShortWatermark(shortTimeline)
-    else {
-      const channelId = editorDeliveryChannel(project)
-      const markPath = randomWatermarkForChannel(channelId)
-      const artist = channelId ? channelRepository.get(channelId)?.name?.trim() : ''
-      if (markPath) {
-        const imported = await importEditorMedia({ projectId: project.id, paths: [markPath], origin: 'file' })
-        const image = imported.assets.find(asset => asset.kind === 'image')
-        if (!image) throw new Error('Não foi possível importar a marca d’água do Short.')
-        shortTimeline = centerShortWatermark(shortTimeline, makeWatermark(image.id))
-      } else if (artist) {
-        const image = await ensureShortNameWatermarkAsset(project.id, artist, path.join(getUserDataPath(), 'shorts', 'marcas'))
-        shortTimeline = centerShortWatermark(shortTimeline, makeWatermark(image.id), SHORT_NAME_WATERMARK_SCALE)
-      } else {
-        throw new Error('Escolha o cantor deste projeto na aba Publicação para o Short sair com a marca d’água.')
+    if (isWidescreen) {
+      // Trechos 16:9 preservam a marca d'água horizontal de canto do clipe (sem forçar marca central).
+      if (!shortTimeline.watermarks.length) {
+        const channelId = editorDeliveryChannel(project)
+        const markPath = randomWatermarkForChannel(channelId)
+        if (markPath) {
+          const imported = await importEditorMedia({ projectId: project.id, paths: [markPath], origin: 'file' })
+          const image = imported.assets.find((asset) => asset.kind === 'image')
+          if (image) shortTimeline = { ...shortTimeline, watermarks: [makeWatermark(image.id)] }
+        }
+      }
+    } else {
+      // Shorts recebem marca central fixa. Não altere as marcas do vídeo horizontal.
+      // Imagem escolhida pelo usuário vence; sem ela, entra o nome do cantor.
+      const ownMark = shortTimeline.watermarks[0]
+      const generated = ownMark && editorRepository.listAssets(project.id).find((a) => a.id === ownMark.assetId)?.name.startsWith("Marca d'água ·")
+      if (ownMark && !generated) shortTimeline = centerShortWatermark(shortTimeline)
+      else {
+        const channelId = editorDeliveryChannel(project)
+        const markPath = randomWatermarkForChannel(channelId)
+        const artist = channelId ? channelRepository.get(channelId)?.name?.trim() : ''
+        if (markPath) {
+          const imported = await importEditorMedia({ projectId: project.id, paths: [markPath], origin: 'file' })
+          const image = imported.assets.find(asset => asset.kind === 'image')
+          if (!image) throw new Error('Não foi possível importar a marca d’água do Short.')
+          shortTimeline = centerShortWatermark(shortTimeline, makeWatermark(image.id))
+        } else if (artist) {
+          const image = await ensureShortNameWatermarkAsset(project.id, artist, path.join(getUserDataPath(), 'shorts', 'marcas'))
+          shortTimeline = centerShortWatermark(shortTimeline, makeWatermark(image.id), SHORT_NAME_WATERMARK_SCALE)
+        } else {
+          throw new Error('Escolha o cantor deste projeto na aba Publicação para o Short sair com a marca d’água.')
+        }
       }
     }
     const direction = request?.direction ? normalizeShortDirection(request.direction) : null
@@ -1037,9 +1084,9 @@ export function registerEditorHandlers(
     shortTimeline = fitShortCaptions(shortTimeline)
     const resolution = isEditorExportResolution(request?.resolution) ? request.resolution : 1080
     const previewId = request?.preview === true ? randomUUID() : null
-    const folder = previewId ? shortPreviewFolder() : path.join(resolveEditorDeliveryFolder(project), 'Shorts')
+    const folder = previewId ? shortPreviewFolder() : path.join(resolveEditorDeliveryFolder(project), isWidescreen ? AUTOMATIC_WIDESCREEN_FOLDER_NAME : 'Shorts')
     fs.mkdirSync(folder, { recursive: true })
-    const targetPath = previewId ? path.join(folder, `${previewId}.mp4`) : reserveNextShortPath(folder, editorShortFileNames(project, shortTimeline))
+    const targetPath = previewId ? path.join(folder, `${previewId}.mp4`) : reserveNextShortPath(folder, editorShortFileNames(project, shortTimeline, isWidescreen ? 'Trecho' : 'Short'))
     const reservedKey = path.resolve(targetPath).toLowerCase()
     const win = getMainWindow()
     const send = (event: Omit<EditorExportProgress, 'projectId' | 'kind'>) => {
@@ -1049,14 +1096,14 @@ export function registerEditorHandlers(
     }
     const outro = request?.includeClosingOutro !== false ? resolveEditorCutOutroContext(project, shortTimeline) : null
     if (outro) assertSongLanguageKnown(outro)
-    send({ stage: 'rendering', percent: 0, message: 'Preparando Short 9:16...' })
+    send({ stage: 'rendering', percent: 0, message: isWidescreen ? 'Preparando trecho 16:9...' : 'Preparando Short 9:16...' })
     const outroLanguage = outro ? { label: contentLanguageLabel(outro.language) } : undefined
     const outroImage = outro && direction?.outro ? path.join(shortPreviewFolder(), `fundo-${randomUUID()}.jpg`) : null
     try {
       if (outro && outroImage && direction?.outro) {
         const clip = shortTimeline.clips.find((item) => item.id === direction.outro!.clipId)
         const asset = clip ? editorRepository.listAssets(project.id).find((item) => item.id === clip.assetId) : null
-        if (clip && asset) await extractShortOutroImage(clip, asset.sourcePath, outroImage).catch((error) => logger.warn('editor.make_short.outro_image_failed', { projectId: project.id, error: String(error) }))
+        if (clip && asset) await extractShortOutroImage(clip, asset.sourcePath, outroImage, editorOutputSize(aspect, resolution)).catch((error) => logger.warn('editor.make_short.outro_image_failed', { projectId: project.id, error: String(error) }))
         outro.directed = { outro: direction.outro, imagePath: outroImage }
       }
       const outputPath = await exportEditorProject({
@@ -1066,14 +1113,17 @@ export function registerEditorHandlers(
         timelineOverride: shortTimeline,
         skipSetLastExport: true,
         endingOutro: outro,
-        onProgress: (percent) => send({ stage: 'rendering', percent, message: `Gerando Short... ${percent}%` }),
+        onProgress: (percent) => send({ stage: 'rendering', percent, message: isWidescreen ? `Gerando trecho 16:9... ${percent}%` : `Gerando Short... ${percent}%` }),
       })
       if (previewId) {
-        shortPreviews.set(previewId, { projectId: project.id, timeline: shortTimeline, path: outputPath })
-        send({ stage: 'done', percent: 100, message: 'Short pronto para assistir.' })
+        shortPreviews.set(previewId, { projectId: project.id, timeline: shortTimeline, path: outputPath, aspect })
+        send({ stage: 'done', percent: 100, message: isWidescreen ? 'Trecho 16:9 pronto para assistir.' : 'Short pronto para assistir.' })
         return { outputPath: '', publication: null, preview: { id: previewId, url: toAtlasMediaUrl(outputPath) }, outroLanguage }
       }
-      send({ stage: 'done', percent: 100, message: 'Short exportado.', outputPath })
+      send({ stage: 'done', percent: 100, message: isWidescreen ? 'Trecho 16:9 exportado.' : 'Short exportado.', outputPath })
+      if (isWidescreen) {
+        return { outputPath, publication: null }
+      }
       try {
         const publication = await registerEditorShortPublication(project, shortTimeline, outputPath)
         return { outputPath, publication }
@@ -1084,7 +1134,7 @@ export function registerEditorHandlers(
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      logger.error('editor.make_short.failed', { projectId: project.id, error: message })
+      logger.error('editor.make_short.failed', { projectId: project.id, aspect, error: message })
       send({ stage: 'failed', percent: null, message })
       throw error
     } finally {

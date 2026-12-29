@@ -420,12 +420,25 @@ describe('escolha do editor junto da escuta e do tipo de clipe', () => {
 describe('ângulos novos na montagem', () => {
   const song = ['Verso', 'Verso', 'Refrão', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão', 'Refrão']
   const sungAngles = (patch: Partial<PreviewAutomaticConfig>) => scenes(song, patch).filter((s) => s.track === 'singer').sort((a, b) => a.start - b.start)
-  it('show e DVD com plateia usam as câmeras de show; os outros clipes, só as que servem a eles', () => {
+  it('show e DVD com plateia usam as câmeras de show sem colocar cantor/banda de costas para a plateia', () => {
     for (const presentation of ['show', 'dvd'] as const) {
       const list = sungAngles({ presentation, audience: true })
-      expect(list.at(-1)!.angle).toBe('turned'); expect(list.at(-1)!.imagePrompt).toMatch(/microphone held in one hand/); expect(list.at(-1)!.imagePrompt).not.toContain('at their exact microphone')
+      expect(list.at(-1)!.angle).toBe('crowd')
+      expect(list.map((s) => s.angle)).not.toContain('turned')
       expect(['backlight', 'crowd', 'through']).toContain(list[0]!.angle)
+      for (const s of list) {
+        expect(s.imagePrompt).toContain('NEVER')
+        expect(s.imagePrompt).not.toContain('Any stands behind the stage')
+      }
     }
+    let rIdx = 0
+    const showLayout = defaultStage(() => `ref-${++rIdx}`, ['Marcos'], [{ name: 'Zé', instrument: 'Violão' }])
+    const refs = referencePlan({ ...config, presentation: 'show', audience: true }, showLayout, null, null, { main: 'ref' })
+    expect(refs.find((r) => r.key === 'stage')!.prompt).toContain('SINGLE-FRONT STAGE ORIENTATION')
+    for (const key of ['front', 'left', 'right']) {
+      expect(refs.find((r) => r.key === key)!.prompt).toContain('PERFORMER ORIENTATION LOCK')
+    }
+    expect(refs.find((r) => r.key === 'rear')!.prompt).toContain('NEVER turn the singer or any band member to face the camera with their backs to the audience')
     for (const patch of [{ presentation: 'clip' }, { presentation: 'studio', audience: false }, { presentation: 'show', audience: false }] as const) {
       const list = sungAngles(patch).map((s) => s.angle)
       expect(list.some((a) => a && SHOT_ANGLES[a].special)).toBe(true); expect(list).not.toContain('crowd'); expect(list).not.toContain('edge')

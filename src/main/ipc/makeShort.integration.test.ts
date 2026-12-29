@@ -157,4 +157,69 @@ describe('Fazer Shorts, do projeto ao arquivo', () => {
     const project = setup(null)
     await expect(handlers.get(IPC.editor.makeShort)!({}, { projectId: project.id, startSec: 1, endSec: 3 })).rejects.toThrow('Escolha o cantor')
   })
+
+  it('Trecho 16:9 automático: dirige entre 45 e 90 s, gera prévia 16:9 e salva em Trechos 16x9 sem cadastrar como Short', async () => {
+    const folder = path.join(root, 'trechos-16x9'); fs.mkdirSync(folder)
+    const channel = channelRepository.create({ name: 'Daniel de Jesus', channelType: 'music', folderPath: folder, language: 'pt-BR' } as never)
+    const source = path.join(root, 'clipe-60s.mp4')
+    execFileSync(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=0x283848:s=640x360:d=60:r=24', '-pix_fmt', 'yuv420p', source])
+    const project = editorRepository.createProject({ name: 'Clipe Horizontal', channelId: channel.id })
+    const asset = editorRepository.createAsset({ projectId: project.id, kind: 'video', origin: 'file', name: 'clipe-60s', sourcePath: source, duration: 60, width: 640, height: 360, fps: 24, hasAudio: false })
+    let timeline = insertAssetClip(createEmptyTimeline('16:9'), asset, { start: 0 }).timeline
+    timeline = insertTextClip(timeline, 'classic-minimal', { start: 4, duration: 10, exactStart: true, title: 'A graça permanece firme sobre nós', subtitle: '' }).timeline
+    editorRepository.updateProject(project.id, { timeline })
+
+    ai.run.mockClear()
+    ai.run.mockResolvedValue(JSON.stringify({
+      shorts: [{
+        start: 2, end: 50, idea: 'Refrão de grande impacto', hook: 'Ouça este refrão', look: 'warm', shots: [],
+        outro: { scene: 1, layout: 'frame', accent: '#e8b765', font: 'serif', eyebrow: 'Clipe oficial', headline: 'Assista ao clipe inteiro', subline: 'Disponível no canal oficial', button: 'Ver completo' },
+      }],
+    }))
+
+    const plan = (await handlers.get(IPC.editor.directShorts)!({}, { projectId: project.id, timeline, count: 2, aspect: '16:9' })) as {
+      source: string
+      shorts: Array<{ start: number; end: number; direction: Record<string, unknown> }>
+    }
+    expect(plan.source).toBe('ai')
+    expect(plan.shorts).toHaveLength(1)
+    expect(plan.shorts[0]!.end - plan.shorts[0]!.start).toBeGreaterThanOrEqual(45)
+    expect(ai.run.mock.calls[0]![0]).toContain('16:9')
+    expect(ai.run.mock.calls[0]![0]).toContain('45 a 90 s')
+
+    const shortsBefore = shortsRepository.list().length
+    const cut = plan.shorts[0]!
+    const previewRes = (await handlers.get(IPC.editor.makeShort)!({}, {
+      projectId: project.id,
+      startSec: cut.start,
+      endSec: cut.start + 4,
+      aspect: '16:9',
+      resolution: 720,
+      preview: true,
+      timeline,
+      direction: cut.direction,
+    })) as { outputPath: string; publication: unknown; preview?: { id: string; url: string }; outroLanguage?: { label: string } }
+    expect(previewRes).toMatchObject({ outputPath: '', publication: null, outroLanguage: { label: 'Português' } })
+    const previewFile = decodeURIComponent(new URL(previewRes.preview!.url).searchParams.get('p')!)
+    expect(fs.statSync(previewFile).size).toBeGreaterThan(5000)
+
+    // Confirma que a saída renderizada é realmente horizontal 16:9 (1280x720 em resolução 720p).
+    const probeFrame = path.join(root, 'trecho-16x9-frame.png')
+    execFileSync(ffmpeg, ['-y', '-v', 'error', '-ss', '1', '-i', previewFile, '-frames:v', '1', probeFrame])
+    const pngHeader = fs.readFileSync(probeFrame)
+    const width = pngHeader.readUInt32BE(16)
+    const height = pngHeader.readUInt32BE(20)
+    expect(width).toBe(1280)
+    expect(height).toBe(720)
+
+    const approved = (await handlers.get(IPC.editor.approveShort)!({}, previewRes.preview!.id)) as { outputPath: string; publication: unknown }
+    expect(approved.publication).toBeNull()
+    expect(path.basename(path.dirname(approved.outputPath))).toBe('Trechos 16x9')
+    expect(path.basename(approved.outputPath)).toBe('A graça permanece firme sobre nós.mp4')
+    expect(fs.existsSync(approved.outputPath)).toBe(true)
+    expect(fs.existsSync(previewFile)).toBe(false)
+    expect(shortsRepository.list().length).toBe(shortsBefore)
+    expect(editorRepository.getProject(project.id)!.lastExportPath).toBeNull()
+    expect(editorRepository.listAssets(project.id).map((a) => a.name)).not.toContain('Marca do Short · Daniel de Jesus')
+  }, 90_000)
 })

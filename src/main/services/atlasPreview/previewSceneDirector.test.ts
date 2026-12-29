@@ -278,17 +278,23 @@ describe('palco de longe', () => {
 })
 
 describe('ângulos de show na escrita', () => {
-  it('a IA sabe o que está em volta da câmera, e só esses ângulos aceitam plateia de costas ou câmera por trás', async () => {
+  it('a IA sabe o que está em volta da câmera, bloqueia plateia atrás do cantor/banda e só aceita primeiro plano em crowd/edge', async () => {
     const scenes = skeleton()
     answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => good(scenes[i], i)) } }))
     await writePreviewScenes({ project, scenes, config, layout })
     const prompt = m.ai.mock.calls[0][1].prompt as string
-    expect(prompt).toContain('head turned back over that shoulder'); expect(prompt).toContain('CÂMERAS ESPECIAIS')
+    expect(prompt).toContain('down among the fans'); expect(prompt).toContain('CÂMERAS ESPECIAIS')
+    expect(prompt).toContain('PROIBIDO colocar cantora, cantor ou banda de costas para a plateia')
     const singer = scenes.find((s) => s.spec.track === 'singer')!
+    const band = scenes.find((s) => s.spec.track === 'band')!
     const check = (angle: 'left' | 'turned' | 'crowd' | 'backlight', shot: string) => rejectWrittenScene({ ...singer, spec: { ...singer.spec, angle } }, { track: 'singer', title: 'x', shot, motion: 'Slow lateral drift', musician: '' }, [], ['Marcos'], musicians)
     const behind = 'Chest-up shot from behind the shoulder, face turned back and singing, crowd glowing beyond'
     expect(check('turned', behind)).toBeNull(); expect(check('left', behind)).toContain('cantor cantando fica de perto')
+    expect(check('left', 'Three-quarter 75mm close-up of the singer at the mic, massive stadium crowd cheering behind her')).toContain('nunca coloque plateia')
+    expect(check('left', 'Three-quarter 75mm close-up of the singer at the mic as the audience waves')).toContain('não cite plateia')
     expect(check('crowd', 'Chest-up shot past fans seen from behind, silhouettes of raised hands along the bottom edge')).toBeNull()
+    expect(check('crowd', 'Chest-up shot past raised hands, packed bleachers and crowd cheering behind the singer')).toContain('nunca coloque plateia')
+    expect(rejectWrittenScene({ ...band, spec: { ...band.spec, angle: 'left' } }, { track: 'band', title: 'x', shot: 'Three-quarter 75mm shot of the guitarist on stage with packed crowd in the background behind him', motion: 'Slow drift', musician: musicians[0]! }, [], ['Marcos'], musicians)).toContain('nunca coloque plateia')
     expect(check('backlight', 'Chest-up shot, the singer is a dark silhouette against the lights')).toContain('cantor cantando fica de perto')
     expect(check('turned', 'Full-body shot from behind the shoulder, face turned back and singing to us')).toContain('cantor cantando fica de perto')
   })

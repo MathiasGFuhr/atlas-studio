@@ -31,9 +31,9 @@ const ANGLES: Record<ShotFunction, readonly ShotAngle[]> = {
   peak: ['low', 'medium', 'long', 'floor', 'crowd', 'backlight'],
   rest: ['long', 'profile', 'left', 'turned', 'backlight', 'edge'],
 }
-/** O show abre com impacto e fecha com o cantor diante da multidão. */
+/** O show abre com impacto e fecha com o cantor diante da plateia (nunca de costas para o público). */
 const OPENERS: readonly ShotAngle[] = ['backlight', 'crowd', 'through']
-const CLOSER: ShotAngle = 'turned'
+const CLOSER: ShotAngle = 'crowd'
 /** Plano de frente que cabe depois de qualquer outro. */
 const NEUTRAL: readonly ShotAngle[] = ['long', 'medium', 'low']
 const maxUses = (angle: ShotAngle) => (!SHOT_ANGLES[angle].special ? Infinity : angle === 'edge' ? 1 : 2)
@@ -46,10 +46,11 @@ function angleSequence(beats: readonly ShotBeat[], kinds: readonly ShotFunction[
   const list: ShotAngle[] = [], used = new Map<ShotAngle, number>()
   const count = (angle: ShotAngle) => used.get(angle) ?? 0
   const turnOf = (salt: string, length: number) => seedHash(seed + salt) % length
-  const closes = (i: number) => crowd && i === beats.length - 1 && i > 0 && !beats[i]!.together
+  const closes = (i: number) => crowd && i === beats.length - 1 && i > 0
   beats.forEach((beat, i) => {
     const previous = list[i - 1], kind = kinds[i]!
-    const fits = (angle: ShotAngle) => (crowd || !SHOT_ANGLES[angle].audience) && !(beat.together && HIDES_PARTNER.includes(angle)) && count(angle) < maxUses(angle) && cuts(previous, angle)
+    // Em show com plateia, `turned` (foto reversa + rosto de frente) faz o gerador virar cantor e banda de costas para o público.
+    const fits = (angle: ShotAngle) => (crowd || !SHOT_ANGLES[angle].audience) && !(crowd && angle === 'turned') && !(beat.together && HIDES_PARTNER.includes(angle)) && count(angle) < maxUses(angle) && cuts(previous, angle)
       // Um plano de impacto que volta logo perde a força.
       && !(SHOT_ANGLES[angle].special && list.slice(-3).includes(angle)) && !(angle === CLOSER && closes(beats.length - 1) && beats.length - 1 - i <= 3 && i < beats.length - 1)
       // A última cena já tem dono: a penúltima prepara o corte para ela, e uma vaga fica guardada.

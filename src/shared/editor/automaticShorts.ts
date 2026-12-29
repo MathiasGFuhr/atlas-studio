@@ -14,6 +14,25 @@ export function centerShortWatermark(timeline: EditorTimeline, replacement?: Edi
   return { ...timeline, watermarks: [{ ...mark, corner:'center', opacity:SHORT_WATERMARK_OPACITY, scale, margin:0, animation:{ ...EDITOR_DEFAULT_CLIP_ANIMATION } }] }
 }
 
+export type AutomaticCutFormat = '9:16' | '16:9'
+export const AUTOMATIC_WIDESCREEN_FOLDER_NAME = 'Trechos 16x9'
+
+export type AutomaticCutBounds = {
+  minUsable: number
+  minSec: number
+  maxSec: number
+  preferMin: number
+  preferMax: number
+  localTarget: number
+  stepSec: number
+}
+
+export function automaticCutBounds(format: AutomaticCutFormat = '9:16'): AutomaticCutBounds {
+  return format === '16:9'
+    ? { minUsable: 45, minSec: 45, maxSec: 90, preferMin: 50, preferMax: 75, localTarget: 75, stepSec: 5 }
+    : { minUsable: 12, minSec: 14, maxSec: 45, preferMin: 18, preferMax: 32, localTarget: 30, stepSec: 3 }
+}
+
 export type AutomaticShortRange = { start:number; end:number; score:number }
 type Segment = { start:number; end:number }
 function overlap(a:Segment,b:Segment) { return Math.max(0,Math.min(a.end,b.end)-Math.max(a.start,b.start)) }
@@ -35,8 +54,9 @@ function rangeCoverage(timeline:EditorTimeline) {
   return {unresolved,visible}
 }
 /** O trecho escolhido pela IA segue a mesma exigência: imagem real em praticamente todo ele. */
-export function isAutomaticShortRangeUsable(timeline:EditorTimeline,range:Segment):boolean {
-  if(!(range.end-range.start>=11.9))return false
+export function isAutomaticShortRangeUsable(timeline:EditorTimeline,range:Segment,format:AutomaticCutFormat='9:16'):boolean {
+  const {minUsable}=automaticCutBounds(format)
+  if(!(range.end-range.start>=minUsable-0.1))return false
   const {unresolved,visible}=rangeCoverage(timeline)
   if(unresolved.some(u=>overlap(u,range)>0.001))return false
   return visible.reduce((n,s)=>n+overlap(s,range),0)/(range.end-range.start)>=0.98
@@ -45,24 +65,25 @@ export function isAutomaticShortRangeUsable(timeline:EditorTimeline,range:Segmen
 /** Seleção determinística e sem sobreposição, espalhada pela música, com preferência por imagem real.
  *  A análise de áudio/música e a timeline existente são preservadas, sem nova transcrição.
  */
-export function planAutomaticShorts(timeline:EditorTimeline,requested:2|3):AutomaticShortRange[] {
+export function planAutomaticShorts(timeline:EditorTimeline,requested:2|3,format:AutomaticCutFormat='9:16'):AutomaticShortRange[] {
+  const {minUsable,localTarget,stepSec}=automaticCutBounds(format)
   const total=timelineDuration(timeline)
-  if(!Number.isFinite(total)||total<12)return []
+  if(!Number.isFinite(total)||total<minUsable)return []
   const {unresolved,visible}=rangeCoverage(timeline)
   if(!visible.length)return []
-  const count=Math.min(requested,Math.floor(total/12))
+  const count=Math.min(requested,Math.floor(total/minUsable))
   if(count<1)return []
-  const length=Math.min(30,Math.floor(total/count))
+  const length=Math.min(localTarget,Math.floor(total/count))
   const fps=Math.max(1,timeline.fps||30)
   const snap=(n:number)=>Math.round(n*fps)/fps
   const result:AutomaticShortRange[]=[]
   for(let i=0;i<count;i++){
     const lo=i*total/count, hi=(i+1)*total/count
     let best:AutomaticShortRange|undefined
-    const lengths=new Set<number>([length,12])
-    for(let n=length-3;n>=12;n-=3)lengths.add(n)
+    const lengths=new Set<number>([length,minUsable])
+    for(let n=length-stepSec;n>=minUsable;n-=stepSec)lengths.add(n)
     const markers=(timeline.musicalCuts??[]).filter(m=>m.kind==='section'||m.kind==='vocal_entry')
-    // Prefer a longer complete excerpt, but do not render unresolved or black sections just to reach 30s.
+    // Prefer a longer complete excerpt, but do not render unresolved or black sections just to reach the target length.
     for(const seconds of [...lengths].sort((a,b)=>b-a)){
       const maxStart=hi-seconds
       if(maxStart<lo-0.001)continue
@@ -72,7 +93,7 @@ export function planAutomaticShorts(timeline:EditorTimeline,requested:2|3):Autom
       for(const m of markers)if(m.timeSec>=lo&&m.timeSec<=maxStart)starts.add(m.timeSec)
       for(const raw of starts){
         const start=Math.max(lo,Math.min(maxStart,snap(raw))),end=Math.min(hi,start+seconds)
-        if(end-start<11.9||unresolved.some(u=>overlap(u,{start,end})>0.001))continue
+        if(end-start<minUsable-0.1||unresolved.some(u=>overlap(u,{start,end})>0.001))continue
         const coverage=visible.reduce((n,s)=>n+overlap(s,{start,end}),0)/(end-start)
         if(coverage<0.98)continue
         const edgePenalty=(start<2?0.03:0)+(end>total-2?0.03:0)

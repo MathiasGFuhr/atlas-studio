@@ -85,10 +85,11 @@ describe('sequência profissional, no show e nos clipes', () => {
       for (const a of new Set(list.filter(special))) expect(list.filter((x) => x === a).length).toBeLessThanOrEqual(a === 'edge' ? 1 : 2)
     }
   })
-  it('o show abre e fecha com ângulo de show, e mostra vários deles', () => {
+  it('o show abre e fecha com ângulo de show, mostra vários deles e nunca usa turned com plateia', () => {
     for (const seed of seeds) {
       const list = angles(seed, true)
-      expect(['backlight', 'crowd', 'through']).toContain(list[0]); expect(list.at(-1)).toBe('turned')
+      expect(['backlight', 'crowd', 'through']).toContain(list[0]); expect(list.at(-1)).toBe('crowd')
+      expect(list).not.toContain('turned')
       expect(list.filter(special).length).toBeGreaterThanOrEqual(7); expect(new Set(list.filter(special)).size).toBeGreaterThanOrEqual(5)
     }
     expect(new Set(seeds.map((s) => angles(s, true)[0])).size).toBe(3)
@@ -101,10 +102,10 @@ describe('sequência profissional, no show e nos clipes', () => {
     }
     expect(new Set(seeds.flatMap((s) => angles(s, false)).filter(special))).toEqual(new Set(['high', 'through', 'floor', 'backlight', 'turned']))
   })
-  it('a beira do palco fica no trecho íntimo ou no fim, e a plateia no refrão, no clímax ou na abertura', () => {
+  it('a beira do palco fica no trecho íntimo ou no fim, e a plateia no refrão, no clímax, na abertura ou no encerramento', () => {
     for (const seed of seeds) angles(seed, true).forEach((a, i) => {
       if (a === 'edge') expect(['intro', 'verse', 'outro']).toContain(long[i]!.trigger)
-      if (a === 'crowd' && i) expect(['chorus', 'climax']).toContain(long[i]!.trigger)
+      if (a === 'crowd' && i && i < long.length - 1) expect(['chorus', 'climax']).toContain(long[i]!.trigger)
     })
   })
   it('com os dois juntos, nenhum ângulo esconde um deles', () => {

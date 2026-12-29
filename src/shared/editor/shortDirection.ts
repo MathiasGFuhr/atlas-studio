@@ -1,6 +1,7 @@
 import type { EditorClip, EditorTimeline } from './types'
 import { EDITOR_DEFAULT_CLIP_ANIMATION } from './types'
 import { clipDuration, clipEnd, insertTextClip, isEffectClip, isMotionTextClip, isPlaceholderClip, isTextClip } from './timelineOps'
+import { layoutShortCaption } from '../shortCaptions'
 
 export const SHORT_MOVES = ['still', 'push', 'pull', 'punch'] as const
 export const SHORT_LOOKS = ['natural', 'warm', 'cool', 'rich', 'soft'] as const
@@ -112,14 +113,29 @@ export function shortVisualClips(timeline: EditorTimeline): EditorClip[] {
     .sort((a, b) => a.start - b.start)
 }
 
-/** Aplica a direção só na montagem temporária do Short. A montagem do usuário não muda. */
+/** Aplica a direção só na montagem temporária do corte. A montagem do usuário não muda. */
 export function applyShortDirection(timeline: EditorTimeline, direction: ShortDirection): EditorTimeline {
   const media = new Set(shortVisualClips(timeline).map((clip) => clip.id))
   const grade = LOOK_GRADE[direction.look]
+  const isWidescreen = timeline.aspect === '16:9'
   let next: EditorTimeline = {
     ...timeline,
     clips: timeline.clips.map((clip) => {
-      const shot = media.has(clip.id) && clip.fit === 'cover' ? direction.shots[clip.id] : undefined
+      if (!media.has(clip.id)) return clip
+      const rawShot = direction.shots[clip.id]
+      if (isWidescreen) {
+        // No 16:9 o quadro horizontal é preservado inteiro; só entra o look de cor e eventual movimento central se cover.
+        const moveOnly = clip.fit === 'cover' && rawShot && rawShot.move !== 'still'
+          ? { focusX: 0.5, focusY: 0.5, move: rawShot.move }
+          : undefined
+        if (!moveOnly && (!grade || clip.colorGrade)) return clip
+        return {
+          ...clip,
+          ...(moveOnly ? { reframe: moveOnly } : {}),
+          ...(grade && !clip.colorGrade ? { colorGrade: { ...grade } } : {}),
+        }
+      }
+      const shot = clip.fit === 'cover' ? rawShot : undefined
       if (!shot) return clip
       return { ...clip, reframe: shot, ...(grade && !clip.colorGrade ? { colorGrade: { ...grade } } : {}) }
     }),
@@ -128,7 +144,16 @@ export function applyShortDirection(timeline: EditorTimeline, direction: ShortDi
   // Um título que o usuário já colocou na abertura vale mais que a frase da IA.
   const occupied = timeline.clips.some((clip) => isTextClip(clip) && clip.start < HOOK_END && clipEnd(clip) > 0 && (isMotionTextClip(clip) || (clip.text?.yPercent ?? 50) < 62))
   if (!direction.hook || occupied) return next
-  const inserted = insertTextClip(next, 'classic-minimal', { start: 0.1, duration: HOOK_END - 0.1, exactStart: true, forceNewTrack: true, title: direction.hook, subtitle: '' })
+  const fontFamily = direction.outro?.font === 'serif' ? 'Georgia, serif' : '"Segoe UI", Helvetica, sans-serif'
+  const widescreenHook = isWidescreen ? layoutShortCaption(direction.hook, { width: 1920, height: 1080 }, fontFamily) : null
+  const inserted = insertTextClip(next, 'classic-minimal', {
+    start: 0.1,
+    duration: HOOK_END - 0.1,
+    exactStart: true,
+    forceNewTrack: true,
+    title: widescreenHook?.lines.length ? widescreenHook.lines.join('\n') : direction.hook,
+    subtitle: '',
+  })
   if (!inserted.clipId) return next
   next = {
     ...inserted.timeline,
@@ -142,14 +167,16 @@ export function applyShortDirection(timeline: EditorTimeline, direction: ShortDi
             text: {
               ...clip.text,
               xPercent: 50,
-              yPercent: 18,
+              yPercent: isWidescreen ? 16 : 18,
               align: 'center' as const,
+              ...(isWidescreen ? { shortCaption: true } : {}),
               titleStyle: {
-                fontFamily: direction.outro?.font === 'serif' ? 'Georgia, serif' : '"Segoe UI", Helvetica, sans-serif',
+                fontFamily,
                 fontWeight: 700,
                 color: direction.outro?.accent ?? '#ffffff',
                 letterSpacing: '0em',
                 textTransform: 'none' as const,
+                ...(widescreenHook?.fontPx ? { fontSizePercent: (widescreenHook.fontPx / 1080) * 100 } : {}),
               },
             },
           }

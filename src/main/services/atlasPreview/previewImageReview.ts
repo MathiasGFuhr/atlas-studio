@@ -12,7 +12,7 @@ import { runReleaseAi } from '../production/releaseAi'
 import { DEFAULT_FIX, FRAME_PROBLEMS, type FrameFlag, type FrameLookalikes, type FrameProblem, type PreviewImageReview } from '../../../shared/atlasPreview/imageReview'
 import { displayImage, type PreviewAiProvider, type PreviewProject, type PreviewReference, type PreviewReferenceJob, type PreviewScene } from '../../../shared/atlasPreview/contracts'
 import { angleSurroundings, sceneAngle, sceneCamera, SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
-import { projectEntities } from '../../../shared/atlasPreview/stageGeometry'
+import { cameraFacesHouse, projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { tellsStory } from '../../../shared/atlasPreview/presentations'
 import { isReferenceDependentStale, replaceSupersededReferences } from '../../../shared/atlasPreview/referenceConsistency'
 
@@ -140,6 +140,7 @@ export async function reviewFramesWithAi(
 - band: músicos ou instrumentos diferentes dos da referência, a mais ou repetidos;
 - place: outro lugar, outro palco ou outra hora do dia em relação à referência de cenário;
 - position: alguém fora do palco, cantor ou músico no meio do público ou com público entre ele e a banda, ou trocado de lado em relação à posição pedida (diferença pequena é normal);
+- backs: CRÍTICO em cenas de cantor ou banda com plateia — o cantor ou qualquer músico da banda aparece de costas para a plateia/público (rosto ou peito virado para a câmera enquanto multidão, plateia, arquibancadas ou assentos aparecem atrás das costas deles). Em cena frontal ou três quartos de cantor/banda, atrás das costas deles só pode haver o fundo do palco, equipamentos e luzes, NUNCA a plateia;
 - script: a imagem não mostra a pessoa, o objeto ou a ação principal do texto pedido;
 - pose: corpo rígido, sorriso de propaganda ou gesto que ninguém faz;
 - mouth: cena de canto com a boca coberta, de costas ou longe demais para sincronizar os lábios;
@@ -163,14 +164,20 @@ function framePositions(p: PreviewProject, scene: PreviewScene): string {
   const layout = p.layouts.find((l) => l.id === scene.layoutId), camera = layout && sceneCamera(layout, scene)
   if (!layout || !camera) return ''
   const angle = sceneAngle(layout, scene)
+  const hasAudience = p.automation?.config.audience ?? layout.entities.some((e) => e.kind === 'audience')
+  const orientation = hasAudience && !cameraFacesHouse(camera)
+    ? angle === 'crowd' || angle === 'edge'
+      ? 'cantor e banda virados para a plateia (plateia só na borda inferior à frente; PROIBIDO plateia ou arquibancadas atrás das costas deles)'
+      : 'cantor e banda virados para a plateia (plateia fora do quadro atrás da câmera; PROIBIDO plateia, multidão ou arquibancadas atrás das costas deles)'
+    : ''
   const asked = angle && SHOT_ANGLES[angle].special && scene.track === 'singer'
     ? `câmera de propósito ${SHOT_ANGLES[angle].label}: ${angleSurroundings(angle, false, layout.entities.some((e) => e.kind === 'musician'), layout.entities.some((e) => e.kind === 'audience'))} Isto foi pedido e não é defeito; o rosto e a boca precisam estar visíveis` : ''
-  if (angle === 'edge') return asked
+  if (angle === 'edge') return [asked, orientation].filter(Boolean).join('; ')
   const places = projectEntities(layout, camera)
     .filter((e) => ['singer', 'musician'].includes(e.entity.kind) && e.base.x >= 0 && e.base.x <= 1)
     .sort((a, b) => a.base.x - b.base.x)
     .map((e) => `${e.entity.name} a ${Math.round(e.base.x * 100)}% da esquerda`).join('; ')
-  return [asked, places].filter(Boolean).join('; ')
+  return [asked, places, orientation].filter(Boolean).join('; ')
 }
 
 function reviewFrames(p: PreviewProject, scenes: readonly PreviewScene[]): ReviewFrame[] {
@@ -239,6 +246,7 @@ export function createPreviewImageReviewer(deps: NeuralChatRuntimeDeps): Preview
 - band: músico ou instrumento a mais, faltando ou trocado;
 - place: outro lugar em relação ao cenário comparado;
 - position: pessoas fora do palco ou trocadas de lado em relação ao texto pedido;
+- backs: CRÍTICO em cenário/palco vazio ou palco completo (frontal, lateral esquerda, lateral direita) — aparece plateia, multidão, arquibancadas ou assentos atrás do palco ou atrás das costas do cantor/banda, ou cantor/banda virados de costas para a plateia (na foto reversa, eles ficam de costas para a câmera olhando para a plateia à frente, nunca virados de frente para a câmera com o público nas costas);
 - script: falta o assunto principal pedido, ou aparece gente onde o cenário deveria estar vazio;
 - anatomy: mãos, membros, microfone ou instrumento deformados.`,
           ANSWER_RULES,
