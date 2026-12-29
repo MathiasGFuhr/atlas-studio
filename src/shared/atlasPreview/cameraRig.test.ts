@@ -50,7 +50,7 @@ describe('câmera do palco', () => {
     expect(() => StageLayoutSchema.parse({ ...l, cameras: [wide, shot] })).not.toThrow()
   })
   it('reconhece o instrumento pelo nome, sem confundir violão com violino nem guitarra com guitar', () => {
-    const names = { 'Zé · Violão acústico': 'guitar', 'Bia · Violino': 'violin', 'Rui · Baixo elétrico': 'electric', 'Lia · Guitarra': 'electric', 'Ana · Sanfona': 'accordion', 'Léo · Bateria': 'drums', 'Caio · Teclado': 'keys', 'Bruno · Viola caipira': 'guitar', 'Marcos Lima': null }
+    const names = { 'Zé · Violão acústico': 'guitar', 'Bia · Violino': 'violin', 'Rui · Baixo elétrico': 'electric', 'Lia · Guitarra': 'electric', 'Ana · Sanfona': 'accordion', 'Léo · Bateria': 'drums', 'Hank · Bateria acústica com surdo e tambores': 'drums', 'Eirik · Tambor de moldura nórdico': 'percussion', 'Liv · Tagelharpa nórdica': 'violin', 'Harald · Lira nórdica': 'guitar', 'Caio · Teclado': 'keys', 'Bruno · Viola caipira': 'guitar', 'Marcos Lima': null }
     for (const [name, kind] of Object.entries(names)) expect([name, instrumentOf(name)]).toEqual([name, kind])
   })
 })

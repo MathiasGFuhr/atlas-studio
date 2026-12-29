@@ -1,5 +1,5 @@
 import { REALISM_MOTION } from './sceneRealism'
-import { buildPreviewComfyPrompt, formerSceneDirection, heldSceneDirections } from './comfyPrompt'
+import { buildPreviewComfyPrompt, formerSceneDirection, heldSceneDirections, orbitalSceneDirections } from './comfyPrompt'
 import type { ComfyBatchStatus, ComfyBatchView, ComfyJobStatus, ComfyTiming } from '../comfy'
 import { PREVIEW_TRACKS, selectedImage, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
 import { productionManifest } from './timeline'
@@ -62,13 +62,16 @@ export function buildPreviewVideoPrompt(p:PreviewProject,s:PreviewScene,preset?:
   return [direction,continuity,s.track==='audience'?'Natural audience reactions timed to the musical energy; no invented dialogue.':s.track==='broll'?'Natural cinematic motion; no invented dialogue.':'',camera?`Starting camera: ${camera.name}.`:''].filter(Boolean).join('\n')
 }
 
-/** Marcas dos textos do ComfyUI anteriores: o longo, até a 2.0.139; o que levava a câmera até a boca do cantor, até a 2.0.160; e o que parava a câmera, na 2.0.161. */
+/** Marcas dos textos do ComfyUI anteriores: o longo (até 2.0.139), o de zoom na boca (até 2.0.160), o de câmera parada (2.0.161) e o de órbita no cantor / banda sem variação (até 2.0.176). */
 const LONG_COMFY_PROMPT='Animate the exact approved first frame. Preserve every visible identity'
 const ZOOM_COMFY_PROMPT='Animate the exact approved first frame in one continuous shot'
 const STILL_COMFY_PROMPT='Bring the supplied opening frame to life in one continuous take'
-export const formerComfyPrompt=(prompt:string)=>[LONG_COMFY_PROMPT,ZOOM_COMFY_PROMPT,STILL_COMFY_PROMPT].some(mark=>prompt.includes(mark))
+const ORBITAL_SINGER_COMFY_PROMPT='filmed by a camera that is always gently moving.'
+const LEGACY_BAND_CONTACT_PROMPT='The hands stay in real contact with the instrument for the whole shot.'
+export const formerComfyPrompt=(prompt:string)=>[LONG_COMFY_PROMPT,ZOOM_COMFY_PROMPT,STILL_COMFY_PROMPT,ORBITAL_SINGER_COMFY_PROMPT,LEGACY_BAND_CONTACT_PROMPT].some(mark=>prompt.includes(mark))
 /** O vídeo foi feito com o texto antigo desta mesma cena? Então a mudança é só do Atlas e não justifica pagar outra geração. */
 export function sameSceneInFormerPrompt(p:PreviewProject,prompt:string,s:PreviewScene):boolean {
+  if(prompt.includes(ORBITAL_SINGER_COMFY_PROMPT)||prompt.includes(LEGACY_BAND_CONTACT_PROMPT))return orbitalSceneDirections(p,s).some(text=>prompt.includes(text))
   if(prompt.includes(STILL_COMFY_PROMPT))return heldSceneDirections(p,s).some(text=>prompt.includes(text))
   if(prompt.includes(ZOOM_COMFY_PROMPT))return prompt.includes(formerSceneDirection(p,s))
   const motion=s.motion.map(m=>`${m.start.toFixed(2)}–${m.end.toFixed(2)}s: ${m.camera}; ${m.action}`).join('\n')

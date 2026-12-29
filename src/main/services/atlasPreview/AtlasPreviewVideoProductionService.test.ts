@@ -307,7 +307,7 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     }
     const singer=async(revision:number)=>(await preparePreviewVideos('preview',revision)).scenes.find(s=>s.sceneId==='cantor')!
     await save({status:'failed'})
-    expect((await singer(1)).prompt).toContain('the same size in the picture')
+    expect((await singer(1)).prompt).toContain('full head, face and shoulders comfortably framed')
     await save({status:'ready',video:{path:sourceVideo,url:'u',duration:8,width:1600,height:896,fps:30}})
     mock.p.revision=mock.p.approvedRevision=2
     expect(await singer(2)).toMatchObject({status:'ready',prompt:former})
@@ -329,6 +329,27 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     mock.p.revision=mock.p.approvedRevision=2
     expect(await singer(2)).toMatchObject({status:'ready',prompt:former})
     mock.p.revision=mock.p.approvedRevision=3;mock.p.scenes[0].videoPrompt='He turns to the band'
+    expect((await singer(3)).status).toBe('waiting')
+  })
+  it('o texto orbital da 2.0.162–2.0.176 é trocado no que espera ou falhou e preserva vídeos já prontos',async()=>{
+    const file=path.join(mock.root,'video-production','state.json')
+    mock.p.scenes[0].videoPrompt='Short arc around the performer as he tilts his chin.'
+    const former='One continuous take that starts on the supplied opening frame, filmed by a camera that is always gently moving.\nVOCAL PERFORMANCE PRIORITY: x.\nCamera: a slow arc curves a few degrees from left to right around the singer, the background turning gently behind, always at the same distance from the singer.\nThe supplied opening frame comes to life in one continuous take: the same faces.'
+    const save=async(patch:object)=>{
+      const state=(await preparePreviewVideos('preview',1))!
+      Object.assign(state.scenes.find(s=>s.sceneId==='cantor')!,{prompt:former,fingerprint:'antigo',...patch})
+      fs.writeFileSync(file,JSON.stringify(state))
+    }
+    const singer=async(revision:number)=>(await preparePreviewVideos('preview',revision)).scenes.find(s=>s.sceneId==='cantor')!
+    await save({status:'waiting'})
+    const upgraded=await singer(1)
+    expect(upgraded.prompt).not.toContain('filmed by a camera that is always gently moving.')
+    expect(upgraded.prompt).not.toMatch(/\barc\b|orbit|turning gently behind/i)
+    expect(upgraded.prompt).toContain('He tilts his chin.')
+    await save({status:'ready',video:{path:sourceVideo,url:'u',duration:8,width:1600,height:896,fps:30}})
+    mock.p.revision=mock.p.approvedRevision=2
+    expect(await singer(2)).toMatchObject({status:'ready',prompt:former})
+    mock.p.revision=mock.p.approvedRevision=3;mock.p.scenes[0].videoPrompt='He leans forward calmly'
     expect((await singer(3)).status).toBe('waiting')
   })
   it('does not initiate a second engine when the approved revision changes during production',async()=>{

@@ -71,15 +71,75 @@ function angleSequence(beats: readonly ShotBeat[], kinds: readonly ShotFunction[
 /** Nos momentos grandes o cantor aparece dentro da banda, não sozinho no vazio. */
 const BAND_CONTEXT = ['band soft in the background behind the shoulders', 'one musician of the band softly visible beside them', 'band and stage lights in soft bokeh behind']
 
-/** Câmera sempre em movimento e sempre à mesma distância: aproximar levava o vídeo a um close da boca. */
-const CALM = ['Slow lateral drift', 'Slow floating Steadicam move', 'Very slow arc around the performer']
-const STEADY = ['Subtle lateral slide', 'Short arc around the performer', 'Slow crane rise beside the performer']
-const DRIVEN = ['Confident lateral slide', 'Confident arc around the performer', 'Confident crane rise beside the performer']
-const PULSING = ['Living handheld with a clear rhythmic pulse', 'Quick lateral slide', 'Energetic arc around the performer']
+/** Câmera viva, cinematográfica e realista para cantor/cantora: inclui dolly-in e pull-back controlados, sem órbita/arco em volta do rosto. */
+const CALM = [
+  'Slow controlled dolly-in gliding forward a few centimeters during the phrase',
+  'Gentle handheld camera breathing organically with the slow vocal phrase',
+  'Smooth vertical crane descent settling softly to eye level',
+  'Measured dolly-out easing back a few centimeters as the phrase breathes',
+  'Fluid Steadicam float gliding gently forward with subtle vertical poise',
+  'Slow vertical crane rise lifting from chest height to eye level',
+  'Restrained straight slider glide along the front plane',
+]
+const STEADY = [
+  'Measured dolly-in easing forward a few centimeters as the tension builds',
+  'Organic handheld camera breathing naturally with the rhythm',
+  'Smooth vertical crane rise lifting cleanly from chest to eye level',
+  'Gentle pull-back opening a few centimeters around the singer',
+  'Fluid Steadicam push-and-lift floating smoothly into the line',
+  'Poised vertical crane descent settling gently with the phrase',
+  'Subtle straight slider track across the front plane',
+]
+const DRIVEN = [
+  'Confident controlled push-in tightening a few centimeters on the vocal swell',
+  'Measured pull-back opening subtly as the chorus lifts',
+  'Confident live-concert handheld camera riding the groove',
+  'Confident vertical crane lift rising smoothly with the chorus energy',
+  'Fluid Steadicam push-and-lift carrying the chorus momentum forward',
+  'Responsive handheld shoulder-rig sway leaning into the beat',
+  'Controlled vertical crane descent settling firmly into the phrasing',
+]
+const PULSING = [
+  'Dynamic controlled push-in leaning a few centimeters into the chorus peak',
+  'Living handheld camera with energetic live-concert pulse on the beat',
+  'Confident pull-back opening cleanly as the peak explodes',
+  'Energetic vertical crane lift rising smoothly with the vocal power',
+  'Responsive handheld shoulder-rig sway pulsing tightly with the music',
+  'Dynamic Steadicam forward-lift riding the chorus rhythm',
+  'Decisive vertical crane descent dropping cleanly to eye level on the accent',
+]
 
-/** Onde um arco esconderia a boca ou poria a mão de alguém na frente dela. */
+/** Movimentos adequados aos ângulos especiais: vivos e cinematográficos, sem órbita ao redor do rosto. */
 const MOVES_FOR: Partial<Record<ShotAngle, string>> = {
-  through: 'Slow lateral drift', turned: 'Subtle lateral slide', crowd: 'Living handheld with a gentle rhythmic pulse', edge: 'Slow floating Steadicam move', floor: 'Slow lateral drift at floor height',
+  through: 'Slow controlled dolly-in gliding a few centimeters past the soft foreground edge',
+  turned: 'Smooth vertical crane rise lifting gently while keeping the face clear over the shoulder',
+  crowd: 'Living handheld camera pulsing organically with the crowd energy',
+  edge: 'Fluid Steadicam glide easing softly forward along the stage front',
+  floor: 'Confident vertical crane lift rising smoothly from low floor height',
+}
+
+type BandMoveEntry = { family: string; calm: string; driven: string }
+/** Repertório cinematográfico e realista para a banda: dolly-in/out controlados, grua vertical, handheld ao vivo, Steadicam diagonal, tilt heroico e trilho reto. */
+const BAND_MOVE_FAMILIES: readonly BandMoveEntry[] = [
+  { family: 'push', calm: 'Slow controlled dolly-in pushing gently toward the working hands and instrument', driven: 'Confident controlled push-in driving toward the hands as the riff intensifies' },
+  { family: 'rise', calm: 'Smooth vertical crane rise sweeping from the instrument up to the musician focused face', driven: 'Dynamic vertical crane lift surging from the working hands up to the player expression' },
+  { family: 'handheld', calm: 'Intimate live-concert handheld camera breathing closely with the pocket groove', driven: 'Energetic live-concert handheld camera pulsing tightly with the beat and accents' },
+  { family: 'pull', calm: 'Measured dolly-out easing back from the instrument to reveal the upper-body groove', driven: 'Confident pull-back opening from the working hands to the musician full stage energy' },
+  { family: 'lower', calm: 'Poised vertical crane descent gliding from the musician expression down to the hands', driven: 'Decisive crane drop sweeping cleanly from the player gaze onto the striking hands' },
+  { family: 'diagonal', calm: 'Fluid diagonal Steadicam sweep pushing subtly forward across the instrument', driven: 'Dynamic diagonal Steadicam push-sweep surging across the instrument with live momentum' },
+  { family: 'tilt', calm: 'Low-angle camera gliding gently forward while tilting up into the musical phrase', driven: 'Heroic low-angle upward tilt pushing subtly forward as the musician leans into the accent' },
+  { family: 'slide', calm: 'Clean straight slider track gliding smoothly along the instrument with subtle forward poise', driven: 'Crisp straight slider push-track moving decisively along the instrument on the beat' },
+]
+
+function singerMoveFamily(move: string): string {
+  if (/dolly-in|push-in|push-and-lift|forward-lift/i.test(move)) return /steadicam/i.test(move) ? 'float' : 'push'
+  if (/dolly-out|pull-back/i.test(move)) return 'pull'
+  if (/crane descent|jib drop/i.test(move)) return 'lower'
+  if (/crane|lift|rise/i.test(move)) return 'rise'
+  if (/shoulder-rig|sway/i.test(move)) return 'sway'
+  if (/handheld/i.test(move)) return 'handheld'
+  if (/steadicam|float/i.test(move)) return 'float'
+  return 'slide'
 }
 
 const LIGHTS = [
@@ -104,11 +164,35 @@ function movements(kind: ShotFunction, bpm: number | null): string[] {
   return fast ? PULSING : DRIVEN
 }
 
+/** Movimentos de câmera variados para a banda: nunca repete a mesma família em cenas vizinhas. */
+export function bandMovements(
+  beats: readonly { trigger?: string | null }[],
+  options: { seed: string; bpm: number | null },
+): string[] {
+  const fast = (options.bpm ?? 0) >= 118
+  const used = new Map<string, number>()
+  let previous = ''
+  const offset = seedHash(options.seed + ':band-moves') % BAND_MOVE_FAMILIES.length
+  const rotated = [...BAND_MOVE_FAMILIES.slice(offset), ...BAND_MOVE_FAMILIES.slice(0, offset)]
+  return beats.map((beat) => {
+    const kind = TRIGGER_FUNCTION[beat.trigger ?? ''] ?? 'turn'
+    const energetic = fast || kind === 'lift' || kind === 'peak'
+    const choice = [...rotated]
+      .filter((entry) => entry.family !== previous)
+      .sort((a, b) => (used.get(a.family) ?? 0) - (used.get(b.family) ?? 0))[0] ?? rotated[0]!
+    previous = choice.family
+    used.set(choice.family, (used.get(choice.family) ?? 0) + 1)
+    return energetic ? choice.driven : choice.calm
+  })
+}
+
 export function singerShots(
   beats: readonly ShotBeat[],
   options: { seed: string; bpm: number | null; withBand: boolean; lightFromIdea: boolean; crowd?: boolean },
 ): SingerShot[] {
   const uses = new Map<ShotFunction, number>()
+  const moveUses = new Map<string, number>()
+  let prevMoveFamily = ''
   const kinds = beats.map((beat) => TRIGGER_FUNCTION[beat.trigger ?? ''] ?? 'intimate')
   const angles = angleSequence(beats, kinds, options.seed, Boolean(options.crowd))
   return kinds.map((kind, i) => {
@@ -118,12 +202,25 @@ export function singerShots(
     const angle = angles[i]!
     let framing = SHOT_ANGLES[angle].shot
     if (options.withBand && (kind === 'lift' || kind === 'peak')) framing += `, ${pick(BAND_CONTEXT, 'band')}`
+    const pool = movements(kind, options.bpm)
+    const start = (seedHash(options.seed + kind + ':movement') + use) % pool.length
+    const rotated = [...pool.slice(start), ...pool.slice(0, start)]
+    const preferred = MOVES_FOR[angle]
+    const movement = preferred && singerMoveFamily(preferred) !== prevMoveFamily
+      ? preferred
+      : [...rotated]
+        .filter((m) => singerMoveFamily(m) !== prevMoveFamily)
+        .sort((a, b) => (moveUses.get(singerMoveFamily(a)) ?? 0) - (moveUses.get(singerMoveFamily(b)) ?? 0))[0]
+      ?? rotated[0]!
+    const family = singerMoveFamily(movement)
+    prevMoveFamily = family
+    moveUses.set(family, (moveUses.get(family) ?? 0) + 1)
     return {
       kind,
       purpose: PURPOSE[kind],
       angle,
       framing,
-      movement: MOVES_FOR[angle] ?? pick(movements(kind, options.bpm), kind + ':movement'),
+      movement,
       // Uma luz por função em cada clipe: a cena muda junto com a música, sem piscar entre planos iguais.
       light: options.lightFromIdea || angle === 'backlight' ? '' : LIGHTS[seedHash(options.seed + 'light:' + kind) % LIGHTS.length]!,
     }

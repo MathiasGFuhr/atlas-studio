@@ -40,6 +40,7 @@ const FROM_AFAR = /\b(extreme wide|wide|distant|distance|far|afar|aerial|long sh
 const FAR = /\b(wide shot|long shot|full[- ]body|full[- ]length|silhouettes?|from behind|back to (the )?camera|rear view)\b/i
 const CROWD_WORDS = /\b(crowds?|audiences?|spectators?|fans?|bleachers?|grandstands?|seating|stadium (?:seats?|tiers?|stands?)|amphitheater (?:seats?|tiers?|crowd)|balcon(?:y|ies))\b/i
 const CROWD_BEHIND = /(?:\b(?:crowds?|audiences?|spectators?|fans?|bleachers?|grandstands?|stands|seating|tiers?|balcon(?:y|ies))\b[^.]{0,55}\b(?:behind\s+(?:the\s+|her\b|him\b|them\b|their\b|singer|vocalist|performer|band|musician|stage)|in\s+the\s+background|background|backdrop|beyond\s+(?:the\s+|her\b|him\b|them\b|singer|performer|band))\b|\b(?:behind\s+(?:the\s+|her\b|him\b|them\b|their\b|singer|vocalist|performer|band|musician|stage)|in\s+the\s+background|background|backdrop)\b[^.]{0,55}\b(?:crowds?|audiences?|spectators?|fans?|bleachers?|grandstands?|stands|seating|tiers?|balcon(?:y|ies))\b|\bbacks?\s+to\s+(?:the\s+)?(?:crowd|audience)\b)/i
+const ORBITAL_MOTION = /\b(?:orbit\w*|arc(?:s|ing)?|circl\w*|curv\w*\s+around|revolv\w*|wrap\w*\s+around)\b/i
 
 /** Câmera por trás ou no meio do público: aqui falar de costas e de vultos é o plano pedido. */
 const FAR_ANYWHERE = /\b(wide shot|long shot|full[- ]body|full[- ]length|back to (the )?camera|rear view)\b/i
@@ -68,6 +69,7 @@ export function rejectWrittenScene(scene: AutomaticScene, written: WrittenScene,
     if (mentionsSinger(all, other, mine)) return `nesta cena quem aparece cantando é só ${mine}`
   }
   if (written.track === 'singer' && farFor(scene).test(body)) return 'cantor cantando fica de perto, da cintura para cima, com a boca visível'
+  if (written.track === 'singer' && ORBITAL_MOTION.test(written.motion)) return 'no cantor/cantora evite movimento orbital, arco ou câmera circulando em volta do rosto; use câmera na mão orgânica, grua vertical suave, Steadicam flutuante ou deslize reto discreto'
   if ((written.track === 'singer' || written.track === 'band') && scene.spec.angle !== 'turned') {
     const allowsForegroundCrowd = written.track === 'singer' && (scene.spec.angle === 'crowd' || scene.spec.angle === 'edge')
     if (CROWD_BEHIND.test(body)) return 'nunca coloque plateia, arquibancadas ou assentos atrás do cantor ou da banda (eles nunca ficam de costas para a plateia); atrás deles fica só o fundo do palco e luzes'
@@ -91,7 +93,7 @@ function describeScene(scene: AutomaticScene, n: number, singers: readonly strin
     spec.role ? `função: ${spec.role}` : '',
     spec.angle ? `câmera${spec.track === 'broll' || spec.track === 'audience' ? ', se virar banda' : ''}: ${SHOT_ANGLES[spec.angle].shot}` : '',
     spec.track === 'singer' && SHOT_ANGLES[spec.angle ?? 'long'].special ? `em volta: ${angleSurroundings(spec.angle, place.story, place.band, place.crowd)}` : '',
-    spec.track === 'singer' ? `movimento: ${spec.motion}` : '',
+    spec.track === 'singer' || spec.track === 'band' ? `movimento: ${spec.motion}` : '',
     spec.voice ? `quem canta: ${spec.voice === 'both' ? 'os dois juntos' : singers[spec.voice === 'primary' ? 0 : 1]}` : '',
     spec.lyric && spec.crowdOnly ? `o público canta: "${spec.lyric.slice(0, 260)}"` : spec.lyric ? `canta: "${spec.lyric.slice(0, 260)}"` : '',
     around ? `letra ouvida aqui e ao redor: "${around}"` : '',
@@ -158,7 +160,7 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
     `ANTES DE ESCREVER, decida em silêncio a assinatura deste vídeo: que história a letra conta, que lugares, objetos e gestos concretos ela cita, que luz real existe ali e que jeito de filmar combina só com esta música. Todas as cenas seguem essa assinatura. Teste cada cena: se ela serviria igual em outro clipe, troque por algo que só faz sentido nesta letra.`,
     `COMO ESCREVER CADA CENA:
 - title: nome curto em português. shot: um único plano fotográfico em inglês, de 30 a 70 palavras, com enquadramento, lente, o que a pessoa ou o objeto faz, expressão, luz e um detalhe concreto. motion: em inglês, um movimento de câmera e o que se mexe, possível dentro da duração da cena.
-- MOVIMENTO DE CÂMERA profissional em todas as cenas: a câmera nunca fica parada, travada no tripé nem só trocando o foco. Escolha um movimento de equipamento de cinema (slider, travelling, arco curto, grua, Steadicam ou câmera na mão viva), curto e contínuo, com ritmo tirado da música, e varie entre cenas vizinhas. Nas cenas de singer, a câmera se move sempre à mesma distância do cantor: nunca aproxime, dê zoom ou termine em close.
+- MOVIMENTO DE CÂMERA cinematográfico, vivo e realista em todas as cenas: a câmera nunca fica parada, travada no tripé nem só trocando o foco. Em cenas de singer, PROIBIDO movimento orbital, arco ou câmera circulando em volta do rosto; use movimentos reais de cinema e DVD de show — incluindo aproximação lenta e controlada (dolly-in / push-in de poucos centímetros, mantendo cabeça, rosto e ombros inteiros no quadro sem cortar para close extremo na boca), recuo suave (dolly-out / pull-back), subida ou descida vertical de grua/jib, Steadicam fluido com avanço sutil, câmera na mão orgânica respirando no pulso da música e balanço de ombro ao vivo — seguindo o "movimento" da cena e variando também o gesto físico do cantor em cada corte (inclinação de cabeça/ombro, respiração, mão, olhar, postura). Em cenas de band, siga o "movimento" variado da cena e NUNCA repita slider lateral em todas: alterne dolly-in/push-in controlado nas mãos e instrumento, pull-back revelando o groove do corpo, subida de grua das mãos ao rosto, descida de grua do rosto às mãos, câmera na mão enérgica no pulso da batida, travessia diagonal de Steadicam com avanço suave e inclinação baixa heroica para cima, sempre com um gesto concreto diferente do músico tocando.
 - Cada cena nasce do que a letra e a música fazem naquele trecho. Se a letra traz uma imagem, traduza em gesto, olhar, luz ou objeto; não ilustre ao pé da letra.
 - Pense na sequência: varie distância focal, gesto, luz, primeiro plano e movimento entre cenas vizinhas, e cresça e descanse junto com a música. Nenhuma cena pode parecer cópia de outra.
 ${story ? '' : `- Cenas do cantor trazem "função", tirada da parte da música: cumpra a função com o gesto, o olhar e a luz que a letra daquele trecho pede.\n`}- CÂMERA: cenas de singer e band já vêm com "câmera" (lado, altura, lente e tamanho do plano), como numa gravação com várias câmeras. Comece o shot por ela e não a troque: nunca escreva outra lente, outro lado, "frontal" ou medidas em metros. Seu trabalho é o que acontece no quadro: gesto, respiração, olhar, peso do corpo, primeiro plano e luz.

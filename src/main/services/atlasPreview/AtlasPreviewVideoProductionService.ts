@@ -605,6 +605,13 @@ export async function controlPreviewVideos(id:string,revision:number,action:Prev
         fs.mkdirSync(path.dirname(audio),{recursive:true})
         await runFfmpeg(['-y','-ss',s.start.toFixed(6),'-i',p.masterPath,'-t',(s.end-s.start).toFixed(6),'-vn','-c:a','pcm_s16le',audio])
       }
+      if(formerComfyPrompt(s.prompt)){
+        const fresh=planPreviewVideos(p,state.comfyPreset).scenes.find(x=>x.sceneId===s.sceneId)
+        if(fresh&&fresh.engine==='comfy'){
+          s.prompt=fresh.prompt
+          s.fingerprint=fingerprint(fresh,state.comfySettingsKey)
+        }
+      }
       const updatedView=comfyQueueService.requeueJobToEnd(state.batch.id,{
         refId:s.sceneId,
         sceneNumber:s.number,
