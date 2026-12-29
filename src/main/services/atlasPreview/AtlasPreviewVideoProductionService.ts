@@ -325,12 +325,19 @@ const visibleScenes=(state:PreviewVideoProduction)=>state.scenes.filter(s=>s.sta
 const readyScenes=(state:PreviewVideoProduction)=>state.scenes.filter(s=>s.status==='ready'&&s.video&&exists(s.video.path))
 const editorName=(p:PreviewProject,state:PreviewVideoProduction)=>`Atlas Preview · ${p.name} · ${p.id.slice(0,8)} R${state.revision} V${state.deliveryNumber}`
 
-/** Acrescenta clipes sem mexer nos que já existem; se o lugar estiver ocupado, usa uma faixa própria. */
-function appendClips(timeline:EditorTimeline,incoming:EditorClip[],tracks:EditorTimeline['tracks']):EditorTimeline{
+/** Acrescenta clipes sem mexer nos que já existem; para cenas refeitas no mesmo lote, atualiza a mídia no lugar. */
+function appendClips(timeline:EditorTimeline,incoming:EditorClip[],tracks:EditorTimeline['tracks'],replaceIds?:ReadonlySet<string>):EditorTimeline{
   const next={...timeline,tracks:[...timeline.tracks],clips:[...timeline.clips]}
   const end=(c:EditorClip)=>c.start+c.outPoint-c.inPoint
   for(const c of incoming){
-    if(next.clips.some(x=>x.id===c.id))continue
+    const existingIndex=next.clips.findIndex(x=>x.id===c.id)
+    if(existingIndex>=0){
+      if(replaceIds?.has(c.id)){
+        const prev=next.clips[existingIndex]!
+        next.clips[existingIndex]={...prev,assetId:c.assetId,sourceDuration:c.sourceDuration}
+      }
+      continue
+    }
     const busy=next.clips.some(x=>x.trackId===c.trackId&&x.start<end(c)-1e-3&&end(x)>c.start+1e-3)
     const base=tracks.find(t=>t.id===c.trackId)!
     const trackId=busy?c.trackId+'-novas':c.trackId
@@ -380,16 +387,21 @@ async function deliver(p:PreviewProject,state:PreviewVideoProduction){
     })
     const current=editorRepository.getProject(editor.id)
     if(!current||first&&current.timeline.clips.length)throw new Error('A timeline de destino foi alterada. Nenhuma edição manual foi sobrescrita.')
+    const replaceIds=new Set(state.editorReplaceSceneIds??[])
     let timeline:EditorTimeline
     if(first){
       timeline=addPreviewCaptions({...data.timeline,clips,tracks:[CAPTION_TRACK,...data.timeline.tracks]},p.captions,p.duration)
-    }else timeline=appendClips(current.timeline,clips,data.timeline.tracks)
-    const original=first?timeline:appendClips(editorRepository.getAiOriginalTimeline(editor.id)??current.timeline,clips,data.timeline.tracks)
+    }else timeline=appendClips(current.timeline,clips,data.timeline.tracks,replaceIds)
+    const original=first?timeline:appendClips(editorRepository.getAiOriginalTimeline(editor.id)??current.timeline,clips,data.timeline.tracks,replaceIds)
     const updated=editorRepository.updateProject(editor.id,{timeline,expectedVersion:current.timelineVersion})
     if(!updated)throw new Error('Não foi possível salvar a timeline no Editor.')
     editorRepository.recordAiAssembledTimeline(editor.id,original,{preserveExistingOriginal:false,resetManualEdits:!current.hasManualEdits})
     state.editorSceneIds=[...sent,...included]
-    onDelivered?.({projectId:editor.id,message:first?'Montagem criada com as cenas prontas do Atlas Preview.':`${fresh.length} ${fresh.length===1?'cena nova':'cenas novas'} do Atlas Preview na timeline.`})
+    const remainingReplace=(state.editorReplaceSceneIds??[]).filter(x=>!included.has(x))
+    if(remainingReplace.length)state.editorReplaceSceneIds=remainingReplace
+    else delete state.editorReplaceSceneIds
+    const allReplaced=!first&&fresh.every(s=>replaceIds.has(s.sceneId))
+    onDelivered?.({projectId:editor.id,message:first?'Montagem criada com as cenas prontas do Atlas Preview.':allReplaced?`${fresh.length} ${fresh.length===1?'cena refeita atualizada':'cenas refeitas atualizadas'} na timeline.`:`${fresh.length} ${fresh.length===1?'cena nova':'cenas novas'} do Atlas Preview na timeline.`})
   }
   state.delivered=visibleScenes(state).every(s=>state.editorSceneIds!.includes(s.sceneId))
   delete state.editorError
@@ -515,9 +527,12 @@ export async function adoptShowPreset(id:string,replace?:{sceneId:string;video:P
 }
 /** `only`: gera apenas estas cenas e para; é a prova do show. */
 export async function controlPreviewVideos(id:string,revision:number,action:PreviewVideoAction,confirmed:boolean,sceneId?:string,only?:string[]){
-  if(action==='pause'||action==='cancel'){
+  if(action==='pause'||action==='cancel'||action==='requeue'){
     const current=read(id)
-    if(current?.revision===revision){stopSession(id);await locks.get(id)?.catch(()=>undefined)}
+    if(current?.revision===revision){
+      if(action!=='requeue')stopSession(id)
+      await locks.get(id)?.catch(()=>undefined)
+    }
   }
   return exclusive(id,async()=>{
     const state=read(id)
@@ -553,6 +568,54 @@ export async function controlPreviewVideos(id:string,revision:number,action:Prev
     }
     const p=currentApproved(id,revision)
     if(action==='deliver'){await deliver(p,state);if(state.delivered)state.status='complete';return write(state)}
+    if(action==='requeue'){
+      if(!confirmed)throw new Error('Autorize o reenvio desta cena no ComfyUI em andamento.')
+      if(!sceneId)throw new Error('Escolha uma cena de LipSync para gerar de novo.')
+      if(state.status!=='running'||state.batch?.engine!=='comfy'||!state.batch.id){
+        throw new Error('Só é possível colocar na fila enquanto o ComfyUI estiver rodando este clipe.')
+      }
+      if(state.only&&!state.only.includes(sceneId))throw new Error('Esta cena não faz parte do lote atual.')
+      const s=state.scenes.find(x=>x.sceneId===sceneId)
+      if(!s||s.engine!=='comfy'||s.status==='skipped')throw new Error('Esta cena não usa o ComfyUI.')
+      if(s.status!=='ready'&&s.status!=='failed')throw new Error('Esta cena já está na fila do ComfyUI.')
+      if(!exists(p.masterPath)||!exists(s.framePath))throw new Error('Música ou frame aprovado ausente no disco.')
+      const currentView=comfyQueueService.view(state.batch.id)
+      if(!currentView||currentView.batch.status!=='running'){
+        throw new Error('O ComfyUI não está mais rodando este lote. Só é possível reenviar para o final da fila enquanto ele gera.')
+      }
+      const cfg=comfyRecipe(p)
+      const duration=comfyDurationSeconds(s.end-s.start,Math.max(1,cfg.durationPadding))
+      if(!duration)throw new Error('Duração inválida para esta cena no ComfyUI.')
+      const existingJob=currentView.jobs.find(j=>j.refId===s.sceneId)
+      const dir=currentView.batch.outputDir||state.batch.location||path.join(root(p.id),'revision-'+state.revision,'comfy-'+state.batch.id,'lipsync')
+      const audio=existingJob?.audioPath&&exists(existingJob.audioPath)?existingJob.audioPath:path.join(dir,`audio-${s.number}.wav`)
+      if(!exists(audio)){
+        fs.mkdirSync(path.dirname(audio),{recursive:true})
+        await runFfmpeg(['-y','-ss',s.start.toFixed(6),'-i',p.masterPath,'-t',(s.end-s.start).toFixed(6),'-vn','-c:a','pcm_s16le',audio])
+      }
+      const updatedView=comfyQueueService.requeueJobToEnd(state.batch.id,{
+        refId:s.sceneId,
+        sceneNumber:s.number,
+        imagePath:s.framePath,
+        audioPath:audio,
+        prompt:s.prompt,
+        duration,
+      })
+      if(!state.batch.sceneIds.includes(s.sceneId))state.batch.sceneIds.push(s.sceneId)
+      s.status='queued'
+      s.comfyJobStatus='pending'
+      delete s.error
+      if(state.editorSceneIds?.includes(s.sceneId)){
+        state.editorSceneIds=state.editorSceneIds.filter(x=>x!==s.sceneId)
+        state.editorReplaceSceneIds=[...new Set([...(state.editorReplaceSceneIds??[]),s.sceneId])]
+        state.delivered=false
+      }
+      attempted.delete(id)
+      state.comfyProgress=buildComfyProgress(updatedView)
+      write(state)
+      schedule(id)
+      return state
+    }
     if(!confirmed)throw new Error('Autorize custos de GPU/Flow e envio das referências antes de iniciar.')
     if(sessions.has(id))return state
     // Antes da aprovação, da prova só se refazem as cenas dela.
@@ -565,7 +628,7 @@ export async function controlPreviewVideos(id:string,revision:number,action:Prev
       if(state.batch)throw new Error('Aguarde o lote atual terminar.')
       const targets=state.scenes.filter(s=>sceneId?s.sceneId===sceneId&&(s.status==='failed'||s.status==='ready'):s.status==='failed')
       if(!targets.length)throw new Error('Não há cenas elegíveis para regenerar.')
-      if(state.delivered||targets.some(s=>state.editorSceneIds?.includes(s.sceneId))){archive(state);state.deliveryNumber++;delete state.editorProjectId;delete state.editorSceneIds;state.delivered=false}
+      if(state.delivered||targets.some(s=>state.editorSceneIds?.includes(s.sceneId))){archive(state);state.deliveryNumber++;delete state.editorProjectId;delete state.editorSceneIds;delete state.editorReplaceSceneIds;state.delivered=false}
       attempted.delete(id)
       for(const s of targets){s.status='waiting';delete s.error}
       // No show, as cenas que ainda esperam nunca foram confirmadas: refazer gera só o que a pessoa pediu.

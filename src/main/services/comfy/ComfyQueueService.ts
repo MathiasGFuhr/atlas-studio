@@ -119,6 +119,7 @@ export class ComfyQueueService {
   private readonly undownloadedSince = new Map<string, number>()
   private readonly downloadFailures = new Map<string, number>()
   private readonly preparations = new Map<string, AbortController>()
+  private readonly finishing = new Set<string>()
   private readonly verifiedLtx25Pods = new Set<string>()
   private readonly clientId = randomUUID()
   private readonly downloads = new Map<string, Promise<void>>()
@@ -428,6 +429,74 @@ export class ComfyQueueService {
       this.store.updateJob(job.id, { status: 'done', outputPath, error: null, output: null })
       this.log('comfy.job.reused_local', { batchId: batch.id, scene: job.sceneNumber, outputPath })
     }
+  }
+
+  /**
+   * Coloca uma cena já concluída ou com erro no FINAL da fila de um lote que AINDA está rodando.
+   * Nunca contrata GPU, nunca retoma lote pausado e recusa se o lote já estiver encerrando/finalizado.
+   */
+  requeueJobToEnd(batchId: string, scene: ComfyScenePlan): ComfyBatchView {
+    const batch = this.store.getBatch(batchId)
+    if (!batch || batch.status !== 'running' || this.finishing.has(batchId)) {
+      throw new Error('O ComfyUI não está mais rodando este lote. Só é possível reenviar para o final da fila enquanto ele gera.')
+    }
+    const setup = this.store.getBatchSetup?.(batchId)
+    if (setup?.podReleased) {
+      throw new Error('A GPU deste lote já foi desligada. Só é possível reenviar enquanto o ComfyUI estiver rodando.')
+    }
+    const jobs = this.store.listJobs(batchId)
+    const maxCreatedMs = jobs.reduce((max, job) => {
+      const ts = Date.parse(job.createdAt)
+      return Number.isFinite(ts) && ts > max ? ts : max
+    }, 0)
+    const queuedAt = new Date(Math.max(this.now(), maxCreatedMs + 1)).toISOString()
+    const seed = randomComfySeed()
+    const existing = jobs.find((job) => job.refId === scene.refId)
+    if (existing) {
+      if (this.downloads.has(existing.id) || !COMFY_TERMINAL_STATUSES.includes(existing.status)) {
+        throw new Error('Esta cena já está na fila do ComfyUI.')
+      }
+      this.downloadFailures.delete(existing.id)
+      this.store.updateJob(existing.id, {
+        imagePath: scene.imagePath,
+        audioPath: scene.audioPath,
+        prompt: scene.prompt,
+        duration: scene.duration,
+        seed,
+        status: 'pending',
+        promptId: null,
+        output: null,
+        outputPath: null,
+        error: null,
+        attempts: 0,
+        createdAt: queuedAt,
+      })
+    } else {
+      if (!this.store.addJob) {
+        throw new Error('Esta fila do ComfyUI não aceita novas cenas em andamento.')
+      }
+      this.store.addJob({
+        id: randomUUID(),
+        batchId,
+        refId: scene.refId,
+        sceneNumber: scene.sceneNumber,
+        imagePath: scene.imagePath,
+        audioPath: scene.audioPath,
+        prompt: scene.prompt,
+        duration: scene.duration,
+        seed,
+        status: 'pending',
+        promptId: null,
+        outputPath: null,
+        error: null,
+        attempts: 0,
+        createdAt: queuedAt,
+        updatedAt: queuedAt,
+      })
+    }
+    this.log('comfy.job.requeued_to_end', { batchId, refId: scene.refId, scene: scene.sceneNumber })
+    this.ensureTimer()
+    return this.view(batchId)!
   }
 
   /** Volta somente as cenas faltantes com erro/canceladas para a fila. */
@@ -757,26 +826,31 @@ export class ComfyQueueService {
   }
 
   private async finishBatch(batch: ComfyBatch, jobs: StoredComfyJob[], setup?: ComfyBatchSetup | null) {
-    const resolvedSetup = setup ?? this.store.getBatchSetup?.(batch.id) ?? null
-    const baseUrl = resolvedSetup?.baseUrl ?? this.store.getConfig().baseUrl ?? ''
-    const managedRunpod = Boolean(resolvedSetup?.managedRunpod)
-    await this.releaseManaged(batch.id)
-    this.store.updateBatch(batch.id, { status: 'done' })
-    const counts = countComfyJobs(jobs)
-    this.log('comfy.batch.done', { batchId: batch.id, ...counts })
-    if (this.onBatchFinished) {
-      try {
-        await this.onBatchFinished({
-          batch: this.store.getBatch(batch.id) ?? { ...batch, status: 'done' },
-          baseUrl,
-          managedRunpod,
-          okCount: counts.done,
-          errorCount: counts.error,
-          undownloadedCount: jobs.filter(job => job.status === 'error' && job.output && !job.outputPath).length,
-        })
-      } catch (err) {
-        this.log('comfy.batch.on_finished_error', { batchId: batch.id, error: errorMessage(err) })
+    this.finishing.add(batch.id)
+    try {
+      const resolvedSetup = setup ?? this.store.getBatchSetup?.(batch.id) ?? null
+      const baseUrl = resolvedSetup?.baseUrl ?? this.store.getConfig().baseUrl ?? ''
+      const managedRunpod = Boolean(resolvedSetup?.managedRunpod)
+      await this.releaseManaged(batch.id)
+      this.store.updateBatch(batch.id, { status: 'done' })
+      const counts = countComfyJobs(jobs)
+      this.log('comfy.batch.done', { batchId: batch.id, ...counts })
+      if (this.onBatchFinished) {
+        try {
+          await this.onBatchFinished({
+            batch: this.store.getBatch(batch.id) ?? { ...batch, status: 'done' },
+            baseUrl,
+            managedRunpod,
+            okCount: counts.done,
+            errorCount: counts.error,
+            undownloadedCount: jobs.filter(job => job.status === 'error' && job.output && !job.outputPath).length,
+          })
+        } catch (err) {
+          this.log('comfy.batch.on_finished_error', { batchId: batch.id, error: errorMessage(err) })
+        }
       }
+    } finally {
+      this.finishing.delete(batch.id)
     }
   }
 

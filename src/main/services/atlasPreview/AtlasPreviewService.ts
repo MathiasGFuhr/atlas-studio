@@ -1239,13 +1239,15 @@ async function advanceAutomatic(id:string){
     return
   }
   if(settleSceneRedos(p))save(p,true)
-  if(p.scenes.some(s=>['failed','cancelled'].includes(s.generation?.status??'')))throw new Error('Um frame não foi concluído. Confira o Flow e retome a produção.')
   if(p.scenes.some(s=>['queued','running'].includes(s.generation?.status??'')))return
   // Só as cenas do plano que o usuário confirmou e que nunca tiveram imagem. Cena refeita ou criada depois espera o clique dele.
-  // A imagem sem confirmação espera a pessoa conferir; as outras seguem.
+  // Uma cena que falhou ou ficou sem confirmação não para as outras: ela fica marcada para o usuário revisar depois.
   const next=automaticFrameQueue(p).slice(0,3)
   if(!next.length&&p.scenes.some(s=>s.generation?.status==='uncertain'))throw new Error('Há imagem sem confirmação do Flow. Use "Conferir no Flow" para terminar.')
   if(!next.length){
+    if(p.scenes.length>0&&p.scenes.every(s=>!s.images.length)&&p.scenes.some(s=>['failed','cancelled'].includes(s.generation?.status??''))){
+      throw new Error('Nenhuma cena foi concluída no Flow. Confira a conexão ou a cota e retome a produção.')
+    }
     if(await reviewScenes(id))return
     p=read(id);a=p.automation!
     a.status='review';a.error=undefined;save(p);return

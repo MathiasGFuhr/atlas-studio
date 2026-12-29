@@ -211,10 +211,10 @@ export interface PreviewAutomation {
 export const automationBlocksAiEdits = (a: PreviewAutomation|undefined) => !!a && a.status!=='review' && a.phase!=='frames'
 /** Com tantas imagens sem confirmação ao mesmo tempo, o problema é do Flow: enviar mais só aumentaria a lista. */
 export const MAX_UNCONFIRMED_FRAMES = 3
-/** Cenas do plano confirmado que nunca tiveram imagem e podem ser enviadas. A que espera confirmação fica de fora: reenviar poderia duplicar. */
+/** Cenas do plano confirmado que nunca tiveram imagem e podem ser enviadas. A que espera confirmação ou já falhou fica de fora para não travar nem repetir em loop. */
 export function automaticFrameQueue(p: Pick<PreviewProject,'scenes'|'automation'>): PreviewScene[] {
   if (p.scenes.filter(s => s.generation?.status==='uncertain').length >= MAX_UNCONFIRMED_FRAMES) return []
-  return p.scenes.filter(s => p.automation?.sceneReferences?.[s.id] && !s.images.length && !s.locked && s.imagePrompt.trim() && s.generation?.status!=='uncertain')
+  return p.scenes.filter(s => p.automation?.sceneReferences?.[s.id] && !s.images.length && !s.locked && s.imagePrompt.trim() && !['uncertain','failed','cancelled'].includes(s.generation?.status??''))
 }
 export const automationRunning = (a: PreviewAutomation|undefined) => !!a && ['analyzing','references','frames'].includes(a.status)
 /** Modelo de imagem do Flow numa montagem em que ninguém escolheu outro. */

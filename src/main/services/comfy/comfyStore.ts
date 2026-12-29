@@ -30,7 +30,7 @@ import {
 import type { RunpodS3Credentials } from './runpod/RunpodS3Client'
 
 export type ComfyJobPatch = Partial<
-  Pick<ComfyJob, 'status' | 'promptId' | 'outputPath' | 'error' | 'attempts'>
+  Pick<ComfyJob, 'status' | 'promptId' | 'outputPath' | 'error' | 'attempts' | 'seed' | 'createdAt' | 'imagePath' | 'audioPath' | 'prompt' | 'duration'>
 > & { output?: ComfyOutputFile | null }
 
 export type StoredComfyJob = ComfyJob & { output: ComfyOutputFile | null }
@@ -53,6 +53,7 @@ export interface ComfyStore {
   getConfig(): ComfyConfig
   getWorkflow(): ComfyApiWorkflow | null
   createBatch(batch: ComfyBatch, jobs: ComfyJob[], setup?: ComfyBatchSetup): void
+  addJob?(job: ComfyJob): void
   getBatchSetup?(id: string): ComfyBatchSetup | null
   updateBatchSetup?(id: string, setup: ComfyBatchSetup, auth: string): void
   getBatch(id: string): ComfyBatch | null
@@ -519,6 +520,30 @@ export const sqliteComfyStore: ComfyStore & {
     }
   },
 
+  addJob(job) {
+    getDb()
+      .prepare(
+        `INSERT INTO comfy_jobs (id, batch_id, ref_id, scene_number, image_path, audio_path, prompt, duration, seed,
+           status, prompt_id, output_json, output_path, error, attempts, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, 0, ?, ?)`,
+      )
+      .run(
+        job.id,
+        job.batchId,
+        job.refId,
+        job.sceneNumber,
+        job.imagePath,
+        job.audioPath,
+        job.prompt,
+        job.duration,
+        job.seed,
+        job.status,
+        job.outputPath,
+        job.createdAt,
+        job.updatedAt,
+      )
+  },
+
   getBatch(id) {
     const row = getDb().prepare('SELECT * FROM comfy_batches WHERE id = ?').get(id) as BatchRow | undefined
     return row ? mapBatch(row) : null
@@ -569,16 +594,23 @@ export const sqliteComfyStore: ComfyStore & {
     getDb()
       .prepare(
         `UPDATE comfy_jobs
-         SET status = ?, prompt_id = ?, output_json = ?, output_path = ?, error = ?, attempts = ?, updated_at = ?
+         SET image_path = ?, audio_path = ?, prompt = ?, duration = ?, seed = ?,
+             status = ?, prompt_id = ?, output_json = ?, output_path = ?, error = ?, attempts = ?, created_at = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
+        patch.imagePath ?? current.imagePath,
+        patch.audioPath ?? current.audioPath,
+        patch.prompt ?? current.prompt,
+        patch.duration ?? current.duration,
+        patch.seed ?? current.seed,
         patch.status ?? current.status,
         patch.promptId !== undefined ? patch.promptId : current.promptId,
         output ? JSON.stringify(output) : null,
         patch.outputPath !== undefined ? patch.outputPath : current.outputPath,
         patch.error !== undefined ? patch.error : current.error,
         patch.attempts ?? current.attempts,
+        patch.createdAt ?? current.createdAt,
         new Date().toISOString(),
         id,
       )

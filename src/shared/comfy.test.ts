@@ -337,6 +337,17 @@ describe('jobsToSubmit', () => {
     expect(jobsToSubmit(jobs, 5, 4).map((entry) => entry.sceneNumber)).toEqual([1])
     expect(jobsToSubmit(jobs, 5, 5)).toEqual([])
   })
+
+  it('envia cenas reenviadas (createdAt posterior) só no final da fila, na ordem em que foram pedidas', () => {
+    const initial = '2026-12-29T10:00:00.000Z'
+    const jobs = [
+      { sceneNumber: 1, status: 'pending' as ComfyJobStatus, createdAt: '2026-12-29T10:05:00.000Z' },
+      { sceneNumber: 2, status: 'pending' as ComfyJobStatus, createdAt: '2026-12-29T10:04:00.000Z' },
+      { sceneNumber: 5, status: 'pending' as ComfyJobStatus, createdAt: initial },
+      { sceneNumber: 4, status: 'pending' as ComfyJobStatus, createdAt: initial },
+    ]
+    expect(jobsToSubmit(jobs, 10).map((entry) => entry.sceneNumber)).toEqual([4, 5, 2, 1])
+  })
 })
 
 describe('pickComfyVideoOutput', () => {
