@@ -15,6 +15,7 @@ vi.mock('./PreviewShowStore', () => ({ showOfPreview: () => m.show }))
 vi.mock('../comfy', () => ({ comfyQueueService: {
   startBatch: m.comfyStart, view: (id: string) => m.comfy.find((v) => v.batch.id === id) ?? null, listViews: () => m.comfy, refreshServer: async () => {}, useCurrentServer: async () => {}, resume: vi.fn(),
   pause: (id: string) => { m.comfy.find((v) => v.batch.id === id).batch.status = 'paused' },
+  cancel: async (id: string) => { const v = m.comfy.find((x) => x.batch.id === id); v.batch.status = 'canceled'; for (const j of v.jobs) j.status = 'canceled' },
 } }))
 vi.mock('../comfy/comfyStore', () => ({ sqliteComfyStore: { getConfig: () => ({ workflowPreset: 'custom', durationPadding: 1, queueSize: 7, workflowMapping: null, baseUrl: 'http://comfy' }), getWorkflow: () => null, getBatchSetup: () => null, readManualPodCleanup: () => [] } }))
 vi.mock('../flow/video/FlowVideoQueueService', () => ({ flowVideoQueueService: { getActiveProviderId: () => 'flowpilot' } }))
@@ -106,6 +107,19 @@ describe('vídeos de uma música do show', () => {
     expect(await getPreviewVideos('a')).toMatchObject({ status: 'complete' })
     await controlPreviewVideos('a', 1, 'retry', true, '1'); await tick(); await finish(); await tick()
     expect(sent()).toEqual([['2'], ['2'], ['1'], ['1']]); expect(await getPreviewVideos('a')).toMatchObject({ status: 'complete' })
+  })
+  it('sem placa para Full HD, encerrar o lote permite preparar a prova no modo comum', async () => {
+    m.show.proof!.status = 'running'
+    await preparePreviewVideos('a', 1)
+    await controlPreviewVideos('a', 1, 'start', true, undefined, ['2']); await tick()
+    Object.assign(m.comfy[0].batch, { status: 'paused', lastError: 'Nenhuma GPU de 48 GB livre' }); await tick()
+    expect(await getPreviewVideos('a')).toMatchObject({ status: 'paused', error: 'Nenhuma GPU de 48 GB livre' })
+    m.show.preset = 'ltx-2.3-hq-a'
+    await expect(preparePreviewVideos('a', 1)).rejects.toThrow(/lote anterior/)
+    await controlPreviewVideos('a', 1, 'cancel', false)
+    expect(await preparePreviewVideos('a', 1)).toMatchObject({ comfyPreset: 'ltx-2.3-hq-a', scenes: [{ status: 'waiting' }, { status: 'waiting' }] })
+    await controlPreviewVideos('a', 1, 'start', true, undefined, ['2']); await tick(); await finish(); await tick()
+    expect((await getPreviewVideos('a'))!.scenes.map((s) => s.status)).toEqual(['waiting', 'ready'])
   })
   it('trocar para o modo comum depois da prova aproveita os vídeos já feitos', async () => {
     await preparePreviewVideos('a', 1)

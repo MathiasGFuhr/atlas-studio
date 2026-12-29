@@ -1,3 +1,5 @@
+import { formatPreviewError } from '@shared/atlasPreview/contracts'
+import type { getAtlasApi } from '../../lib/api'
 import type { PreviewShow, PreviewShowView, ShowSong } from '@shared/atlasPreview/show'
 
 export type ShowActionKind = 'images' | 'continue' | 'proof' | 'see-proof' | 'videos' | 'assemble' | 'open'
@@ -61,4 +63,19 @@ export function assembleWarning(songs: readonly ShowSong[]): string | null {
     ...videos(sum((s) => s.unchecked), 'vídeo não foi conferido pela IA', 'vídeos não foram conferidos pela IA'),
   ]
   return parts.length ? `${parts.join(' e ')}.` : null
+}
+
+/** Para tudo o que o show está gerando: imagens, prova e vídeos. */
+export async function pauseShow(api: Pick<ReturnType<typeof getAtlasApi>['atlasPreviewShows'], 'pauseImages' | 'pauseVideos'>, show: PreviewShow): Promise<PreviewShowView | undefined> {
+  const images = show.images === 'running' ? await api.pauseImages(show.id) : undefined
+  return show.videos.status === 'running' || show.proof?.status === 'running' ? api.pauseVideos(show.id) : images
+}
+
+/** Leva o visual a cada música; a que não puder agora não impede as outras, e o erro diz qual foi. */
+export async function applyVisualToAll(songs: readonly ShowSong[], apply: (previewId: string) => Promise<unknown>): Promise<void> {
+  const failed: string[] = []
+  for (const song of songs) {
+    try { await apply(song.previewId) } catch (error) { failed.push(`Faltou "${song.name}": ${formatPreviewError(error)}`) }
+  }
+  if (failed.length) throw new Error(failed.join(' '))
 }

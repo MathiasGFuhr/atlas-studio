@@ -95,6 +95,8 @@ export interface PreviewShowView {
   missing: string[]
   /** As cenas da prova mudaram depois dela. */
   proofStale: boolean
+  /** Imagens do visual que faltam porque a criação da principal foi encerrada antes: as outras músicas esperam por elas. */
+  visualMissing: string[]
 }
 
 /** Itens do visual em que esta música ficou com uma versão antiga. */

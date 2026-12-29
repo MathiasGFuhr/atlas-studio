@@ -10,7 +10,7 @@ import { Button } from './controls'
 import { SceneVideos } from './SceneVideos'
 
 /** Três cenas prontas, em tamanho grande, antes de gastar com o show inteiro. */
-export function ProofDialog({ show, busy, onClose, onApprove, onChange }: { show: PreviewShow; busy: boolean; onClose: () => void; onApprove: (preset: ComfyBuiltInPreset) => void; onChange: () => void }) {
+export function ProofDialog({ show, busy, onClose, onApprove, onChange, onFullHd }: { show: PreviewShow; busy: boolean; onClose: () => void; onApprove: (preset: ComfyBuiltInPreset) => void; onChange: () => void; onFullHd: () => void }) {
   const proof = show.proof!
   const [data, setData] = useState<{ song: PreviewProject; videos: PreviewVideoProduction } | null>(null)
   const [error, setError] = useState('')
@@ -31,6 +31,7 @@ export function ProofDialog({ show, busy, onClose, onApprove, onChange }: { show
     <Modal open size="2xl" title="Prova do show" onClose={onClose} footer={
       <div className="ap-shell ap-proof-actions">
         <Button secondary disabled={busy} onClick={onChange}>Quero mudar</Button>
+        {show.preset === SHOW_COMMON_PRESET && <Button secondary disabled={busy} onClick={onFullHd}>Voltar ao Full HD</Button>}
         <Button disabled={busy || !scenes.length} onClick={() => onApprove(preset)}>Ficou bom</Button>
       </div>}>
       <div className="ap-shell ap-proof">

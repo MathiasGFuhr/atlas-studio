@@ -5,6 +5,7 @@ import { isReferenceDependentStale, staleDependentReferenceJobs } from '../../..
 import { Modal } from '../Modal'
 import { Button, Field, thumbUrl } from './controls'
 import { getAtlasApi } from '../../lib/api'
+import { applyVisualToAll } from './showView'
 import type { ShowSongContext } from './useShow'
 import { uncertainImages, uncertainNames, uncertainTitle, type PreviewStep } from './previewSteps'
 import { StepAction } from './StepHeader'
@@ -87,7 +88,7 @@ export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,
 
   const fixed=!!show&&!show.isLead
   const outdated=show?.isLead?show.view.songs.filter(s=>s.staleVisual):show?.song.staleVisual?[show.song]:[]
-  const useVisual=()=>void show!.act(async()=>{for(const s of outdated){const next=await getAtlasApi().atlasPreviewShows.applyVisual(show!.view.show.id,s.previewId);if(s.previewId===p.id)onVisualApplied?.(next)}})
+  const useVisual=()=>void show!.act(()=>applyVisualToAll(outdated,async id=>{const next=await getAtlasApi().atlasPreviewShows.applyVisual(show!.view.show.id,id);if(id===p.id)onVisualApplied?.(next)}))
   const lockReason=fixed?`Para trocar, abra "${show.leadName}"`:busy?'Aguarde a operação atual':a?.phase==='analyzing'?'Aguarde a análise da música':activeJob&&['queued','running','uncertain'].includes(activeJob.status)?'Aguarde esta imagem terminar':scenesBusy?'Para trocar, pause e espere as cenas em andamento':''
 
   function openReference(job:PreviewReferenceJob){

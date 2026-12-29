@@ -1,11 +1,13 @@
 import type { ComfyBuiltInPreset } from '../../../shared/comfyWorkflows'
 import { automationRunning } from '../../../shared/atlasPreview/contracts'
-import { nextImageSong, SHOW_COMMON_PRESET, type PreviewShow, type PreviewShowView } from '../../../shared/atlasPreview/show'
+import { nextImageSong, SHOW_COMMON_PRESET, SHOW_PRESET, type PreviewShow, type PreviewShowView } from '../../../shared/atlasPreview/show'
+import type { PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
+import { logger } from '../logging/logger'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
-import { pauseAutomaticPreview, readPreviewPlan, resumeAutomaticPreview } from './AtlasPreviewService'
+import { automaticPausing, automaticWorking, pauseAutomaticPreview, readPreviewPlan, resumeAutomaticPreview } from './AtlasPreviewService'
 import { adoptShowPreset, controlPreviewVideos, getPreviewVideos, onShowVideosSettled, preparePreviewVideos } from './AtlasPreviewVideoProductionService'
 import { readVideoState, showView } from './PreviewShowService'
-import { listShows, readShow, showOfPreview, writeShow } from './PreviewShowStore'
+import { hasShow, listShows, readShow, showOfPreview, writeShow } from './PreviewShowStore'
 import { reviewShowVideos, unreviewedVideos } from './previewVideoReview'
 import { pauseComparison, proofScenes, readComparison, resumeComparison, songRefrain, startComparison } from './showProof'
 import { showVisualReady, startShowSong } from './showVisual'
@@ -16,6 +18,10 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 let deps: NeuralChatRuntimeDeps = {}
 const active = new Set<string>()
 const busy = new Set<string>()
+/** Último erro avisado de cada show, para o mesmo não encher o registro. */
+const reported = new Map<string, string>()
+/** Música que volta assim que a etapa pausada terminar. */
+const resuming = new Map<string, string>()
 let timer: ReturnType<typeof setInterval> | undefined
 
 /** Lê, muda e grava sem espera no meio: uma resposta demorada nunca grava por cima do que a pessoa mudou. */
@@ -27,12 +33,28 @@ function update(id: string, change: (show: PreviewShow) => void): PreviewShow {
 
 const working = (show: PreviewShow) => show.images === 'running' || show.videos.status === 'running' || show.proof?.status === 'running'
 
+function forget(id: string): void {
+  active.delete(id)
+  reported.delete(id)
+}
+
+/** Um erro passageiro, como arquivo ocupado, não abandona o show no meio: o próximo passo tenta de novo. */
+async function follow(id: string): Promise<void> {
+  try { await advanceShow(id) } catch (error) {
+    if (hasShow(id) && reported.get(id) !== message(error)) {
+      reported.set(id, message(error))
+      logger.warn('atlas_preview.show_step_failed', { showId: id, message: message(error) })
+    }
+  }
+  try { if (!hasShow(id) || !working(readShow(id))) forget(id) } catch { /* leitura ocupada: tenta no próximo passo */ }
+}
+
 /** Começa a acompanhar o show, até não haver nada gerando. */
 export function wakeShow(id: string): void {
   active.add(id)
   if (timer) return
   timer = setInterval(() => {
-    for (const show of active) void advanceShow(show).then(() => { if (!working(readShow(show))) active.delete(show) }).catch(() => active.delete(show))
+    for (const show of active) void follow(show)
     if (!active.size && timer) { clearInterval(timer); timer = undefined }
   }, STEP_MS)
   timer.unref?.()
@@ -40,12 +62,44 @@ export function wakeShow(id: string): void {
 
 export function setShowRunnerDeps(next: NeuralChatRuntimeDeps): void {
   deps = next
-  onShowVideosSettled((previewId) => { const show = showOfPreview(previewId); if (show) wakeShow(show.id) })
+  onShowVideosSettled((previewId) => {
+    try {
+      const show = showOfPreview(previewId)
+      if (!show) return
+      // Vídeo refeito pela aba da música: o aviso antigo dela muda ou sai. Na fila do show, quem cuida é a fila.
+      if (show.notes[previewId] && show.videos.current !== previewId) {
+        const note = videosNote(readVideoState(previewId))
+        update(show.id, (s) => { if (note) s.notes[previewId] = note; else delete s.notes[previewId] })
+      }
+      wakeShow(show.id)
+    } catch (error) { logger.warn('atlas_preview.show_not_updated', { message: message(error) }) }
+  })
+}
+
+/** O que dizer de uma música que parou de gerar; nada quando não houve erro. */
+function videosNote(state: PreviewVideoProduction | null): string | undefined {
+  const failed = state?.scenes.filter((s) => s.status === 'failed').length ?? 0
+  return state?.error ?? (failed ? `${failed} ${failed === 1 ? 'vídeo falhou' : 'vídeos falharam'}. Abra a música para tentar de novo.` : undefined)
+}
+
+function resumeSong(id: string, song: string): void {
+  try {
+    resumeAutomaticPreview(song, readPreviewPlan(song).revision, true, true)
+    update(id, (s) => { delete s.notes[song] })
+  } catch (error) { update(id, (s) => { s.notes[song] = message(error) }) }
 }
 
 async function stepImages(id: string): Promise<void> {
   const show = readShow(id)
   if (show.images !== 'running') return
+  const stopped = resuming.get(id)
+  if (stopped) {
+    if (automaticWorking(stopped)) return
+    resuming.delete(id)
+    // A etapa pode ter terminado a música em vez de pausar.
+    if (['paused', 'failed'].includes(readPreviewPlan(stopped).automation?.status ?? '')) resumeSong(id, stopped)
+    return
+  }
   const { songs } = showView(show)
   const next = nextImageSong(showVisualReady(readPreviewPlan(show.leadId)), songs, show.leadId)
   if (!next) {
@@ -57,6 +111,7 @@ async function stepImages(id: string): Promise<void> {
 }
 
 export function pauseShowImages(id: string): PreviewShowView {
+  resuming.delete(id)
   const show = update(id, (s) => { s.images = 'paused' })
   for (const song of show.songs) {
     const p = readPreviewPlan(song)
@@ -75,13 +130,10 @@ export function resumeShowImages(id: string, paid: boolean, consent: boolean): P
     // Quem já tinha começado continua de onde parou; quem falhou antes disso volta para a fila.
     for (const song of s.songs) if (!readPreviewPlan(song).automation) delete s.notes[song]
   })
-  const stopped = songs.some((s) => s.state === 'creating') ? undefined : songs.find((s) => ['paused', 'problem'].includes(s.state) && !['review', undefined].includes(readPreviewPlan(s.previewId).automation?.status))
-  if (stopped) {
-    try {
-      resumeAutomaticPreview(stopped.previewId, readPreviewPlan(stopped.previewId).revision, paid, consent)
-      update(id, (s) => { delete s.notes[stopped.previewId] })
-    } catch (error) { update(id, (s) => { s.notes[stopped.previewId] = message(error) }) }
-  }
+  const stopped = songs.find((s) => automaticPausing(s.previewId))
+    ?? (songs.some((s) => s.state === 'creating') ? undefined : songs.find((s) => ['paused', 'problem'].includes(s.state) && !['review', undefined].includes(readPreviewPlan(s.previewId).automation?.status)))
+  // Logo depois da pausa, a etapa anterior ainda está terminando: a fila espera por ela.
+  if (stopped) { if (automaticWorking(stopped.previewId)) resuming.set(id, stopped.previewId); else resumeSong(id, stopped.previewId) }
   wakeShow(id)
   return showView(readShow(id))
 }
@@ -137,10 +189,7 @@ async function stepVideos(id: string): Promise<void> {
       if (s.videos.current !== song) return
       // Parou sem erro: foi a pessoa, e o pedido vale para o show inteiro.
       if (state?.status === 'paused' && !state.error) { requeueCurrent(s); s.videos.status = 'paused'; return }
-      if (state?.status !== 'complete') {
-        const failed = state?.scenes.filter((x) => x.status === 'failed').length ?? 0
-        s.notes[song] = state?.error ?? (failed ? `${failed} ${failed === 1 ? 'vídeo falhou' : 'vídeos falharam'}. Abra a música para tentar de novo.` : 'Os vídeos desta música não terminaram.')
-      }
+      if (state?.status !== 'complete') s.notes[song] = videosNote(state) ?? 'Os vídeos desta música não terminaram.'
       delete s.videos.current
     })
     return
@@ -177,18 +226,27 @@ export async function startShowProof(id: string, confirmed: boolean, preset?: Co
   if (show.proof?.status === 'approved') throw new Error('A prova já foi aprovada.')
   const song = [show.leadId, ...show.songs].map(readPreviewPlan).find((p) => p.approvedRevision === p.revision && !automationRunning(p.automation))
   if (!song) throw new Error('Aprove as cenas de uma música para gerar a prova.')
-  if (preset && preset !== show.preset) update(id, (s) => { s.preset = preset })
-  const plan = await preparePreviewVideos(song.id, song.revision), old = show.proof
-  const same = old?.previewId === song.id && old.revision === song.revision
+  const old = show.proof, same = old?.previewId === song.id && old.revision === song.revision
+  const change = preset && preset !== show.preset ? preset : undefined, before = change ? readVideoState(song.id) : null
+  // Um lote que parou na outra qualidade, como sem placa livre, nunca seria aproveitado.
+  if (before?.batch) await controlPreviewVideos(song.id, before.revision, 'cancel', false)
+  if (change) update(id, (s) => { s.preset = change })
+  const plan = await preparePreviewVideos(song.id, song.revision).catch((error: unknown) => {
+    if (change) update(id, (s) => { s.preset = show.preset })
+    throw error
+  })
+  // De volta ao Full HD, o cantor já feito no modo comum é a comparação.
+  const common = change === SHOW_PRESET && same ? before?.scenes.find((s) => s.sceneId === old.compareSceneId && s.engine === 'comfy' && s.status === 'ready')?.video : undefined
+  const compareVideo = common ?? (same ? old.compareVideo : undefined)
   const sceneIds = same ? old.sceneIds : proofScenes(plan.scenes, songRefrain(song))
   const singer = plan.scenes.find((s) => sceneIds.includes(s.sceneId) && s.track === 'singer')?.sceneId
   update(id, (s) => {
     s.proof = {
       previewId: song.id, revision: song.revision, sceneIds, status: 'running', ...(singer ? { compareSceneId: singer } : {}),
-      ...(same && old.compareVideo ? { compareVideo: old.compareVideo } : {}), ...(same && old.compareBatch ? { compareBatch: old.compareBatch } : {}),
+      ...(compareVideo ? { compareVideo } : {}), ...(same && old.compareBatch ? { compareBatch: old.compareBatch } : {}),
     }
   })
-  if (same && old.compareBatch && !old.compareVideo) resumeComparison(old.compareBatch)
+  if (same && old.compareBatch && !compareVideo && (change ?? show.preset) !== SHOW_COMMON_PRESET) resumeComparison(old.compareBatch)
   try { await controlPreviewVideos(song.id, song.revision, 'start', true, undefined, sceneIds) }
   catch (error) { update(id, (s) => { Object.assign(s.proof!, { status: 'failed', error: message(error) }) }); throw error }
   wakeShow(id)
@@ -209,7 +267,13 @@ async function stepProof(id: string): Promise<void> {
   const singer = scenes.find((s) => s.sceneId === proof.compareSceneId)
   if (show.preset === SHOW_COMMON_PRESET || !singer || proof.compareVideo || proof.compareError) { patch({ status: 'review' }); return }
   try {
-    if (!proof.compareBatch) { patch({ compareBatch: await startComparison(readPreviewPlan(proof.previewId), singer) }); return }
+    if (!proof.compareBatch) {
+      const batch = await startComparison(readPreviewPlan(proof.previewId), singer)
+      // Pausada durante o envio, a prova guarda o lote do mesmo jeito: continuar não envia outro.
+      const { proof: now } = update(id, (s) => { if (s.proof?.previewId === proof.previewId && s.proof.revision === proof.revision) s.proof.compareBatch = batch })
+      if (now?.status !== 'running' || now.compareBatch !== batch) pauseComparison(batch)
+      return
+    }
     const video = await readComparison(proof.previewId, proof.compareBatch)
     if (video) patch({ compareVideo: video })
   } catch (error) { patch({ compareError: message(error) }) }

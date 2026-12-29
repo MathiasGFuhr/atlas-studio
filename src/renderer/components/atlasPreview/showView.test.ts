@@ -1,12 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { PreviewShow, PreviewShowView, ShowSong } from '@shared/atlasPreview/show'
-import { assembleWarning, showAction, songStatusText, songTone } from './showView'
+import { applyVisualToAll, assembleWarning, pauseShow, showAction, songStatusText, songTone } from './showView'
 
 const song = (id: string, over: Partial<ShowSong> = {}): ShowSong => ({ previewId: id, name: 'Música ' + id, duration: 200, state: 'approved', staleVisual: false, scenes: 40, readyVideos: 0, flags: [], unchecked: 0, pending: 0, started: true, canGenerate: true, ...over })
 const proof = (status: 'running' | 'review' | 'approved' | 'failed') => ({ previewId: 'a', revision: 1, sceneIds: ['1'], status })
 const make = (songs: ShowSong[], show: Partial<PreviewShow> = {}, over: Partial<PreviewShowView> = {}): PreviewShowView => {
   const missing = songs.filter((s) => s.state !== 'ready').map((s) => s.name)
-  return { songs, missing, canAssemble: !missing.length, proofStale: false, show: { id: 's', name: 'Ao vivo', leadId: 'a', songs: songs.map((s) => s.previewId), directedOrder: ['a'], images: 'idle', videos: { status: 'idle', queue: [] }, notes: {}, ...show } as PreviewShow, ...over }
+  return { songs, missing, canAssemble: !missing.length, proofStale: false, visualMissing: [], show: { id: 's', name: 'Ao vivo', leadId: 'a', songs: songs.map((s) => s.previewId), directedOrder: ['a'], images: 'idle', videos: { status: 'idle', queue: [] }, notes: {}, ...show } as PreviewShow, ...over }
 }
 const review = { state: 'review' as const, canGenerate: false }, ready = { state: 'ready' as const, canGenerate: false }
 
@@ -59,5 +59,20 @@ describe('montar antes de conferir', () => {
     expect(assembleWarning([song('a', ready), song('b', ready)])).toBeNull()
     expect(assembleWarning([song('a', { ...ready, pending: 3 }), song('b', { ...ready, pending: 1, flags: [{ sceneId: '1', problem: 'hands', note: '' }] })])).toBe('A IA ainda está conferindo 4 vídeos e 1 vídeo tem defeito apontado.')
     expect(assembleWarning([song('a', { ...ready, unchecked: 1 })])).toBe('1 vídeo não foi conferido pela IA.')
+  })
+})
+
+describe('pedidos para o show inteiro', () => {
+  it('pausar para as imagens e os vídeos que estiverem rodando', async () => {
+    const api = { pauseImages: vi.fn(async () => 'imagens'), pauseVideos: vi.fn(async () => 'vídeos') } as never as Parameters<typeof pauseShow>[0]
+    const pause = async (show: Partial<PreviewShow>) => { vi.clearAllMocks(); await pauseShow(api, make([song('a')], show).show); return [vi.mocked(api.pauseImages).mock.calls.length, vi.mocked(api.pauseVideos).mock.calls.length] }
+    expect(await pause({ images: 'running', videos: { status: 'running', queue: [] } })).toEqual([1, 1])
+    expect(await pause({ images: 'running' })).toEqual([1, 0]); expect(await pause({ videos: { status: 'running', queue: [] } })).toEqual([0, 1]); expect(await pause({ images: 'running', proof: proof('running') })).toEqual([1, 1])
+  })
+  it('uma música ocupada não impede as outras de receber o visual', async () => {
+    const apply = vi.fn(async (id: string) => { if (id === 'a') throw new Error('Espere as imagens desta música terminarem.') })
+    await expect(applyVisualToAll([song('a'), song('b')], apply)).rejects.toThrow('Faltou "Música a": Espere as imagens desta música terminarem.')
+    expect(apply.mock.calls.map((c) => c[0])).toEqual(['a', 'b'])
+    await expect(applyVisualToAll([song('b')], apply)).resolves.toBeUndefined()
   })
 })

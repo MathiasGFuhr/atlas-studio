@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { projectRepository } from '../../repositories/projectRepository'
+import { editorRepository } from '../../repositories/editorRepository'
 import { musicRepository } from '../../repositories/musicRepository'
 import { automationRunning, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { SHOW_MAX_SONGS, SHOW_MIN_SONGS, SHOW_PRESET, staleShowVisual, type PreviewShow, type PreviewShowView, type ShowSong, type ShowSongState } from '../../../shared/atlasPreview/show'
@@ -42,14 +43,22 @@ function showSong(show: PreviewShow, previewId: string, lead: PreviewProject | n
   try { p = readPreviewPlan(previewId) } catch { return null }
   const video = readVideoState(previewId)
   const scenes = video?.revision === p.revision ? video.scenes.filter((s) => s.status !== 'skipped') : []
-  const note = show.notes[previewId] ?? (p.automation?.status === 'failed' ? p.automation.error : video?.revision === p.revision ? video?.error : undefined)
+  const state = songState(show, p, video)
+  // Um aviso de antes não vale para a música que voltou a gerar ou já terminou.
+  const note = (['videos', 'ready'].includes(state) ? undefined : show.notes[previewId]) ?? (p.automation?.status === 'failed' ? p.automation.error : video?.revision === p.revision ? video?.error : undefined)
   return {
-    previewId, name: p.name, duration: p.duration, state: songState(show, p, video), staleVisual: Boolean(lead && staleShowVisual(lead, p).length),
+    previewId, name: p.name, duration: p.duration, state, staleVisual: Boolean(lead && staleShowVisual(lead, p).length),
     ...(note ? { note } : {}), scenes: scenes.length || p.scenes.length, readyVideos: scenes.filter((s) => s.status === 'ready').length,
     canGenerate: p.approvedRevision === p.revision && !automationRunning(p.automation) && !(video?.status === 'running' || (video?.revision === p.revision && video.status === 'complete')),
     ...(scenes.length ? readVideoFlags(previewId) : { flags: [], unchecked: 0, pending: 0 }),
     started: Boolean(p.automation),
   }
+}
+
+function missingVisual(lead: PreviewProject | null): string[] {
+  const a = lead?.automation
+  if (a?.status !== 'review' || a.references.some((j) => ['queued', 'running'].includes(j.status))) return []
+  return a.references.filter((j) => j.status !== 'ready' || !j.referenceId).map((j) => j.title)
 }
 
 export function showView(show: PreviewShow): PreviewShowView {
@@ -61,7 +70,10 @@ export function showView(show: PreviewShow): PreviewShowView {
   if (show.proof && show.proof.status !== 'approved') {
     try { const p = readPreviewPlan(show.proof.previewId); proofStale = p.revision !== show.proof.revision || p.approvedRevision !== p.revision } catch { proofStale = true }
   }
-  return { show, songs, missing, proofStale, canAssemble: !missing.length && songs.length === show.songs.length }
+  // O projeto pode ter sido apagado no Editor.
+  const { editorProjectId, ...rest } = show
+  const shown = editorProjectId && !editorRepository.getProject(editorProjectId) ? rest : show
+  return { show: shown, songs, missing, proofStale, visualMissing: missingVisual(lead), canAssemble: !missing.length && songs.length === show.songs.length }
 }
 export const getShow = (id: string): PreviewShowView => showView(readShow(id))
 

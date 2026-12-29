@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AlertTriangle, ArrowUpDown, Check, Circle, Clock3, Loader2, Pause } from 'lucide-react'
 import { COMFY_WORKFLOW_PRESET_LABELS } from '../../../shared/comfy'
-import { SHOW_COMMON_PRESET, type PreviewShowView } from '../../../shared/atlasPreview/show'
+import { SHOW_COMMON_PRESET, SHOW_PRESET, type PreviewShowView } from '../../../shared/atlasPreview/show'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
 import { useConfirm } from '../../hooks/useConfirm'
 import { getAtlasApi } from '../../lib/api'
@@ -12,14 +12,14 @@ import { songTime } from '../musicInbox/SongPreview'
 import { Button } from './controls'
 import { ProofDialog } from './ProofDialog'
 import { SetList } from './SetList'
-import { assembleWarning, showAction, songStatusText, songTone, type SongTone } from './showView'
+import { assembleWarning, pauseShow, showAction, songStatusText, songTone, type SongTone } from './showView'
 import type { ShowState } from './useShow'
 
 const api = () => getAtlasApi().atlasPreviewShows
 const TONE_ICON: Record<SongTone, typeof Check> = { ok: Check, work: Loader2, wait: Clock3, bad: AlertTriangle, idle: Circle }
 
 /** O show acima das etapas: uma aba por música, no tamanho dela, e o próximo passo do conjunto. */
-export function ShowBar({ state, view, currentId, onOpenSong, onEditSong }: { state: ShowState; view: PreviewShowView; currentId: string; onOpenSong: (previewId: string) => void; onEditSong: (previewId: string) => void }) {
+export function ShowBar({ state, view, currentId, onOpenSong, onEditSong }: { state: ShowState; view: PreviewShowView; currentId: string; onOpenSong: (previewId: string) => void; onEditSong: (previewId: string, step: 'visual' | 'scenes') => void }) {
   const navigate = useNavigate()
   const { config } = useComfyQueue()
   const { ask, dialog } = useConfirm()
@@ -36,12 +36,13 @@ export function ShowBar({ state, view, currentId, onOpenSong, onEditSong }: { st
     ? [{ label: 'Placa', value: `GPU automática (RunPod), até US$ ${config.runpodMaxUsdPerHour.toFixed(2)} por hora` }]
     : [{ label: 'Placa', value: config.baseUrl ? config.baseUrl.replace(/^https?:\/\//, '').replace(/\/+$/, '') : 'Nenhuma informada' }]
   const rights = 'Ao continuar, você confirma que tem direito de usar as imagens e as músicas.'
-  function askProof(common = false) {
+  function askProof(preset = show.preset) {
+    const common = preset === SHOW_COMMON_PRESET
     ask({
-      title: common ? 'Fazer a prova no modo comum?' : 'Gerar a prova do show?',
-      details: [{ label: 'Vídeos', value: common ? 'Cantor, banda e plateia no refrão' : 'Cantor, banda e plateia no refrão, e o cantor de novo no modo comum para comparar' }, { label: 'Qualidade', value: COMFY_WORKFLOW_PRESET_LABELS[common ? SHOW_COMMON_PRESET : show.preset] }, ...gpu()],
+      title: preset === show.preset ? 'Gerar a prova do show?' : common ? 'Fazer a prova no modo comum?' : 'Fazer a prova em Full HD?',
+      details: [{ label: 'Vídeos', value: common ? 'Cantor, banda e plateia no refrão' : 'Cantor, banda e plateia no refrão, e o cantor de novo no modo comum para comparar' }, { label: 'Qualidade', value: COMFY_WORKFLOW_PRESET_LABELS[preset] }, ...gpu()],
       message: `Você vê estas cenas antes de gerar o resto. Pode consumir créditos do Flow e cobrar GPU.\n\n${rights}`,
-      confirmLabel: 'Gerar a prova', onConfirm: () => act(() => api().startProof(show.id, true, ...(common ? [SHOW_COMMON_PRESET] as const : []))),
+      confirmLabel: 'Gerar a prova', onConfirm: () => act(() => api().startProof(show.id, true, ...(preset === show.preset ? [] : [preset] as const))),
     })
   }
   function askVideos() {
@@ -78,7 +79,8 @@ export function ShowBar({ state, view, currentId, onOpenSong, onEditSong }: { st
         <div className="ap-stage-toolbar">
           {action.reason && <p className="ap-hint" role="status">{action.reason}</p>}
           <Button secondary disabled={busy} onClick={() => setOpen('order')}><ArrowUpDown size={14} /> Ordem</Button>
-          {(generating || creating) && <Button secondary disabled={busy} title="Impede novos envios; o que já foi enviado pode terminar" onClick={() => void act(() => (generating ? api().pauseVideos(show.id) : api().pauseImages(show.id)))}><Pause size={14} /> Pausar o show</Button>}
+          {(generating || creating) && <Button secondary disabled={busy} title="Impede novos envios; o que já foi enviado pode terminar" onClick={() => void act(() => pauseShow(api(), show))}><Pause size={14} /> Pausar o show</Button>}
+          {action.kind === 'proof' && show.preset === SHOW_COMMON_PRESET && <Button secondary disabled={busy} onClick={() => askProof(SHOW_PRESET)}>Voltar ao Full HD</Button>}
           {action.kind === 'open' && <Button secondary disabled={busy} title="Cria outro projeto no Editor. O anterior continua como está." onClick={assemble}>Montar de novo</Button>}
           {action.kind && <Button className="ap-show-action" disabled={busy} onClick={run}>{busy && <Loader2 size={14} className="ap-spin" />} {action.label}</Button>}
         </div>
@@ -98,8 +100,9 @@ export function ShowBar({ state, view, currentId, onOpenSong, onEditSong }: { st
       </nav>
       {state.error && <div role="alert" className="ap-error">{state.error} <button type="button" onClick={() => state.setError('')}>Fechar</button></div>}
       {current?.note && !state.error && <div className="ap-notice-line" role="status"><p><strong>{current.name}.</strong> {current.note}</p></div>}
-      {show.proof?.status === 'failed' && !view.proofStale && <div className="ap-notice-line" role="status"><p><strong>A prova não terminou.</strong> {show.proof.error}</p>{show.preset !== SHOW_COMMON_PRESET && <Button secondary disabled={busy} onClick={() => askProof(true)}>Fazer no modo comum</Button>}</div>}
-      {open === 'proof' && show.proof && <ProofDialog show={show} busy={busy} onClose={() => setOpen(null)} onApprove={(preset) => void act(() => api().approveProof(show.id, preset)).then((done) => { if (done) setOpen(null) })} onChange={() => { setOpen(null); if (proofSong) onEditSong(proofSong.previewId) }} />}
+      {view.visualMissing.length > 0 && songs.some((s) => !s.started) && <div className="ap-notice-line" role="status"><p><strong>As outras músicas esperam o visual.</strong> Falta criar: {view.visualMissing.join(', ')}.</p><Button secondary onClick={() => onEditSong(show.leadId, 'visual')}>Abrir o visual</Button></div>}
+      {show.proof?.status === 'failed' && !view.proofStale && <div className="ap-notice-line" role="status"><p><strong>A prova não terminou.</strong> {show.proof.error}</p>{show.preset !== SHOW_COMMON_PRESET && <Button secondary disabled={busy} onClick={() => askProof(SHOW_COMMON_PRESET)}>Fazer no modo comum</Button>}</div>}
+      {open === 'proof' && show.proof && <ProofDialog show={show} busy={busy} onClose={() => setOpen(null)} onApprove={(preset) => void act(() => api().approveProof(show.id, preset)).then((done) => { if (done) setOpen(null) })} onChange={() => { setOpen(null); if (proofSong) onEditSong(proofSong.previewId, 'scenes') }} onFullHd={() => { setOpen(null); askProof(SHOW_PRESET) }} />}
       <Modal open={open === 'order'} title="Ordem das músicas" onClose={() => setOpen(null)} footer={<div className="ap-shell"><Button onClick={() => setOpen(null)}>Pronto</Button></div>}>
         <SetList songs={songs.map((s) => ({ id: s.previewId, name: s.name, duration: s.duration }))} disabled={false} onOrder={(ids) => void act(() => api().reorder(show.id, ids))} />
         <p className="mt-3 text-sm text-muted">{show.editorProjectId ? 'A montagem que já está no Editor não muda. Monte de novo para usar outra ordem.' : 'As cenas já criadas continuam como estão.'}</p>

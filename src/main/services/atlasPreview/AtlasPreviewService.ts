@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { hasShow } from './PreviewShowStore'
 import path from 'node:path'
 import { randomUUID,createHash } from 'node:crypto'
 import { getUserDataPath } from '../../paths'
@@ -56,6 +57,8 @@ const automaticWorkers=new Set<string>()
 /** Há um executor nesta sessão? Depois de reabrir o app, o plano ainda diz "criando". */
 export const automaticWorking=(id:string)=>automaticWorkers.has(id)
 const pauseRequested=new Set<string>()
+/** A pausa foi pedida, e a etapa em andamento ainda está terminando. */
+export const automaticPausing=(id:string)=>pauseRequested.has(id)&&automaticWorkers.has(id)
 const waveformJobs=new Map<string,Promise<EditorWaveform>>()
 function hash(s:string|Buffer){return createHash('sha256').update(s).digest('hex')}
 function copyTo(id:string,source:string,kind:'images'|'references'|'audio'):string {
@@ -301,7 +304,8 @@ export function editorsUsingPreview(id:string){
 /** Só confere, sem apagar nada. `removedEditors` são as edições que saem na mesma exclusão. */
 export function assertPreviewRemovable(id:string,removedEditors:ReadonlySet<string>=new Set(),wholeShow=false):PreviewProject{
   const p=syncPreview(id)
-  if(p.showId&&!wholeShow)throw new Error('Esta música faz parte de um show. Exclua o show inteiro.')
+  // Criação interrompida deixa músicas sem show: essas saem sozinhas.
+  if(p.showId&&!wholeShow&&hasShow(p.showId))throw new Error('Esta música faz parte de um show. Exclua o show inteiro.')
   // O plano pode dizer "gerando" depois de o app reabrir; só há trabalho de verdade com um executor nesta sessão ou cena no Flow.
   if(active.has(id)||automaticWorkers.has(id))throw new Error(`A produção automática de "${p.name}" no Atlas Preview está em andamento. Pause e espere a etapa atual terminar antes de excluir.`)
   const batches=p.flowProjectId&&p.flowProjectId!==p.sourceProjectId?flowVideoRepository.listBatches(p.flowProjectId):[]

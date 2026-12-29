@@ -12,8 +12,11 @@ export function getShowDir(id: string): string {
 }
 const showFile = (id: string) => path.join(getShowDir(id), 'show.json')
 
+/** Um arquivo com defeito ainda é um show: só a falta dele significa que não existe. */
+export const hasShow = (id: string): boolean => hasDurableJson(showFile(id))
+
 export function readShow(id: string): PreviewShow {
-  if (!hasDurableJson(showFile(id))) throw new Error('Show não encontrado.')
+  if (!hasShow(id)) throw new Error('Este show não foi encontrado. Se a criação dele foi interrompida, exclua as músicas que sobraram e crie o show de novo.')
   return readJsonDurable(showFile(id), (v): v is PreviewShow => Boolean(v && typeof v === 'object' && (v as PreviewShow).schemaVersion === 1 && (v as PreviewShow).id === id && Array.isArray((v as PreviewShow).songs)))
 }
 

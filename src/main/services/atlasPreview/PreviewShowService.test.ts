@@ -11,7 +11,7 @@ vi.mock('../../repositories/projectRepository', () => ({ projectRepository: {
   get: (id: string) => ({ id, workspace: 'music', channelId: mocks.channels[id] ?? 'daniel', channelName: 'Daniel', name: 'Projeto ' + id }),
   list: () => [], remove: mocks.removeProject, create: () => ({ id: 'flow' }),
 } }))
-vi.mock('../../repositories/editorRepository', () => ({ editorRepository: { listProjects: mocks.editors, listAssets: () => [] } }))
+vi.mock('../../repositories/editorRepository', () => ({ editorRepository: { listProjects: mocks.editors, listAssets: () => [], getProject: (id: string) => mocks.editors().find((e: { id: string }) => e.id === id) ?? null } }))
 vi.mock('../../repositories/musicRepository', () => ({ musicRepository: {
   get: (id: string) => ({ id, projectId: id.replace('t', 'p'), name: 'Música ' + id, originalPath: path.join(mocks.root, id + '.wav') }), list: () => [],
 } }))
@@ -102,6 +102,29 @@ describe('situação de cada música', () => {
   })
 })
 
+describe('avisos da tela do show', () => {
+  it('projeto apagado no Editor deixa de ser oferecido', async () => {
+    const { show } = await createShow({ name: '', songs: songs('1', '2'), secondaryChannelId: null })
+    writeShow({ ...show, editorProjectId: 'e' }); mocks.editors.mockReturnValue([{ id: 'e' }])
+    expect(getShow(show.id).show.editorProjectId).toBe('e')
+    mocks.editors.mockReturnValue([]); expect(getShow(show.id).show.editorProjectId).toBeUndefined()
+  })
+  it('aviso antigo some quando a música fica pronta ou volta a gerar', async () => {
+    const { show } = await createShow({ name: '', songs: songs('1', '2'), secondaryChannelId: null }), [a] = show.songs as [string]
+    writeJsonDurable(path.join(getPreviewProjectDir(a), 'plan.json'), { ...readPreviewPlan(a), approvedRevision: 1, revision: 1, automation: { status: 'review', phase: 'frames', references: [], sceneReferences: {}, config: {} } })
+    writeShow({ ...show, notes: { [a]: '3 vídeos falharam.' } })
+    const note = (status: string, scene: string) => { writeJsonDurable(path.join(getPreviewProjectDir(a), 'video-production', 'state.json'), { previewId: a, revision: 1, status, scenes: [{ sceneId: 's', status: scene }] }); return getShow(show.id).songs[0]!.note }
+    expect(note('failed', 'failed')).toBe('3 vídeos falharam.'); expect(note('running', 'running')).toBeUndefined(); expect(note('complete', 'ready')).toBeUndefined()
+  })
+  it('visual encerrado antes de ficar pronto diz o que falta criar', async () => {
+    const { show } = await createShow({ name: '', songs: songs('1', '2'), secondaryChannelId: null })
+    const lead = (status: string, jobs: object[]) => { writeJsonDurable(path.join(getPreviewProjectDir(show.leadId), 'plan.json'), { ...readPreviewPlan(show.leadId), automation: { status, phase: 'references', references: jobs.map((j, i) => ({ key: 'k' + i, dependencies: [], sourceIds: [], ...j })), sceneReferences: {}, config: {} } }); return getShow(show.id).visualMissing }
+    const ready = { title: 'Cantor', status: 'ready', referenceId: 'r' }, failed = { title: 'Palco', status: 'failed' }
+    expect(lead('review', [ready, failed])).toEqual(['Palco'])
+    expect(lead('review', [ready, { ...failed, status: 'running' }])).toEqual([]); expect(lead('paused', [ready, failed])).toEqual([]); expect(lead('review', [ready])).toEqual([])
+  })
+})
+
 describe('o que já pode gerar', () => {
   it('música aprovada pode gerar até ter todos os vídeos; prova de cenas que mudaram não vale', async () => {
     const { show } = await createShow({ name: '', songs: songs('1', '2'), secondaryChannelId: null }), [a] = show.songs as [string]
@@ -139,6 +162,15 @@ describe('ordem e exclusão', () => {
   it('uma música do show não sai sozinha', async () => {
     const { show } = await createShow({ name: '', songs: songs('1', '2'), secondaryChannelId: null })
     await expect(deletePreview(show.songs[0]!, trash)).rejects.toThrow('Esta música faz parte de um show. Exclua o show inteiro.')
+  })
+  it('música que sobrou de uma criação interrompida pode ser excluída sozinha', async () => {
+    const { show } = await createShow({ name: '', songs: songs('1', '2'), secondaryChannelId: null })
+    fs.rmSync(path.join(mocks.root, 'atlas-shows', show.id), { recursive: true })
+    expect(() => getShow(show.id)).toThrow('Este show não foi encontrado. Se a criação dele foi interrompida, exclua as músicas que sobraram e crie o show de novo.')
+    await deletePreview(show.songs[0]!, trash); expect(folders('atlas-preview')).toEqual([show.songs[1]])
+    // Arquivo do show com defeito não é show apagado: a música continua protegida.
+    fs.mkdirSync(path.join(mocks.root, 'atlas-shows', show.id)); fs.writeFileSync(path.join(mocks.root, 'atlas-shows', show.id, 'show.json'), '{')
+    await expect(deletePreview(show.songs[1]!, trash)).rejects.toThrow('Exclua o show inteiro.')
   })
   it('exclui tudo junto, ou nada se uma música está em produção', async () => {
     const { show } = await createShow({ name: '', songs: songs('1', '2'), secondaryChannelId: null })

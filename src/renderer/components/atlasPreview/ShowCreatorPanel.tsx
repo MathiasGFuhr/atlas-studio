@@ -88,7 +88,7 @@ export function ShowCreatorPanel({ sources, channels, initialSingerId, busy, onI
             {songs.length ? (
               <SetList songs={songs.map((s) => ({ ...s, id: s.trackId }))} disabled={busy} onOrder={(ids) => setSongs((all) => ids.flatMap((id) => all.find((s) => s.trackId === id) ?? []))} onRemove={(id) => setSongs((all) => all.filter((s) => s.trackId !== id))} />
             ) : (
-              <p className="mt-2 max-w-[52ch] text-sm leading-relaxed text-muted">Escolha de 2 a {SHOW_MAX_SONGS} músicas. A primeira que entrar define o palco, a roupa e a banda, mesmo se você mudar a ordem depois.</p>
+              <p className="mt-2 max-w-[52ch] text-sm leading-relaxed text-muted">Escolha de 2 a {SHOW_MAX_SONGS} músicas. A que ficar em primeiro lugar define o palco, a roupa e a banda.</p>
             )}
           </section>
           <section aria-labelledby="show-musicas">

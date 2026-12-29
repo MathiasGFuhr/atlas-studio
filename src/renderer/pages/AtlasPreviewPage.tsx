@@ -135,8 +135,8 @@ function sceneSinger(p:PreviewProject,draft:SceneDraft):string|undefined{
   const [first,second]=(p.layouts.find(l=>l.id===draft.layoutId)??p.layouts[0]).entities.filter(e=>e.kind==='singer').map(e=>e.name)
   return voiceLabel(draft.voice,{primary:first??'Cantor',secondary:second??'Segundo cantor'})
 }
-/** `goTo` muda de etapa a pedido do show; cada pedido é um objeto novo. */
-function Workspace({initial,onBack,backLabel,show,goTo}:{initial:PreviewProject;onBack:()=>void;backLabel?:string;show?:ShowSongContext;goTo?:{step:PreviewStep}|null}){
+/** `goTo` muda de etapa a pedido do show, uma vez: depois de atendido, `onWent` apaga o pedido. */
+function Workspace({initial,onBack,backLabel,show,goTo,onWent}:{initial:PreviewProject;onBack:()=>void;backLabel?:string;show?:ShowSongContext;goTo?:{step:PreviewStep}|null;onWent?:()=>void}){
   const comfyQueue=useComfyQueue()
   const {ask,dialog}=useConfirm()
   const [p,setP]=useState(initial)
@@ -177,7 +177,7 @@ function Workspace({initial,onBack,backLabel,show,goTo}:{initial:PreviewProject;
   // Com a abertura ainda vazia, começar na primeira imagem evita abrir numa tela preta.
   useEffect(()=>{store.setDuration(initial.duration);const first=previewMontageGaps(initial)[0];if(first?.start===0&&first.end<initial.duration)store.seek(first.end);return()=>store.pause()},[initial,store])
   function setStep(next:PreviewStep){store.pause();setStoredStep(next);slot?.closest('.ap-shell')?.scrollTo({top:0})}
-  useEffect(()=>{if(goTo)setStoredStep(goTo.step)},[goTo,setStoredStep])
+  useEffect(()=>{if(goTo){setStoredStep(goTo.step);onWent?.()}},[goTo,onWent,setStoredStep])
   const data=useMemo(()=>projectTimeline(p,new Map((videoProduction?.revision===p.revision?videoProduction.scenes:[]).flatMap(s=>s.video?[[s.sceneId,s.video] as const]:[]))),[p,videoProduction])
   useEffect(()=>{let alive=true;let fetching=false;const refresh=()=>{if(videoAction.current||fetching)return;fetching=true;api().videoGet(initial.id).then(v=>{if(alive&&!videoAction.current)setVideoProduction(previous=>JSON.stringify(previous)===JSON.stringify(v)?previous:v)}).catch(()=>{/* Status retried on the next poll. */}).finally(()=>{fetching=false})};refresh();const interval=setInterval(refresh,2000);return()=>{alive=false;clearInterval(interval)}},[initial.id])
   // A música do show começa sem ninguém clicar aqui: a tela relê quando a situação dela muda.
@@ -412,6 +412,7 @@ export function AtlasPreviewPage(){
   const [singer,setSinger]=useState(''),[second,setSecond]=useState<string|null>(null),[existing,setExisting]=useState(false)
   const showState=useShow(p?.showId)
   const [goTo,setGoTo]=useState<{id:string;step:PreviewStep}|null>(null)
+  const clearGoTo=useCallback(()=>setGoTo(null),[])
   const active=useRef(false)
   const loadSeq=useRef(0)
   const {snapshot:inbox}=useMusicInbox()
@@ -487,7 +488,7 @@ export function AtlasPreviewPage(){
   /** Abre na música que pede atenção; sem nenhuma, na que definiu o visual. */
   const showEntry=(view:PreviewShowView)=>(!view.show.directedOrder?undefined:view.songs.find(s=>['problem','needs-voices','review','paused'].includes(s.state)))?.previewId??view.show.leadId
   const openSong=(id:string,step?:PreviewStep)=>{
-    if(step)setGoTo({id,step})
+    setGoTo(step?{id,step}:null)
     if(id!==p?.id)void open(()=>api().get(id))
   }
   async function importShowSong(channelId:string):Promise<SetListSong|null>{
@@ -594,8 +595,8 @@ export function AtlasPreviewPage(){
       {showState.error?<div role="alert" className="ap-error">{showState.error} <button type="button" onClick={()=>{setP(null);setSearchParams({})}}>Voltar</button></div>:<p role="status" className="ap-hint"><Loader2 size={14} className="ap-spin"/> Abrindo o show…</p>}
     </PageShell>
     return <PageShell className="ap-shell">
-      {view&&<ShowBar state={showState} view={view} currentId={p.id} onOpenSong={id=>openSong(id)} onEditSong={id=>openSong(id,'scenes')}/>}
-      <Workspace key={p.id} initial={p} goTo={goTo?.id===p.id?goTo:null} {...(view&&song?{show:{view,song,isLead:song.previewId===view.show.leadId,leadName:lead?.name??'primeira música',busy:showState.busy,openLead:()=>openSong(view.show.leadId),act:showState.act}}:{})} backLabel={searchParams.get('producao')?'Voltar aos projetos':undefined} onBack={()=>{if(searchParams.get('producao')){navigate(projectCatalogPath(searchParams.get('cantor')??undefined));return}setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
+      {view&&<ShowBar state={showState} view={view} currentId={p.id} onOpenSong={id=>openSong(id)} onEditSong={openSong}/>}
+      <Workspace key={p.id} initial={p} goTo={goTo?.id===p.id?goTo:null} onWent={clearGoTo} {...(view&&song?{show:{view,song,isLead:song.previewId===view.show.leadId,leadName:lead?.name??'primeira música',busy:showState.busy,openLead:()=>openSong(view.show.leadId),act:showState.act}}:{})} backLabel={searchParams.get('producao')?'Voltar aos projetos':undefined} onBack={()=>{if(searchParams.get('producao')){navigate(projectCatalogPath(searchParams.get('cantor')??undefined));return}setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
     </PageShell>
   }
 
