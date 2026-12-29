@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Loader2, Map as MapIcon, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { Loader2, Map as MapIcon, Pause, RefreshCw, SlidersHorizontal, Sparkles } from 'lucide-react'
 import type { Channel } from '../../../shared/types'
-import type { PreviewAutomaticConfig, PreviewProject } from '../../../shared/atlasPreview/contracts'
+import { automationRunning, type PreviewAutomaticConfig, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { choosePresentation, PRESENTATIONS, type PreviewPresentation, tellsStory } from '../../../shared/atlasPreview/presentations'
 import { extraImageLimit, MAX_IMAGE_RETRIES } from '../../../shared/atlasPreview/imageReview'
 import { getAtlasApi } from '../../lib/api'
@@ -30,12 +30,15 @@ interface IdeaStepProps {
   /** Põe ou tira o segundo cantor do mapa. */
   onSecondSinger: (channelId: string | null) => void
   onStart: (config: PreviewAutomaticConfig) => void
+  onPause?: () => void
+  onResetIdea?: () => void
+  videoRunning?: boolean
   onStep: (step: PreviewStep) => void
   /** Presente nas músicas de um show. */
   show?: ShowSongContext
 }
 
-export function IdeaStep({ p, busy, concept, slot, modelField, aiPicker, stageDirty, onOpenStage, onSecondSinger, onStart, onStep, show }: IdeaStepProps) {
+export function IdeaStep({ p, busy, concept, slot, modelField, aiPicker, stageDirty, onOpenStage, onSecondSinger, onStart, onPause, onResetIdea, videoRunning = false, onStep, show }: IdeaStepProps) {
   const { config, changeConfig: change, idea } = concept
   const a = p.automation
   const [channels, setChannels] = useState<Channel[]>([])
@@ -77,11 +80,35 @@ export function IdeaStep({ p, busy, concept, slot, modelField, aiPicker, stageDi
   }, [a, config.presentation, singersOnStage, locked, stageDirty, p.layoutId, onSecondSinger])
 
   if (a) {
+    const running = automationRunning(a) && !a.interrupted
+    const inFlight = a.references.some((r) => ['queued', 'running', 'uncertain'].includes(r.status)) || p.scenes.some((s) => ['queued', 'running', 'uncertain'].includes(s.generation?.status ?? ''))
+    const isShowOtherSong = Boolean(show && !show.isLead)
+    const otherShowSongsStarted = Boolean(show?.isLead && show.view.songs.some((s) => s.previewId !== p.id && s.started))
+    const resetBlocked = isShowOtherSong
+      ? `A ideia do show só pode ser refeita em "${show!.leadName}".`
+      : otherShowSongsStarted
+        ? 'Outras músicas do show já começaram com este visual.'
+        : running
+          ? 'Pause a criação antes de refazer a ideia.'
+          : inFlight
+            ? 'Aguarde as imagens em andamento terminarem ou confira as pendentes no Flow.'
+            : videoRunning
+              ? 'Espere os vídeos terminarem antes de refazer a ideia.'
+              : ''
+    const canReset = !isShowOtherSong && Boolean(onResetIdea)
+    const resetDisabled = busy || Boolean(resetBlocked)
     return <>
-      <StepAction slot={slot}><Button onClick={() => onStep('visual')}>Ver o visual</Button></StepAction>
+      <StepAction slot={slot}>
+        {running && onPause && <Button secondary disabled={busy} title="Impede novos envios; o que já foi enviado pode terminar" onClick={onPause}><Pause size={15} /> Pausar</Button>}
+        <Button onClick={() => onStep('visual')}>Ver o visual</Button>
+      </StepAction>
       {a.config.concept
-        ? <ApprovedConcept idea={a.config.concept} singer={singer} config={a.config} />
-        : <div className="ap-blank"><h2>Esta montagem foi criada sem uma ideia escrita</h2><p>As imagens saíram direto da música e das escolhas do clipe.</p></div>}
+        ? <ApprovedConcept idea={a.config.concept} singer={singer} config={a.config} canReset={canReset} resetDisabled={resetDisabled} resetHint={resetBlocked} onReset={onResetIdea} />
+        : <div className="ap-blank">
+            <h2>Esta montagem foi criada sem uma ideia escrita</h2>
+            <p>As imagens saíram direto da música e das escolhas do clipe.{resetBlocked ? ` ${resetBlocked}` : ''}</p>
+            {canReset && <div className="ap-stage-toolbar"><Button secondary disabled={resetDisabled} title={resetBlocked || undefined} onClick={onResetIdea}><RefreshCw size={15} /> Refazer a ideia</Button></div>}
+          </div>}
       {voicesPanel}
       <footer className="ap-step-footer"><span>{choicesText(a.config)}</span><Button secondary onClick={onOpenStage}><MapIcon size={15} /> Palco e câmeras</Button></footer>
     </>

@@ -95,4 +95,14 @@ describe('fila de pedidos à IA do Atlas Preview', () => {
     queue.retry(failed.id, 'antigravity')
     expect(send.mock.calls.at(-1)?.[0]).toMatchObject({ text: 'cena-1', provider: 'antigravity' })
   })
+
+  it('pedidos de referências diferentes do Visual rodam em paralelo e a mesma referência segue em ordem', async () => {
+    const { queue, running, settle } = setup()
+    void queue.add({ text: 'r1', sceneId: null, referenceKey: 'singer', surface: 'visual', playheadSec: 0, provider: 'codex' }).catch(() => undefined)
+    void queue.add({ text: 'r2', sceneId: null, referenceKey: 'singer', surface: 'visual', playheadSec: 0, provider: 'codex' }).catch(() => undefined)
+    void queue.add({ text: 'r3', sceneId: null, referenceKey: 'stage', surface: 'visual', playheadSec: 0, provider: 'codex' }).catch(() => undefined)
+    expect(running()).toEqual(['r1', 'r3'])
+    await settle('r1')
+    expect(running()).toEqual(['r2', 'r3'])
+  })
 })

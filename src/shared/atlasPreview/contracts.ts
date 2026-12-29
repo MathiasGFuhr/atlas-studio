@@ -204,6 +204,8 @@ export interface PreviewAutomation {
   imageReview?: PreviewAutoReview;
   /** Música de um show: qual versão do visual da principal está em uso, por item. */
   showVisual?: Record<string, string>;
+  /** Chaves pedidas para regeneração pontual no Visual, para não travar em outras referências falhas. */
+  regenerateTargets?: string[];
 }
 /** Com as referências prontas, a IA já pode mudar cenas: a criação automática lê o plano de novo a cada envio. */
 export const automationBlocksAiEdits = (a: PreviewAutomation|undefined) => !!a && a.status!=='review' && a.phase!=='frames'

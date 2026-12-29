@@ -4,8 +4,11 @@ import type { VoiceAudioMeta } from '../../../shared/voice/voiceInput'
 
 export interface PreviewChatRequest {
   text: string
-  /** null: pedido sobre o clipe inteiro. */
+  /** null: pedido sobre o clipe inteiro ou todo o visual. */
   sceneId: string | null
+  /** Chave da referência selecionada no Visual, quando houver. */
+  referenceKey?: string | null
+  surface?: 'visual' | 'scenes'
   playheadSec: number
   provider: PreviewAiProvider
   voiceAudio?: VoiceAudioMeta
@@ -19,8 +22,12 @@ type Waiter = { resolve: (result: PreviewAiSendResult) => void; reject: (error: 
 type SettledListener = (job: PreviewChatJob, result: PreviewAiSendResult | null) => void
 
 export const MAX_PARALLEL_REQUESTS = 3
-/** O clipe inteiro pode mexer em qualquer cena, então disputa com todos. */
-const overlaps = (a: PreviewChatJob, b: PreviewChatJob) => !a.sceneId || !b.sceneId || a.sceneId === b.sceneId
+const targetKey = (job: PreviewChatJob) => job.sceneId ? `scene:${job.sceneId}` : job.referenceKey ? `ref:${job.referenceKey}` : null
+/** O clipe inteiro ou todo o visual pode mexer em qualquer item, então disputa com todos. */
+const overlaps = (a: PreviewChatJob, b: PreviewChatJob) => {
+  const ka = targetKey(a), kb = targetKey(b)
+  return !ka || !kb || ka === kb
+}
 
 function startable(jobs: readonly PreviewChatJob[]): PreviewChatJob[] {
   const ahead = jobs.filter((j) => j.status === 'running')

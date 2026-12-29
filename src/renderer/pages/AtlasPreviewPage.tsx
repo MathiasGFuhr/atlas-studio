@@ -152,6 +152,7 @@ function Workspace({initial,onBack,backLabel,show,goTo,onWent}:{initial:PreviewP
   // Rascunhos por cena: trocar de cena, de painel ou de aba não descarta o que foi digitado.
   const [edits,setEdits]=useSessionState<SceneEdits>(stored+'edits',{}),[newDraft,setNewDraft]=useSessionState<SceneDraft|null>(stored+'new',null)
   const [selected,setSelected]=useSessionState<string|null>(stored+'scene',null)
+  const [selectedRefKey,setSelectedRefKey]=useSessionState<string|null>(stored+'ref',null)
   const [storedStage,setStoredStage]=useSessionState<{layoutId:string;draft:StageLayout}|null>(stored+'stage',null)
   const stageDraft=storedStage?.layoutId===p.layoutId?storedStage.draft:null,stageDirty=stageDraft!==null
   const keepStageDraft=useCallback((draft:StageLayout|null)=>setStoredStage(draft?{layoutId:p.layoutId,draft}:null),[p.layoutId,setStoredStage])
@@ -213,7 +214,7 @@ function Workspace({initial,onBack,backLabel,show,goTo,onWent}:{initial:PreviewP
     )
     pendingAiSave.current=task
   },[])
-  const chat=usePreviewAiChat({project:p,store,selectedSceneId:scene?.id??null,disabled:busy,onSelectProvider:selectAiProvider,
+  const chat=usePreviewAiChat({project:p,store,selectedSceneId:scene?.id??null,selectedReferenceKey:step==='visual'?selectedRefKey:null,surface:step==='visual'?'visual':'scenes',disabled:busy,onSelectProvider:selectAiProvider,
     onProjectUpdate:(next,focusSceneId,seekSec)=>{setP(next);if(focusSceneId&&next.scenes.some(s=>s.id===focusSceneId))setSelected(focusSceneId);if(typeof seekSec==='number')store.seek(seekSec)},
     onExternalSync:flags=>{if(flags.videoProductionUpdated)void api().videoGet(p.id).then(v=>setVideoProduction(v)).catch(()=>{});if(flags.comfyConfigUpdated)void comfyQueue.refresh().catch(()=>{})}})
   // Com vários pedidos na mesma cena, aparece o mais adiantado; a falha só quando nada mais está a caminho.
@@ -321,6 +322,33 @@ function Workspace({initial,onBack,backLabel,show,goTo,onWent}:{initial:PreviewP
       onConfirm:async()=>{const base=images?await patch({kind:'approveDisplayed'}):p;if(base&&montageReady(base))await run(()=>api().patch(base.id,base.revision,{kind:'approve'}))}})
   }
   const askFinish=()=>ask({title:'Encerrar a produção automática?',message:'As imagens prontas ficam no projeto para você editar manualmente.',confirmLabel:'Encerrar e editar',onConfirm:()=>void run(()=>api().finishAutomatic(p.id,p.revision))})
+  const askResetIdea=()=>{
+    if(!p.automation||busy)return
+    const readyRefs=p.automation.references.filter(r=>r.status==='ready').length
+    const scenesCount=p.scenes.length
+    const cleared=[
+      readyRefs?`${readyRefs} ${readyRefs===1?'imagem do Visual':'imagens do Visual'}`:'',
+      scenesCount?`${scenesCount} ${scenesCount===1?'cena':'cenas'}`:'',
+    ].filter(Boolean).join(' e ')
+    ask({
+      title:show?'Refazer a ideia do show?':'Refazer a ideia do clipe?',
+      message:[
+        cleared?`As ${cleared} desta tentativa serão limpas para você voltar à etapa Ideia, ajustar o que quiser ou pedir outra ideia do zero.`:'A tentativa atual será limpa para você voltar à etapa Ideia e criar outra direção.',
+        p.approvedRevision!==null?'A aprovação da montagem também será limpa.':'',
+        'A música, a análise, o palco e quem canta continuam salvos.',
+      ].filter(Boolean).join('\n\n'),
+      confirmLabel:'Refazer a ideia',
+      tone:'warning',
+      onConfirm:()=>void run(async()=>{
+        const next=await api().resetIdea(snapshot.current.id,snapshot.current.revision)
+        closeScene()
+        setEdits({})
+        setSelectedRefKey(null)
+        if(show)void show.act(async()=>getAtlasApi().atlasPreviewShows.get(show.view.show.id))
+        return next
+      }),
+    })
+  }
   const pauseAuto=()=>void run(()=>api().pauseAutomatic(p.id,p.revision))
   const setSecondSinger=(channelId:string|null)=>void patch({kind:'secondSinger',channelId})
   const askRegenerateReference=(key:string)=>{const job=p.automation?.references.find(r=>r.key===key);if(!job)return;ask({title:'Regenerar referência no Flow?',details:[{label:'Referência',value:job.title},modelDetail(p.imageModel)],message:'As referências que dependem desta também serão refeitas.',confirmLabel:'Regenerar',onConfirm:()=>void run(()=>api().regenerateReference(p.id,p.revision,{key,includeDependents:true,confirmedPaidRun:true,uploadConsent:true}))})}
@@ -356,11 +384,15 @@ function Workspace({initial,onBack,backLabel,show,goTo,onWent}:{initial:PreviewP
   const readOnlyReason=aiLocked?'O Atlas ainda está preparando o visual do clipe. A IA responde, mas só muda cenas quando elas começarem a aparecer.':videoRunning?'Os vídeos estão sendo gerados. A IA responde, mas só altera cenas depois que terminarem ou forem encerrados.':undefined
   const openChat=()=>setSideMode('chat')
   const openStage=()=>setStageOpen(true)
+  const focusChatScene=(sceneId:string|undefined,startSec:number|undefined)=>{
+    if(sceneId){const target=p.scenes.find(s=>s.id===sceneId);if(target){if(step!=='scenes')setStep('scenes');pick(target);store.seek(target.start);return}}
+    if(typeof startSec==='number'){if(step!=='scenes')setStep('scenes');store.seek(startSec)}
+  }
   return <div className="ap-workspace">{dialog}
     <StepHeader backLabel={backLabel} title={shortName(p.name)} subtitle={`${p.scenes.length?`${p.scenes.length} ${p.scenes.length===1?'cena':'cenas'} · `:''}${minutes(p.duration)}`} step={step} done={finishedSteps(p,videoProduction)} backDisabled={busy} onBack={onBack} onStep={setStep} actionRef={setSlot}/>
     {error&&<div role="alert" className="ap-error ap-error-sticky">{error} <button type="button" onClick={()=>setError('')}>Fechar</button></div>}
-    {step==='idea'&&<IdeaStep p={p} busy={busy} concept={concept} slot={slot} modelField={modelField} aiPicker={aiPicker} stageDirty={stageDirty} onOpenStage={openStage} onSecondSinger={setSecondSinger} onStart={startAuto} onStep={setStep} {...(show?{show}:{})}/>}
-    {step==='visual'&&<VisualStep p={p} busy={busy} slot={slot} modelField={modelField} aiPicker={aiPicker} onOpenStage={openStage} onPause={pauseAuto} onResume={resumeAuto} onFinish={askFinish} onReconcile={release=>release?askRelease():void reconcileFlow(false)} onRegenerateReference={input=>run(()=>api().regenerateReference(p.id,p.revision,input))} onSelectReferenceVersion={(key,refId)=>run(()=>api().selectReferenceVersion(p.id,p.revision,key,refId))} onImportReference={key=>run(()=>api().importAutomaticReference(p.id,p.revision,key))} onStep={setStep} {...(show?{show,onVisualApplied:setP}:{})}/>}
+    {step==='idea'&&<IdeaStep p={p} busy={busy} concept={concept} slot={slot} modelField={modelField} aiPicker={aiPicker} stageDirty={stageDirty} videoRunning={videoRunning} onOpenStage={openStage} onSecondSinger={setSecondSinger} onStart={startAuto} onPause={pauseAuto} onResetIdea={askResetIdea} onStep={setStep} {...(show?{show}:{})}/>}
+    {step==='visual'&&<VisualStep p={p} busy={busy} slot={slot} modelField={modelField} aiPicker={aiPicker} chat={chat} store={store} selectedRefKey={selectedRefKey} onSelectRefKey={setSelectedRefKey} videoRunning={videoRunning} onFocusScene={focusChatScene} onGenerateScenes={generate} onRegenerateReferenceFromChat={show&&!show.isLead?undefined:askRegenerateReference} onOpenStage={openStage} onPause={pauseAuto} onResume={resumeAuto} onFinish={askFinish} onReconcile={release=>release?askRelease():void reconcileFlow(false)} onRegenerateReference={input=>run(()=>api().regenerateReference(p.id,p.revision,input))} onSelectReferenceVersion={(key,refId)=>run(()=>api().selectReferenceVersion(p.id,p.revision,key,refId))} onImportReference={key=>run(()=>api().importAutomaticReference(p.id,p.revision,key))} onStep={setStep} {...(show?{show,onVisualApplied:setP}:{})}/>}
     {step==='videos'&&<VideoProductionPanel p={p} state={videoProduction} selected={selected} busy={busy||videoBusy||productionLocked} slot={slot} onPrepare={()=>void runVideo(()=>api().videoPrepare(p.id,p.revision))} onControl={(action,sceneId)=>void runVideo(()=>api().videoControl(p.id,videoProduction?.revision??p.revision,action,action==='start'||action==='retry'||action==='release',sceneId))} onPick={setSelected} onShowScene={id=>{const target=p.scenes.find(s=>s.id===id);if(!target)return;setStep('scenes');pick(target);setSideMode('inspector');focusTime(target.start)}} onGoScenes={()=>setStep('scenes')} {...(show?{show}:{})}/>}
     {step==='scenes'&&<>
       <StepAction slot={slot}>
@@ -387,7 +419,7 @@ function Workspace({initial,onBack,backLabel,show,goTo,onWent}:{initial:PreviewP
       {!p.scenes.length&&!productionLocked&&!(show&&!show.song.started)&&<div className="ap-blank"><Clapperboard size={26}/><h2>Ainda não há cenas</h2><p>O jeito mais fácil é aprovar uma ideia: o Atlas cria todas as cenas. Se preferir montar à mão, comece pelos cortes da música.</p><div className="ap-stage-toolbar"><Button secondary disabled={editBusy} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,true))}>Analisar a música e criar cortes</Button><Button secondary disabled={editBusy} onClick={()=>void run(()=>api().seedCuts(p.id,p.revision,false))}>Usar os cortes já salvos</Button></div></div>}
       <div className={'ap-edit-grid'+(timelineOpen&&p.scenes.length?' ap-edit-compact':'')}><section className="ap-monitor" aria-label="Clipe"><div className="ap-player"><PreviewPlayer timeline={data.timeline} assets={data.assets} store={store}/><GapOverlay scenes={p.scenes} store={store}/><PreviewCaptionOverlay captions={p.captions??[]} store={store} enabled={showCaptions}/></div><PlayerBar store={store} duration={p.duration} captions={p.captions?.length?showCaptions:null} onCaptions={()=>setShowCaptions(v=>!v)}/></section>
       <div className="ap-side-stack">
-        {sideMode==='chat'?<aside className="ap-side ap-chat-panel" aria-label="Conversa com a IA"><div className="ap-side-head"><h2>Conversa com a IA</h2><button type="button" className="ap-link" onClick={()=>setSideMode('inspector')}>{draft?'Voltar para a cena':'Fechar'}</button></div><PreviewAiChatPanel chat={chat} project={p} store={store} selectedScene={scene} disabled={busy} generateDisabled={generateBusy} unsavedScene={!!scene&&!!edits[scene.id]} readOnlyReason={readOnlyReason} onFocusScene={(sceneId,startSec)=>{if(sceneId){const target=p.scenes.find(s=>s.id===sceneId);if(target){pick(target);store.seek(target.start);return}};if(typeof startSec==='number')store.seek(startSec)}} onClearScene={closeScene} onGenerateScenes={generate} onRegenerateReference={show&&!show.isLead?undefined:askRegenerateReference}/></aside>
+        {sideMode==='chat'?<aside className="ap-side ap-chat-panel" aria-label="Conversa com a IA"><div className="ap-side-head"><h2>Conversa com a IA</h2><button type="button" className="ap-link" onClick={()=>setSideMode('inspector')}>{draft?'Voltar para a cena':'Fechar'}</button></div><PreviewAiChatPanel chat={chat} project={p} store={store} selectedScene={scene} disabled={busy} generateDisabled={generateBusy} referenceGenerateDisabled={busy||videoBusy||videoRunning||p.automation?.phase==='analyzing'||p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??''))} unsavedScene={!!scene&&!!edits[scene.id]} readOnlyReason={readOnlyReason} onFocusScene={focusChatScene} onClearScene={closeScene} onGenerateScenes={generate} onRegenerateReference={show&&!show.isLead?undefined:askRegenerateReference}/></aside>
           :draft?<SceneInspector key={selected??'new'} project={p} singing={sceneSinger(p,draft)} draft={draft} scene={scene} busy={editBusy} generateBusy={generateBusy||(!!scene&&autoRunning&&!scene.images.length&&!!p.automation?.sceneReferences[scene.id])} chat={chat} chatDisabled={busy} onOpenChat={openChat} onChange={changeDraft} onSave={()=>void saveScene()} onDiscard={()=>scene?setEdits(all=>dropSceneEdits(all,scene.id)):setNewDraft(null)} onCancel={closeScene} onGenerate={()=>selected&&generate([selected],edits[selected]?saveScene:undefined)} onChoose={imageId=>selected&&void patch({kind:'selectImage',sceneId:selected,imageId})} onUnlock={()=>scene&&void patch({kind:'updateScene',sceneId:scene.id,scene:{...sceneDraft(scene),locked:false}})} onReconcile={()=>void reconcileFlow(false)} onRelease={askRelease} reconcileBusy={busy} gap={draftGap&&{possible:!!gapClose,onClose:()=>gapClose&&askCloseGap(draftGap,gapClose)}}/>
           :<aside className="ap-side" aria-label="Clipe inteiro"><div className="ap-side-head"><div><h2>Clipe inteiro</h2><p>Clique numa cena para mudar só ela.</p></div></div><SceneRequest chat={chat} disabled={busy} label="O que mudar no clipe?" onOpenChat={openChat}/></aside>}
       </div></div>

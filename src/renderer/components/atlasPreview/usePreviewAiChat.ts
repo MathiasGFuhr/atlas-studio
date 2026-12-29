@@ -5,13 +5,15 @@ import type { PreviewAiChatMessage, PreviewAiProvider, PreviewAiProviderStatus }
 import { formatPreviewError, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import type { VoiceAudioMeta } from '../../../shared/voice/voiceInput'
 import { PreviewChatQueue, type PreviewChatJob } from './previewChatQueue'
-import { revisionWhenSceneFree } from './sceneRequest'
+import { revisionWhenTargetFree } from './sceneRequest'
 import { useSessionState } from './useSessionState'
 
 export interface PreviewAiChatOptions {
   project: PreviewProject
   store: PlaybackStore
   selectedSceneId: string | null
+  selectedReferenceKey?: string | null
+  surface?: 'visual' | 'scenes'
   disabled: boolean
   onSelectProvider?: (provider: PreviewAiProvider) => void
   onProjectUpdate: (next: PreviewProject, focusSceneId: string | null, seekSec: number | null) => void
@@ -25,9 +27,19 @@ function queueFor(previewId: string): PreviewChatQueue {
     queue = new PreviewChatQueue(async (job) => {
       const api = getAtlasApi().atlasPreview
       // Um pedido da fila sai depois que outros já mudaram a montagem: vale a revisão de agora.
-      const revision = await revisionWhenSceneFree(() => api.get(previewId), job.sceneId)
+      const revision = await revisionWhenTargetFree(() => api.get(previewId), {
+        sceneId: job.sceneId,
+        referenceKey: job.referenceKey ?? null,
+      })
       return api.chatSend({
-        previewId, revision, text: job.text, provider: job.provider, playheadSec: job.playheadSec, selectedSceneId: job.sceneId,
+        previewId,
+        revision,
+        text: job.text,
+        provider: job.provider,
+        playheadSec: job.playheadSec,
+        selectedSceneId: job.sceneId,
+        ...(job.referenceKey ? { selectedReferenceKey: job.referenceKey } : {}),
+        ...(job.surface ? { surface: job.surface } : {}),
         ...(job.voiceAudio ? { voiceAudio: job.voiceAudio } : {}),
       })
     })
@@ -108,7 +120,7 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
   /** `spoken`: conversa por voz. O rascunho digitado fica intacto e a falha aparece no painel de voz. */
   async function submit(rawText: string, overrideVoiceAudio?: VoiceAudioMeta | null, spoken = false) {
     const text = rawText.trim()
-    const { selectedSceneId, disabled, store } = latest.current
+    const { selectedSceneId, selectedReferenceKey = null, surface = 'scenes', disabled, store } = latest.current
     if (spoken && (disabled || queue.getSnapshot().some(active))) throw new Error('Aguarde a operação atual terminar e tente de novo.')
     if (!text || disabled) return
     if (!effectiveProvider) {
@@ -123,8 +135,14 @@ export function usePreviewAiChat(options: PreviewAiChatOptions) {
       setInput('')
       setVoiceDraft(null)
     }
+    const isVisual = surface === 'visual'
     const answer = queue.add({
-      text, sceneId: selectedSceneId, playheadSec: store.getTime(), provider: effectiveProvider as PreviewAiProvider,
+      text,
+      sceneId: isVisual ? null : selectedSceneId,
+      referenceKey: isVisual ? selectedReferenceKey : null,
+      surface,
+      playheadSec: store.getTime(),
+      provider: effectiveProvider as PreviewAiProvider,
       ...(voiceAudio ? { voiceAudio } : {}),
     })
     // Digitado: a falha fica junto do pedido, com "Tentar de novo".

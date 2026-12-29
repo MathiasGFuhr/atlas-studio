@@ -1142,6 +1142,7 @@ export const IPC = {
     pauseAutomatic: 'atlasPreview:pauseAutomatic',
     resumeAutomatic: 'atlasPreview:resumeAutomatic',
     finishAutomatic: 'atlasPreview:finishAutomatic',
+    resetIdea: 'atlasPreview:resetIdea',
     regenerateReference: 'atlasPreview:regenerateReference',
     selectReferenceVersion: 'atlasPreview:selectReferenceVersion',
     importAutomaticReference: 'atlasPreview:importAutomaticReference',
