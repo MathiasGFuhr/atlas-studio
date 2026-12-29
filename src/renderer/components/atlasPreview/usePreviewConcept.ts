@@ -68,8 +68,12 @@ export function usePreviewConcept(previewId: string, enabled: boolean, initialCo
 
   useEffect(() => {
     alive.current = true
-    if (!enabled) return
+    if (!enabled) {
+      setLoading(false)
+      return
+    }
     let current = true
+    setLoading(true)
     getAtlasApi().atlasPreview.conceptGet(previewId)
       .then((snap) => {
         if (!current) return

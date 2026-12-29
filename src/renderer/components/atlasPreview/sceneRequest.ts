@@ -1,4 +1,4 @@
-import { displayImage, type PreviewProject, type PreviewScene } from '../../../shared/atlasPreview/contracts'
+import { displayImage, type PreviewProject, type PreviewReferenceJob, type PreviewScene } from '../../../shared/atlasPreview/contracts'
 import type { PreviewAiChatMessage } from '../../../shared/atlasPreview/chat'
 
 /** Texto, câmera ou referências mudaram depois da última imagem: a cena pede uma nova. */
@@ -8,6 +8,8 @@ export function hasNewSceneText(scene: PreviewScene): boolean {
 
 /** A imagem está a caminho e termina sozinha. Sem confirmação do Flow (`uncertain`) depende da pessoa. */
 export const sceneCreating = (scene: PreviewScene): boolean => scene.generation?.status === 'queued' || scene.generation?.status === 'running'
+/** A referência visual está sendo gerada no Flow. */
+export const referenceCreating = (job: PreviewReferenceJob): boolean => job.status === 'queued' || job.status === 'running'
 
 const MAX_IMAGE_WAIT_MS = 5 * 60_000
 /**
@@ -15,11 +17,22 @@ const MAX_IMAGE_WAIT_MS = 5 * 60_000
  * Devolve a revisão de agora. Com o Flow parado, desiste de esperar e deixa o Atlas explicar o motivo.
  */
 export async function revisionWhenSceneFree(load: () => Promise<PreviewProject>, sceneId: string | null, pollMs = 2000, maxMs = MAX_IMAGE_WAIT_MS): Promise<number> {
+  return revisionWhenTargetFree(load, { sceneId, referenceKey: null }, pollMs, maxMs)
+}
+
+/** Espera a cena ou referência-alvo terminar a geração atual antes de enviar o próximo pedido da fila. */
+export async function revisionWhenTargetFree(
+  load: () => Promise<PreviewProject>,
+  target: { sceneId: string | null; referenceKey: string | null },
+  pollMs = 2000,
+  maxMs = MAX_IMAGE_WAIT_MS,
+): Promise<number> {
   const limit = Date.now() + maxMs
   for (;;) {
     const project = await load()
-    const scene = project.scenes.find((s) => s.id === sceneId)
-    if (!scene || !sceneCreating(scene) || Date.now() >= limit) return project.revision
+    const sceneBusy = target.sceneId ? Boolean(project.scenes.find((s) => s.id === target.sceneId && sceneCreating(s))) : false
+    const refBusy = target.referenceKey ? Boolean(project.automation?.references.find((r) => r.key === target.referenceKey && referenceCreating(r))) : false
+    if ((!sceneBusy && !refBusy) || Date.now() >= limit) return project.revision
     await new Promise((resolve) => setTimeout(resolve, pollMs))
   }
 }

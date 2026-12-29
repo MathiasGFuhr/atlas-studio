@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import { hasShow } from './PreviewShowStore'
+import { hasShow, readShow, writeShow } from './PreviewShowStore'
 import path from 'node:path'
 import { randomUUID,createHash } from 'node:crypto'
 import { getUserDataPath } from '../../paths'
@@ -16,7 +16,7 @@ import type { EditorWaveform } from '../../../shared/editor/types'
 import { probeAudioDuration } from '../audio/audioProbe'
 import type { LiveDirectorProjectPlan } from '../../../shared/liveDirector/contracts'
 import { getFlowMusicSnapshot,analyzeFlowMusic } from '../flow/FlowMusicPlanService'
-import { DEFAULT_PREVIEW_IMAGE_MODEL, previewName, StageLayoutSchema,automationBlocksAiEdits,automaticFrameQueue, automationRunning,dependentReferenceJobs,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,beatStage,type PreviewAutomaticConfig,type PreviewAutomation,type PreviewCaption,type PreviewReferenceJob,type PreviewReferenceRegenerateInput,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
+import { DEFAULT_PREVIEW_IMAGE_MODEL, PreviewAutomaticConfigSchema, previewName, StageLayoutSchema,automationBlocksAiEdits,automaticFrameQueue, automationRunning,dependentReferenceJobs,displayImage,normalizeStageLayout,normalizeStageName,toSceneDraft,resolvePreviewVideoEngine,beatStage,type PreviewAutomaticConfig,type PreviewAutomation,type PreviewCaption,type PreviewReferenceJob,type PreviewReferenceRegenerateInput,type PreviewProject,type PreviewCatalog,type PreviewEdit,type PreviewReference,type PreviewScene,type SceneDraft,type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { filterHallucinatedPreviewCaptions,isCutActivelySung } from '../../../shared/atlasPreview/captions'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { defaultStage,stageForScene,stageWithSecondSinger,locationPrompt,cameraFacesHouse,closeOnPerformer,bandPrompt, spatialPrompt,projectEntities } from '../../../shared/atlasPreview/stageGeometry'
@@ -1135,9 +1135,10 @@ function setAutomaticFailure(id:string,err:unknown){
   p.automation.status='failed';p.automation.error=err instanceof Error?err.message:String(err);save(p)
 }
 /** Próximas referências que já podem ser enviadas; vazio enquanto uma onda está em andamento. */
-function nextReferenceWave(a:PreviewAutomation):PreviewReferenceJob[]{
-  if(a.references.some(j=>j.status==='queued'||j.status==='running'))return []
-  return a.references.filter(j=>j.status==='waiting'&&j.dependencies.every(k=>a.references.some(r=>r.key===k&&r.status==='ready'))).slice(0,3)
+function nextReferenceWave(a:PreviewAutomation,onlyKeys?:ReadonlySet<string>):PreviewReferenceJob[]{
+  const scope=onlyKeys?a.references.filter(j=>onlyKeys.has(j.key)):a.references
+  if(scope.some(j=>j.status==='queued'||j.status==='running'))return []
+  return scope.filter(j=>j.status==='waiting'&&j.dependencies.every(k=>a.references.some(r=>r.key===k&&r.status==='ready'))).slice(0,3)
 }
 /**
  * Cria as imagens do visual enquanto a IA escreve as cenas: elas dependem só da ideia e do mapa.
@@ -1199,16 +1200,40 @@ async function advanceAutomatic(id:string){
   }
   if(a.phase==='references'){
     syncReferenceJobs(p)
-    if(a.references.some(j=>j.status==='failed'||j.status==='uncertain'))throw new Error('Uma referência não foi concluída. Confira o estado no Flow e retome quando estiver pronto.')
-    if(a.references.some(j=>j.status==='queued'||j.status==='running'))return
-    if(a.references.every(j=>j.status==='ready')){if(!await reviewReferences(id))bindGeneratedReferences(read(id));return}
-    if(!nextReferenceWave(a).length)throw new Error('Não foi possível resolver as dependências das referências.')
+    const targetSet=a.regenerateTargets?.length?new Set(a.regenerateTargets):undefined
+    const scoped=targetSet?a.references.filter(j=>targetSet.has(j.key)):a.references
+    if(a.references.some(j=>j.status==='uncertain')||scoped.some(j=>j.status==='failed')){
+      if(targetSet){a.regenerateTargets=undefined;save(p)}
+      throw new Error('Uma referência não foi concluída. Confira o estado no Flow e retome quando estiver pronto.')
+    }
+    if(scoped.some(j=>j.status==='queued'||j.status==='running'))return
+    if(scoped.every(j=>j.status==='ready')){
+      if(targetSet){
+        a.regenerateTargets=undefined
+        if(!a.references.every(j=>j.status==='ready')){
+          const target=a.afterReferences==='review'?'review':'paused'
+          a.afterReferences=undefined
+          a.status=target
+          a.error=undefined
+          a.interrupted=false
+          save(p)
+          return
+        }
+        save(p)
+      }
+      if(!await reviewReferences(id))bindGeneratedReferences(read(id));return
+    }
+    if(!nextReferenceWave(a,targetSet).length){
+      if(targetSet){a.regenerateTargets=undefined;save(p)}
+      throw new Error('Não foi possível resolver as dependências das referências.')
+    }
     active.add(id)
     try{
       const fixedRules=await savedRules(id)
       if(pauseRequested.has(id))return
       p=read(id)
-      const next=nextReferenceWave(p.automation!)
+      const liveTargets=p.automation!.regenerateTargets?.length?new Set(p.automation!.regenerateTargets):undefined
+      const next=nextReferenceWave(p.automation!,liveTargets)
       if(next.length)await queueReferenceWave(p,next,fixedRules)
     }finally{active.delete(id)}
     return
@@ -1260,6 +1285,7 @@ export function resumeAutomaticPreview(id:string,expected:number,confirmedPaidRu
   // Continuar aceita o visual que a IA apontou e dá nova chance à conferência que não respondeu.
   for(const j of referencesForPerson(p))acceptReference(p,j)
   if(a.imageReview){a.imageReview.checking=undefined;a.imageReview.skipped=undefined;a.imageReview.failures=undefined}
+  a.regenerateTargets=undefined
   a.status=a.phase;a.error=undefined;a.interrupted=false;save(p);launchAutomatic(id);return p
 }
 
@@ -1269,7 +1295,7 @@ export function finishAutomaticPreview(id:string,expected:number):PreviewProject
   if(!p.automation)return p
   syncReferenceJobs(p)
   if(p.automation.references.some(r=>['queued','running','uncertain'].includes(r.status))||p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??'')))throw new Error('Aguarde as gerações enviadas ou reconcilie-as no Flow antes de encerrar.')
-  p.automation.status='review';p.automation.interrupted=false;p.automation.error=undefined;p.automation.afterReferences=undefined
+  p.automation.status='review';p.automation.interrupted=false;p.automation.error=undefined;p.automation.afterReferences=undefined;p.automation.regenerateTargets=undefined
   if(p.automation.phase==='references'){
     // Sem novos envios: cada referência volta à última versão pronta e, se nunca ficou pronta, à foto oficial de origem.
     const a=p.automation,known=(id:string|undefined)=>!!id&&p.references.some(r=>r.id===id)
@@ -1285,6 +1311,133 @@ export function finishAutomaticPreview(id:string,expected:number):PreviewProject
     }
   }
   return save(p,true)
+}
+
+/**
+ * Volta uma montagem já iniciada para a etapa Ideia (editável), preservando a música, as vozes,
+ * o palco e a ideia anterior (para comparar, ajustar ou pedir outra totalmente diferente).
+ * Não apaga arquivos já gravados em disco.
+ */
+export function resetAutomaticToIdea(id:string,expected:number):PreviewProject{
+  if(active.has(id)||automaticWorkers.has(id))throw new Error('Pause e aguarde a etapa atual terminar antes de refazer a ideia.')
+  const p=syncPreview(id);checkRevision(p,expected)
+  const a=p.automation
+  if(!a)return p
+  syncReferenceJobs(p)
+  if(a.references.some(r=>['queued','running','uncertain'].includes(r.status))||p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??''))){
+    throw new Error('Aguarde as imagens em andamento terminarem ou confira as pendentes no Flow antes de refazer a ideia.')
+  }
+  assertVideosIdle(id)
+  if(p.showId&&hasShow(p.showId)){
+    const show=readShow(p.showId)
+    if(show.leadId!==p.id)throw new Error('A ideia do show só pode ser refeita na música principal.')
+    if(show.images==='running'||show.videos.status==='running'||show.proof?.status==='running'){
+      throw new Error('Pause o show antes de refazer a ideia.')
+    }
+    if(show.songs.some(sid=>sid!==p.id&&Boolean(readPreviewPlan(sid).automation))){
+      throw new Error('Outras músicas do show já usam este visual. Para começar do zero, crie outro show.')
+    }
+  }
+
+  // Separa referências geradas nesta tentativa das fichas oficiais e importações manuais.
+  const sourceIds=new Set(a.references.flatMap(j=>j.sourceIds))
+  const generatedRefIds=new Set(
+    a.references
+      .flatMap(j=>[j.referenceId,...(j.historyReferenceIds??[])])
+      .filter((rid):rid is string=>Boolean(rid&&!sourceIds.has(rid))),
+  )
+  p.references=p.references.filter(r=>!generatedRefIds.has(r.id))
+  const validRefIds=new Set(p.references.map(r=>r.id))
+  const stripGenerated=(layout:StageLayout)=>{
+    for(const e of layout.entities)e.referenceIds=e.referenceIds.filter(rid=>validRefIds.has(rid))
+    for(const c of layout.cameras)if(c.photoRefId&&!validRefIds.has(c.photoRefId))c.photoRefId=null
+    if(layout.backdropRefId&&!validRefIds.has(layout.backdropRefId))layout.backdropRefId=null
+  }
+  for(const oldLayout of p.layouts)stripGenerated(oldLayout)
+
+  const currentLayout=stage(p,p.layoutId)
+  const restoredLayout=structuredClone(currentLayout)
+  restoredLayout.id=randomUUID()
+  stripGenerated(restoredLayout)
+  const sourceFor=(key:string)=>(a.references.find(j=>j.key===key)?.sourceIds??[]).filter(rid=>validRefIds.has(rid))
+  const singers=restoredLayout.entities.filter(e=>e.kind==='singer')
+  if(singers[0]&&!singers[0].referenceIds.length)singers[0].referenceIds=sourceFor('singer')
+  if(singers[1]&&!singers[1].referenceIds.length)singers[1].referenceIds=sourceFor('singer2')
+  const bandSources=sourceFor('band')
+  if(bandSources.length){
+    for(const m of restoredLayout.entities.filter(e=>e.kind==='musician')){
+      if(!m.referenceIds.length)m.referenceIds=[...bandSources]
+    }
+  }
+  const validatedLayout=StageLayoutSchema.parse(normalizeStageLayout(restoredLayout))
+  validateLayout(p,validatedLayout)
+  p.layouts.push(validatedLayout)
+  p.layoutId=validatedLayout.id
+
+  // Restaura concept.json com as escolhas e a ideia aprovada para que a pessoa edite, converse ou peça "Outra ideia".
+  const { concept: approvedIdea, ...rawConfig }=a.config
+  const cleanConfig=PreviewAutomaticConfigSchema.parse(rawConfig)
+  const cFile=path.join(projectDir(id),'concept.json')
+  const existingConcept=tryReadJsonDurable<Record<string,unknown>>(cFile)??{}
+  writeJsonDurable(cFile,{
+    previous:null,
+    messages:[],
+    provider:null,
+    basis:[],
+    ...existingConcept,
+    config:cleanConfig,
+    idea:approvedIdea??null,
+    ideaConfig:approvedIdea?cleanConfig:null,
+  })
+
+  p.scenes=[]
+  p.automation=undefined
+  p.flowBatchId=null
+  const saved=save(p,true)
+
+  if(p.showId&&hasShow(p.showId)){
+    const show=readShow(p.showId)
+    show.images='idle'
+    delete show.directedOrder
+    delete show.notes[p.id]
+    writeShow(show)
+  }
+  return saved
+}
+
+/**
+ * Atualiza o prompt de uma referência visual pela conversa com a IA, inclusive enquanto a etapa Visual
+ * está em andamento, pausada ou parada por falha.
+ */
+export function updateAutomaticReferencePrompt(
+  id:string,
+  expected:number,
+  input:{key:string;prompt?:string;adjustment?:string},
+):{project:PreviewProject;title:string}{
+  if(active.has(id))throw new Error('Aguarde o envio atual para o Flow terminar antes de editar a referência.')
+  const p=syncPreview(id);checkRevision(p,expected)
+  const a=p.automation
+  if(!a)throw new Error('Este Preview não possui referências de produção automática.')
+  assertOwnVisual(a)
+  if(a.phase==='analyzing')throw new Error('Aguarde a análise da música terminar antes de editar referências.')
+  syncReferenceJobs(p)
+  const target=a.references.find(j=>j.key===input.key)
+  if(!target)throw new Error(`Referência "${input.key}" não encontrada na produção automática.`)
+  if(['queued','running','uncertain'].includes(target.status))throw new Error('Aguarde esta referência terminar ou confira no Flow antes de editar o texto.')
+  if(input.prompt?.trim()){
+    target.prompt=input.prompt.trim().slice(0,8000)
+    target.customOverride=true
+  }else if(input.adjustment?.trim()){
+    target.prompt=applyReferenceRevisionNote(target.prompt,target.key,input.adjustment)
+    target.customOverride=true
+  }else{
+    throw new Error(`Nenhum texto informado para "${target.title}".`)
+  }
+  clearSupersededConceptFields(a.config.concept,target.key)
+  for(const dep of dependentReferenceJobs(a.references,target.key)){
+    dep.prompt=stripConceptClausesForReferenceChange(dep.prompt,target.key)
+  }
+  return {project:save(p,false),title:target.title}
 }
 
 export async function regenerateAutomaticReference(id:string,expected:number,input:PreviewReferenceRegenerateInput):Promise<PreviewProject>{
@@ -1305,8 +1458,7 @@ export async function regenerateAutomaticReference(id:string,expected:number,inp
   if(failedUpstream)throw new Error(`Regenere primeiro a referência base "${failedUpstream.title}" que falhou.`)
   const allDependents=dependentReferenceJobs(a.references,target.key)
   const dependents=input.includeDependents?allDependents:[]
-  const otherFailed=a.references.find(j=>j.key!==target.key&&!dependents.some(d=>d.key===j.key)&&j.status==='failed')
-  if(otherFailed)throw new Error(`A referência "${otherFailed.title}" falhou anteriormente. Regenere-a ou clique em Retomar produção.`)
+  const otherFailed=a.references.some(j=>j.key!==target.key&&!dependents.some(d=>d.key===j.key)&&j.status==='failed')
   const wasReview=a.status==='review'
   backfillDependentParentsBeforeChange(a.references,target.key,target.referenceId)
   if(input.prompt?.trim()){
@@ -1337,8 +1489,18 @@ export async function regenerateAutomaticReference(id:string,expected:number,inp
     job.error=undefined
   }
   resetJob(target)
+  const resetKeys=[target.key]
+  const runnableResetKeys=new Set<string>([target.key])
   for(const dep of dependents){
-    if(dep.status!=='waiting'||dep.referenceId||dep.flowSceneId)resetJob(dep)
+    if(dep.status!=='waiting'||dep.referenceId||dep.flowSceneId){
+      resetJob(dep)
+      resetKeys.push(dep.key)
+      const blockedByOtherFailed=dep.dependencies.some(k=>!runnableResetKeys.has(k)&&a.references.find(r=>r.key===k)?.status==='failed')
+      if(!blockedByOtherFailed)runnableResetKeys.add(dep.key)
+    }
+  }
+  if(otherFailed||a.regenerateTargets?.length){
+    a.regenerateTargets=[...new Set([...(a.regenerateTargets??[]),...runnableResetKeys])]
   }
   a.phase='references'
   a.status='references'

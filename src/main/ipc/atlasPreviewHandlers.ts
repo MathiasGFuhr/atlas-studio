@@ -3,9 +3,9 @@ import { z } from 'zod'
 import { IPC } from '../../shared/types'
 import { PreviewEditSchema, PreviewModeSchema, PreviewAutomaticConfigSchema, PreviewReferenceRegenerateInputSchema } from '../../shared/atlasPreview/contracts'
 import { PreviewAiSendInputSchema } from '../../shared/atlasPreview/chat'
-import { catalogPreview, createPreview, deletePreview, syncPreview, setPreviewSceneWriter, setPreviewImageReviewer, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview, regenerateAutomaticReference, selectAutomaticReferenceVersion, importAutomaticReference, reconcilePreviewFlow, readPreviewPlan } from '../services/atlasPreview/AtlasPreviewService'
+import { catalogPreview, createPreview, deletePreview, syncPreview, setPreviewSceneWriter, setPreviewImageReviewer, patchPreview, importPreviewReference, seedMusicCuts, previewGuide, previewWaveform, generatePreviewImages, startAutomaticPreview, pauseAutomaticPreview, resumeAutomaticPreview, finishAutomaticPreview, resetAutomaticToIdea, regenerateAutomaticReference, selectAutomaticReferenceVersion, importAutomaticReference, reconcilePreviewFlow, readPreviewPlan } from '../services/atlasPreview/AtlasPreviewService'
 import { PreviewConceptAskInputSchema, PreviewConceptSaveInputSchema } from '../../shared/atlasPreview/concept'
-import { askPreviewConcept, assertPreviewConceptIdle, getPreviewConcept, savePreviewConcept } from '../services/atlasPreview/previewConceptService'
+import { askPreviewConcept, assertPreviewConceptIdle, clearPreviewConceptError, getPreviewConcept, savePreviewConcept } from '../services/atlasPreview/previewConceptService'
 import { PreviewVoiceSaveInputSchema } from '../../shared/atlasPreview/voices'
 import { allTogether, cancelPreviewVoices, getPreviewVoices, listenPreviewVoices, savePreviewVoices, startManualVoices, type PreviewVoiceDeps } from '../services/atlasPreview/previewVoiceService'
 import { logger } from '../services/logging/logger'
@@ -50,6 +50,7 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps & Prev
   ipcMain.handle(IPC.atlasPreview.pauseAutomatic,async(_e,p,r)=>pauseAutomaticPreview(id.parse(p),rev.parse(r)))
   ipcMain.handle(IPC.atlasPreview.resumeAutomatic,async(_e,p,r,paid,consent)=>resumeAutomaticPreview(id.parse(p),rev.parse(r),z.boolean().parse(paid),z.boolean().parse(consent)))
   ipcMain.handle(IPC.atlasPreview.finishAutomatic,async(_e,p,r)=>finishAutomaticPreview(id.parse(p),rev.parse(r)))
+  ipcMain.handle(IPC.atlasPreview.resetIdea,async(_e,p,r)=>{const pid=id.parse(p);assertPreviewConceptIdle(pid);clearPreviewConceptError(pid);return resetAutomaticToIdea(pid,rev.parse(r))})
   ipcMain.handle(IPC.atlasPreview.regenerateReference,async(_e,p,r,input)=>regenerateAutomaticReference(id.parse(p),rev.parse(r),PreviewReferenceRegenerateInputSchema.parse(input)))
   ipcMain.handle(IPC.atlasPreview.selectReferenceVersion,async(_e,p,r,key,refId)=>selectAutomaticReferenceVersion(id.parse(p),rev.parse(r),z.string().trim().min(1).max(64).parse(key),id.parse(refId)))
   ipcMain.handle(IPC.atlasPreview.importAutomaticReference,async(_e,p,r,key)=>{

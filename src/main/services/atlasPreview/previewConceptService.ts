@@ -64,6 +64,10 @@ export function assertPreviewConceptIdle(id: string): void {
   if (running.has(id)) throw new Error('A IA ainda está trabalhando na ideia do clipe. Aguarde para gerar a prévia.')
 }
 
+export function clearPreviewConceptError(id: string): void {
+  lastError.delete(id)
+}
+
 function assertEditable(id: string): PreviewProject {
   assertPreviewConceptIdle(id)
   const project = readPreviewPlan(id)

@@ -125,8 +125,9 @@ export async function collectFullPreviewSystemContext(params: {
   project: PreviewProject
   previewDir: string
   selectedSceneId: string | null
+  selectedReferenceKey?: string | null
 }): Promise<FullPreviewSystemContext> {
-  const { project, previewDir, selectedSceneId } = params
+  const { project, previewDir, selectedSceneId, selectedReferenceKey = null } = params
 
   let sourceProject: ReturnType<typeof projectRepository.get> = null
   try {
@@ -255,12 +256,20 @@ export async function collectFullPreviewSystemContext(params: {
     readableDirs.push(resolved)
   }
 
-  // Anexa visualmente o frame atual da cena selecionada (se existir em disco)
+  // Anexa visualmente o frame atual da cena selecionada ou a referência visual em foco (se existir em disco)
   const imagePaths: string[] = []
+  if (selectedReferenceKey && project.automation?.references?.length) {
+    const job = project.automation.references.find((j) => j.key === selectedReferenceKey)
+    const refId = job?.referenceId ?? job?.historyReferenceIds?.at(-1)
+    const ref = refId ? project.references.find((r) => r.id === refId) : undefined
+    if (ref && isFile(ref.path)) {
+      imagePaths.push(ref.path)
+    }
+  }
   if (selectedSceneId) {
     const sel = project.scenes.find((s) => s.id === selectedSceneId)
     const img = sel ? displayImage(sel) : undefined
-    if (img && isFile(img.path)) {
+    if (img && isFile(img.path) && !imagePaths.includes(img.path)) {
       imagePaths.push(img.path)
     }
   }
@@ -300,11 +309,16 @@ export function buildFullPreviewDirectorPrompt(params: {
   userText: string
   playheadSec: number | null
   selectedSceneId: string | null
+  selectedReferenceKey?: string | null
+  surface?: 'visual' | 'scenes'
 }): string {
-  const { project, context, history, userText, playheadSec, selectedSceneId } = params
+  const { project, context, history, userText, playheadSec, selectedSceneId, selectedReferenceKey = null, surface = 'scenes' } = params
   const layout = project.layouts.find((l) => l.id === project.layoutId) ?? project.layouts[0]
   const sortedScenes = [...project.scenes].sort((a, b) => a.start - b.start || a.track.localeCompare(b.track))
   const selectedScene = selectedSceneId ? project.scenes.find((s) => s.id === selectedSceneId) ?? null : null
+  const selectedReference = selectedReferenceKey
+    ? project.automation?.references.find((j) => j.key === selectedReferenceKey) ?? null
+    : null
   const montage = inspectPreviewMontage(project)
   const [firstSinger, secondSinger] = layout?.entities.filter((e) => e.kind === 'singer').map((e) => e.name) ?? []
   const voiceNames = { primary: firstSinger ?? 'cantor', secondary: secondSinger ?? 'segundo cantor' }
@@ -383,11 +397,14 @@ export function buildFullPreviewDirectorPrompt(params: {
         .map((j) => {
           const stale = j.referenceId ? isReferenceDependentStale(autoRefs, j) : false
           const hidePrompt =
-            ['singer', 'singer2', 'duo', 'band'].includes(j.key) || isReferenceOverridden(j)
+            surface !== 'visual' &&
+            j.key !== selectedReferenceKey &&
+            (['singer', 'singer2', 'duo', 'band'].includes(j.key) || isReferenceOverridden(j))
           const promptNote = hidePrompt
             ? 'visual definido exclusivamente pela imagem ativa (não copiar texto antigo de figurino/ideia)'
-            : `prompt="${j.prompt.replace(/\s+/g, ' ').slice(0, 260)}"`
-          return `- key="${j.key}" | role=${j.role} | "${j.title}" | status=${stale ? 'desatualizada (regerar)' : j.status}${j.referenceId ? ` | refId="${j.referenceId}"` : ''} | versões=${j.historyReferenceIds?.length ?? (j.referenceId ? 1 : 0)} | ${promptNote}`
+            : `prompt="${j.prompt.replace(/\s+/g, ' ').slice(0, surface === 'visual' ? 420 : 260)}"`
+          const errNote = j.error ? ` | erro="${j.error.slice(0, 160)}"` : ''
+          return `- key="${j.key}" | role=${j.role} | "${j.title}" | status=${stale ? 'desatualizada (regerar)' : j.status}${j.referenceId ? ` | refId="${j.referenceId}"` : ''} | versões=${j.historyReferenceIds?.length ?? (j.referenceId ? 1 : 0)}${errNote} | ${promptNote}`
         })
         .join('\n')
     : '(sem referências de produção automática)'
@@ -461,7 +478,7 @@ export function buildFullPreviewDirectorPrompt(params: {
 
   const recentChat = history
     .slice(-MAX_PROMPT_HISTORY)
-    .map((m) => `${m.role === 'user' ? 'Diretor' : 'IA'}${m.scene ? ` [sobre a cena id="${m.scene.id}" "${m.scene.title}"]` : ''}: ${m.text.slice(0, 500)}`)
+    .map((m) => `${m.role === 'user' ? 'Diretor' : 'IA'}${m.reference ? ` [sobre a referência key="${m.reference.key}" "${m.reference.title}"]` : m.scene ? ` [sobre a cena id="${m.scene.id}" "${m.scene.title}"]` : ''}: ${m.text.slice(0, 500)}`)
     .join('\n')
 
   const sanitizedConcept = conceptForAiContext(project)
@@ -479,6 +496,41 @@ export function buildFullPreviewDirectorPrompt(params: {
   const selectedAngle = selectedScene && (selectedScene.track === 'singer' || selectedScene.track === 'band')
     ? `Ângulo de agora: ${angleName(selectedScene)}. Cena anterior da mesma faixa: ${place > 0 ? angleName(sameTrack[place - 1]) : 'nenhuma'}. Cena seguinte: ${sameTrack[place + 1] ? angleName(sameTrack[place + 1]) : 'nenhuma'}.`
     : ''
+
+  const selectedRefFile = selectedReference
+    ? project.references.find((r) => r.id === (selectedReference.referenceId ?? selectedReference.historyReferenceIds?.at(-1)))
+    : undefined
+  const selectedRefVersions = selectedReference
+    ? [...new Set([...(selectedReference.historyReferenceIds ?? []), ...(selectedReference.referenceId ? [selectedReference.referenceId] : [])])]
+    : []
+  const visualFocusBlock = selectedReference
+    ? [
+        '=== REFERÊNCIA VISUAL EM FOCO (o usuário escolheu esta imagem no Visual) ===',
+        `key="${selectedReference.key}" | "${selectedReference.title}" | role=${selectedReference.role} | status=${selectedReference.status}${selectedReference.error ? ` | erro="${selectedReference.error}"` : ''}${selectedReference.dependencies.length ? ` | depende de=[${selectedReference.dependencies.join(',')}]` : ''} | versões=${selectedRefVersions.length}`,
+        `prompt completo atual: ${selectedReference.prompt || '(vazio)'}`,
+        selectedRefFile
+          ? `Imagem atual desta referência (anexada, veja antes de responder): ${selectedRefFile.path}`
+          : 'Esta referência ainda não tem imagem pronta.',
+        'O pedido abaixo é sobre ESTA referência do Visual, mesmo que o usuário não diga qual é ("não gostei", "troca a roupa", "muda a cor", "faz outra").',
+        'Use `update_reference_prompt` com exatamente esta `key`, escrevendo o novo `prompt` completo em INGLÊS cinematográfico fotorealista (ou `adjustment` claro em inglês mantendo identidade facial/corporal oficial e, para Look/BandSheet/Objeto, fundo neutro de estúdio) e `"requestRegenerate": true`.',
+        'Quando mudar roupa do cantor/banda ou cenário vazio e houver ângulos do palco dependentes, mantenha `"includeDependents": true` (padrão) salvo se o usuário pedir para não refazer os ângulos.',
+        'O Atlas cria a nova imagem desta referência no Flow automaticamente assim que você responder (imagens não gastam créditos): nunca mande o usuário clicar em botão nem pergunte se pode gerar. Só use `"requestRegenerate": false` se ele pedir para não gerar agora.',
+        'Se o usuário só disser que não gostou da referência, escreva você um `prompt` claramente diferente e melhor, fiel ao universo do artista e ao estilo da música.',
+        'Se o usuário pedir para voltar a uma versão anterior (ex.: "volta pra v1"), use `select_reference_version` com `versionNumber`.',
+        'Só mexa em outra referência se o usuário citar outra pelo nome ou papel. Não altere cenas da timeline enquanto o usuário está ajustando o Visual.',
+        'Na resposta (`reply`), explique em português simples, em 1 ou 2 frases, o que muda na nova imagem.',
+        '',
+      ]
+    : surface === 'visual'
+      ? [
+          '=== CONTEXTO: ETAPA VISUAL (TROCA E AJUSTE DE REFERÊNCIAS) ===',
+          'O usuário está na etapa Visual vendo as imagens-base do clipe (Look do cantor, BandSheet, Cenário/Palco vazio, Microfone, Objetos, Plateia e Ângulos do palco).',
+          'Para trocar, corrigir ou refazer qualquer referência, use `update_reference_prompt` com a `key` exata da lista acima, prompt/ajuste em INGLÊS fotorealista (preservando identidade facial/etária oficial dos artistas e fundo neutro de estúdio em Look/BandSheet/Objeto) e `"requestRegenerate": true`. Quando houver uma única referência alterada, o Atlas inicia a geração no Flow automaticamente; quando houver várias, mostra botões 1-clique.',
+          'Para restaurar uma versão anterior já gerada, use `select_reference_version`.',
+          'Você pode editar e regenerar referências mesmo enquanto a etapa Visual está pausada ou parada por falha em outra imagem. Não altere cenas da timeline quando o pedido for sobre referências do Visual.',
+          '',
+        ]
+      : []
 
   const focusBlock = selectedScene
     ? [
@@ -536,7 +588,7 @@ export function buildFullPreviewDirectorPrompt(params: {
     openingRule(params.openings ?? []),
     '4. Ao adicionar um novo instrumento/músico (ex.: violino/violinista, piano, saxofone), você pode: (a) adicioná-lo no StageSheet com `add_stage_entity` + `createDetailCamera: true`; (b) atualizar o prompt da referência `band` com `update_reference_prompt` (se relevante); e (c) criar ou atualizar as cenas na faixa `band` exatamente nos timestamps detectados na música!',
     '5. Nunca sobreponha duas cenas na mesma faixa (`autoFitOverlap: true` resolve encostos). Cenas travadas só mudam se você destravar explicitamente (`locked: false`).',
-    `6. Alterações no projeto (cenas, StageSheet, câmeras, legendas, letra, configurações Flow/Comfy, preparar/pausar/cancelar/enviar vídeo, aprovar montagem, corrigir lacunas) são aplicadas IMEDIATAMENTE. Operações que gastam créditos/GPU (gerar imagens no Flow ou regenerar referências) são sinalizadas com \`"requestGenerate": true\` / \`"requestRegenerate": true\` para botão de confirmação 1-clique no chat.${selectedScene ? ' Exceção: a imagem da CENA EM FOCO é criada automaticamente, sem botão.' : ''}`,
+    `6. Alterações no projeto (cenas, StageSheet, câmeras, legendas, letra, configurações Flow/Comfy, preparar/pausar/cancelar/enviar vídeo, aprovar montagem, corrigir lacunas) são aplicadas IMEDIATAMENTE. Operações que gastam créditos/GPU (gerar imagens no Flow ou regenerar referências) são sinalizadas com \`"requestGenerate": true\` / \`"requestRegenerate": true\` para botão de confirmação 1-clique no chat.${selectedScene ? ' Exceção: a imagem da CENA EM FOCO é criada automaticamente, sem botão.' : ''}${selectedReference || surface === 'visual' ? ' Exceção no Visual: a referência pedida é regenerada automaticamente no Flow (imagens não têm custo).' : ''}`,
     '7. Se o usuário só fizer uma pergunta ou diagnóstico sem pedir edição, devolva `"actions": []`.',
     '',
     ...(secondSinger ? [`DUPLA: cenas "singer" levam "voice": "primary" (${firstSinger}), "secondary" (${secondSinger}) ou "both" (os dois). Só quem canta aparece com a boca aberta. Ao trocar quem canta numa cena, envie "voice" em add_scene, update_scene ou bulk_update_scenes.`, ''] : []),
@@ -568,7 +620,7 @@ export function buildFullPreviewDirectorPrompt(params: {
     '- {"kind":"update_song_lyrics","lyrics":"letra completa"}',
     '- {"kind":"analyze_music","language":"pt|en|es|auto","seedEmptyTimeline":false}',
     '— REFERÊNCIAS, AUTOMAÇÃO, CONFIGURAÇÕES E VÍDEO —',
-    '- {"kind":"update_reference_prompt","key":"band|stage|audience|singer|...","prompt":"novo prompt EN completo (opc)","adjustment":"ajuste incremental EN (opc)","requestRegenerate":true}',
+    '- {"kind":"update_reference_prompt","key":"band|stage|audience|singer|...","prompt":"novo prompt EN completo (opc)","adjustment":"ajuste incremental EN (opc)","includeDependents":true,"requestRegenerate":true}',
     '- {"kind":"select_reference_version","key":"band","referenceId":"opc","versionNumber":1}',
     '- {"kind":"update_automation_config","brief":"opc","presentation":"show|dvd|studio|clip|solo|acoustic","formation":"solo|duo","withBand":true,"audience":true}',
     '- {"kind":"update_project_settings","name":"opc","mode":"manual|assisted|automatic","imageModel":"Nano Banana 2.1 ou null"}',
@@ -619,6 +671,7 @@ export function buildFullPreviewDirectorPrompt(params: {
         ]
       : []),
     ...(recentChat ? ['=== CONVERSA RECENTE ===', recentChat, ''] : []),
+    ...visualFocusBlock,
     ...focusBlock,
     `PEDIDO ATUAL DO DIRETOR:\n${userText}`,
     '',

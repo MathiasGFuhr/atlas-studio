@@ -904,4 +904,74 @@ describe('Atlas Preview Chat IA — a imagem da cena pedida é criada sozinha', 
     const updated = res.project.scenes.find((s) => s.id === sceneId)!
     expect(updated.referenceIds).toEqual([lookV2, stageRef])
   })
+
+  it('no chat do Visual, envia a imagem da referência em foco, atualiza o prompt mesmo em phase=references e dispara a regeneração', async () => {
+    let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'automatic', importLive: false })
+    for (const [name, role] of [['official', 'singer'], ['look-v1', 'singer'], ['stage-v1', 'stage']] as const) {
+      const file = path.join(mocks.root, `${name}.png`)
+      fs.writeFileSync(file, name)
+      p = importPreviewReference(p.id, p.revision, file, role)
+    }
+    const [official, lookV1, stageRef] = p.references.map((r) => r.id) as [string, string, string]
+    const lookPath = p.references.find((r) => r.id === lookV1)!.path
+    const file = path.join(mocks.root, 'atlas-preview', p.id, 'plan.json')
+    const plan = JSON.parse(fs.readFileSync(file, 'utf8'))
+    plan.automation = {
+      config: {
+        formation: 'solo', secondaryChannelId: null, withBand: false, presentation: 'show', audience: false, brief: '', engine: 'flow',
+      },
+      status: 'failed',
+      phase: 'references',
+      sceneReferences: {},
+      references: [
+        { key: 'singer', title: 'Look · Yrsa', role: 'singer', prompt: 'Studio look sheet with grey cloak.', dependencies: [], sourceIds: [official], historyReferenceIds: [lookV1], referenceId: lookV1, status: 'ready' },
+        { key: 'stage', title: 'Palco / cenário vazio', role: 'stage', prompt: 'Empty wooden hall.', dependencies: [], sourceIds: [], historyReferenceIds: [stageRef], referenceId: stageRef, status: 'failed', error: 'Flow error' },
+      ],
+    }
+    fs.writeFileSync(file, JSON.stringify(plan))
+
+    let seenPrompt = ''
+    let seenImages: string[] | undefined
+    const res = await sendPreviewChat(
+      {
+        previewId: p.id,
+        revision: plan.revision,
+        text: 'não gostei dessa capa cinza, troca por um sobretudo azul escuro de lã',
+        provider: 'codex',
+        surface: 'visual',
+        selectedReferenceKey: 'singer',
+      },
+      {
+        runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: '' }) as never },
+        codexService: {
+          runChatPrompt: async (prompt: string, _sys?: string, _dirs?: string[], opts?: { imagePaths?: string[] }) => {
+            seenPrompt = prompt
+            seenImages = opts?.imagePaths
+            return JSON.stringify({
+              reply: 'Troquei a capa cinza por um sobretudo azul escuro de lã e iniciei a nova referência.',
+              actions: [
+                {
+                  kind: 'update_reference_prompt',
+                  key: 'singer',
+                  prompt: 'Full-body turnaround look sheet in neutral studio: deep navy wool overcoat with silver clasp.',
+                  requestRegenerate: true,
+                },
+              ],
+            })
+          },
+        },
+      },
+    )
+
+    expect(seenImages).toContain(lookPath)
+    expect(seenPrompt).toContain('REFERÊNCIA VISUAL EM FOCO')
+    expect(seenPrompt).toContain('Studio look sheet with grey cloak.')
+    expect(res.project.automation?.references.find((r) => r.key === 'singer')?.prompt).toContain('deep navy wool overcoat')
+    expect(res.project.automation?.status).toBe('references')
+    const userMsg = res.snapshot.messages.find((m) => m.role === 'user')
+    expect(userMsg?.reference).toEqual({ key: 'singer', title: 'Look · Yrsa' })
+    const assistantMsg = res.snapshot.messages.find((m) => m.role === 'assistant')
+    expect(assistantMsg?.actions?.some((a) => a.status === 'applied' && /Criando a nova imagem/.test(a.summary))).toBe(true)
+    expect(assistantMsg?.recommendedRegenerateRefKeys).toBeUndefined()
+  })
 })
