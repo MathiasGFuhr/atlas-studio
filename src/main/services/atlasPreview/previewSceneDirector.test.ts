@@ -203,11 +203,13 @@ describe('proteções do texto da IA', () => {
     expect(check(of('audience'), text('audience', 'A couple in the second row singing along under amber light'))).toMatch(/sem cantar/)
   })
 
-  it('B-roll nunca mostra banda, cantor ou palco, a não ser em clipe com história', () => {
-    for (const shot of ['Acoustic guitar resting against a wooden chair in warm window light', 'Close view of a vintage microphone glowing in amber light', 'Drum kit under slow drifting haze and warm light', 'Wooden stage boards catching a long evening shadow']) {
+  it('B-roll do show mostra o lugar e a luz, nunca instrumento, microfone ou gente', () => {
+    for (const shot of ['Acoustic guitar resting against a wooden chair in warm window light', 'Close view of a vintage microphone glowing in amber light', 'Drum kit under slow drifting haze and warm light']) {
       expect(check(of('broll'), text('broll', shot))).toMatch(/nada da banda/)
       expect(rejectWrittenScene(of('broll'), text('broll', shot), [], ['Marcos'], musicians, true)).toBeNull()
     }
+    // O lugar e a luz do show são o assunto do B-roll: cadeira, bota e carta deixaram de ser as únicas opções.
+    expect(check(of('broll'), text('broll', 'Wooden stage boards catching a long evening shadow with haze drifting through the beams'))).toBeNull()
     expect(check(of('broll'), text('broll', 'Dirt road after rain, an old pickup parked by the fence as wind bends the tall grass'))).toBeNull()
   })
 
@@ -218,9 +220,9 @@ describe('proteções do texto da IA', () => {
     const prompt = m.ai.mock.calls[0][1].prompt as string
     expect(prompt).toMatch(/faixa sugerida: broll.*letra ouvida aqui e ao redor: "linha cantada número 1/)
     expect(prompt).toContain('REALISMO em todas as faixas')
-    expect(prompt).toContain('PROIBIDO mostrar qualquer coisa da banda')
+    expect(prompt).toContain('PROIBIDO instrumento musical')
     await writePreviewScenes({ project, scenes: list, config: { ...config, presentation: 'clip' }, layout })
-    expect(m.ai.mock.calls.at(-1)![1].prompt).not.toContain('PROIBIDO mostrar qualquer coisa da banda')
+    expect(m.ai.mock.calls.at(-1)![1].prompt).not.toContain('PROIBIDO instrumento musical')
   })
 
   it('aceita textos bons, nome do músico sem instrumento e recusa cópia', () => {

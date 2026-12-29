@@ -81,6 +81,27 @@ export const PREVIEW_CONCEPT_AI_SCHEMA = {
 
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' ? (value as Record<string, unknown>) : {})
 
+/**
+ * Fecha os buracos dos momentos: cada cena busca o momento que cobre o meio do corte
+ * (`automaticDirection`), e o buraco deixava a cena sem direção nenhuma, sem aviso.
+ * O primeiro começa em 0, o último termina na duração, buraco interno estica o anterior
+ * e sobreposição é cortada no início do seguinte.
+ */
+export function coverDurationWithMoments<T extends { start: number; end: number }>(
+  moments: readonly T[],
+  duration: number,
+): T[] {
+  if (!moments.length || !(duration > 0)) return [...moments]
+  const out = moments.map((m) => ({ ...m }))
+  out[0].start = 0
+  for (let i = 1; i < out.length; i += 1) {
+    if (out[i].start > out[i - 1].end) out[i - 1].end = out[i].start
+    else if (out[i].start < out[i - 1].end) out[i].start = out[i - 1].end
+  }
+  out[out.length - 1].end = duration
+  return out.filter((m) => m.end > m.start)
+}
+
 /** Ajusta tamanhos e tempos da resposta da IA; o essencial em branco mantém o que já existia ou é recusado. */
 export function normalizeConceptIdea(raw: unknown, duration: number, current: PreviewConceptIdea | null): PreviewConceptIdea {
   const source = record(raw)
@@ -99,6 +120,7 @@ export function normalizeConceptIdea(raw: unknown, duration: number, current: Pr
     .filter((m) => m.end > m.start && m.idea)
     .sort((a, b) => a.start - b.start)
     .slice(0, 16)
+  const covered = coverDurationWithMoments(moments, duration)
   const names = new Set<string>()
   const objects = Array.isArray(source.objects)
     ? source.objects.flatMap((item) => {
@@ -114,6 +136,27 @@ export function normalizeConceptIdea(raw: unknown, duration: number, current: Pr
     title: field('title', 120, true), story: field('story', 1500, true), mood: field('mood', 500),
     wardrobeSinger: field('wardrobeSinger', 1000, true), wardrobeSecond: field('wardrobeSecond', 1000), wardrobeBand: field('wardrobeBand', 1800),
     scenery: field('scenery', 900, true), props: field('props', 500), lighting: field('lighting', 500), palette: field('palette', 300),
-    camera: field('camera', 600), audience: field('audience', 500), moments, ...(objects ? { objects } : {}),
+    camera: field('camera', 600), audience: field('audience', 500), moments: covered, ...(objects ? { objects } : {}),
   })
+}
+
+const plain = (text: string) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
+
+/**
+ * Figurino que a ideia deixou de fora. Vira aviso na conversa, não nova tentativa da IA:
+ * figurino vazio não é recusa de qualidade, é buraco que a pessoa precisa ver antes de aprovar.
+ */
+export function missingConceptWardrobe(
+  idea: Pick<PreviewConceptIdea, 'wardrobeSecond' | 'wardrobeBand'>,
+  config: { withBand: boolean; formation: 'solo' | 'duo' },
+  bandMembers: readonly { name: string }[] = [],
+): string[] {
+  const issues: string[] = []
+  if (config.formation === 'duo' && !idea.wardrobeSecond.trim()) issues.push('falta o figurino do segundo cantor')
+  if (!config.withBand || !bandMembers.length) return issues
+  if (!idea.wardrobeBand.trim()) return [...issues, 'falta o figurino da banda']
+  const written = plain(idea.wardrobeBand)
+  const missing = bandMembers.filter((m) => m.name.trim() && !written.includes(plain(m.name.trim()))).map((m) => m.name)
+  if (missing.length) issues.push(`o figurino da banda não descreve ${missing.join(', ')}`)
+  return issues
 }

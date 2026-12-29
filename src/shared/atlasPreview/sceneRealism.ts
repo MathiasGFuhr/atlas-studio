@@ -9,12 +9,38 @@ export const REALISM_MOTION = 'Real camera footage: natural speed, weight and ph
 /** Só o clipe musical com história pode citar banda e cantor no B-roll; os outros tipos não. */
 export const brollMayShowPerformance = (presentation: PreviewPresentation | undefined) => tellsStory(presentation)
 
-const BAND_THINGS = /\b(guitars?|guitarists?|drums?|drum ?kits?|drumsticks?|drummers?|snares?|cymbals?|bass guitars?|double bass|bassists?|keyboards?|pianos?|accordions?|violins?|fiddles?|cellos?|saxophones?|trumpets?|harmonicas?|tambourines?|ukuleles?|banjos?|mandolins?|musical instruments?|instruments?|microphones?|mics?|mic stands?|amplifiers?|amps?|stage monitors?|mixing (?:console|desk)s?|soundboards?|band|bandmates?|musicians?|singers?|vocalists?|performers?|stages?|backstage|spotlights?|light beams?|beams? of light|viol[ãa]o|guitarra|bateria|sanfona|microfone|palco|banda|cantora?)\b/i
-/** Pessoas, instrumentos e equipamento do show pertencem às faixas Banda e LipSync, nunca ao B-roll. */
-export const mentionsPerformance = (text: string) => BAND_THINGS.test(text)
+/**
+ * Equipamento musical do B-roll. O palco, o lugar e a luz do show NÃO entram aqui: proibi-los
+ * deixava o B-roll de show sem o que filmar e a IA inventava cadeira, bota e carta no meio do concerto.
+ */
+const BAND_GEAR = /\b(musical instruments?|instruments?|microphones?|mics?|mic stands?|amplifiers?|amps?|stage monitors?|mixing (?:console|desk)s?|soundboards?|guitars?|guitarists?|drums?|drum ?kits?|drumsticks?|drummers?|snares?|cymbals?|bass guitars?|bassists?|keyboards?|pianos?|accordions?|violins?|fiddles?|cellos?|saxophones?|trumpets?|harmonicas?|tambourines?|ukuleles?|banjos?|mandolins?|viol[ãa]o|guitarra|bateria|sanfona|microfone)\b/i
+export const mentionsBandGear = (text: string) => BAND_GEAR.test(text)
 
-/** Última barreira do B-roll, no envio da imagem. */
-export const BROLL_PROMPT = '\nB-ROLL LOCK: this is a cutaway of the real world around the song, not of the performance. The band and the singer are not here: no singer, no musicians, no body parts of them, no musical instruments, no microphones, no amplifiers, no stage equipment and no stage view. If the attached set photo shows any of these, ignore them completely: use that photo only for time of day, light, color and materials.'
+/**
+ * B-roll de show, DVD, estúdio ou acústico: o lugar e a luz do próprio show, sem gente.
+ * Antes disso o B-roll só podia filmar o mundo fora da apresentação, o que num concerto
+ * não existe — e o texto pedia objetos soltos ("cadeira", "bota") que não têm nada a ver.
+ */
+export function brollRepertoire(presentation: PreviewPresentation | undefined): string {
+  if (tellsStory(presentation)) {
+    return 'o mundo da letra, fora da apresentação: lugares, objetos e natureza que o verso cita, ancorados na foto de cenário do lugar principal'
+  }
+  const places: Partial<Record<PreviewPresentation, string>> = {
+    show: 'o lugar do show e a luz dele: a fachada e a portaria com luz vazando, o teto e a estrutura do galpão, o rig de luz e os fachos atravessando a fumaça, o fundo do palco, o piso riscado de praticáveis, a cortina, os cabos no chão, cases de turnê empilhados, as marcas de fita no piso do palco',
+    dvd: 'o lugar do show e a luz dele: a fachada e a marquise, o teto e a estrutura do teatro, o rig de luz e os fachos atravessando a fumaça, o fundo do palco desenhado para esta gravação, o piso de praticáveis, a cortina, cabos, cases de turnê e as marcas de fita no chão',
+    studio: 'a sala real desta sessão: os painéis acústicos da parede, a janela da cabine, o chão de madeira, os cabos no chão, a luz do abajur e a sombra que ela desenha, o vidro fosco, o relógio da parede',
+    acoustic: 'a sala real desta sessão: madeira, painéis acústicos, a janela, o chão, a luz natural que entra e a sombra que ela muda enquanto a música anda',
+    solo: 'o lugar marcante escolhido para este clipe: arquitetura, materiais, a luz real da hora e o que o tempo fez ali',
+  }
+  const place = places[presentation ?? 'show'] ?? places.show!
+  return `${place} — nunca um objeto solto (cadeira, bota, carta, xícara) e nunca outra locação`
+}
+
+/** Última barreira do B-roll, no envio da imagem: o lugar e a luz do show ficam, gente e equipamento não. */
+export function brollLockPrompt(presentation: PreviewPresentation | undefined): string {
+  if (tellsStory(presentation)) return ''
+  return '\nB-ROLL LOCK: this is a cutaway of THIS show\'s own place and its light, not of the performers. The singer and the musicians are not in this frame: no faces, no people, no hands, no body parts, no silhouettes. No musical instruments, no microphones, no amplifiers and no mixing desk. The place itself is the subject: its architecture, ceiling, doors, marquee, backdrop, stage floor, risers, cables, tour cases, the lighting rig and the beams crossing the haze, exactly as they appear in the attached set photo and its real time of day, light, color and materials. Never invent another location, and never place an object that is not in that photo.'
+}
 
 /** Mais rápido que isto a luz vira estrobo: música acelerada pulsa a cada duas batidas. */
 const MAX_PULSES_PER_MINUTE = 150

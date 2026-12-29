@@ -65,7 +65,8 @@ describe('ideia do clipe', () => {
     expect(m.analyze).toHaveBeenCalledOnce()
     const prompt = m.ai.mock.calls[0][1].prompt as string
     for (const part of ['Na estrada de terra', '5.0-9.0s Na estrada', 'violino aos 40s', 'algo rural', 'prefere luz quente', '92 BPM']) expect(prompt).toContain(part)
-    expect(snap.idea?.moments.map((x) => [x.start, x.end])).toEqual([[0, 12], [50, 60]])
+    // O buraco de 12 a 50 fica com o momento anterior: toda cena precisa achar a sua direção.
+    expect(snap.idea?.moments.map((x) => [x.start, x.end])).toEqual([[0, 50], [50, 60]])
     expect(snap.messages.map((x) => x.role)).toEqual(['assistant'])
     expect(getPreviewConcept('p')).toEqual(snap)
   })
@@ -119,6 +120,18 @@ describe('ideia do clipe', () => {
     expect(m.ai.mock.calls[0][1].prompt).toContain('objects: todo objeto')
     m.ai.mockResolvedValue(answer())
     expect((await askPreviewConcept({ previewId: 'p', config, idea: snap.idea, text: 'muda a luz' })).idea?.objects).toEqual([car])
+  })
+
+  it('avisa quando a banda ficou sem figurino ou sem algum integrante', async () => {
+    m.band = [{ name: 'Ana', instrument: 'violino' }, { name: 'Léo', instrument: 'bateria' }]
+    const comBanda: PreviewAutomaticConfig = { ...config, withBand: true }
+    m.ai.mockResolvedValue(answer({ wardrobeBand: '' }))
+    expect((await askPreviewConcept({ previewId: 'p', config: comBanda, idea: null })).messages[0].text).toContain('falta o figurino da banda')
+    // A ideia não é refeita por isso: a pessoa vê o buraco e decide.
+    expect(m.ai).toHaveBeenCalledOnce()
+    m.ai.mockClear()
+    m.ai.mockResolvedValue(answer({ wardrobeBand: 'Ana usa túnica de linho crua; Léo veste jaqueta de sarja' }))
+    expect((await askPreviewConcept({ previewId: 'p', config: comBanda, idea: null })).messages[0].text).not.toContain('figurino da banda')
   })
 
   describe('figurino único em cada clipe', () => {
