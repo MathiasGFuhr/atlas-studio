@@ -1,12 +1,13 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getDb, initDatabase } from '../../db/database'
 import { channelRepository } from '../../repositories/channelRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { musicInboxRepository } from '../../repositories/musicInboxRepository'
 import { pendingInboxProjectIds } from '../../../shared/musicInbox'
+import { movedPath } from '../storage/movedPaths'
 import { createMusicInbox, type MusicInboxDeps } from './musicInboxService'
 
 let root: string
@@ -190,5 +191,169 @@ describe('pasta "A fazer" do cantor', () => {
     channelRepository.create({ name: 'Parado', active: false, folderPath: other } as never)
     await createMusicInbox(deps()).scan()
     expect(fs.existsSync(path.join(other, 'A fazer'))).toBe(false)
+  })
+
+  describe('a pasta do projeto vai inteira para "Prontos"', () => {
+    /** Exportar cria a pasta do projeto dentro da pasta do cantor, com vídeo e cortes. */
+    function produce(projectId: string, name: string): string {
+      const folder = path.join(singer, name)
+      for (const file of ['Exportação/clipe.mp4', 'Shorts/verso.mp4', 'cortes/plano.json']) {
+        fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true })
+        fs.writeFileSync(path.join(folder, file), file.endsWith('.json') ? JSON.stringify({ audio: path.join(folder, 'a.wav') }) : 'v')
+      }
+      projectRepository.update(projectId, { projectFolderPath: folder })
+      return folder
+    }
+    async function song(file: string, overrides: Partial<MusicInboxDeps> = {}) {
+      drop(file)
+      const inbox = createMusicInbox(deps(overrides))
+      await inbox.scan()
+      return { inbox, item: inbox.snapshot().items[0] }
+    }
+
+    it('leva vídeo, Shorts, cortes e a música juntos, e atualiza os caminhos guardados', async () => {
+      const { inbox, item } = await song(path.join('Fonte Viva', 'Fonte Viva.mp3'))
+      drop(path.join('Fonte Viva', 'letra.txt'), 'letra')
+      const old = produce(item.projectId, 'Fonte Viva')
+      const saved = path.join(root, 'preview'), video = path.join(old, 'Exportação', 'clipe.mp4')
+      fs.mkdirSync(saved)
+      fs.writeFileSync(path.join(saved, 'plan.json'), JSON.stringify({ video, url: `atlas-media://local/?p=${encodeURIComponent(video)}`, other: `${old} 2` }))
+      getDb().prepare('INSERT OR REPLACE INTO app_settings(key, value) VALUES (?, ?)').run('t:exact', old)
+      getDb().prepare('INSERT OR REPLACE INTO app_settings(key, value) VALUES (?, ?)').run('t:json', JSON.stringify({ video, near: `${old} 2` }))
+      const done = createMusicInbox(deps({ jsonRoots: () => [saved] }))
+      done.markDone(item.id)
+
+      const target = path.join(singer, 'Prontos', 'Fonte Viva'), moved = path.join(target, 'Exportação', 'clipe.mp4')
+      expect(fs.existsSync(old)).toBe(false)
+      expect(fs.readdirSync(target).sort()).toEqual(['Exportação', 'Fonte Viva.mp3', 'Shorts', 'cortes', 'letra.txt'])
+      expect(fs.existsSync(path.join(singer, 'A fazer', 'Fonte Viva'))).toBe(false)
+      expect(projectRepository.get(item.projectId)?.projectFolderPath).toBe(target)
+      expect(inbox.snapshot().items[0]).toMatchObject({ status: 'done', filePath: path.join(target, 'Fonte Viva.mp3'), fileMissing: false })
+      const setting = (key: string) => getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(key)!.value as string
+      expect(setting('t:exact')).toBe(target)
+      expect(JSON.parse(setting('t:json'))).toEqual({ video: moved, near: `${old} 2` })
+      expect(JSON.parse(fs.readFileSync(path.join(saved, 'plan.json'), 'utf8'))).toEqual({ video: moved, url: `atlas-media://local/?p=${encodeURIComponent(moved)}`, other: `${old} 2` })
+      expect(JSON.parse(fs.readFileSync(path.join(target, 'cortes', 'plano.json'), 'utf8'))).toEqual({ audio: path.join(target, 'a.wav') })
+      expect(movedPath(video)).toBe(moved)
+    })
+
+    it('junta o que já estava dividido: música em "Prontos" e o resto na pasta do cantor', async () => {
+      const { inbox, item } = await song(path.join('Baixada', 'Good Mood.mp3'))
+      inbox.markDone(item.id)
+      expect(inbox.snapshot().items[0].filePath).toBe(path.join(singer, 'Prontos', 'Baixada', 'Good Mood.mp3'))
+      const old = produce(item.projectId, 'Good Mood')
+      const doneAt = inbox.snapshot().items[0].doneAt
+      expect((await inbox.scan()).changed).toBe(true)
+      expect(fs.existsSync(old)).toBe(false)
+      expect(fs.readdirSync(path.join(singer, 'Prontos'))).toEqual(['Good Mood'])
+      expect(inbox.snapshot().items[0]).toMatchObject({ filePath: path.join(singer, 'Prontos', 'Good Mood', 'Good Mood.mp3'), doneAt })
+      expect((await inbox.scan()).changed).toBe(false)
+    })
+
+    it('não sobrescreve arquivos nem mistura com a pasta de outro projeto', async () => {
+      const { inbox, item } = await song('Graça.mp3')
+      const old = produce(item.projectId, 'Graça')
+      const other = projectRepository.create({ name: 'Graça', projectType: 'music', channelId })
+      const taken = path.join(singer, 'Prontos', 'Graça')
+      fs.mkdirSync(taken); fs.writeFileSync(path.join(taken, 'dela.mp4'), 'x')
+      projectRepository.update(other.id, { projectFolderPath: taken })
+      inbox.markDone(item.id)
+      expect(fs.existsSync(old)).toBe(false)
+      expect(fs.readdirSync(taken)).toEqual(['dela.mp4'])
+      expect(projectRepository.get(item.projectId)?.projectFolderPath).toBe(`${taken} (2)`)
+      expect(fs.existsSync(path.join(`${taken} (2)`, 'Graça.mp3'))).toBe(true)
+    })
+
+    it('não mistura com a música pronta de outro projeto que está numa pasta de mesmo nome', async () => {
+      const first = await song(path.join('Graça', 'Outra.mp3'))
+      first.inbox.markDone(first.item.id)
+      drop('Graça.mp3')
+      await first.inbox.scan()
+      const item = first.inbox.snapshot().items.find((i) => i.status === 'todo')!
+      produce(item.projectId, 'Graça')
+      first.inbox.markDone(item.id)
+      expect(fs.readdirSync(path.join(singer, 'Prontos', 'Graça'))).toEqual(['Outra.mp3'])
+      expect(fs.existsSync(path.join(singer, 'Prontos', 'Graça (2)', 'Graça.mp3'))).toBe(true)
+    })
+
+    it('com o projeto ocupado espera, e leva a pasta na próxima leitura', async () => {
+      let busy = true
+      const { inbox, item } = await song('Graça.mp3', { isFolderBusy: () => busy })
+      const old = produce(item.projectId, 'Graça')
+      inbox.markDone(item.id)
+      await inbox.scan()
+      expect(fs.existsSync(old)).toBe(true)
+      expect(projectRepository.get(item.projectId)?.projectFolderPath).toBe(old)
+      busy = false
+      await inbox.scan()
+      expect(fs.existsSync(old)).toBe(false)
+      expect(fs.existsSync(path.join(singer, 'Prontos', 'Graça', 'Graça.mp3'))).toBe(true)
+    })
+
+    it('não mexe em projeto a fazer nem em pasta escolhida fora da pasta do cantor', async () => {
+      const { inbox, item } = await song('Graça.mp3')
+      const old = produce(item.projectId, 'Graça')
+      await inbox.scan()
+      expect(fs.existsSync(old)).toBe(true)
+      const outside = path.join(root, 'Outro lugar')
+      fs.renameSync(old, outside)
+      projectRepository.update(item.projectId, { projectFolderPath: outside })
+      inbox.markDone(item.id)
+      expect(fs.existsSync(outside)).toBe(true)
+      expect(fs.existsSync(path.join(singer, 'Prontos', 'Graça.mp3'))).toBe(true)
+    })
+
+    it('música tocando na hora da mudança: nada se divide e tudo se junta depois', async () => {
+      for (const [file, name] of [[path.join('Fonte Viva', 'Fonte Viva.mp3'), 'Fonte Viva'], [path.join('Baixada', 'Graça.mp3'), 'Graça']] as const) {
+        const { inbox, item } = await song(file)
+        inbox.markDone(item.id)
+        const audio = inbox.snapshot().items.find((i) => i.id === item.id)!.filePath
+        fs.writeFileSync(path.join(path.dirname(audio), 'capa.png'), 'c')
+        const old = produce(item.projectId, name)
+        const real = fs.renameSync
+        const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+          if (from === audio) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+          real(from, to)
+        })
+        await inbox.scan()
+        expect(inbox.snapshot().errors.join()).toContain('em uso')
+        expect(fs.existsSync(path.join(old, 'Exportação', 'clipe.mp4'))).toBe(true)
+        expect(fs.existsSync(audio)).toBe(true)
+        spy.mockRestore()
+        await inbox.scan()
+        const target = path.join(singer, 'Prontos', name)
+        expect(fs.readdirSync(target).sort()).toEqual(['Exportação', `${name}.mp3`, 'Shorts', 'capa.png', 'cortes'].sort())
+        expect(inbox.snapshot().items.find((i) => i.id === item.id)!.filePath).toBe(path.join(target, `${name}.mp3`))
+        expect(fs.existsSync(old)).toBe(false)
+      }
+      expect(fs.readdirSync(path.join(singer, 'Prontos')).sort()).toEqual(['Fonte Viva', 'Graça'])
+    })
+
+    it('projeto novo com o mesmo nome usa a pasta dele, não a que já foi para "Prontos"', async () => {
+      const { inbox, item } = await song('Graça.mp3')
+      const video = path.join(produce(item.projectId, 'Graça'), 'Exportação', 'clipe.mp4')
+      inbox.markDone(item.id)
+      expect(movedPath(video)).toBe(path.join(singer, 'Prontos', 'Graça', 'Exportação', 'clipe.mp4'))
+      fs.mkdirSync(path.dirname(video), { recursive: true }); fs.writeFileSync(video, 'novo')
+      expect(movedPath(video)).toBe(video)
+    })
+
+    it('pasta em uso no Windows: avisa, não perde nada e tenta de novo', async () => {
+      const { inbox, item } = await song('Graça.mp3')
+      const old = produce(item.projectId, 'Graça')
+      const real = fs.renameSync
+      const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (from === old) throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+        real(from, to)
+      })
+      inbox.markDone(item.id)
+      await inbox.scan()
+      expect(inbox.snapshot().errors.join()).toContain('em uso')
+      expect(projectRepository.get(item.projectId)?.projectFolderPath).toBe(old)
+      spy.mockRestore()
+      await inbox.scan()
+      expect(inbox.snapshot().errors).toEqual([])
+      expect(fs.existsSync(path.join(singer, 'Prontos', 'Graça', 'Exportação', 'clipe.mp4'))).toBe(true)
+    })
   })
 })

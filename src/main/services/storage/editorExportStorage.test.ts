@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { editorExportFileName, ensureEditorExportDirectory, reserveDeliveryPath } from './editorExportStorage'
+import { editorExportFileName, ensureEditorExportDirectory, holdDeliveryFolder, isDeliveringInto, reserveDeliveryPath } from './editorExportStorage'
 
 let root: string
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-export-storage-')) })
@@ -34,5 +34,16 @@ describe('Destino das exportações do Editor', () => {
   it('sinaliza destino inválido em vez de cair na raiz ou em outro projeto', () => {
     fs.writeFileSync(path.join(root, 'Exportação'), 'não é uma pasta')
     expect(() => ensureEditorExportDirectory(root)).toThrow()
+  })
+
+  it('avisa enquanto alguma gravação usa a pasta do projeto', () => {
+    const root = path.resolve('musica', 'Graça'), { release } = reserveDeliveryPath(path.join(root, 'Exportação'), 'clipe.mp4')
+    expect([isDeliveringInto(root), isDeliveringInto(root + ' 2')]).toEqual([true, false])
+    release()
+    expect(isDeliveringInto(root)).toBe(false)
+    const free = holdDeliveryFolder(path.join(root, 'Shorts'))
+    expect(isDeliveringInto(root)).toBe(true)
+    free()
+    expect(isDeliveringInto(root)).toBe(false)
   })
 })

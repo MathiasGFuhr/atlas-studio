@@ -401,6 +401,12 @@ class FlowStudioService {
     return this.notifySnapshotChanged(projectId)
   }
 
+  /** Observar uma subpasta impede o Windows de mover a pasta do projeto. A observação volta no próximo uso. */
+  releaseFolder(folder: string) {
+    const root = path.resolve(folder).toLowerCase()
+    if (this.watchedFolderKey?.includes(root)) this.stopFolderWatchers()
+  }
+
   private stopFolderWatchers() {
     if (this.watchDebounceTimer) {
       clearTimeout(this.watchDebounceTimer)

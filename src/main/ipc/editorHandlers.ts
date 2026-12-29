@@ -7,7 +7,7 @@ import { ensureShortNameWatermarkAsset } from '../services/shorts/shortNameWater
 import { makeWatermark } from '../../shared/editor/timelineOps'
 import { editorDeliveryChannel, watermarkFolderForChannel, setWatermarkFolderForChannel, randomWatermarkForChannel, ensureEditorWatermark, recordEditorWatermarkChoice, resolveEditorDeliveryFolder, resolveEditorExportFolder, reserveDeliveryPath } from '../services/editor/editorDeliveryStorage'
 import { cinematicDeliveryTimeline, getCinematicAttributions, writeCinematicCompanion } from '../services/editor/cinematicDelivery'
-import { editorExportFileName } from '../services/storage/editorExportStorage'
+import { editorExportFileName, holdDeliveryFolder } from '../services/storage/editorExportStorage'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -890,6 +890,7 @@ export function registerEditorHandlers(
         win.webContents.send(IPC.editor.exportProgress, { projectId: project.id, kind: 'clips', ...event })
       }
     }
+    const release = holdDeliveryFolder(outputDir)
     send({ stage: 'rendering', percent: 0, message: 'Preparando cenas cortadas...' })
     try {
       const exported = await exportEditorClipCuts({
@@ -912,6 +913,8 @@ export function registerEditorHandlers(
       logger.error('editor.export_clips.failed', { projectId: project.id, error: message })
       send({ stage: 'failed', percent: null, message })
       throw error
+    } finally {
+      release()
     }
   })
 
@@ -956,6 +959,7 @@ export function registerEditorHandlers(
     const folder = path.join(resolveEditorDeliveryFolder(project), isWidescreen ? AUTOMATIC_WIDESCREEN_FOLDER_NAME : 'Shorts')
     let reservedKey: string | null = null
     let outputPath: string
+    const release = holdDeliveryFolder(folder)
     try {
       fs.mkdirSync(folder, { recursive: true })
       outputPath = reserveNextShortPath(folder, editorShortFileNames(project, preview.timeline, isWidescreen ? 'Trecho' : 'Short'))
@@ -975,12 +979,14 @@ export function registerEditorHandlers(
         await fs.promises.rm(preview.path, { force: true }).catch(() => undefined)
       }
     } catch (error) {
+      release()
       shortPreviews.set(previewId, preview)
       throw error
     } finally {
       if (reservedKey) reservedShortPaths.delete(reservedKey)
     }
     if (isWidescreen) {
+      release()
       return { outputPath, publication: null }
     }
     try {
@@ -989,6 +995,8 @@ export function registerEditorHandlers(
       const message = error instanceof Error ? error.message : String(error)
       logger.error('editor.approve_short.publication_failed', { projectId: project.id, error: message })
       return { outputPath, publication: null, publicationError: message }
+    } finally {
+      release()
     }
   })
 
@@ -1099,6 +1107,7 @@ export function registerEditorHandlers(
     send({ stage: 'rendering', percent: 0, message: isWidescreen ? 'Preparando trecho 16:9...' : 'Preparando Short 9:16...' })
     const outroLanguage = outro ? { label: contentLanguageLabel(outro.language) } : undefined
     const outroImage = outro && direction?.outro ? path.join(shortPreviewFolder(), `fundo-${randomUUID()}.jpg`) : null
+    const release = holdDeliveryFolder(folder)
     try {
       if (outro && outroImage && direction?.outro) {
         const clip = shortTimeline.clips.find((item) => item.id === direction.outro!.clipId)
@@ -1138,6 +1147,7 @@ export function registerEditorHandlers(
       send({ stage: 'failed', percent: null, message })
       throw error
     } finally {
+      release()
       reservedShortPaths.delete(reservedKey)
       if (outroImage) fs.rmSync(outroImage, { force: true })
     }

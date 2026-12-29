@@ -8,8 +8,13 @@ import { logger } from '../services/logging/logger'
 import { hasFinalExport } from '../services/musicInbox/exportedVideo'
 import { createMusicInbox } from '../services/musicInbox/musicInboxService'
 import { removeProjectEverywhere } from '../services/production/projectRemoval'
+import { flowStudioService } from '../services/flow'
+import { isDeliveringInto } from '../services/storage/editorExportStorage'
+import { listActiveGeneration } from '../services/videos/projectActiveGeneration'
 
 const SCAN_INTERVAL_MS = 8000
+/** Dados do Atlas que guardam caminhos completos fora do banco. */
+const JSON_FOLDERS = ['atlas-preview', 'atlas-shows', 'live-director', 'release-packages', 'flow-music', 'project-materials', 'compilations', 'shorts', 'editor', 'editor-staged-edits', 'editor-conversations', 'ai-studio-projects', 'projects']
 
 const inbox = createMusicInbox({
   importTrack: (filePath, projectId, channelId) => musicRepository.importFromFile(filePath, projectId, channelId),
@@ -21,6 +26,12 @@ const inbox = createMusicInbox({
   removeProject: async (projectId) => {
     await removeProjectEverywhere(projectId)
   },
+  isFolderBusy: (projectId, folder) => {
+    if (isDeliveringInto(folder) || listActiveGeneration(projectId).length > 0) return true
+    flowStudioService.releaseFolder(folder)
+    return false
+  },
+  jsonRoots: () => JSON_FOLDERS.map((name) => path.join(getUserDataPath(), name)),
 })
 
 export function registerMusicInboxHandlers(getMainWindow: () => BrowserWindow | null): void {
