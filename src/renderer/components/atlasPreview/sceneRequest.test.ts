@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { PreviewProject, PreviewScene } from '../../../shared/atlasPreview/contracts'
 import type { PreviewAiChatMessage } from '../../../shared/atlasPreview/chat'
-import { lastSceneAsk, lastSceneReply, revisionWhenSceneFree, revisionWhenTargetFree, sceneRequestPhase } from './sceneRequest'
+import { lastSceneAsk, lastSceneReply, revisionWhenSceneFree, revisionWhenTargetFree, sceneRequestPhase, sceneRequestProblem } from './sceneRequest'
 
 const scene = (over: Partial<PreviewScene> = {}): PreviewScene =>
   ({ id: 's', inputRevision: 1, chosenImageId: 'i', images: [{ id: 'i', inputRevision: 1, createdAt: '2026-12-25T10:00:00Z' }], ...over }) as unknown as PreviewScene
@@ -40,6 +40,16 @@ describe('pedido de mudança da cena', () => {
     const chat = [message('user', '2026-12-25T11:00:00Z', 's'), message('assistant', '2026-12-25T11:01:00Z'), message('user', '2026-12-25T11:02:00Z', 'outra'), message('assistant', '2026-12-25T11:03:00Z')]
     expect(lastSceneReply(chat, scene())?.createdAt).toBe('2026-12-25T11:01:00Z')
     expect(lastSceneReply(chat, scene({ id: 'x' }))).toBeNull()
+  })
+
+  it('diz por que o pedido não entrou, sem código', () => {
+    const reply = (actions: PreviewAiChatMessage['actions']) => ({ ...message('assistant', 'x'), actions })
+    const video = { kind: 'update_scene', status: 'skipped', summary: 'A alteração não foi aplicada.', error: 'Os vídeos estão em produção.' } as const
+    expect(sceneRequestProblem(reply([video]), 's')).toBe('A alteração não foi aplicada. Os vídeos estão em produção.')
+    expect(sceneRequestProblem(reply([{ ...video, error: 'campo imagePrompt' }]), 's')).toBe('A alteração não foi aplicada.')
+    expect(sceneRequestProblem(reply([{ ...video, sceneId: 'outra' }]), 's')).toBeNull()
+    expect(sceneRequestProblem(reply([{ ...video, status: 'applied', error: undefined }]), 's')).toBeNull()
+    expect(sceneRequestProblem(null, 's')).toBeNull()
   })
 
   it('novo pedido na mesma cena espera a imagem em criação e usa a revisão de depois', async () => {

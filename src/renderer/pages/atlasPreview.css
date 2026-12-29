@@ -542,6 +542,7 @@
 .ap-request-job svg{display:inline;vertical-align:-2px}
 .ap-request-ready strong,.ap-request-ready svg{color:var(--color-success)}
 .ap-request-unchanged strong{color:var(--color-caution)}
+.ap-request-unchanged .ap-request-reply{-webkit-line-clamp:unset}
 .ap-request-reply{color:var(--color-text);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
 
 /* Quem canta: versos da dupla. */

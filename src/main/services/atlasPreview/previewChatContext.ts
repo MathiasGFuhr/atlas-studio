@@ -545,6 +545,8 @@ export function buildFullPreviewDirectorPrompt(params: {
         'O pedido abaixo é sobre ESTA cena, mesmo que o usuário não diga qual é ("não gostei", "tira o violão", "deixa mais escuro"). Use exatamente este id nas ações, não altere outras cenas e nunca pergunte qual é a cena nem onde ela está.',
         'Só saia desta cena se o pedido citar outra cena, faixa ou trecho, ou falar da música ou da montagem inteira.',
         'Se a correção mudar o que aparece na imagem, use `update_scene` com o `imagePrompt` completo já corrigido e `"requestGenerate": true`. O Atlas cria a imagem nova desta cena sozinho, assim que você responder: nunca mande o usuário clicar em botão nem pergunte se pode gerar. Só use `"requestGenerate": false` se ele pedir para não gerar agora.',
+        'Se ele só pedir para gerar de novo, sem dizer o que mudar, use `mark_regenerate` com este id.',
+        'Achar o defeito não basta: mesmo que ele venha de uma referência do palco, corrija também esta cena com `update_scene`. Nunca responda só com explicação quando ele pediu uma mudança.',
         'Se o usuário só disser que não gostou, escreva você um `imagePrompt` novo e completo, com enquadramento, ação ou luz claramente diferentes, mantendo identidade, figurino, cenário e as regras da faixa. Nunca devolva o mesmo `imagePrompt`: a imagem nova só é criada quando o texto da cena muda.',
         'Na resposta, conte em português simples, em uma ou duas frases, o que muda na imagem.',
         '',
