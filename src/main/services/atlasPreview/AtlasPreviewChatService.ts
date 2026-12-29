@@ -24,6 +24,7 @@ import {
   normalizeStageLayout,
   normalizeStageName,
   beatStage,
+  automationBlocksAiEdits,
   automationRunning,
   crowdSinging,
   resolvePreviewVideoEngine,
@@ -1927,8 +1928,97 @@ export async function sendPreviewChat(
     surface: input.surface ?? (input.selectedReferenceKey ? 'visual' : 'scenes'),
   })
 
-  const raw = await runPreviewAiProvider(chosenProvider, prompt, context, deps)
-  return inApplyOrder(input.previewId, () => applyPreviewReply(input, deps, { raw, userMessage, chosenProvider, voiceAudio, memoryCount: memories.count }))
+  const first = parsePreviewAiReply(await runPreviewAiProvider(chosenProvider, prompt, context, deps))
+  const parsed = input.selectedSceneId
+    ? await insistOnScene(input.previewId, input.selectedSceneId, userMessage.text, first, (note) =>
+        runPreviewAiProvider(chosenProvider, `${prompt}\n\n${note}`, context, deps))
+    : first
+  return inApplyOrder(input.previewId, () => applyPreviewReply(input, deps, { parsed, userMessage, chosenProvider, voiceAudio, memoryCount: memories.count }))
+}
+
+type ParsedReply = ReturnType<typeof parsePreviewAiReply>
+
+/** Mexem no cenário ou nas referências: sozinhas, não mudam a imagem da cena pedida. */
+const AROUND_SCENE_KINDS = new Set<PreviewAiAction['kind']>([
+  'update_reference_prompt',
+  'add_stage_entity',
+  'update_stage_entity',
+  'delete_stage_entity',
+  'update_stage_dimensions',
+])
+
+/** A ação muda a cena pedida, ou a pessoa pediu outra coisa e foi atendida. */
+function answersScene(project: PreviewProject, scene: PreviewScene, action: PreviewAiAction): boolean {
+  if (AROUND_SCENE_KINDS.has(action.kind)) return false
+  if (action.kind !== 'update_scene') return true
+  const target = resolveTargetScene(project, action.sceneId, scene.id)
+  if (!target) return false
+  if (target.id !== scene.id || action.requestGenerate === true) return true
+  const current = target as unknown as Record<string, unknown>
+  const same = (a: unknown, b: unknown) => (typeof a === 'string' && typeof b === 'string' ? a.trim() === b.trim() : JSON.stringify(a) === JSON.stringify(b))
+  return Object.entries(action).some(
+    ([key, value]) => !['kind', 'sceneId', 'autoFitOverlap', 'requestGenerate'].includes(key) && value !== undefined && !same(value, current[key]),
+  )
+}
+
+/** "Gere de novo essa cena": pedido completo, que não depende de a IA escrever nada. */
+const REDO_ONLY = /^(?:por favor |pode )?(?:ger[ae]r?|refa[zç]a?|refazer|cri[ae]r?|fa[zç]a?|fazer|tent[ae]r?)(?: (?:de novo|novamente|outra vez|outra|mais uma|ess[ae]|est[ae]|a|cena|imagem|foto|vez|por favor))*$/
+const isRedoOnly = (text: string) => {
+  const plain = text.toLowerCase().replace(/[.,!?]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return REDO_ONLY.test(plain) && /^(?:por favor |pode )?refa|de novo|novamente|outra|mais uma/.test(plain)
+}
+const isQuestion = (text: string) =>
+  /^(?:por ?qu[eê]|pq|qual|quais|quem|quando|onde|quantos?|quantas?)(?![\p{L}])/iu.test(text) ||
+  (/\?\s*$/.test(text) && !/^(?:voc[eê] )?(?:pode|consegue|d[aá] (?:pra|para)|tem como|bora|vamos)(?![\p{L}])/iu.test(text))
+
+/**
+ * Quem pede uma mudança na cena quer a cena mudada. Se a IA só explicou, só mexeu nas referências ou montou a
+ * mudança errada, o Atlas cobra dela uma vez, em vez de pedir que a pessoa escreva de outro jeito.
+ */
+async function insistOnScene(
+  previewId: string,
+  sceneId: string,
+  text: string,
+  first: ParsedReply,
+  askAgain: (note: string) => Promise<string | Record<string, unknown>>,
+): Promise<ParsedReply> {
+  const project = syncPreview(previewId)
+  const scene = project.scenes.find((s) => s.id === sceneId)
+  const done = (reply: ParsedReply) => !scene || reply.actions.some((action) => answersScene(project, scene, action))
+  if (!scene || done(first) || isQuestion(text)) return first
+  // Aqui nada mudaria mesmo com a resposta certa; o motivo do bloqueio aparece para a pessoa.
+  const blocked = scene.locked || isSceneBusy(scene) || automationBlocksAiEdits(project.automation) || videosBusy(previewId)
+  const around = first.actions.filter((action) => AROUND_SCENE_KINDS.has(action.kind))
+  if (isRedoOnly(text)) {
+    return { reply: 'Vou criar outra imagem desta cena com o mesmo texto.', actions: [...around, { kind: 'mark_regenerate', sceneIds: [sceneId] }], rejected: [] }
+  }
+  if (blocked) return first
+  try {
+    const second = parsePreviewAiReply(await askAgain([
+      'A CENA EM FOCO NÃO MUDOU com a sua primeira resposta, e o usuário pediu uma mudança nela.',
+      `Pedido: ${text}`,
+      `Sua primeira resposta foi: ${first.reply.slice(0, 1500)}`,
+      ...(around.length ? ['As mudanças que você pediu no cenário e nas referências já foram guardadas: não as repita.'] : []),
+      ...(first.rejected.length ? [`Ações recusadas por dados inválidos: ${first.rejected.map((r) => `${r.kind} (campo ${r.field})`).join(', ')}.`] : []),
+      `Agora faça a mudança: devolva \`update_scene\` com "sceneId":"${sceneId}", o \`imagePrompt\` completo em inglês já corrigido e "requestGenerate":true.`,
+      'Se o defeito vem de uma referência anexada, descreva no `imagePrompt` como deve ficar e troque as referências desta cena por `referenceRoles` sem ela.',
+      'Não peça para o usuário escrever de outro jeito nem explique o problema de novo. Só devolva "actions": [] se o texto dele for mesmo uma pergunta, sem nenhuma mudança pedida.',
+      'Responda somente com o JSON {"reply":"...","actions":[...]}.',
+    ].join('\n')))
+    return done(second) ? { reply: second.reply, actions: [...around, ...second.actions], rejected: second.rejected } : first
+  } catch {
+    // A primeira resposta já existe e vale: a segunda chamada é só uma nova chance.
+    return first
+  }
+}
+
+function videosBusy(previewId: string): boolean {
+  try {
+    assertVideosIdle(previewId)
+    return false
+  } catch {
+    return true
+  }
 }
 
 /** Várias respostas podem chegar juntas: cada uma altera a montagem e grava a conversa só depois da anterior. */
@@ -2008,16 +2098,14 @@ async function regenerateAskedReference(
 async function applyPreviewReply(
   input: PreviewAiSendInput,
   deps: PreviewChatRuntimeDeps,
-  { raw, userMessage, chosenProvider, voiceAudio, memoryCount }: {
-    raw: string | Record<string, unknown>
+  { parsed, userMessage, chosenProvider, voiceAudio, memoryCount }: {
+    parsed: ParsedReply
     userMessage: PreviewAiChatMessage
     chosenProvider: PreviewAiProvider
     voiceAudio: PreviewAiChatMessage['voiceAudio'] | null
     memoryCount: number
   },
 ): Promise<PreviewAiSendResult> {
-  const parsed = parsePreviewAiReply(raw)
-
   let updatedProject = syncPreview(input.previewId)
   const appliedActions: PreviewAiAppliedAction[] = parsed.rejected.map(({ kind, field }) => ({
     kind,

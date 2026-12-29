@@ -4,6 +4,7 @@ import {
   DONE_FOLDER_NAME,
   INBOX_AUDIO_EXTENSIONS,
   INBOX_FOLDER_NAME,
+  pendingInboxProjectIds,
   type MusicInboxFolder,
   type MusicInboxItem,
   type MusicInboxSnapshot,
@@ -11,6 +12,8 @@ import {
 import { channelRepository } from '../../repositories/channelRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { musicInboxRepository, type MusicInboxRecord } from '../../repositories/musicInboxRepository'
+import { freePath, mergeFolder, moveInto, rewriteStoredPaths } from '../storage/folderMove'
+import type { PathMove } from '../storage/movedPaths'
 
 export type MusicInboxDeps = {
   importTrack: (filePath: string, projectId: string, channelId: string) => Promise<{ id: string; duration: number }>
@@ -18,6 +21,10 @@ export type MusicInboxDeps = {
   isExported: (projectId: string) => boolean
   removeProject: (projectId: string) => void | Promise<void>
   now?: () => number
+  /** Algo ainda grava nesta pasta (exportação, GPU, Flow): ela só muda de lugar depois. */
+  isFolderBusy?: (projectId: string, folder: string) => boolean
+  /** Pastas com JSON que guardam caminhos completos. */
+  jsonRoots?: () => string[]
 }
 
 /** Tempo sem mudanças para considerar o download terminado. */
@@ -46,26 +53,33 @@ function audioFiles(folder: string, depth = 1): string[] {
   return found
 }
 
-function freeFilePath(target: string): string {
-  const { dir, name, ext } = path.parse(target)
-  let candidate = target
-  for (let i = 2; fs.existsSync(candidate); i += 1) candidate = path.join(dir, `${name} (${i})${ext}`)
-  return candidate
-}
-
-/** "A fazer/…/x.mp3" → "Prontos/…/x.mp3", sem sobrescrever. Devolve o caminho em que o arquivo ficou. */
+/**
+ * "A fazer/…/x.mp3" → "Prontos/…/x.mp3", sem sobrescrever. A subpasta vai inteira (letra, capa),
+ * a menos que ainda guarde outra música. Devolve o caminho em que o arquivo ficou.
+ */
 function moveToDone(filePath: string): string {
   if (!fs.existsSync(filePath)) return filePath
   let inbox = path.dirname(filePath)
   if (path.basename(inbox) !== INBOX_FOLDER_NAME) inbox = path.dirname(inbox)
   if (path.basename(inbox) !== INBOX_FOLDER_NAME) return filePath
   const relative = path.relative(inbox, filePath)
-  const target = freeFilePath(path.join(path.dirname(inbox), DONE_FOLDER_NAME, relative))
+  const target = freePath(path.join(path.dirname(inbox), DONE_FOLDER_NAME, relative))
   fs.mkdirSync(path.dirname(target), { recursive: true })
   fs.renameSync(filePath, target)
-  const emptied = path.dirname(filePath)
-  if (!samePath(emptied, inbox) && !fs.readdirSync(emptied).length) fs.rmdirSync(emptied)
+  const folder = path.dirname(filePath)
+  if (!samePath(folder, inbox) && !audioFiles(folder, 9).length) {
+    // A música já foi: um arquivo aberto em outro programa fica para trás sem desfazer o "pronto".
+    try { mergeFolder(folder, path.dirname(target)) } catch { /* fica em "A fazer" */ }
+  }
   return target
+}
+
+/** Pasta que o Atlas criou para o projeto dentro da pasta do cantor, ao lado de "Prontos". */
+function looseProjectFolder(folder: string | null | undefined, singer: string | null | undefined): string | null {
+  if (!folder?.trim() || !singer?.trim()) return null
+  const full = path.resolve(folder), name = path.basename(full).toLowerCase()
+  if (!samePath(path.dirname(full), singer) || [INBOX_FOLDER_NAME, DONE_FOLDER_NAME].some((n) => n.toLowerCase() === name)) return null
+  return isDirectory(full) ? full : null
 }
 
 export function createMusicInbox(deps: MusicInboxDeps) {
@@ -82,6 +96,55 @@ export function createMusicInbox(deps: MusicInboxDeps) {
   function finish(record: MusicInboxRecord): void {
     musicInboxRepository.setStatus(record.id, 'done', moveToDone(record.filePath))
     projectRepository.touch(record.projectId)
+    gather(record.id)
+  }
+
+  /** A pasta do projeto e a música ficam juntas em "Prontos". Vale também para o que ficou pronto antes desta regra. */
+  function gather(recordId: string): boolean {
+    const record = musicInboxRepository.list().find((r) => r.id === recordId)
+    const project = record && projectRepository.get(record.projectId)
+    const singer = record && channelRepository.get(record.channelId)?.folderPath
+    const folder = looseProjectFolder(project?.projectFolderPath, singer)
+    if (!record || !project || !singer || !folder) return false
+    const records = musicInboxRepository.list().filter((r) => r.status !== 'dismissed')
+    const users = projectRepository.list({ workspace: 'all' }).filter((p) => p.projectFolderPath)
+    const sharing = users.filter((p) => samePath(p.projectFolderPath!, folder)).map((p) => p.id)
+    const pending = pendingInboxProjectIds(records)
+    if (sharing.some((id) => pending.has(id) || deps.isFolderBusy?.(id, folder))) return false
+    const isOthers = (dir: string) => users.some((p) => !sharing.includes(p.id) && samePath(p.projectFolderPath!, dir))
+      || records.some((r) => !sharing.includes(r.projectId) && samePath(path.dirname(r.filePath), dir))
+
+    const doneRoot = path.join(path.resolve(singer), DONE_FOLDER_NAME), named = path.join(doneRoot, path.basename(folder))
+    const roots = deps.jsonRoots?.() ?? []
+    const inward: PathMove[] = []
+    let home: string
+    try {
+      // Primeiro a música entra na pasta grande; só então ela muda, de uma vez. Se o Windows recusar um passo,
+      // a pasta continua fora de "Prontos" e a próxima leitura retoma de onde parou.
+      const audio = record.filePath, from = path.dirname(audio)
+      if (fs.existsSync(audio) && samePath(path.dirname(from), doneRoot) && !isOthers(from) && audioFiles(from, 9).length === 1) mergeFolder(from, folder, inward)
+      else if (fs.existsSync(audio) && (samePath(from, doneRoot) || samePath(path.dirname(from), doneRoot))) moveInto(audio, folder, inward)
+      if (isDirectory(named) && !isOthers(named)) mergeFolder(named, folder, inward)
+      fs.mkdirSync(doneRoot, { recursive: true })
+      home = freePath(named, true)
+      fs.renameSync(folder, home)
+    } catch (error) {
+      rewriteStoredPaths(inward, roots)
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+      throw new Error('a pasta do projeto está em uso e ainda não foi para "Prontos". Feche os arquivos abertos dela; o Atlas tenta de novo sozinho.')
+    }
+    const moves = inward.map((m) => ({ from: m.from, to: path.join(home, path.relative(folder, m.to)) })).filter((m) => m.from !== m.to)
+    try {
+      rewriteStoredPaths([...moves, { from: folder, to: home }], [...roots, home])
+    } catch (error) {
+      fs.renameSync(home, folder)
+      for (const move of inward.reverse()) {
+        fs.mkdirSync(path.dirname(move.from), { recursive: true })
+        fs.renameSync(move.to, move.from)
+      }
+      throw error
+    }
+    return true
   }
 
   async function importFile(file: string, size: number, channelId: string): Promise<void> {
@@ -104,9 +167,11 @@ export function createMusicInbox(deps: MusicInboxDeps) {
     const failures: string[] = []
 
     for (const record of musicInboxRepository.list()) {
-      if (record.status !== 'todo') continue
+      if (record.status === 'dismissed') continue
       try {
-        if (!projectRepository.get(record.projectId)) {
+        if (record.status === 'done') {
+          if (gather(record.id)) changed = true
+        } else if (!projectRepository.get(record.projectId)) {
           musicInboxRepository.setStatus(record.id, 'dismissed', record.filePath)
           changed = true
         } else if (deps.isExported(record.projectId)) {
@@ -207,9 +272,14 @@ export function createMusicInbox(deps: MusicInboxDeps) {
       return { items, folders, errors: [...errors] }
     },
 
-    /** O projeto sobe para Projetos e o arquivo vai para "Prontos". */
+    /** O projeto sobe para Projetos e a pasta dele, com a música, vai para "Prontos". */
     markDone(id: string): void {
-      finish(requireRecord(id))
+      try {
+        finish(requireRecord(id))
+      } catch (error) {
+        // A música já está pronta; só a pasta ficou para a próxima leitura.
+        if (musicInboxRepository.list().find((r) => r.id === id)?.status !== 'done') throw error
+      }
     },
 
     /** Tira da lista e apaga o projeto; o arquivo fica na pasta e não é importado de novo. */

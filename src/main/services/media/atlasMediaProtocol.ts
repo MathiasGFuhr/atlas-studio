@@ -4,6 +4,7 @@ import { Readable } from 'node:stream'
 import { net, protocol } from 'electron'
 import { pathToFileURL } from 'node:url'
 import { LIPSYNC_AUDIO_EXTENSIONS } from '../../../shared/lipSyncRefs'
+import { movedPath } from '../storage/movedPaths'
 import { parseByteRange } from '../../../shared/mediaRange'
 import { lipSyncRefRepository } from '../../repositories/lipSyncRefRepository'
 import { projectRepository } from '../../repositories/projectRepository'
@@ -235,7 +236,7 @@ export function filePathFromAtlasMediaUrl(url: string): string | null {
     const parsed = new URL(url)
     const encoded = parsed.searchParams.get('p')
     if (!encoded) return null
-    return path.resolve(encoded) // `searchParams` já decodificou; repetir quebra nomes com "%"
+    return movedPath(encoded) // `searchParams` já decodificou; repetir quebra nomes com "%"
   } catch {
     return null
   }

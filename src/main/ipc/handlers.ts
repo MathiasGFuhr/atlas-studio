@@ -1,4 +1,5 @@
 import { selectModelSyncFolder, listModelSyncVolumes, prepareModelSync, getModelSyncStatus, startModelSync, cancelModelSync } from '../services/comfy/runpod/ComfyModelSyncService'
+import { movedPath } from '../services/storage/movedPaths'
 import { app, ipcMain, dialog, clipboard, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { IPC } from '../../shared/types'
@@ -2203,7 +2204,7 @@ export function registerIpcHandlers(deps: {
     if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
       throw new Error('Não é permitido abrir caminhos de rede UNC diretamente pelo Atlas.')
     }
-    const resolved = path.resolve(trimmed)
+    const resolved = movedPath(trimmed)
     const ext = path.extname(resolved).toLowerCase()
     if (ext && BLOCKED_OPEN_EXTS.has(ext)) {
       throw new Error('Não é permitido abrir arquivos executáveis diretamente pelo Atlas.')

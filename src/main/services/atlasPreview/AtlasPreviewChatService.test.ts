@@ -793,6 +793,79 @@ describe('Atlas Preview Chat IA — a imagem da cena pedida é criada sozinha', 
     expect(whole.snapshot.messages.at(-1)!.recommendedGenerateSceneIds).toEqual([id])
   })
 
+  /** Cada item é uma resposta da IA, na ordem; devolve também os textos que ela recebeu. */
+  const talk = async (text: string, answers: unknown[]) => {
+    const prompts: string[] = []
+    const id = p.scenes[0]!.id
+    const res = await sendPreviewChat({ previewId: p.id, revision: p.revision, text, provider: 'codex', selectedSceneId: id }, {
+      runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: '' }) as never },
+      codexService: { runChatPrompt: async (prompt: string) => {
+        prompts.push(prompt)
+        const answer = answers[prompts.length - 1]
+        if (answer instanceof Error) throw answer
+        return typeof answer === 'string' ? answer : JSON.stringify(answer)
+      } },
+    })
+    return { res, prompts, id, scene: res.project.scenes.find((s) => s.id === id)!, answer: res.snapshot.messages.at(-1)! }
+  }
+
+  it.each([
+    ['só explicou o problema', { reply: 'Identifiquei a passarela na imagem e nas referências do palco.', actions: [] }],
+    ['respondeu em texto corrido', 'Identifiquei a passarela na imagem e nas referências do palco.'],
+    ['só mexeu na referência do palco', { reply: 'Corrigi o palco.', actions: [{ kind: 'update_reference_prompt', key: 'stage', adjustment: 'no catwalk' }] }],
+    ['devolveu o mesmo texto', { reply: 'Ajustei.', actions: [{ kind: 'update_scene', sceneId: 'selected', imagePrompt: 'Road.' }] }],
+    ['montou a mudança errada', { reply: 'Ajustei.', actions: [{ kind: 'update_scene', sceneId: 'selected', imagePrompt: 42 }] }],
+  ])('a IA %s: o Atlas pede de novo sozinho e a cena muda', async (_caso, first) => {
+    const { prompts, id, scene, answer, res } = await talk('tira a passarela do meio', [first, { reply: 'Tirei a passarela.', actions: [change('selected')] }])
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain('tira a passarela do meio')
+    expect(prompts[1]).toContain('A CENA EM FOCO NÃO MUDOU')
+    expect(prompts[1]).toContain(id)
+    expect(scene.imagePrompt).toContain('Dark road at night.')
+    expect(status(res, id)).toBe('queued')
+    expect(answer.text).toBe('Tirei a passarela.')
+    expect(answer.actions!.some((a) => a.kind === 'update_scene' && a.status === 'skipped')).toBe(false)
+  })
+
+  it('não insiste quando a cena mudou, quando era pergunta ou quando o pedido era sobre outra coisa', async () => {
+    const [a, b] = p.scenes.map((s) => s.id) as [string, string]
+    expect((await talk('por que está tão claro?', [{ reply: 'É a luz do dia.', actions: [] }])).prompts).toHaveLength(1)
+    expect((await talk('muda a outra', [{ reply: 'Ok.', actions: [{ kind: 'update_scene', sceneId: b, title: 'Outra' }] }])).prompts).toHaveLength(1)
+    expect((await talk('mais escuro', [{ reply: 'Ok.', actions: [change(a)] }])).prompts).toHaveLength(1)
+  })
+
+  it.each(['gere de novo essa cena', 'Refaz', 'gera outra imagem, por favor'])('"%s" cria outra imagem mesmo que a IA não monte nada', async (text) => {
+    const { prompts, id, res, scene } = await talk(text, [{ reply: 'O texto já está bom.', actions: [] }])
+    expect(prompts).toHaveLength(1)
+    expect(status(res, id)).toBe('queued')
+    expect(scene.imagePrompt).toBe('Road.')
+  })
+
+  it('"gere de novo sem a passarela" tem mudança pedida e volta para a IA', async () => {
+    const { prompts, scene } = await talk('gere de novo sem a passarela', [{ reply: 'Vi.', actions: [] }, { reply: 'Tirei.', actions: [change('selected')] }])
+    expect(prompts).toHaveLength(2)
+    expect(scene.imagePrompt).toContain('Dark road')
+  })
+
+  it('com os vídeos em produção não gasta outra chamada e diz o motivo', async () => {
+    const dir = path.join(mocks.root, 'atlas-preview', p.id, 'video-production')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ status: 'running', scenes: [] }))
+    expect((await talk('tira a passarela', [{ reply: 'Vi.', actions: [] }])).prompts).toHaveLength(1)
+    const redo = await talk('gere de novo essa cena', [{ reply: 'Ok.', actions: [] }])
+    expect(redo.answer.actions!.at(-1)).toMatchObject({ status: 'skipped', error: expect.stringContaining('em produção') })
+  })
+
+  it('insiste uma vez só; se a segunda falhar ou não mudar nada, a primeira resposta vale', async () => {
+    const first = { reply: 'Vi o problema.', actions: [] }
+    const again = await talk('tira a passarela', [first, { reply: 'É só uma explicação.', actions: [] }])
+    expect(again.prompts).toHaveLength(2)
+    expect(again.answer.text).toBe('Vi o problema.')
+    const broken = await talk('tira a passarela', [first, new Error('sem internet')])
+    expect(broken.answer.text).toBe('Vi o problema.')
+    expect(mocks.addScene).not.toHaveBeenCalled()
+  })
+
   it('se o envio falhar, o texto novo fica salvo, o motivo aparece e o botão volta', async () => {
     const id = p.scenes[0]!.id
     mocks.startBatch.mockRejectedValue(new Error('Flow desconectado'))

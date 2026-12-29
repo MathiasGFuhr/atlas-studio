@@ -6,6 +6,7 @@ const STAGE: Record<ReleaseStage, string> = {
   research: 'Pesquisando títulos e descrições no YouTube neste nicho. Pode levar alguns minutos.',
   texts: 'Escrevendo e filtrando os títulos.',
   description: 'Escrevendo a descrição e as tags com base na pesquisa.',
+  translation: 'Traduzindo os títulos.',
   direction: 'Criando as direções de arte e comparando com as thumbs do canal.',
   sending: 'Enviando as artes ao Google Flow.',
 }

@@ -5,7 +5,7 @@ import { previewVideoLabel, type PreviewVideoScene } from '../../../shared/atlas
 import { Button, Field, thumbUrl } from './controls'
 import { ChatRequestStatus } from './ChatRequests'
 import { RememberRule } from './RememberRule'
-import { lastSceneAsk, lastSceneReply, sceneCreating, sceneRequestPhase } from './sceneRequest'
+import { lastSceneAsk, lastSceneReply, sceneCreating, sceneRequestPhase, sceneRequestProblem } from './sceneRequest'
 import type { PreviewAiChatSession } from './usePreviewAiChat'
 
 const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`
@@ -43,6 +43,8 @@ interface SceneInspectorProps {
   generateBusy: boolean
   chat: PreviewAiChatSession
   chatDisabled: boolean
+  /** Por que nenhuma cena pode mudar agora (vídeos em produção, visual em preparo). */
+  blocked?: string
   onOpenChat: () => void
   /** Dupla: quem canta nesta cena. */
   singing?: string
@@ -69,7 +71,7 @@ interface SceneInspectorProps {
 }
 
 /** Cena escolhida: pedir mudança, refazer a imagem e trocar a versão. Tempo e faixa mudam na linha do tempo. */
-export function SceneInspector({ project, draft, scene, busy, generateBusy, chat, chatDisabled, onOpenChat, singing, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock, onReconcile, onRelease, reconcileBusy, gap, videoScene, comfyRunning, canRequeueLipSync, requeueBusy, onRequeueLipSync }: SceneInspectorProps) {
+export function SceneInspector({ project, draft, scene, busy, generateBusy, chat, chatDisabled, blocked, onOpenChat, singing, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock, onReconcile, onRelease, reconcileBusy, gap, videoScene, comfyRunning, canRequeueLipSync, requeueBusy, onRequeueLipSync }: SceneInspectorProps) {
   const dirty = scene ? JSON.stringify(toSceneDraft(scene)) !== JSON.stringify(draft) : true
   const [showText, setShowText] = useState(dirty || !scene?.images.length)
   const locked = !!scene?.locked
@@ -77,6 +79,7 @@ export function SceneInspector({ project, draft, scene, busy, generateBusy, chat
   const uncertain = scene?.generation?.status === 'uncertain'
   const reply = scene ? lastSceneReply(chat.messages, scene) : null
   const notSent = scene && reply?.actions?.find((a) => a.kind === 'mark_regenerate' && a.sceneId === scene.id && a.error)?.error
+  const problem = scene ? sceneRequestProblem(reply, scene.id) : null
   const jobs = scene ? chat.jobs.filter((j) => j.sceneId === scene.id) : []
   const ask = scene ? lastSceneAsk(chat.messages, chat.jobs, scene.id) : null
   const phase = scene ? sceneRequestPhase(scene, { writing: jobs.some((j) => j.status !== 'failed'), typed: dirty, replied: !!reply }) : 'first'
@@ -108,16 +111,20 @@ export function SceneInspector({ project, draft, scene, busy, generateBusy, chat
       </> : <>
         {locked
           ? <div className="ap-notice-line"><p><strong>Cena travada.</strong> Destrave para mudar.</p><Button secondary disabled={busy} onClick={onUnlock}>Destravar</Button></div>
-          : <SceneRequest chat={chat} disabled={chatDisabled} label="O que mudar nesta cena?" stay onOpenChat={onOpenChat} />}
+          : <>
+            {blocked && <div className="ap-notice-line" role="status"><p><strong>Esta cena não pode mudar agora.</strong> {blocked}</p></div>}
+            <SceneRequest chat={chat} disabled={chatDisabled || !!blocked} label="O que mudar nesta cena?" stay onOpenChat={onOpenChat} />
+          </>}
         {jobs.map((job) => <div key={job.id} className="ap-request-state"><p className="ap-request-reply">{job.text}</p><ChatRequestStatus job={job} chat={chat} creating={sceneCreating(scene)} /></div>)}
         {!locked && !working && <div className={'ap-request-state ap-request-' + phase} role="status">
           {phase === 'writing' ? <p>A imagem nova começa sozinha em seguida. Pode pedir mudanças em outras cenas enquanto espera.</p>
             : phase === 'ready' ? <p><Check size={14} /> <strong>Texto novo pronto.</strong> Gere a cena quando quiser.</p>
-              : phase === 'unchanged' ? <p><strong>A IA não mudou o texto desta cena.</strong> Diga de outro jeito o que você quer ver.</p>
-                : phase === 'ask' ? <p>Não gostou? Peça a mudança e a imagem nova é criada sozinha.</p>
+              : phase === 'unchanged' ? <p><strong>{problem ? 'O pedido não entrou nesta cena.' : 'A IA respondeu sem mudar esta cena.'}</strong></p>
+                : phase === 'ask' && !blocked ? <p>Não gostou? Peça a mudança e a imagem nova é criada sozinha.</p>
                   : null}
           {(phase === 'ready' || phase === 'first') && notSent && !scene.generation?.error && <p className="ap-error">{notSent}</p>}
-          {reply && (phase === 'ready' || phase === 'unchanged') && <p className="ap-request-reply">{reply.text}</p>}
+          {phase === 'unchanged' && problem && <p className="ap-error">{problem}</p>}
+          {reply && (phase === 'ready' || (phase === 'unchanged' && !problem)) && <p className="ap-request-reply">{reply.text}</p>}
         </div>}
         {ask && <RememberRule key={ask} text={ask} project={project} />}
         {uncertain && <div className="ap-notice-line" role="region" aria-label="Imagem sem confirmação">

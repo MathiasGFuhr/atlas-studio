@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { RELEASE_COVER_RULES, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, extractDescriptionEditorialSnippet, filledChannelLinks, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTexts, normalizeReleaseTitles, releaseImagePrompt, youtubeVideoId } from './releasePackage'
+import { RELEASE_COVER_RULES, buildReleaseArtPrompt, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, extractDescriptionEditorialSnippet, filledChannelLinks, mobileTitleCut, normalizeChannelLinks, normalizeReleaseArt, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTexts, canTranslateTitles, normalizeReleaseTitles, releaseImagePrompt, titleTranslation, youtubeVideoId } from './releasePackage'
 
 describe('Links do cantor', () => {
   it('aceita nomes livres, completa https e ignora linhas vazias', () => {
@@ -105,6 +105,16 @@ describe('Descrição profissional', () => {
   })
 })
 describe('Textos e pesquisa', () => {
+  it('mostra a tradução só quando o título é de outro idioma e oferece traduzir os antigos', () => {
+    const [title] = normalizeReleaseTitles({ titles: [{ title: 'Good Mood', angle: 'a', reason: 'r', translation: ' Bom humor ' }] })
+    expect(titleTranslation(title!)).toBe('Bom humor')
+    const old = { title: 'Good Mood', angle: 'a', reason: 'r' }
+    expect([titleTranslation(old), titleTranslation({ ...old, translation: '' }), titleTranslation({ ...old, translation: 'good mood' })]).toEqual([null, null, null])
+    expect(canTranslateTitles({ titles: [old], language: 'en' })).toBe(true)
+    expect(canTranslateTitles({ titles: [old] })).toBe(true)
+    expect(canTranslateTitles({ titles: [old], language: 'pt-BR' })).toBe(false)
+    expect(canTranslateTitles({ titles: [{ ...old, translation: '' }], language: 'en' })).toBe(false)
+  })
   it('descarta títulos longos e repetidos, tira links inventados e respeita o limite das tags', () => {
     const texts = normalizeReleaseTexts({ titles: [{ title: 'x'.repeat(101) }, { title: 'Bom <título>', angle: 'a', reason: 'b' }, { title: 'bom título' }], hook: 'Ouça em https://falso.com/x agora', about: 'Sobre', invite: '', hashtags: [], tags: Array.from({ length: 90 }, (_, i) => 'tag longa ' + i) })
     expect(texts.titles.map(t => t.title)).toEqual(['Bom título'])
@@ -155,14 +165,55 @@ describe('Direções de arte', () => {
   const item = { concept: 'c', lettering: 'FICA AQUI', typography: 'carved wood', palette: 'moss and bone', prompt: 'A scene' }
   const covers = { portrait: item, scene: item, symbol: item }
   const context = { songName: 'X', artistName: 'Daniel', languageBlock: '', lyrics: 'l', recentTitles: [], artistNotes: '', neuralBlock: '' }
-  it('só thumbs: exige as três, sem pedir nem exigir capas', () => {
-    const art = normalizeReleaseArt({ thumbnails: [item, item, item] }, 'O Céu Não Atrasou', 'thumbnail')
-    expect(art.map(a => [a.kind, a.lettering])).toEqual(Array(3).fill(['thumbnail', 'FICA AQUI']))
+  it('só thumbs: exige 2 musicais e 2 conceituais, sem pedir nem exigir capas', () => {
+    const art = normalizeReleaseArt({ musical: [item, item], conceptual: [item, item] }, 'O Céu Não Atrasou', 'thumbnail')
+    expect(art.map(a => [a.kind, a.style, a.lettering])).toEqual([
+      ['thumbnail', 'musical', 'FICA AQUI'],
+      ['thumbnail', 'musical', 'FICA AQUI'],
+      ['thumbnail', 'conceptual', 'FICA AQUI'],
+      ['thumbnail', 'conceptual', 'FICA AQUI'],
+    ])
     expect(releaseImagePrompt(art[0]!, 'Daniel')).toContain('carved wood')
-    expect(() => normalizeReleaseArt({ thumbnails: [item] }, 'X', 'thumbnail')).toThrow()
+    expect(releaseImagePrompt(art[0]!, 'Daniel')).toContain('authentic musical performance scene')
+    expect(() => normalizeReleaseArt({ musical: [item], conceptual: [item, item] }, 'X', 'thumbnail')).toThrow()
+    expect(() => normalizeReleaseArt({ musical: [item, item], conceptual: [item] }, 'X', 'thumbnail')).toThrow()
     const prompt = buildReleaseArtPrompt(context, 'MASTER', { title: '', used: [], hasRecentThumbs: false, scope: 'thumbnail' })
-    expect(prompt).toContain('- thumbnails: 3')
+    expect(prompt).toContain('exatamente 4 thumbnails 16:9')
+    expect(prompt).toContain('"musical" (2 artes)')
+    expect(prompt).toContain('"conceptual" (2 artes)')
     for (const part of ['- covers:', 'lettering das capas', 'capa symbol', ...RELEASE_COVER_RULES]) expect(prompt).not.toContain(part)
+  })
+  it('quando o artista é banda, instrui as 2 thumbs musicais a trazerem a banda real e mantém as 2 conceituais como antes', () => {
+    const bandCtx = {
+      ...context,
+      artistName: 'Stonehound',
+      formationType: 'band' as const,
+      hasBandSheet: true,
+      musicalStyleNotes: 'Classic southern rock',
+      equipmentNotes: 'Gibson Les Paul, Vintage Ludwig kit',
+      bandNotes: 'Integrantes cadastrados: Luke (Guitarra elétrica); Sam (Bateria)',
+    }
+    const prompt = buildReleaseArtPrompt(bandCtx, 'MASTER', {
+      title: 'Rest of the Road', used: [], hasRecentThumbs: true, recentThumbsCount: 2, hasBandSheetImage: true, scope: 'thumbnail',
+    })
+    for (const expected of [
+      'Stonehound (banda)',
+      'Classic southern rock',
+      'Gibson Les Paul',
+      'Luke (Guitarra elétrica); Sam (Bateria)',
+      'A última imagem anexada é a FICHA DA BANDA oficial',
+      'OBRIGATORIAMENTE no estilo musical COM A BANDA',
+      'ficha oficial da banda',
+      'conceptual (2 thumbs no estilo conceitual/editorial)',
+    ]) expect(prompt).toContain(expected)
+
+    const [musical, , conceptual] = normalizeReleaseArt({ musical: [item, item], conceptual: [item, item] }, 'Rest of the Road', 'thumbnail')
+    const musicalFlow = releaseImagePrompt(musical!, 'Stonehound', { hasBand: true, hasBandSheet: true })
+    const conceptualFlow = releaseImagePrompt(conceptual!, 'Stonehound', { hasBand: true, hasBandSheet: true })
+    expect(musicalFlow).toContain('attached band reference sheet')
+    expect(musicalFlow).toContain('exact musicians playing their real instruments')
+    expect(conceptualFlow).not.toContain('attached band reference sheet')
+    expect(conceptualFlow).toContain('keep exactly the same face')
   })
   it('só capas: três modelos diferentes, sem pedir nem exigir thumbs', () => {
     const art = normalizeReleaseArt({ covers }, 'X', 'cover')

@@ -46,6 +46,13 @@ export function lastSceneReply(messages: readonly PreviewAiChatMessage[], scene:
   return Date.parse(reply.createdAt) > newest ? reply : null
 }
 
+/** Por que o pedido não entrou nesta cena, ou null se nada foi recusado. O nome do campo inválido não diz nada a quem pediu. */
+export function sceneRequestProblem(reply: PreviewAiChatMessage | null, sceneId: string): string | null {
+  const refused = reply?.actions?.find((a) => a.status === 'skipped' && a.error && (!a.sceneId || a.sceneId === sceneId))
+  if (!refused) return null
+  return [refused.summary, /^campo /.test(refused.error!) ? '' : refused.error].filter(Boolean).join(' ')
+}
+
 /** Último pedido feito para esta cena, respondido ou ainda na fila: é o que pode virar regra do Atlas Neural. */
 export function lastSceneAsk(messages: readonly PreviewAiChatMessage[], jobs: readonly { sceneId: string | null; text: string }[], sceneId: string): string | null {
   return jobs.filter((j) => j.sceneId === sceneId).at(-1)?.text

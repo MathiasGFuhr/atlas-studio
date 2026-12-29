@@ -354,7 +354,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
             </div>
             {inbox.errors.length > 0 && (
               <div role="alert" className="mb-4 rounded-xl border border-danger/40 bg-danger-subtle px-4 py-3 text-sm text-text">
-                <p className="font-medium">Não consegui importar:</p>
+                <p className="font-medium">Precisa da sua atenção na pasta do cantor:</p>
                 <ul className="mt-1 break-words text-muted">{inbox.errors.map(message => <li key={message}>{message}</li>)}</ul>
               </div>
             )}

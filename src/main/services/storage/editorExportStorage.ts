@@ -32,6 +32,19 @@ export function editorExportFileName(
 }
 
 const reserved = new Set<string>()
+const held = new Map<symbol, string>()
+
+/** Enquanto houver gravação na pasta do projeto, ela não pode mudar de lugar. Chame o retorno ao terminar. */
+export function holdDeliveryFolder(folder: string): () => void {
+  const key = Symbol('entrega')
+  held.set(key, path.resolve(folder).toLowerCase())
+  return () => { held.delete(key) }
+}
+
+export function isDeliveringInto(folder: string): boolean {
+  const root = path.resolve(folder).toLowerCase()
+  return [...reserved, ...held.values()].some((target) => target === root || target.startsWith(root + path.sep))
+}
 
 /** Reserva nomes também entre exportações concorrentes; nunca escolhe um arquivo já existente. */
 export function reserveDeliveryPath(folder: string, fileName: string): { filePath: string; release: () => void } {
