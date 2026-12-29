@@ -166,6 +166,10 @@ export interface PreviewReferenceJob {
   pendingParents?: Record<string, string>;
   /** Verdadeiro quando o usuário substituiu/alterou esta referência após a geração inicial. */
   customOverride?: boolean;
+  /** Novas tentativas automáticas já usadas depois de uma falha do Flow (volta a zero quando a imagem sai). */
+  failedAttempts?: number;
+  /** Quando esta referência pode ser reenviada; o Visual não fica parado esperando o Flow liberar. */
+  retryAt?: number;
 }
 export const PreviewReferenceRegenerateInputSchema = z.object({
   key: z.string().trim().min(1).max(64),

@@ -59,6 +59,32 @@ export const automaticWorking=(id:string)=>automaticWorkers.has(id)
 const pauseRequested=new Set<string>()
 /** A pausa foi pedida, e a etapa em andamento ainda está terminando. */
 export const automaticPausing=(id:string)=>pauseRequested.has(id)&&automaticWorkers.has(id)
+/** Vezes que uma referência recusada pelo Flow é reenviada sozinha antes de parar e pedir ação da pessoa. */
+const REFERENCE_RETRIES=3
+/** Espera antes de cada nova tentativa: tempo para o Google Flow liberar a raia e o limite de atividade. */
+const REFERENCE_RETRY_DELAYS_MS=[30_000,90_000,180_000]
+/** Referências que falharam e já voltaram para a fila; as que esgotaram as tentativas param a produção com o motivo. */
+function retryFailedReferences(p:PreviewProject):{retried:number;exhausted:PreviewReferenceJob[]}{
+  let retried=0;const exhausted:PreviewReferenceJob[]=[]
+  for(const job of p.automation!.references.filter(j=>j.status==='failed')){
+    const attempts=job.failedAttempts??0
+    if(attempts>=REFERENCE_RETRIES){exhausted.push(job);continue}
+    recordReferenceHistory(job,job.referenceId)
+    job.failedAttempts=attempts+1
+    job.referenceId=undefined
+    job.flowSceneId=undefined
+    job.pendingParents=undefined
+    job.status='waiting'
+    job.retryAt=Date.now()+REFERENCE_RETRY_DELAYS_MS[Math.min(attempts,REFERENCE_RETRY_DELAYS_MS.length-1)]
+    retried++
+  }
+  return {retried,exhausted}
+}
+/** Por que cada imagem parou, com o motivo real devolvido pelo Flow. */
+function referenceFailureMessage(jobs:readonly PreviewReferenceJob[]):string{
+  const detail=jobs.map(job=>`"${job.title}"${(job.error??'').trim()?`: ${(job.error??'').trim().replace(/\.+$/,'')}`:''}`).join('; ')
+  return `${jobs.length===1?'A imagem do visual não foi concluída':'As imagens do visual não foram concluídas'} no Flow depois de ${REFERENCE_RETRIES} novas tentativas automáticas: ${detail}. Toque em Continuar para tentar de novo.`
+}
 const waveformJobs=new Map<string,Promise<EditorWaveform>>()
 function hash(s:string|Buffer){return createHash('sha256').update(s).digest('hex')}
 function copyTo(id:string,source:string,kind:'images'|'references'|'audio'):string {
@@ -941,6 +967,9 @@ function syncReferenceJobs(p:PreviewProject){
           job.status='ready'
           job.error=undefined
         }
+        // A imagem saiu: a próxima falha começa com a cota cheia de novas tentativas.
+        job.failedAttempts=undefined
+        job.retryAt=undefined
         changed=true;continue
       }catch{/* wait for the file to finish downloading */}
     }
@@ -983,7 +1012,7 @@ async function queueReferenceWave(p:PreviewProject,jobs:PreviewReferenceJob[],fi
       const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:prompt,videoPrompt:'',refOverrides:{selectionMode:'exact',includeIds:[...new Set(registered)],excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const scene=after?.scenes.find(s=>!before.has(s.id))
       if(!scene)throw new Error('Falha ao reservar referência no Flow.')
-      job.flowSceneId=scene.id;job.pendingParents=Object.keys(parents).length?parents:undefined;job.status='queued';created.push(scene.id);save(p)
+      job.flowSceneId=scene.id;job.pendingParents=Object.keys(parents).length?parents:undefined;job.status='queued';job.retryAt=undefined;created.push(scene.id);save(p)
     }
     await flowVideoQueueService.startBatch(batch.id,{onlySceneIds:created,confirmedPaidRun:true,bulk:created.length>1})
   }catch(err){
@@ -1139,7 +1168,7 @@ async function reviewReferences(id:string):Promise<boolean>{
   if(a.phase!=='references'||a.afterReferences!==undefined||a.references.some(j=>j.status!=='ready'))return true
   const again=prepareReferenceRedos(p)
   if(again.length){
-    for(const job of again){recordReferenceHistory(job,job.referenceId);job.referenceId=undefined;job.flowSceneId=undefined;job.status='waiting';job.error=undefined}
+    for(const job of again){recordReferenceHistory(job,job.referenceId);job.referenceId=undefined;job.flowSceneId=undefined;job.status='waiting';job.error=undefined;job.failedAttempts=undefined;job.retryAt=undefined}
     save(p,true);return true
   }
   // Não chegou ao resultado: parar aqui evita criar todas as cenas com o modelo errado.
@@ -1166,11 +1195,12 @@ function setAutomaticFailure(id:string,err:unknown){
   const p=read(id);if(!p.automation)return
   p.automation.status='failed';p.automation.error=err instanceof Error?err.message:String(err);save(p)
 }
-/** Próximas referências que já podem ser enviadas; vazio enquanto uma onda está em andamento. */
+/** Próximas referências que já podem ser enviadas; vazio enquanto uma onda está em andamento ou uma nova tentativa ainda espera. */
 function nextReferenceWave(a:PreviewAutomation,onlyKeys?:ReadonlySet<string>):PreviewReferenceJob[]{
   const scope=onlyKeys?a.references.filter(j=>onlyKeys.has(j.key)):a.references
   if(scope.some(j=>j.status==='queued'||j.status==='running'))return []
-  return scope.filter(j=>j.status==='waiting'&&j.dependencies.every(k=>a.references.some(r=>r.key===k&&r.status==='ready'))).slice(0,3)
+  const now=Date.now()
+  return scope.filter(j=>j.status==='waiting'&&(j.retryAt??0)<=now&&j.dependencies.every(k=>a.references.some(r=>r.key===k&&r.status==='ready'))).slice(0,3)
 }
 /**
  * Cria as imagens do visual enquanto a IA escreve as cenas: elas dependem só da ideia e do mapa.
@@ -1186,7 +1216,9 @@ async function sendReferencesWhileWriting(id:string,writing:Promise<unknown>):Pr
       if(finished||pauseRequested.has(id))return
       const p=read(id),a=p.automation!
       syncReferenceJobs(p)
-      if(a.references.every(j=>j.status==='ready')||a.references.some(j=>j.status==='failed'||j.status==='uncertain'))return
+      const retry=retryFailedReferences(p)
+      if(retry.retried)save(p)
+      if(a.references.every(j=>j.status==='ready')||retry.exhausted.length||a.references.some(j=>j.status==='uncertain'))return
       const next=nextReferenceWave(a)
       if(next.length)await queueReferenceWave(p,next,fixedRules)
       let timer:ReturnType<typeof setTimeout>|undefined
@@ -1234,9 +1266,17 @@ async function advanceAutomatic(id:string){
     syncReferenceJobs(p)
     const targetSet=a.regenerateTargets?.length?new Set(a.regenerateTargets):undefined
     const scoped=targetSet?a.references.filter(j=>targetSet.has(j.key)):a.references
-    if(a.references.some(j=>j.status==='uncertain')||scoped.some(j=>j.status==='failed')){
+    // Imagem sem confirmação nunca é reenviada sozinha: pode duplicar job e cobrança.
+    if(a.references.some(j=>j.status==='uncertain')){
       if(targetSet){a.regenerateTargets=undefined;save(p)}
       throw new Error('Uma referência não foi concluída. Confira o estado no Flow e retome quando estiver pronto.')
+    }
+    // Recusa do Flow não derruba o visual: a referência volta para a fila e é tentada de novo com espera crescente.
+    const retry=retryFailedReferences(p)
+    if(retry.retried)save(p)
+    if(retry.exhausted.length){
+      if(targetSet){a.regenerateTargets=undefined;save(p)}
+      throw new Error(referenceFailureMessage(retry.exhausted))
     }
     if(scoped.some(j=>j.status==='queued'||j.status==='running'))return
     if(scoped.every(j=>j.status==='ready')){
@@ -1255,7 +1295,10 @@ async function advanceAutomatic(id:string){
       }
       if(!await reviewReferences(id))bindGeneratedReferences(read(id));return
     }
-    if(!nextReferenceWave(a,targetSet).length){
+    const wave=nextReferenceWave(a,targetSet)
+    if(!wave.length){
+      // Uma nova tentativa ainda espera a hora: o ciclo volta depois, sem parar a produção nem pedir ação à pessoa.
+      if(scoped.some(j=>j.status==='waiting'&&(j.retryAt??0)>Date.now()))return
       if(targetSet){a.regenerateTargets=undefined;save(p)}
       throw new Error('Não foi possível resolver as dependências das referências.')
     }
@@ -1314,7 +1357,12 @@ export function resumeAutomaticPreview(id:string,expected:number,confirmedPaidRu
   syncReferenceJobs(p)
   // Uncertain submissions must be reconciled against real provider evidence, never duplicated.
   if(a.references.some(j=>j.status==='uncertain')||p.scenes.some(s=>s.generation?.status==='uncertain')&&!automaticFrameQueue(p).length)throw new Error('Há imagem sem confirmação do Flow. Use "Conferir no Flow" antes de continuar.')
-  for(const j of a.references.filter(r=>r.status==='failed')){j.status='waiting';j.flowSceneId=undefined;j.error=undefined}
+  // Continuar é uma nova ordem da pessoa: cada referência recomeça com a cota cheia de tentativas e sem espera.
+  for(const j of a.references){
+    j.failedAttempts=undefined
+    j.retryAt=undefined
+    if(j.status==='failed'){j.status='waiting';j.flowSceneId=undefined;j.error=undefined}
+  }
   for(const s of p.scenes.filter(s=>['failed','cancelled'].includes(s.generation?.status??'')))s.generation=null
   // Continuar aceita o visual que a IA apontou e dá nova chance à conferência que não respondeu.
   for(const j of referencesForPerson(p))acceptReference(p,j)
@@ -1471,6 +1519,10 @@ export function updateAutomaticReferencePrompt(
   for(const dep of dependentReferenceJobs(a.references,target.key)){
     dep.prompt=stripConceptClausesForReferenceChange(dep.prompt,target.key)
   }
+  // Texto novo, tentativas novas: quem falhou volta para a fila na hora, com a cota cheia.
+  target.failedAttempts=undefined
+  target.retryAt=undefined
+  if(target.status==='failed'){target.status='waiting';target.flowSceneId=undefined;target.error=undefined}
   return {project:save(p,false),title:target.title}
 }
 
@@ -1521,6 +1573,8 @@ export async function regenerateAutomaticReference(id:string,expected:number,inp
     job.flowSceneId=undefined
     job.status='waiting'
     job.error=undefined
+    job.failedAttempts=undefined
+    job.retryAt=undefined
   }
   resetJob(target)
   const resetKeys=[target.key]

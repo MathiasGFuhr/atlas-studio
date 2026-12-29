@@ -149,10 +149,12 @@ export function VisualStep({p,busy,slot,modelField,aiPicker,chat,store,selectedR
     const versions=jobVersions(j,p.references),ref=p.references.find(r=>r.id===j.referenceId)??versions.at(-1)
     const working=['queued','running'].includes(j.status)
     const stale=staleKeys.has(j.key)
-    const label=j.pendingRegenerate?'Será refeita ao concluir':stale?'Desatualizada':j.status==='ready'?'':statuses[j.status]
+    // O Flow recusou a imagem: ela volta sozinha para a fila e a tela diz que é uma nova tentativa, sem parecer erro.
+    const retrying=j.status==='waiting'&&Boolean(j.failedAttempts)
+    const label=j.pendingRegenerate?'Será refeita ao concluir':stale?'Desatualizada':j.status==='ready'?'':retrying?'Nova tentativa':statuses[j.status]
     const focused=showChat&&selectedReference?.key===j.key
     return <div key={j.key} className={'ap-visual-card'+(big&&index===0?' ap-visual-main':'')+(ref&&(j.status!=='ready'||stale)?' ap-visual-redo':'')+(focused?' ap-visual-selected':'')}>
-      <button type="button" className="ap-visual-open" aria-label={`Abrir ${j.title}${label?`, ${label}`:''}`} onClick={()=>openReference(j)}>
+      <button type="button" className="ap-visual-open" aria-label={`Abrir ${j.title}${label?`, ${label}`:''}${j.error?`. Motivo: ${j.error}`:''}`} title={j.error||undefined} onClick={()=>openReference(j)}>
         {ref?<img src={thumbUrl(ref.url,big&&index===0?1080:360)} alt=""/>:<span className="ap-visual-blank">{working?<Loader2 size={24} className="ap-spin"/>:<Image size={24}/>}</span>}
         <span className="ap-visual-name">{j.title}{label&&<small className={j.status==='failed'||stale?'ap-bad':undefined}>{working&&ref&&<Loader2 size={12} className="ap-spin"/>} {label}</small>}</span>
       </button>

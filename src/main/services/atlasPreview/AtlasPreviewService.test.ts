@@ -740,15 +740,44 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      calls[1].finish();await vi.advanceTimersByTimeAsync(1)
      expect(readPreviewPlan(id).automation?.phase).toBe('references')
    })
-   it('imagem que falha não perde o texto e é avisada quando ele termina',async()=>{
+   it('imagem que falha é reenviada sozinha depois da espera, sem parar o visual nem perder o texto',async()=>{
      const {id,calls}=await startWriting()
-     remoteScenes[0].status='failed'
-     await vi.advanceTimersByTimeAsync(5400)
-     expect(remoteScenes).toHaveLength(3)
-     calls[0].finish();await vi.advanceTimersByTimeAsync(1801)
-     const p=readPreviewPlan(id)
+     remoteScenes[0].status='failed';remoteScenes[0].jobs=[{step:'image',status:'failed'}]
+     remoteScenes[0].errorMessage='O Google Flow recusou o pedido por atividade incomum (rate_limited).'
+     finishQueued();await vi.advanceTimersByTimeAsync(5400)
+     const sentBefore=remoteScenes.length
+     calls[0].finish();await vi.advanceTimersByTimeAsync(1)
+     let p=readPreviewPlan(id)
      expect(p.scenes.length).toBeGreaterThan(0)
-     expect(p.automation).toMatchObject({status:'failed',phase:'references'})
+     expect(p.automation?.status).toBe('references')
+     const job=p.automation!.references.find(j=>j.key==='singer')!
+     expect(job).toMatchObject({key:'singer',status:'waiting',failedAttempts:1})
+     expect(job.retryAt).toBeGreaterThan(Date.now())
+     await vi.advanceTimersByTimeAsync(30_000)
+     expect(remoteScenes.length).toBeGreaterThan(sentBefore)
+     const resent=mocks.addScene.mock.calls.slice(-(remoteScenes.length-sentBefore))
+     expect(resent.some(([,o])=>String(o.imagePrompt).includes('CHARACTER SHEET'))).toBe(true)
+     p=readPreviewPlan(id)
+     expect(p.automation!.references.find(j=>j.key==='singer')!.status).not.toBe('failed')
+   })
+   it('referência que falha em todas as novas tentativas para com o motivo real e o Continuar recomeça',async()=>{
+     vi.useFakeTimers();castFixture()
+     let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+     p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null},true,true)
+     await vi.advanceTimersByTimeAsync(1)
+     const failQueued=()=>remoteScenes.forEach(s=>{
+       if(s.status!=='queued')return
+       s.status='failed';s.jobs=[{step:'image',status:'failed'}];s.errorMessage='rate_limited: atividade incomum no Google Flow.'
+     })
+     for(let i=0;i<400&&p.automation?.status!=='failed';i++){await vi.advanceTimersByTimeAsync(1800);p=syncPreview(p.id);failQueued()}
+     expect(p.automation?.status).toBe('failed')
+     const singer=p.automation!.references.find(r=>r.key==='singer')!
+     expect(p.automation?.error).toContain(singer.title)
+     expect(p.automation?.error).toContain('rate_limited')
+     // A primeira onda foi tentada de novo 3 vezes além do envio inicial.
+     expect(mocks.addScene.mock.calls.filter(([,o])=>String(o.imagePrompt).includes('CHARACTER SHEET'))).toHaveLength(4)
+     p=resumeAutomaticPreview(p.id,p.revision,true,true)
+     expect(p.automation!.references.filter(r=>r.failedAttempts!==undefined||r.retryAt!==undefined)).toHaveLength(0)
    })
  })
  it('places cutaway scenes straddling the seam between consecutive LipSync scenes instead of mid-clip',async()=>{
