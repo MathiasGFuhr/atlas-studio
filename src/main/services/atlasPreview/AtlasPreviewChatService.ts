@@ -834,7 +834,7 @@ export function executePreviewAiActions(params: {
         const videoPrompt =
           action.videoPrompt?.trim() ||
           (action.track === 'singer'
-            ? 'Slow cinematic slider move, always at the same distance. Sing precisely in sync with the original audio; keep mouth clearly visible.'
+            ? 'Slow controlled dolly-in gliding forward a few centimeters during the phrase, keeping the full head, face and shoulders comfortably framed. Sing precisely in sync with the original audio; keep mouth clearly visible.'
             : singing
               ? 'Smooth cinematic camera motion. The crowd sings along naturally with the vocals.'
               : 'Smooth cinematic camera motion. Pure non-vocal cutaway; no singing, no vocal lip movement.')
@@ -928,6 +928,14 @@ export function executePreviewAiActions(params: {
               ? enforceVocalPromptSafety(nextTrack, target.imagePrompt, singing)
               : target.imagePrompt
         const voice = nextSceneVoice(nextLayout, nextTrack, action.voice, target.voice, action.imagePrompt ?? null)
+        const nextVideoPrompt = (action.videoPrompt ?? target.videoPrompt).slice(0, 8000)
+        const baseRetimed = retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start)
+        const syncedMotion =
+          action.motion
+            ? retimeMotion(fitAiMotion(action.motion, wantStart, wantEnd - wantStart), wantEnd - wantStart, fitted.end - fitted.start)
+            : action.videoPrompt != null && nextVideoPrompt.trim() !== target.videoPrompt.trim() && baseRetimed.length === 1
+              ? [{ ...baseRetimed[0], camera: (nextVideoPrompt.split(/(?<=[.!?])\s+/)[0] ?? nextVideoPrompt).replace(/[.!?]+$/, '').trim().slice(0, 200) }]
+              : baseRetimed
         const nextDraft: SceneDraft = {
           ...toSceneDraft(target),
           track: nextTrack,
@@ -935,7 +943,7 @@ export function executePreviewAiActions(params: {
           start: fitted.start,
           end: fitted.end,
           imagePrompt: nextImagePrompt,
-          videoPrompt: (action.videoPrompt ?? target.videoPrompt).slice(0, 8000),
+          videoPrompt: nextVideoPrompt,
           engine: resolvePreviewVideoEngine({ track: nextTrack, singing, stageLights: action.stageLights ?? target.stageLights }),
           stageLights: nextTrack === 'broll' ? action.stageLights ?? target.stageLights : undefined,
           singing: nextTrack === 'audience' ? singing : undefined,
@@ -943,9 +951,7 @@ export function executePreviewAiActions(params: {
           angle: nextSceneAngle(nextTrack, action, target.angle, showCameras(project.automation?.config)),
           cameraId: nextCameraId,
           referenceIds: voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds,
-          motion: action.motion
-            ? retimeMotion(fitAiMotion(action.motion, wantStart, wantEnd - wantStart), wantEnd - wantStart, fitted.end - fitted.start)
-            : retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start),
+          motion: syncedMotion,
           locked: action.locked ?? target.locked,
         }
         helpers.validateScene(nextDraft, target.id)
@@ -1068,7 +1074,14 @@ export function executePreviewAiActions(params: {
             angle: nextSceneAngle(nextTrack, { ...action, angle: action.angle === 'vary' ? varied.get(target.id) : action.angle }, target.angle, showCameras(project.automation?.config)),
             cameraId: nextCameraId,
             referenceIds: voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds,
-            motion: retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start),
+            motion:
+              action.videoPrompt != null && nextVideoPrompt.trim() !== target.videoPrompt.trim() && target.motion.length === 1
+                ? retimeMotion(
+                    [{ ...target.motion[0], camera: (nextVideoPrompt.split(/(?<=[.!?])\s+/)[0] ?? nextVideoPrompt).replace(/[.!?]+$/, '').trim().slice(0, 200) }],
+                    target.end - target.start,
+                    fitted.end - fitted.start,
+                  )
+                : retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start),
             locked: action.locked ?? target.locked,
           }
           helpers.validateScene(nextDraft, target.id)

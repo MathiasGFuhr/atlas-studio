@@ -197,6 +197,7 @@ describe('proteções do texto da IA', () => {
     expect(check(of('broll'), text('broll', 'Warm light over the empty wooden floor while the crowd waits outside'))).toMatch(/B-roll/)
     expect(check(of('broll'), text('broll', 'Warm light over the empty wooden floor beside the stool of Marcos'))).toMatch(/B-roll/)
     expect(check(of('singer'), text('singer', 'Wide shot of the whole stage with a tiny performer at the microphone'))).toMatch(/de perto/)
+    expect(check(of('singer'), { ...text('singer', 'Tight 85mm chest-up shot of Marcos leaning slightly forward under warm side key light'), motion: 'Slow arc around the singer at constant distance' })).toMatch(/orbital|arco/)
     expect(check(of('singer'), text('broll', 'Warm light sliding over an empty wooden floor at dusk'))).toMatch(/faixa/)
     expect(check(of('band'), text('band', 'Tight 85mm on strings vibrating under amber light, eyes down', 'Fulano'))).toMatch(/musician/)
     expect(check(of('audience'), text('audience', 'A couple in the second row singing along under amber light'))).toMatch(/sem cantar/)

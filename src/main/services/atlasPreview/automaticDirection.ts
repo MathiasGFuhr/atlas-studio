@@ -4,7 +4,7 @@ import { MAX_SCENE_OBJECTS,objectsInText,storyObjects } from '../../../shared/at
 import { randomUUID } from 'node:crypto'
 import { resolvePreviewVideoEngine, stageDetailCameraName, type PreviewAutomaticConfig, type PreviewCaption, type PreviewProject, type PreviewReferenceJob, type SceneDraft, type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { captionsInRange, filterHallucinatedPreviewCaptions, isCutActivelySung } from '../../../shared/atlasPreview/captions'
-import { singerShots, type SingerShot } from '../../../shared/atlasPreview/shotGrammar'
+import { bandMovements, singerShots, type SingerShot } from '../../../shared/atlasPreview/shotGrammar'
 import { detailCamera, SHOT_ANGLES, spreadAngles, type ShotAngle } from '../../../shared/atlasPreview/shotAngles'
 import { visibleSpan } from '../../../shared/atlasPreview/timeline'
 import { splitCutsByCrowd, voiceAt, voiceTakes, type PreviewVoice, type PreviewVoiceTake, type PreviewVoiceTurn } from '../../../shared/atlasPreview/voices'
@@ -314,7 +314,7 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
       baseTrack='singer'
       const solo=soloVoice(voice,layout),duo=singers.length>1&&!solo,who=solo?.name??singers[0].name
       // O plano nasce no fim, quando já se sabe quais falas viraram uma tomada só: antes disso, vizinhas podiam repetir o ângulo.
-      add('singer',section+' · '+(duo?'Dupla':solo?solo.name:'Voz'),start,end,'Chest-up close-up',duo?camera(n).id:closeCamera(layout,who)??camera(n).id,[solo?voice==='secondary'?'singer2':'singer':group,...(story?['stage']:['front','microphone'])],['Slow arc around the performer','Subtle lateral slide','Slow crane rise beside the performer'][n],section,lyric,false,undefined,false,voice)
+      add('singer',section+' · '+(duo?'Dupla':solo?solo.name:'Voz'),start,end,'Chest-up close-up',duo?camera(n).id:closeCamera(layout,who)??camera(n).id,[solo?voice==='secondary'?'singer2':'singer':group,...(story?['stage']:['front','microphone'])],['Slow controlled dolly-in gliding forward a few centimeters during the phrase','Gentle handheld camera breathing organically with the slow vocal phrase','Smooth vertical crane rise lifting from chest height to eye level'][n],section,lyric,false,undefined,false,voice)
       result.at(-1)!.spec.trigger=seg?.trigger??null
     }else if(crowd){
       baseTrack='audience'
@@ -339,7 +339,8 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
       const match=soloPlayer(musicians,cut.editorSubtype)??(seg?.trigger==='drum_fill'?musicians.find(m=>/bater|drum/i.test(m.name)):['solo','riff'].includes(seg?.trigger??'')?musicians.find(m=>/guit|viol|guitar/i.test(m.name)):undefined)
       const m=match??musicians[(seed+i)%musicians.length]
       // Usa apenas BandSheet + cenário vazio para focar no músico/instrumento sem puxar o cantor cantando.
-      add('band',section+' · '+m.name,start,end,`Cinematic ${['low-angle 50mm','three-quarter front 65mm','tight 85mm instrument-and-face'][n]} performance shot focused strictly on ${m.name} playing their exact instrument at the assigned position, excluding the lead singer from the frame`,closeCam(m.id)??camera(n).id,['band','stage'],['Low lateral tracking','Slow push toward instrument','Short arc around the instrument'][n],section,'',false,choice?['band']:['band','broll'])
+      add('band',section+' · '+m.name,start,end,`Cinematic ${['low-angle 50mm','three-quarter front 65mm','tight 85mm instrument-and-face'][n]} performance shot focused strictly on ${m.name} playing their exact instrument at the assigned position, excluding the lead singer from the frame`,closeCam(m.id)??camera(n).id,['band','stage'],['Slow push-in toward the working hands and instrument','Smooth vertical crane rise from the instrument up to the musician face','Organic handheld sway breathing closely with the rhythm'][n],section,'',false,choice?['band']:['band','broll'])
+      result.at(-1)!.spec.trigger=seg?.trigger??null
     }
     baseScene.push(result.at(-1))
     baseMeta.push({track:baseTrack,start,end,vocal,crowd,section,lyric,seg,cutIndex:i,voice,choice})
@@ -394,7 +395,8 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
       audiencePlaced++
     }else if(track==='band'&&musicians.length){
       const m=musicians[(seed+vocalBridgeCount+left.cutIndex)%musicians.length]
-      add('band','Acompanhamento · '+m.name,a,b,`Cinematic instrument detail and face of ${m.name}, playing naturally in their marked position, excluding the lead singer from the frame`,closeCam(m.id)??camera(n).id,['band','stage'],'Short tracking move bridging the vocal transition',section,'',false,allowed,true)
+      add('band','Acompanhamento · '+m.name,a,b,`Cinematic instrument detail and face of ${m.name}, playing naturally in their marked position, excluding the lead singer from the frame`,closeCam(m.id)??camera(n).id,['band','stage'],'Organic handheld sway breathing closely with the rhythm',section,'',false,allowed,true)
+      result.at(-1)!.spec.trigger=right.seg?.trigger??left.seg?.trigger??null
     }else{
       addInsert('',a,b,camera(n).id,section,allowed,true,far)
     }
@@ -492,9 +494,11 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   })
   // Também nas coberturas que a IA pode passar para a banda.
   const played=inOrder.filter(s=>s.choices.includes('band')),angles=spreadAngles('band',played.length,seed)
+  const bandMoves=bandMovements(played.map(s=>({trigger:s.trigger})),{seed:p.id,bpm:plan.bpm??null})
   played.forEach((s,i)=>{
     s.angle=angles[i]
     if(s.track!=='band')return
+    s.motion=bandMoves[i]!
     const m=musicians.find(e=>closeCamera(layout,e.name)===s.cameraId)
     if(m)s.shot=`${SHOT_ANGLES[angles[i]].shot}, focused strictly on ${m.name} playing their exact instrument at the assigned position, excluding the lead singer from the frame`
   })

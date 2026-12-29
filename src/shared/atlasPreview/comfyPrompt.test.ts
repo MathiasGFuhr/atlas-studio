@@ -26,7 +26,10 @@ const count = (text: string, part: string) => text.split(part).length - 1
 const of = (test: (s: AutomaticScene) => boolean) => all.find(test)!
 /** A câmera nunca fica parada: pedido do usuário em 28/12/2026. */
 const STILL = /tripod|camera locked|lock the camera|locked on|\bstatic\b|\bfixed\b|camera hold|\bhold (?:the|still)\b|rack focus/i
-const MOVING = /Camera: [^.]*\b(?:slider|arc|crane|Steadicam|handheld)\b[^.]*same distance/
+const STAGE_MOVING = /Camera: [^.]*\b(?:slider|crane|Steadicam|handheld)\b[^.]*same distance/
+const SINGER_MOVING = /Camera: [^.]*\b(?:dolly-in|dolly-out|slider|crane|Steadicam|handheld)\b/
+const BAND_MOVING = /Camera: [^.]*\b(?:dolly-in|dolly-out|push-in|pull-back|crane|Steadicam|handheld|slider|tilt)\b/
+const ORBITAL = /\barc\b|orbit|circl|around the singer|turning gently behind|gliding behind in soft parallax/i
 
 describe('texto que vai para o ComfyUI', () => {
   it('palco + luzes: a batida vem primeiro e nada manda manter a luz', () => {
@@ -37,11 +40,11 @@ describe('texto que vai para o ComfyUI', () => {
     expect(text).not.toMatch(/(same|preserve)[^.]*\b(light|lighting)\b/i)
     expect(text).toMatch(/only the brightness and sweep of the stage lights change/i)
     expect(text).not.toMatch(STILL)
-    expect(text).toMatch(MOVING)
+    expect(text).toMatch(STAGE_MOVING)
   })
   it('cantor: o quadro da imagem vem primeiro e a ação aparece uma vez só', () => {
     const text = prompt(of((s) => s.draft.track === 'singer'), 'Tight 85mm portrait, eyes closed on the high note', 'Slow dolly-in')
-    expect(text).toMatch(/^One continuous take[\s\S]*VOCAL PERFORMANCE PRIORITY/)
+    expect(text).toMatch(/^One continuous cinema take[\s\S]*VOCAL PERFORMANCE PRIORITY/)
     expect(count(text, 'yes closed on the high note')).toBe(1)
     expect(text).not.toMatch(/LTX-2\.3/)
     expect(text).toContain('Prioritize audible voice in')
@@ -76,7 +79,7 @@ describe('sempre em inglês no ComfyUI', () => {
   })
   it('cena só com descrição em português recebe um movimento seguro em inglês', () => {
     const out = text({ title: 'Cena do refrão', videoPrompt: '', imagePrompt: 'Cantor de olhos fechados no palco', motion: [] })
-    expect(out).toMatch(MOVING)
+    expect(out).toMatch(SINGER_MOVING)
     expect(out).not.toMatch(PT)
   })
   it('nome com acento não derruba a frase inglesa, e o instrumento sai em inglês', () => {
@@ -90,9 +93,9 @@ describe('sempre em inglês no ComfyUI', () => {
   })
 })
 
-describe('o cantor fica do tamanho que está na imagem aprovada', () => {
-  // Textos reais de cenas que saíram com zoom na boca, outro lugar ou outro rosto (28/12/2026).
-  const CLOSER = /close-?ups?|portrait|\d+ ?mm|grille|large|push|dolly|zoom|closer|inward|\blens\b|pull focus/i
+describe('o cantor mantém escala controlada sem corte para close extremo na boca', () => {
+  // Bloqueia palavras de corte para close/lente/microfone; dolly-in e dolly-out controlados são permitidos na linha Camera:.
+  const EXTREME_CLOSE = /close-?ups?|portrait|\d+ ?mm|grille|large|crash[- ]?zoom|\blens\b|pull focus/i
   const scene = (camera: string, action: string, over: Partial<PreviewScene> = {}) => {
     const base = of((s) => s.draft.track === 'singer').draft
     return buildPreviewVideoPrompt(project, { ...base, id: 's', videoPrompt: `${camera}. Preserve the exact position, identity and appearance in the frame.`, motion: [{ start: 0, end: base.end - base.start, camera, action }], ...over } as unknown as PreviewScene, 'ltx-2.3-hq-a')
@@ -105,33 +108,54 @@ describe('o cantor fica do tamanho que está na imagem aprovada', () => {
     ['Ease forward a few centimeters with restrained handheld movement', 'His shoulders settle.'],
     ['Slow dolly-in', ''],
   ]
-  it.each(REAL)('"%s" não vira close', (camera, action) => {
+  it.each(REAL)('"%s" não vira close extremo na boca', (camera, action) => {
     const text = scene(camera, action)
-    expect(text).not.toMatch(CLOSER)
-    expect(text).toContain('the same size in the picture')
+    expect(text).not.toMatch(EXTREME_CLOSE)
+    expect(text).toContain('full head, face and shoulders comfortably framed')
     expect(text).not.toMatch(STILL)
-    expect(text).toMatch(MOVING)
+    expect(text).toMatch(SINGER_MOVING)
   })
   it('guarda o gesto e o olhar da cena', () => {
     const text = scene('Slow dolly-in', 'A 65 mm chest-up frame catches STONEHOUND singing. He lets one shoulder settle and turns an open palm inward. His eyes rest on the front row, away from the lens.')
     expect(text).toContain('He lets one shoulder settle')
     expect(text).toContain('His eyes rest on the front row.')
   })
-  it('não sobra nome solto nem a câmera repetida como ação', () => {
-    const text = scene('Lift gently to eye level as the palm turns in', 'STONEHOUND, face and mouth large and clearly visible at the exact microphone')
-    expect(text).not.toContain('STONEHOUND')
-    expect(text).not.toContain('Lift gently')
-    expect(text).not.toContain('Action:')
+  it('não sobra nome solto nem a câmera repetida como ação, mas resgata o gesto do cantor', () => {
+    const withGesture = scene('Lift gently to eye level as the palm turns in', 'STONEHOUND, face and mouth large and clearly visible at the exact microphone')
+    expect(withGesture).not.toContain('STONEHOUND')
+    expect(withGesture).not.toContain('Lift gently')
+    expect(withGesture).toContain('Action: The palm turns in.')
+    const noGesture = scene('Lift gently to eye level', 'STONEHOUND, face and mouth large and clearly visible at the exact microphone')
+    expect(noGesture).not.toContain('STONEHOUND')
+    expect(noGesture).not.toContain('Lift gently')
+    expect(noGesture).not.toContain('Action:')
   })
-  it('movimento de lado e de altura continua, sempre à mesma distância', () => {
-    expect(scene('Subtle lateral slide', '')).toMatch(/Camera: [^.]*slider[^.]*same distance/)
-    expect(scene('Short arc around the performer', '')).toMatch(/Camera: [^.]*arc[^.]*same distance/)
-    expect(scene('Rise a few centimeters to his eye line as his chin lifts', '')).toMatch(/Camera: [^.]*crane[^.]*same distance/)
-    expect(scene('Living handheld with a clear rhythmic pulse', '')).toMatch(/Camera: [^.]*handheld[^.]*same distance/)
+  it('preserva atuação física mesmo quando a frase cita microfone ou borda do quadro', () => {
+    const text = scene(
+      'Slow lateral drift maintaining equal distance from Yrsa as her shoulder settles into the questions',
+      'Three-quarter 75mm chest-up close-up. Yrsa answers at the matte graphite handheld microphone on its straight stand, dropping one free hand calmly down out of frame between phrases as she leans slightly forward on the dry questions, eyes steady in neutral light.',
+    )
+    expect(text).toContain('Her shoulder settles into the questions.')
+    expect(text).toContain('dropping one free hand calmly down')
+    expect(text).toContain('leans slightly forward')
+    expect(text).not.toMatch(EXTREME_CLOSE)
   })
-  it('sem movimento gravado, a câmera escrita no texto também não aproxima', () => {
+  it('movimento do cantor evita órbita/arco e entrega dolly-in/out controlados, grua, handheld, Steadicam e slider reto', () => {
+    expect(scene('Slow dolly-in', '')).toMatch(/Camera: [^.]*controlled dolly-in[^.]*comfortably framed/)
+    expect(scene('Measured pull-back opening with the chorus', '')).toMatch(/Camera: [^.]*measured dolly-out/)
+    expect(scene('Subtle lateral slide', '')).toMatch(/Camera: [^.]*straight slider track/)
+    expect(scene('Short arc around the performer', '')).not.toMatch(ORBITAL)
+    expect(scene('Short arc around the performer', '')).toMatch(SINGER_MOVING)
+    expect(scene('Orbit slowly around the vocalist', '')).not.toMatch(ORBITAL)
+    expect(scene('Rise a few centimeters to his eye line as his chin lifts', '')).toMatch(/Camera: [^.]*vertical crane rise/)
+    expect(scene('Slow crane descent settling softly at eye level', '')).toMatch(/Camera: [^.]*vertical crane descent/)
+    expect(scene('Living handheld with a clear rhythmic pulse', '')).toMatch(/Camera: [^.]*handheld/)
+    expect(scene('Controlled shoulder-rig sway riding the beat', '')).toMatch(/Camera: [^.]*shoulder-mounted handheld/)
+  })
+  it('sem movimento gravado, dolly-in escrito no texto vira aproximação controlada e guarda a atuação', () => {
     const text = scene('', '', { videoPrompt: 'Slow dolly-in on the face. He closes his eyes.', motion: [] })
-    expect(text).not.toMatch(CLOSER)
+    expect(text).not.toMatch(EXTREME_CLOSE)
+    expect(text).toMatch(/Camera: [^.]*controlled dolly-in/)
     expect(text).toContain('He closes his eyes.')
   })
 })
@@ -153,46 +177,103 @@ describe('a câmera se move como numa filmagem profissional, nunca parada', () =
     return buildPreviewVideoPrompt(project, { ...base, id: 's', engine: 'comfy', videoPrompt: `${camera}.`, motion: [{ start: 0, end: base.end - base.start, camera, action: '' }], ...over } as unknown as PreviewScene, 'ltx-2.3-hq-a')
   }
   // Textos reais dos projetos do usuário.
-  it.each(['Subtle rack focus', 'Keep the camera fixed at pedal height as the linkage travels forward and the spring brings it back', 'Lock the camera on the impact point through the strike, rebound and first oscillations of the rim', 'Camera locked on a tripod'])('banda: "%s" ganha movimento', (camera) => {
+  it.each(['Subtle rack focus', 'Keep the camera fixed at pedal height as the linkage travels forward and the spring brings it back', 'Lock the camera on the impact point through the strike, rebound and first oscillations of the rim', 'Camera locked on a tripod', 'Short tracking move bridging the vocal transition'])('banda: "%s" ganha movimento variado', (camera) => {
     const text = build('band', camera)
     expect(text).not.toMatch(STILL)
-    expect(text).not.toMatch(/impact point|pedal height/)
-    expect(text).toMatch(MOVING)
+    expect(text).not.toMatch(/impact point|pedal height|bridging the vocal transition/)
+    expect(text).toMatch(BAND_MOVING)
+  })
+  it('banda com "Steady short arc" preserva o movimento sem confundir com câmera parada', () => {
+    const text = build('band', 'Steady short arc leftward at waist height as Liv draws a long, sustained bow stroke')
+    expect(text).toContain('Steady short arc leftward at waist height')
+  })
+  it('banda com sliders seguidos em projeto antigo diversifica a câmera mantendo o gesto', () => {
+    const base = of((s) => s.draft.track === 'band').draft
+    const scenes = Array.from({ length: 6 }, (_, i) => ({
+      ...base,
+      id: `band-${i}`,
+      start: i * 5,
+      end: i * 5 + 3.3,
+      engine: 'comfy' as const,
+      videoPrompt: `Slow lateral slider glide leftward as the musician shifts into phrase ${i + 1}.`,
+      motion: [{ start: 0, end: 3.3, camera: `Slow lateral slider glide leftward as the musician shifts into phrase ${i + 1}`, action: 'Hands on the fretboard under amber light.' }],
+    })) as unknown as PreviewScene[]
+    const proj = { ...project, scenes } as PreviewProject
+    const outputs = scenes.map((s) => buildPreviewVideoPrompt(proj, s, 'ltx-2.3-hq-a'))
+    const cameras = outputs.map((o) => o.match(/Camera: [^.]*/)![0])
+    expect(new Set(cameras).size).toBeGreaterThanOrEqual(4)
+    outputs.forEach((o, i) => expect(o).toContain(`shifts into phrase ${i + 1}`))
+  })
+  it('instrumentos nórdicos/folk não viram baixo elétrico por conter "baixo" no texto', () => {
+    let k = 0
+    const folkLayout = defaultStage(() => `f${++k}`, ['Yrsa'], [
+      { name: 'Liv', instrument: 'Tagelharpa nórdica de madeira escura com arco' },
+      { name: 'Harald', instrument: 'Lira nórdica artesanal de madeira escura' },
+      { name: 'Eirik', instrument: 'Tambor de moldura nórdico e baqueta acolchoada' },
+    ])
+    addDetailCameras(folkLayout, false)
+    const folkProject = { ...project, layouts: [folkLayout], layoutId: folkLayout.id } as unknown as PreviewProject
+    const bandBase = of((s) => s.draft.track === 'band').draft
+    const check = (who: string) => buildPreviewVideoPrompt(folkProject, {
+      ...bandBase, id: who, layoutId: folkLayout.id, cameraId: folkLayout.cameras[0]!.id,
+      title: `Cena de ${who}`, imagePrompt: `Ângulo baixo para ${who} tocando no palco`, videoPrompt: 'Slow crane lift', motion: [{ start: 0, end: 3, camera: 'Slow crane lift', action: `${who} plays steadily` }],
+    } as unknown as PreviewScene, 'ltx-2.3-hq-a')
+    expect(check('Liv')).toMatch(/^VIOLIN INSTRUMENTAL PRIORITY \(bowed Nordic lyre\)/)
+    expect(check('Harald')).toMatch(/^INSTRUMENTAL PERFORMANCE PRIORITY \(Nordic lyre\)/)
+    expect(check('Harald')).toContain('pluck individual strings')
+    expect(check('Eirik')).toMatch(/^INSTRUMENTAL PERFORMANCE PRIORITY \(frame drum\)/)
+    expect(check('Eirik')).not.toContain('kick pedal')
   })
   it.each(['Hold the elevated frame with the stage and the rise of the track fully in view', 'Hold the crane fixed at its elevated mark for the full shot', 'Keep the distant low camera fixed on the entire wall and deck'])('palco de longe: "%s" ganha movimento', (camera) => {
     const base = of((s) => !!s.draft.stageLights).draft
     const text = buildPreviewVideoPrompt(project, { ...base, id: 's', videoPrompt: `${camera}.`, motion: [{ start: 0, end: base.end - base.start, camera, action: '' }] } as unknown as PreviewScene, 'ltx-2.3-hq-a')
     expect(text).not.toMatch(STILL)
-    expect(text).toMatch(MOVING)
+    expect(text).toMatch(STAGE_MOVING)
   })
   it('movimento que a banda já tem continua como foi escrito', () => {
     const text = build('band', 'Slide a few centimeters past his shoulder to reveal the pick, then hold across the sustained passage')
     expect(text).toContain('Slide a few centimeters past his shoulder')
-    expect(text).not.toMatch(MOVING)
+    expect(text).not.toMatch(BAND_MOVING)
   })
   it('frase que segura o ângulo mas já tem movimento fica inteira', () => {
     for (const camera of ['Hold one continuous photorealistic 65mm concert shot, with a restrained straight push-in', 'Hold the three-quarter angle and ease forward a few centimeters at chest height', 'Hold one steady three-quarter shot for the full riff with slight natural camera drift']) {
       const text = build('band', camera)
       expect(text).toContain(camera)
-      expect(text).not.toMatch(MOVING)
+      expect(text).not.toMatch(STAGE_MOVING)
     }
   })
   it('o gesto escrito junto com a câmera parada continua na cena', () => {
     const text = build('band', 'Keep the camera fixed as the stick lands and leaves the cymbal edge trembling')
     expect(text).toContain('The stick lands and leaves the cymbal edge trembling.')
-    expect(build('band', '', { motion: [{ start: 1, end: 2, camera: 'Hold the frame as the stick lands', action: '' }] })).toMatch(/distance from the musician; The stick lands\./)
-    expect(text).toMatch(MOVING)
+    expect(build('band', '', { motion: [{ start: 1, end: 2, camera: 'Hold the frame as the stick lands', action: '' }] })).toMatch(/Camera: a slow [^;]+; The stick lands\./)
+    expect(text).toMatch(BAND_MOVING)
     expect(build('band', "Hold the frame and let Marcus's eyes drop to the fretboard")).toContain("Let Marcus's eyes drop to the fretboard.")
     expect(build('band', 'Slow slide', { videoPrompt: 'Hold the camera low. Let the pick lift clear and the strings settle in the locked frame.' })).toContain('Let the pick lift clear')
   })
-  it('cenas diferentes ganham movimentos diferentes, e a mesma cena sempre o mesmo', () => {
+  it('cenas diferentes ganham movimentos diferentes (sem órbita no cantor), e a mesma cena sempre o mesmo', () => {
     const move = (id: string) => build('singer', 'Gentle camera hold', { id }).match(/Camera: [^.]*/)![0]
     const moves = Array.from({ length: 24 }, (_, i) => move(`cena-${i}`))
     expect(new Set(moves).size).toBeGreaterThan(4)
     expect(move('cena-3')).toBe(moves[3])
+    for (const m of moves) expect(m).not.toMatch(ORBITAL)
+  })
+  it('cenas vizinhas do cantor nunca repetem o mesmo movimento e nunca orbitam', () => {
+    const base = of((s) => s.draft.track === 'singer').draft
+    const scenes = Array.from({ length: 12 }, (_, i) => ({
+      ...base, id: `sg-${i}`, start: i * 6, end: i * 6 + 5,
+      videoPrompt: 'Slow arc around the performer.',
+      motion: [{ start: 0, end: 5, camera: 'Slow arc around the performer as he tilts his chin', action: '' }],
+    })) as unknown as PreviewScene[]
+    const proj = { ...project, scenes } as PreviewProject
+    const cameras = scenes.map((s) => buildPreviewVideoPrompt(proj, s, 'ltx-2.3-hq-a').match(/Camera: [^.]*/)![0])
+    cameras.forEach((cam, i) => {
+      expect(cam).not.toMatch(ORBITAL)
+      if (i > 0) expect(cam).not.toBe(cameras[i - 1])
+    })
+    expect(new Set(cameras).size).toBeGreaterThanOrEqual(5)
   })
   it('o ritmo do pedido chega à câmera', () => {
-    expect(build('singer', 'Energetic arc around the performer')).toMatch(/Camera: a confident/)
+    expect(build('singer', 'Energetic handheld camera with the beat')).toMatch(/Camera: an intimate, confident/)
     expect(build('singer', 'Slow lateral drift')).toMatch(/Camera: a slow/)
   })
 })

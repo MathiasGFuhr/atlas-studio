@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { singerShots, type ShotBeat } from './shotGrammar'
+import { bandMovements, singerShots, type ShotBeat } from './shotGrammar'
 import { SHOT_ANGLES, shotSide } from './shotAngles'
 
 const song: ShotBeat[] = ['intro', 'verse', 'verse', 'pre_chorus', 'chorus', 'chorus', 'verse', 'verse', 'chorus', 'bridge', 'climax', 'outro']
@@ -38,11 +38,26 @@ describe('planos do cantor nascem da música', () => {
     expect(chorus.movement).not.toBe(verse.movement)
   })
 
-  it('a câmera do cantor sempre se move, sem aproximar do rosto', () => {
-    for (const bpm of [64, 96, 140]) for (const seed of ['projeto-a', 'projeto-b', 'c']) for (const { movement } of direct(seed, { bpm })) {
-      expect(movement).toMatch(/lateral|slide|arc|crane|Steadicam|handheld/)
-      expect(movement).not.toMatch(/hold|focus|push|dolly|zoom/i)
+  it('a câmera do cantor sempre se move com linguagem cinematográfica controlada e sem movimento orbital/arco', () => {
+    for (const bpm of [64, 96, 140]) for (const seed of ['projeto-a', 'projeto-b', 'c']) {
+      const shots = direct(seed, { bpm })
+      shots.forEach(({ movement }, i) => {
+        expect(movement).toMatch(/dolly-in|dolly-out|push-in|pull-back|lateral|slider|crane|Steadicam|handheld/i)
+        expect(movement).not.toMatch(/\bhold\b|focus|crash[- ]?zoom|\barc\b|orbit|circl/i)
+        if (i > 0) expect(movement).not.toBe(shots[i - 1]!.movement)
+      })
     }
+  })
+
+  it('a banda recebe movimentos variados sem repetir a mesma família em cenas vizinhas', () => {
+    const moves = bandMovements(song, { seed: 'projeto-a', bpm: 105 })
+    expect(moves).toHaveLength(song.length)
+    expect(new Set(moves).size).toBeGreaterThanOrEqual(6)
+    moves.slice(1).forEach((m, i) => expect(m).not.toBe(moves[i]))
+    expect(moves.some((m) => /dolly-in|push-in/i.test(m))).toBe(true)
+    expect(moves.some((m) => /dolly-out|pull-back/i.test(m))).toBe(true)
+    expect(moves.some((m) => /crane rise|crane lift/i.test(m))).toBe(true)
+    expect(moves.some((m) => /handheld/i.test(m))).toBe(true)
   })
 
   it('sem banda nenhum plano cita músicos', () => {
