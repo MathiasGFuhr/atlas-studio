@@ -11,6 +11,8 @@ import { Button, Field } from './controls'
 import { hasManualDirection, type PreviewStep } from './previewSteps'
 import { PresentationPicker } from './PresentationPicker'
 import { StepAction } from './StepHeader'
+import { SHOW_PRESENTATIONS } from '../../../shared/atlasPreview/show'
+import type { ShowSongContext } from './useShow'
 import { conceptErrorText, type PreviewConceptState } from './usePreviewConcept'
 import { usePreviewVoices } from './usePreviewVoices'
 import { VoicesPanel } from './VoicesPanel'
@@ -29,9 +31,11 @@ interface IdeaStepProps {
   onSecondSinger: (channelId: string | null) => void
   onStart: (config: PreviewAutomaticConfig) => void
   onStep: (step: PreviewStep) => void
+  /** Presente nas músicas de um show. */
+  show?: ShowSongContext
 }
 
-export function IdeaStep({ p, busy, concept, slot, modelField, aiPicker, stageDirty, onOpenStage, onSecondSinger, onStart, onStep }: IdeaStepProps) {
+export function IdeaStep({ p, busy, concept, slot, modelField, aiPicker, stageDirty, onOpenStage, onSecondSinger, onStart, onStep, show }: IdeaStepProps) {
   const { config, changeConfig: change, idea } = concept
   const a = p.automation
   const [channels, setChannels] = useState<Channel[]>([])
@@ -83,13 +87,29 @@ export function IdeaStep({ p, busy, concept, slot, modelField, aiPicker, stageDi
     </>
   }
 
+  if (show && !show.isLead) {
+    const writing = show.song.state === 'creating', unheard = show.song.state === 'needs-voices', stopped = show.view.show.images === 'paused' || show.song.state === 'problem'
+    return <>
+      <StepAction slot={slot}><Button secondary onClick={show.openLead}>Ver a ideia do show</Button></StepAction>
+      <div className="ap-step-intro"><div>
+        <h2>{writing ? 'A IA está escrevendo as cenas desta música' : 'A ideia vem do show'}</h2>
+        <p role="status">{writing ? 'O palco, a roupa e a banda são os mesmos do show. Pode sair desta tela.'
+          : unheard ? 'Confira abaixo quem canta cada verso. Sem isso, esta música não começa.'
+          : stopped ? 'A criação está parada. Continue quando quiser.'
+          : show.view.show.directedOrder ? 'Esta música começa sozinha quando chegar a vez dela, com o mesmo palco, roupa e banda.'
+          : `Aprove a ideia em "${show.leadName}". Depois o Atlas cria esta música com o mesmo palco, roupa e banda.`}</p>
+      </div>{stopped && !writing && !unheard && <Button disabled={show.busy} onClick={() => void show.act(() => getAtlasApi().atlasPreviewShows.resumeImages(show.view.show.id, true, true))}>Continuar</Button>}</div>
+      {voicesPanel}
+    </>
+  }
+
   const manual = hasManualDirection(p)
   const duoMissing = config.formation === 'duo' && !config.secondaryChannelId
   const waiting = duoMissing ? null : voicesBlock(config, voices.voices)
   const cannotGenerate = locked || manual || duoMissing || stageDirty || waiting !== null || voices.busy
   const auto = !!config.autoPresentation
   const alone = !auto && config.presentation === 'solo'
-  const picker = <PresentationPicker value={config.presentation} auto={auto} onAuto={() => change({ autoPresentation: true })} disabled={locked} soloBlocked={stageDirty && singersOnStage > 1} onPick={(presentation: PreviewPresentation) => change(choosePresentation(config, presentation))} />
+  const picker = <PresentationPicker value={config.presentation} auto={auto} onAuto={() => change({ autoPresentation: true })} disabled={locked} soloBlocked={stageDirty && singersOnStage > 1} {...(show ? { only: SHOW_PRESENTATIONS } : {})} onPick={(presentation: PreviewPresentation) => change(choosePresentation(config, presentation))} />
   const reviewChoice = <label className="ap-check"><input type="checkbox" checked={config.autoReview !== false} disabled={locked} onChange={(e) => change({ autoReview: e.target.checked })} /> <span>A IA confere as imagens e refaz as que saírem com defeito: até {MAX_IMAGE_RETRIES} novas tentativas por imagem e {extraImageLimit(p.duration)} imagens extras no Flow, no total.</span></label>
   const createIdea = () => void concept.ask().catch((e) => concept.setError(conceptErrorText(e)))
 
@@ -109,8 +129,8 @@ export function IdeaStep({ p, busy, concept, slot, modelField, aiPicker, stageDi
     {concept.loading ? <div className="ap-blank" role="status"><Loader2 size={22} className="ap-spin" /><p>Abrindo a ideia…</p></div>
       : idea ? <ConceptPanel concept={concept} singer={singer} disabled={busy} aiPicker={aiPicker} />
         : <div className="ap-idea-start">
-          <h2>{concept.stage ? conceptStageText[concept.stage] : 'Primeiro, a ideia do clipe'}</h2>
-          <p role="status">{concept.stage ? 'Pode levar alguns minutos. Se quiser, saia desta tela: a ideia continua sendo escrita.' : 'Escolha o tipo de clipe. A IA ouve a música e propõe história, roupas, cenário e luz. Você lê, muda o que quiser, e só depois as imagens são criadas.'}</p>
+          <h2>{concept.stage ? conceptStageText[concept.stage] : show ? 'Primeiro, a ideia do show' : 'Primeiro, a ideia do clipe'}</h2>
+          <p role="status">{concept.stage ? 'Pode levar alguns minutos. Se quiser, saia desta tela: a ideia continua sendo escrita.' : show ? 'A IA ouve esta música e propõe palco, roupas e luz. O que você aprovar aqui vale para todas as músicas do show.' : 'Escolha o tipo de clipe. A IA ouve a música e propõe história, roupas, cenário e luz. Você lê, muda o que quiser, e só depois as imagens são criadas.'}</p>
           {!manual && picker}
           <Field label="Já tem algo em mente? (opcional)"><textarea rows={4} placeholder="Ex.: show ao ar livre no fim de tarde, palco de madeira, figurino elegante…" maxLength={2500} disabled={locked} value={config.brief} onChange={(e) => change({ brief: e.target.value })} /></Field>
         </div>}
@@ -129,9 +149,11 @@ export function IdeaStep({ p, busy, concept, slot, modelField, aiPicker, stageDi
       <div className="ap-shell ap-dialog-form">
         {picker}
         {alone ? <p className="ap-hint">No Solo aparece só o cantor. Para ter dupla, banda ou plateia, escolha outro tipo.</p> : <>
+        {show ? <p className="ap-hint">Quem canta foi escolhido ao criar o show e vale para todas as músicas.</p> : <>
         <Field label="Quem canta"><select value={config.formation} disabled={locked || stageDirty} onChange={(e) => { const formation = e.target.value as PreviewAutomaticConfig['formation']; change({ formation, secondaryChannelId: null }); if (formation === 'solo') onSecondSinger(null) }}><option value="solo">Cantor solo</option><option value="duo">Dupla ou participação</option></select></Field>
         {config.formation === 'duo' && <Field label="Segundo cantor"><select value={config.secondaryChannelId ?? ''} disabled={locked || stageDirty} onChange={(e) => change({ secondaryChannelId: e.target.value || null })}><option value="">Selecione o cantor</option>{channels.filter((c) => c.id !== p.sourceChannelId && c.name !== p.channelName).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>{channelsError && <small>{channelsError}</small>}</Field>}
-        {stageDirty && <p className="ap-hint">Salve as mudanças do palco para poder trocar quem canta.</p>}
+        </>}
+        {!show && stageDirty && <p className="ap-hint">Salve as mudanças do palco para poder trocar quem canta.</p>}
         {auto ? <p className="ap-hint">A IA também decide se há banda e plateia. O que ela escolher aparece aqui e você pode mudar.</p> : <>
         <label className="ap-check"><input type="checkbox" checked={config.withBand} disabled={locked} onChange={(e) => change({ withBand: e.target.checked })} /> Com banda</label>
         <label className="ap-check"><input type="checkbox" checked={config.audience} disabled={locked} onChange={(e) => change({ audience: e.target.checked })} /> Com plateia</label>

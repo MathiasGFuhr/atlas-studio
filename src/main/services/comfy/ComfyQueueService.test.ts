@@ -283,6 +283,26 @@ describe('ComfyQueueService', () => {
     expect(release).toHaveBeenCalledWith(b.id)
   })
 
+  it('a receita de um lote vale só para ele, sem mudar a configuração dos outros', () => {
+    const before = structuredClone(store.config)
+    const common = service.startBatch({ projectId: null, outputDir, scenes: scenes(1) }).batch
+    const show = service.startBatch({ projectId: null, outputDir: path.join(outputDir, 'show'), scenes: scenes(1), preset: 'ltx-2.3-hq-b' }).batch
+    const hq = getBuiltInComfyWorkflow('ltx-2.3-hq-b')
+    expect(store.getBatchSetup(show.id)).toMatchObject({ workflow: hq.workflow, mapping: hq.mapping, cropTo1080p: true, baseUrl: before.baseUrl })
+    expect(store.getBatchSetup(common.id)).toMatchObject({ workflow: WORKFLOW, cropTo1080p: Boolean(before.cropTo1080p) })
+    expect(store.config).toEqual(before)
+  })
+
+  it('na GPU automática, a placa é escolhida para a receita do lote', () => {
+    class ManagedStore extends MemoryStore { updateBatchSetup(id: string, setup: ComfyBatchSetup) { void id; void setup } }
+    const managed = new ManagedStore()
+    managed.config = { ...managed.config, lipsyncRunpodAutomatic: true, baseUrl: '' }
+    service.stop()
+    service = new ComfyQueueService({ store: managed, createClient: () => comfy, managedRunpod: { validateStart: () => {}, prepare: async () => ({ baseUrl: 'https://x-8188.proxy.runpod.net', auth: 's' }), release: async () => true, recoverOrphans: async () => {}, maintain: async () => {} } })
+    const { batch } = service.startBatch({ projectId: null, outputDir, scenes: scenes(1), preset: 'ltx-2.3-hq-b' })
+    expect(managed.getBatchSetup(batch.id)?.managedRunpod).toEqual({ preset: 'ltx-2.3-hq-b' })
+  })
+
   it('mantém 5 na fila e envia a próxima assim que uma termina, sem esperar as outras', async () => {
     const { batch } = service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(30) })
     await cycle()

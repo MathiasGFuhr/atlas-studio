@@ -1,7 +1,7 @@
 import type { PreviewCaption } from '../../../shared/atlasPreview/contracts'
 import { brollMayShowPerformance, mentionsPerformance } from '../../../shared/atlasPreview/sceneRealism'
 import { storyObjects } from '../../../shared/atlasPreview/storyObjects'
-import { SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
+import { angleSurroundings, SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { PRESENTATIONS, tellsStory } from '../../../shared/atlasPreview/presentations'
 import { hasPortuguese } from '../../../shared/atlasPreview/promptLanguage'
 import { mentionsSinger } from '../../../shared/atlasPreview/voices'
@@ -39,6 +39,10 @@ const CONCERT = /\b(microphones?|mics?|mic stands?|concert|on ?stage|stages?|bac
 const FROM_AFAR = /\b(extreme wide|wide|distant|distance|far|afar|aerial|long shot)\b/i
 const FAR = /\b(wide shot|long shot|full[- ]body|full[- ]length|silhouettes?|from behind|back to (the )?camera|rear view)\b/i
 
+/** Câmera por trás ou no meio do público: aqui falar de costas e de vultos é o plano pedido. */
+const FAR_ANYWHERE = /\b(wide shot|long shot|full[- ]body|full[- ]length|back to (the )?camera|rear view)\b/i
+const farFor = (scene: AutomaticScene) => (['turned', 'crowd', 'edge'].includes(scene.spec.angle ?? '') ? FAR_ANYWHERE : FAR)
+
 /** Proteções fixas: devolve o motivo da recusa, ou null quando o texto da IA pode ser usado. */
 export function rejectWrittenScene(scene: AutomaticScene, written: WrittenScene, used: readonly string[], singers: readonly string[], musicians: readonly string[], performanceInBroll = false): string | null {
   const all = `${written.title} ${written.shot} ${written.motion}`
@@ -61,13 +65,13 @@ export function rejectWrittenScene(scene: AutomaticScene, written: WrittenScene,
     const [mine, other] = scene.spec.voice === 'primary' ? [singers[0], singers[1]] : [singers[1], singers[0]]
     if (mentionsSinger(all, other, mine)) return `nesta cena quem aparece cantando é só ${mine}`
   }
-  if (written.track === 'singer' && FAR.test(body)) return 'cantor cantando fica de perto, da cintura para cima, com a boca visível'
+  if (written.track === 'singer' && farFor(scene).test(body)) return 'cantor cantando fica de perto, da cintura para cima, com a boca visível'
   if (written.track === 'audience' && !scene.spec.singing && /\b(sing|sings|singing|chant\w*)\b/i.test(body)) return 'nesta cena a plateia escuta e reage, sem cantar'
   if (used.some((shot) => similarShots(shot, written.shot))) return 'ficou quase igual a outra cena'
   return null
 }
 
-function describeScene(scene: AutomaticScene, n: number, singers: readonly string[], captions: readonly PreviewCaption[]): string {
+function describeScene(scene: AutomaticScene, n: number, singers: readonly string[], captions: readonly PreviewCaption[], place: { story: boolean; band: boolean; crowd: boolean }): string {
   const { spec } = scene
   // Sem a letra ao redor, B-roll e plateia nasciam sem relação com o que se ouve ali.
   const around = spec.track === 'singer' ? '' : captions.filter((c) => c.end > spec.start - 6 && c.start < spec.end + 6).map((c) => c.text).join(' / ').slice(0, 260)
@@ -79,6 +83,7 @@ function describeScene(scene: AutomaticScene, n: number, singers: readonly strin
     spec.overlay ? 'entra por cima da troca entre dois cortes' : '',
     spec.role ? `função: ${spec.role}` : '',
     spec.angle ? `câmera${spec.track === 'broll' || spec.track === 'audience' ? ', se virar banda' : ''}: ${SHOT_ANGLES[spec.angle].shot}` : '',
+    spec.track === 'singer' && SHOT_ANGLES[spec.angle ?? 'long'].special ? `em volta: ${angleSurroundings(spec.angle, place.story, place.band, place.crowd)}` : '',
     spec.track === 'singer' ? `movimento: ${spec.motion}` : '',
     spec.voice ? `quem canta: ${spec.voice === 'both' ? 'os dois juntos' : singers[spec.voice === 'primary' ? 0 : 1]}` : '',
     spec.lyric && spec.crowdOnly ? `o público canta: "${spec.lyric.slice(0, 260)}"` : spec.lyric ? `canta: "${spec.lyric.slice(0, 260)}"` : '',
@@ -150,7 +155,7 @@ export async function writePreviewScenes(input: SceneWriterInput, deps: NeuralCh
 - Cada cena nasce do que a letra e a música fazem naquele trecho. Se a letra traz uma imagem, traduza em gesto, olhar, luz ou objeto; não ilustre ao pé da letra.
 - Pense na sequência: varie distância focal, gesto, luz, primeiro plano e movimento entre cenas vizinhas, e cresça e descanse junto com a música. Nenhuma cena pode parecer cópia de outra.
 ${story ? '' : `- Cenas do cantor trazem "função", tirada da parte da música: cumpra a função com o gesto, o olhar e a luz que a letra daquele trecho pede.\n`}- CÂMERA: cenas de singer e band já vêm com "câmera" (lado, altura, lente e tamanho do plano), como numa gravação com várias câmeras. Comece o shot por ela e não a troque: nunca escreva outra lente, outro lado, "frontal" ou medidas em metros. Seu trabalho é o que acontece no quadro: gesto, respiração, olhar, peso do corpo, primeiro plano e luz.
-- Fundo sempre desfocado e mais escuro que o assunto. Quem aparece atrás é um vulto parcial, tocando, nunca em fila, nítido ou olhando para a câmera. Ninguém encara a lente parado: o cantor é pego no meio de uma palavra, com o olhar fora da lente, salvo se a letra fala direto com quem ouve.
+${scenes.some((s) => s.spec.track === 'singer' && s.spec.angle && SHOT_ANGLES[s.spec.angle].special) ? `- CÂMERAS ESPECIAIS: as cenas com "em volta" são os planos de impacto. Escreva o que está em volta como ela diz, mesmo que outra regra daqui peça o contrário, e mantenha o rosto e a boca livres e iluminados. As outras cenas do cantor são planos limpos de rosto: não ponha nada na frente nelas.\n` : ''}- Fundo sempre desfocado e mais escuro que o assunto. Quem aparece atrás é um vulto parcial, tocando, nunca em fila, nítido ou olhando para a câmera. Ninguém encara a lente parado: o cantor é pego no meio de uma palavra, com o olhar fora da lente, salvo se a letra fala direto com quem ouve.
 - singer: ${!duo ? 'da cintura para cima ou mais perto, conforme a câmera' : scenes.some((s) => s.spec.voice) ? 'mostra só quem a cena indica em "quem canta", da cintura para cima ou mais perto, sem citar o outro; em "os dois juntos", os dois no quadro' : 'os dois juntos, da cintura para cima'}, com a boca nítida e livre${story ? ', cantando dentro da história, no lugar onde ela acontece, sem microfone e sem palco. Varie os lugares, a ação e a luz entre as cenas cantadas' : ' no microfone, cantando'}. Nunca de costas, de longe, em silhueta ou com algo cobrindo a boca.
 - band: um único músico da lista, com o nome exato em "musician", tocando o próprio instrumento no lugar dele. Sem o cantor. Distribua entre todos os músicos. Nas outras faixas, "musician" fica vazio.
 - audience: plateia de frente para o palco, com uma pequena história humana concreta, vista de dentro do público: a câmera fica entre as pessoas, nunca em cima do palco, e quem está em destaque aparece cercado pelos vizinhos, no mesmo tamanho deles. Só canta quando a cena diz que canta. Em "SÓ A PLATEIA CANTA", de três a seis pessoas do público, de perto, com rostos e bocas grandes e livres, cantando a letra com emoção; o cantor não canta nem é o assunto.
@@ -173,7 +178,7 @@ ${story ? '- Os lugares são os da história, na mesma região: o principal é o
       ...(project.aiProvider ? { provider: project.aiProvider } : {}),
       prompt: [
         brief,
-        `TODAS AS CENAS, EM ORDEM:\n${scenes.map((s, i) => describeScene(s, i + 1, singers, captions)).join('\n')}`,
+        `TODAS AS CENAS, EM ORDEM:\n${scenes.map((s, i) => describeScene(s, i + 1, singers, captions, { story, band: musicians.length > 0, crowd: config.audience })).join('\n')}`,
         recent ? `JÁ ESCRITAS (não repita estes planos):\n${recent}` : '',
         reasons ? `Estas cenas foram recusadas. Reescreva cada uma corrigindo o motivo:\n${indexes.map((i) => `${i + 1}: ${reasons.get(i)}`).join('\n')}` : '',
         `ESCREVA AGORA somente as cenas ${indexes.map((i) => i + 1).join(', ')}, uma entrada para cada, com "n" igual ao número da cena.`,

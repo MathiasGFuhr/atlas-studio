@@ -8,9 +8,13 @@ interface AngleInfo extends ShotRecipe {
   /** Quanto a câmera sai da frente da pessoa; positivo é a esquerda de quem olha do público. */
   degrees: number
   /** Foto do palco completo tirada do mesmo lado. */
-  photo: 'front' | 'left' | 'right'
+  photo: 'front' | 'left' | 'right' | 'rear'
   /** Entra nos prompts. A lente tem que ser a mesma de `lens`; não use " of ", que separa o plano da pessoa. */
   shot: string
+  /** Ângulo de impacto: na sequência, fica sempre entre dois planos limpos de rosto. */
+  special?: true
+  /** Só existe com palco grande e plateia. */
+  audience?: true
 }
 
 /**
@@ -46,10 +50,43 @@ export const SHOT_ANGLES: Record<ShotAngle, AngleInfo> = {
     label: 'detalhe das mãos no instrumento', degrees: -40, lens: 75, seen: 0.42, aim: 0.62, height: 0.68, photo: 'right',
     shot: '75mm close detail from the right side at instrument height, both hands working the instrument, natural hand size, everything else soft',
   },
+  high: {
+    label: 'de cima, em grua', degrees: 18, lens: 50, seen: 0.46, aim: 0.85, height: 1.26, photo: 'front', special: true,
+    shot: '50mm chest-up shot from a crane just above the head, looking gently down, chin and eyes lifted so the whole mouth stays visible',
+  },
+  through: {
+    label: 'por trás de um primeiro plano', degrees: -42, lens: 75, seen: 0.42, aim: 0.86, height: 0.88, photo: 'right', special: true,
+    shot: '75mm chest-up shot from the right side as seen from the front, looking past a large soft shape that fills one edge in the foreground, the whole face clear beside it',
+  },
+  floor: {
+    label: 'quase do chão, olhando para cima', degrees: 8, lens: 35, seen: 0.64, aim: 0.76, height: 0.3, photo: 'front', special: true,
+    shot: '35mm waist-up shot from straight ahead with the camera almost on the floor, looking up, a towering presence with the mouth clearly readable',
+  },
+  backlight: {
+    label: 'contraluz', degrees: 22, lens: 75, seen: 0.46, aim: 0.84, height: 0.86, photo: 'front', special: true,
+    shot: '75mm chest-up shot against one strong light behind, a glowing outline on hair and shoulders and a soft low light on the face that keeps eyes and lips readable',
+  },
+  turned: {
+    label: 'de trás, com o rosto virado sobre o ombro', degrees: 136, lens: 50, seen: 0.46, aim: 0.85, height: 0.92, photo: 'rear', special: true,
+    shot: '50mm chest-up shot from behind one shoulder, the head turned back over that shoulder toward the camera, the singing face in clear three-quarter view',
+  },
+  crowd: {
+    label: 'do meio da plateia', degrees: 6, lens: 75, seen: 0.6, aim: 0.75, height: 0.44, photo: 'front', special: true, audience: true,
+    shot: '75mm waist-up shot from down among the fans, looking slightly up between soft dark raised hands and phones along the bottom edge',
+  },
+  edge: {
+    label: 'agachado na beira do palco', degrees: -34, lens: 50, seen: 0.56, aim: 0.56, height: 0.56, photo: 'right', special: true, audience: true,
+    shot: '50mm waist-up shot at the height of the singer, who crouches low at the very front edge and sings to the first row, seen from the side',
+  },
 }
+/** De que lado da pessoa a câmera está; só os lados de verdade contam para não cruzar o eixo. */
+export const shotSide = (angle: ShotAngle): 'left' | 'right' | 'front' => (SHOT_ANGLES[angle].degrees > 40 ? 'left' : SHOT_ANGLES[angle].degrees < -40 ? 'right' : 'front')
+/** Com os dois cantores no quadro, estes escondem um deles. */
+export const HIDES_PARTNER: readonly ShotAngle[] = ['profile', 'through', 'turned', 'edge']
 const BAND_ANGLES: readonly ShotAngle[] = ['left', 'detail', 'medium', 'right', 'low', 'long', 'profile']
 /** O detalhe do instrumento esconde a boca: só a banda usa. */
-export const SINGER_ANGLES: readonly ShotAngle[] = ['left', 'medium', 'long', 'right', 'low', 'profile']
+/** Nesta ordem, uma volta inteira não cruza o eixo e quase sempre alterna impacto e plano limpo. */
+export const SINGER_ANGLES: readonly ShotAngle[] = ['left', 'high', 'medium', 'right', 'through', 'long', 'floor', 'low', 'turned', 'profile', 'backlight']
 const anglesFor = (track: 'singer' | 'band') => (track === 'singer' ? SINGER_ANGLES : BAND_ANGLES)
 
 type AngleScene = Pick<SceneDraft, 'track' | 'cameraId'> & Partial<Pick<SceneDraft, 'angle' | 'voice' | 'title' | 'imagePrompt'>>
@@ -91,7 +128,7 @@ function subjects(layout: StageLayout, scene: AngleScene): StageEntity[] {
 
 /** O ângulo que vale nesta cena, ou undefined quando ela usa a câmera do mapa. */
 export function sceneAngle(layout: StageLayout, scene: AngleScene): ShotAngle | undefined {
-  if (!scene.angle || (scene.track !== 'singer' && scene.track !== 'band') || !anglesFor(scene.track).includes(scene.angle)) return undefined
+  if (!scene.angle || (scene.track !== 'singer' && scene.track !== 'band') || !(anglesFor(scene.track).includes(scene.angle) || (scene.track === 'singer' && SHOT_ANGLES[scene.angle].audience))) return undefined
   return subjects(layout, scene).length ? scene.angle : undefined
 }
 
@@ -125,12 +162,28 @@ export function freshAngle(scenes: readonly Pick<SceneDraft, 'track' | 'start' |
   return spreadAngles(track, anglesFor(track).length, same.length).find((a) => !near.includes(a))!
 }
 
+/** O que cerca a câmera nos ângulos novos, conforme o clipe. */
+export function angleSurroundings(angle: ShotAngle | undefined, story: boolean, band: boolean, crowd: boolean): string {
+  switch (angle) {
+    case 'through': return story ? 'The foreground shape truly belongs to this place: a door frame, a plant or a window edge.'
+      : band ? 'The foreground shape is equipment of the band beside the singer: the edge of a cymbal, a guitar neck or a keyboard, dark and out of focus.'
+        : 'The foreground shape is something that already belongs to this set, dark and out of focus.'
+    case 'floor': return story ? 'Sky, trees or walls of the place rise behind the singer.' : 'The lights and structure of the set tower behind the singer.'
+    case 'backlight': return story ? 'The light behind is real for this place: a window, the low sun or a street lamp.' : 'The light behind is a real spotlight of the set, caught by a thin haze.'
+    case 'turned': return `${story ? '' : 'The microphone is in the hand of the singer, off its stand, just below the chin with the mouth free. '}${crowd && !story ? 'The body still faces the audience; beyond the singer the packed crowd and its lights glow far out of focus.' : 'Beyond the singer, the depth of the same place falls out of focus.'}`
+    case 'crowd': return 'The camera stands among the audience, and the singer is up on the stage. The hands and phones are only soft dark shapes in the lower quarter of the picture and never cross the face, the neck or the microphone.'
+    case 'edge': return 'This place at the front edge replaces the marked microphone position: the singer stays on the stage floor, holding the microphone in one hand just below the chin, mouth free. Reaching hands and faces of the first row stay soft in one lower corner, below the stage level and below the face.'
+    default: return ''
+  }
+}
+
 /** Vai no envio de toda imagem de cantor e de banda, escrita pela IA, pelo Chat ou à mão. */
-export function cameraPrompt(track: SceneDraft['track'], angle: ShotAngle | undefined, story: boolean, band: boolean): string {
+export function cameraPrompt(track: SceneDraft['track'], angle: ShotAngle | undefined, story: boolean, band: boolean, crowd = false): string {
   if (track !== 'singer' && track !== 'band') return ''
   return [
     '\nCAMERA OPERATOR:',
     angle ? `${SHOT_ANGLES[angle].shot}. This camera side, height, lens and shot size replace any other camera position described above.` : '',
+    track === 'singer' ? angleSurroundings(angle, story, band, crowd) : '',
     'Framed like a frame from a professionally filmed music production: true perspective for the lens, subject on a third with looking room, natural headroom, nothing enlarged or stretched near the lens.',
     'Shallow depth of field: only the subject is sharp, and the background is clearly out of focus and darker than the subject.',
     band ? 'Any musician behind is a soft, partial figure, overlapped by the subject or cut by the edge of the frame, turned to their own instrument: never lined up in a row, never evenly spaced, never sharp and never looking at the camera.' : '',

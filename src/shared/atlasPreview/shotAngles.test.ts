@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SceneDraftSchema, StageLayoutSchema, toSceneDraft, type PreviewScene } from './contracts'
 import { lensMm } from './cameraRig'
-import { cameraPrompt, detailCamera, freshAngle, sceneAngle, sceneCamera, SHOT_ANGLES, SINGER_ANGLES, spreadAngles, type ShotAngle } from './shotAngles'
+import { cameraPrompt, detailCamera, freshAngle, HIDES_PARTNER, sceneAngle, sceneCamera, SHOT_ANGLES, SINGER_ANGLES, spreadAngles, type ShotAngle } from './shotAngles'
 import { cameraFacesHouse, defaultStage, projectPoint, stageWithSecondSinger } from './stageGeometry'
 
 let n = 0
@@ -24,14 +24,15 @@ describe('ângulos de câmera das cenas', () => {
       const mouth = projectPoint({ x: 0, y: 0, z: 1.55 }, c)!
       expect([angle, mouth.x > 0.2 && mouth.x < 0.8 && mouth.y > 0.05 && mouth.y < 0.8]).toEqual([angle, true])
       expect(projectPoint({ x: 0, y: 0, z: 0.7 }, c)!.y).toBeGreaterThan(1)
-      expect(cameraFacesHouse(c)).toBe(false)
+      // De trás, com o rosto virado sobre o ombro, é o único que olha para a plateia.
+      expect(cameraFacesHouse(c)).toBe(angle === 'turned')
     }
     expect(seen.size).toBe(SINGER_ANGLES.length)
   })
   it('a lente do guia é a mesma que o texto pede', () => {
     const l = stage()
     for (const angle of angles) {
-      const c = sceneCamera(l, { track: 'band', cameraId: close(l, 'Zé'), angle })!
+      const c = sceneCamera(l, angle === 'detail' ? { track: 'band', cameraId: close(l, 'Zé'), angle } : { track: 'singer', cameraId: close(l, 'Marcos'), angle })!
       expect(SHOT_ANGLES[angle].shot).toContain(`${lensMm(c.fov)}mm`)
     }
   })
@@ -53,7 +54,7 @@ describe('ângulos de câmera das cenas', () => {
     const livia = sceneCamera(l, { track: 'singer', cameraId: close(l, 'Livia'), angle: 'long', voice: 'secondary' })!
     const face = projectPoint({ x: 1, y: 0, z: 1.55 }, livia)!
     expect(face.x > 0.3 && face.x < 0.5).toBe(true)
-    for (const angle of SINGER_ANGLES.filter((a) => a !== 'profile')) {
+    for (const angle of SINGER_ANGLES.filter((a) => !HIDES_PARTNER.includes(a))) {
       const both = sceneCamera(l, { track: 'singer', cameraId: l.cameras[0].id, angle, voice: 'both' })!
       for (const x of [-1, 1]) { const p = projectPoint({ x, y: 0, z: 1.55 }, both)!; expect([angle, p.x > 0.05 && p.x < 0.95]).toEqual([angle, true]) }
     }
@@ -75,6 +76,22 @@ describe('ângulos de câmera das cenas', () => {
     expect(text).toMatch(/shallow depth of field/i)
     expect(text).toMatch(/never lined up/i)
     expect(cameraPrompt('singer', 'left', true, false)).not.toMatch(/stage|microphone|musician/i)
+  })
+  it('beira do palco e meio da plateia ficam gravados na cena do cantor e nunca na banda', () => {
+    const l = stage()
+    for (const angle of ['crowd', 'edge'] as const) {
+      const c = sceneCamera(l, { track: 'singer', cameraId: close(l, 'Marcos'), angle })!
+      expect(cameraFacesHouse(c)).toBe(false); expect(c.position.y).toBeLessThan(angle === 'crowd' ? -3.4 : -1) // o palco acaba 3,4 m à frente do cantor
+      expect(sceneAngle(l, { track: 'band', cameraId: close(l, 'Zé'), angle })).toBeUndefined()
+    }
+    expect(SINGER_ANGLES).not.toContain('crowd'); expect(SINGER_ANGLES).not.toContain('edge')
+  })
+  it('cada ângulo novo diz o que está em volta conforme o clipe', () => {
+    const say = (angle: ShotAngle, story: boolean, band: boolean, crowd: boolean) => cameraPrompt('singer', angle, story, band, crowd)
+    expect(say('through', false, true, true)).toMatch(/cymbal|guitar neck/); expect(say('through', true, false, false)).toMatch(/door frame|window/)
+    expect(say('turned', false, true, true)).toMatch(/crowd/); expect(say('turned', false, true, false)).not.toMatch(/crowd|audience/)
+    expect(say('edge', false, true, true)).toMatch(/replaces the marked microphone position/); expect(say('crowd', false, true, true)).toMatch(/never cross/)
+    for (const angle of SINGER_ANGLES) expect(say(angle, true, false, false)).not.toMatch(/stage|microphone|musician|audience|crowd/i)
   })
   it('distribui sem repetir em cenas vizinhas', () => {
     for (const track of ['singer', 'band'] as const) {

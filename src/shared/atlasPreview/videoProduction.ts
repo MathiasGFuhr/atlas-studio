@@ -32,6 +32,8 @@ export interface PreviewVideoProduction {
   scenes:PreviewVideoScene[]; editorProjectId?:string; delivered?:boolean; error?:string
   /** Cenas já colocadas no Editor; `delivered` só vale com todas. */
   editorSceneIds?:string[]; editorError?:string
+  /** Prova do show: só estas cenas saem agora. */
+  only?:string[]
   /** Durable reservation; never repeat an ambiguous submission. */
   batch?:{engine:'comfy'|'flow'; token:string; id?:string; sceneIds:string[]; flowSceneIds?:Record<string,string>; location?:string; flowProjectId?:string}
   comfyProgress?:PreviewComfyProgress

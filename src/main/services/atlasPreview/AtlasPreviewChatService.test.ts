@@ -627,6 +627,10 @@ describe('Atlas Preview Chat IA — precisão e respostas que não mentem', () =
     // Texto novo sem ângulo mantém o escolhido; detalhe de instrumento não serve ao cantor.
     await send([{ kind: 'update_scene', sceneId: b, angle: 'detail', imagePrompt: 'Eyes closed on the long note.' }])
     expect(scene(b).angle).toBe('medium')
+    // Meio da plateia e beira do palco só existem em show com público.
+    await send([{ kind: 'update_scene', sceneId: b, angle: 'crowd', imagePrompt: 'Eyes on the front row.' }])
+    expect(prompt).toContain('"crowd" = do meio da plateia (só show ou DVD com plateia)'); expect(scene(b).angle).toBe('medium')
+    await send([{ kind: 'update_scene', sceneId: b, angle: 'high' }]); expect(scene(b).angle).toBe('high')
     await send([{ kind: 'bulk_update_scenes', filterTrack: 'singer', angle: 'vary' }])
     const varied = [a, b, c].map((id) => scene(id).angle)
     expect(new Set(varied).size).toBe(3)

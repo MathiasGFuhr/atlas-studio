@@ -40,7 +40,7 @@ import {
   type StageEntity,
   type StageLayout,
 } from '../../../shared/atlasPreview/contracts'
-import { fitPresentation, PRESENTATIONS } from '../../../shared/atlasPreview/presentations'
+import { fitPresentation, PRESENTATIONS, showCameras } from '../../../shared/atlasPreview/presentations'
 import { freshAngle, sceneAngle, SHOT_ANGLES, spreadAngles, type ShotAngle } from '../../../shared/atlasPreview/shotAngles'
 import { retimeMotion, splitMotion } from '../../../shared/atlasPreview/timeline'
 import { captionsInRange, filterHallucinatedPreviewCaptions } from '../../../shared/atlasPreview/captions'
@@ -416,9 +416,9 @@ function resolveCameraId(
 }
 
 /** Ângulo depois da ação. Câmera do mapa escolhida pelo nome manda, a não ser que a ação também traga um ângulo. */
-function nextSceneAngle(track: PreviewTrack, action: { angle?: ShotAngle; cameraId?: string; cameraName?: string }, current: ShotAngle | undefined): ShotAngle | undefined {
+function nextSceneAngle(track: PreviewTrack, action: { angle?: ShotAngle; cameraId?: string; cameraName?: string }, current: ShotAngle | undefined, showCamera = false): ShotAngle | undefined {
   if (track !== 'singer' && track !== 'band') return undefined
-  const usable = (angle: ShotAngle | undefined) => (track === 'singer' && angle === 'detail' ? undefined : angle)
+  const usable = (angle: ShotAngle | undefined) => (angle && (track === 'singer' ? angle === 'detail' || (SHOT_ANGLES[angle].audience && !showCamera) : SHOT_ANGLES[angle].special) ? undefined : angle)
   if (usable(action.angle)) return action.angle
   return action.cameraId || action.cameraName ? undefined : usable(current)
 }
@@ -846,7 +846,7 @@ export function executePreviewAiActions(params: {
           ...(action.track === 'audience' ? { singing } : {}),
           ...(action.track === 'broll' && action.stageLights ? { stageLights: true } : {}),
           voice: nextSceneVoice(layout, action.track, action.voice, undefined, null),
-          angle: nextSceneAngle(action.track, action, action.track === 'singer' || action.track === 'band' ? freshAngle(project.scenes, action.track, fitted.start) : undefined),
+          angle: nextSceneAngle(action.track, action, action.track === 'singer' || action.track === 'band' ? freshAngle(project.scenes, action.track, fitted.start) : undefined, showCameras(project.automation?.config)),
           layoutId: layout.id,
           cameraId,
           referenceIds,
@@ -937,7 +937,7 @@ export function executePreviewAiActions(params: {
           stageLights: nextTrack === 'broll' ? action.stageLights ?? target.stageLights : undefined,
           singing: nextTrack === 'audience' ? singing : undefined,
           voice,
-          angle: nextSceneAngle(nextTrack, action, target.angle),
+          angle: nextSceneAngle(nextTrack, action, target.angle, showCameras(project.automation?.config)),
           cameraId: nextCameraId,
           referenceIds: voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds,
           motion: action.motion
@@ -1062,7 +1062,7 @@ export function executePreviewAiActions(params: {
             stageLights: nextTrack === 'broll' ? action.stageLights ?? target.stageLights : undefined,
             singing: nextTrack === 'audience' ? singing : undefined,
             voice,
-            angle: nextSceneAngle(nextTrack, { ...action, angle: action.angle === 'vary' ? varied.get(target.id) : action.angle }, target.angle),
+            angle: nextSceneAngle(nextTrack, { ...action, angle: action.angle === 'vary' ? varied.get(target.id) : action.angle }, target.angle, showCameras(project.automation?.config)),
             cameraId: nextCameraId,
             referenceIds: voice !== target.voice && !action.referenceIds ? referencesForVoice(project, nextRefIds, voice) : nextRefIds,
             motion: retimeMotion(target.motion, target.end - target.start, fitted.end - fitted.start),

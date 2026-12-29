@@ -1,13 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
-import { formerComfyPrompt, planPreviewVideos, sameSceneInFormerPrompt, type PreviewComfyProgress, type PreviewVideoAction, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
-import { countComfyJobs, type ComfyBatchView } from '../../../shared/comfy'
+import { formerComfyPrompt, planPreviewVideos, sameSceneInFormerPrompt, type PreviewComfyProgress, type PreviewVideoAction, type PreviewVideoFile, type PreviewVideoProduction, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
+import { countComfyJobs, getBuiltInComfyWorkflow, type ComfyBatchView } from '../../../shared/comfy'
 import { projectTimeline } from '../../../shared/atlasPreview/timeline'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
 import { createExactReferenceSelection, toRefSnapshot, DEFAULT_VIDEO_GENERATION_SETTINGS, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS } from '../../../shared/flowVideo'
 import type { EditorClip, EditorTimeline } from '../../../shared/editor/types'
-import { insertTextClip } from '../../../shared/editor/timelineOps'
 import { automationRunning, type PreviewCatalog, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { comfyQueueService } from '../comfy'
 import { sqliteComfyStore } from '../comfy/comfyStore'
@@ -19,6 +18,8 @@ import { importEditorMedia, probeEditorMedia } from '../editor/editorMedia'
 import { runFfmpeg } from '../audio/ffmpeg'
 import { toAtlasMediaUrl } from '../media/localImageUrl'
 import { getPreviewProjectDir, readPreviewPlan, ensurePreviewVideoFlow } from './AtlasPreviewService'
+import { addPreviewCaptions, CAPTION_TRACK } from '../../../shared/atlasPreview/showTimeline'
+import { showOfPreview } from './PreviewShowStore'
 import { hasDurableJson, readJsonDurable, writeJsonDurable, writeJsonFsync } from './durableJson'
 
 const root=(id:string)=>path.join(getPreviewProjectDir(id),'video-production')
@@ -64,13 +65,21 @@ function currentApproved(id:string,revision:number){
 function checkAssets(p:PreviewProject,state:PreviewVideoProduction){
   if(!exists(p.masterPath)||state.scenes.some(s=>s.status!=='skipped'&&!exists(s.framePath)))throw new Error('Música ou frame aprovado ausente no disco.')
 }
+/** O show tem receita própria, em Full HD. O clipe comum segue a configuração do app. */
+const showPreset=(p:PreviewProject)=>p.showId?showOfPreview(p.id)?.preset:undefined
+function comfyRecipe(p:PreviewProject){
+  const cfg=sqliteComfyStore.getConfig(),preset=showPreset(p)
+  if(!preset)return {...cfg,workflow:sqliteComfyStore.getWorkflow()}
+  const {mapping,workflow}=getBuiltInComfyWorkflow(preset)
+  return {...cfg,workflowPreset:preset,workflowMapping:mapping,cropTo1080p:true,workflow}
+}
 function settingsKeys(p:PreviewProject){
-  const cfg=sqliteComfyStore.getConfig()
+  const cfg=comfyRecipe(p)
   const flow=p.flowBatchId?flowVideoRepository.getBatch(p.flowBatchId)?.defaultSettings:undefined
   // No credentials are persisted in the production plan.
   return {
     comfyPreset:cfg.workflowPreset,
-    comfySettingsKey:createHash('sha256').update(JSON.stringify([cfg.workflowPreset,cfg.workflowMapping,cfg.durationPadding,cfg.trimToAudio,cfg.cropTo1080p,sqliteComfyStore.getWorkflow()])).digest('hex'),
+    comfySettingsKey:createHash('sha256').update(JSON.stringify([cfg.workflowPreset,cfg.workflowMapping,cfg.durationPadding,cfg.trimToAudio,cfg.cropTo1080p,cfg.workflow])).digest('hex'),
     flowModel:flow?.videoModel??undefined,
     flowSettingsKey:createHash('sha256').update(JSON.stringify([{...DEFAULT_VIDEO_GENERATION_SETTINGS,...flow},flowVideoQueueService.getActiveProviderId()])).digest('hex'),
   }
@@ -241,8 +250,8 @@ async function refresh(state:PreviewVideoProduction){
 async function startComfy(p:PreviewProject,state:PreviewVideoProduction,targets:PreviewVideoScene[]){
   const dir=path.join(root(p.id),'revision-'+state.revision,'comfy-'+randomUUID(),'lipsync')
   await comfyQueueService.refreshServer()
-  const cfg=sqliteComfyStore.getConfig(),plans=[]
-  if(!sqliteComfyStore.getWorkflow()||!cfg.workflowMapping)throw new Error('Selecione e configure o workflow do ComfyUI antes de gerar.')
+  const cfg=comfyRecipe(p),preset=showPreset(p),plans=[]
+  if(!cfg.workflow||!cfg.workflowMapping)throw new Error('Selecione e configure o workflow do ComfyUI antes de gerar.')
   if(cfg.lipsyncRunpodAutomatic){
     if(!cfg.hasRunpodApiKey)throw new Error('Salve a chave RunPod nas Configurações para usar GPU automática.')
     if(cfg.workflowPreset==='custom')throw new Error('GPU automática é compatível com os presets LTX-2.3 oficiais. Use URL manual para workflow personalizado.')
@@ -262,7 +271,7 @@ async function startComfy(p:PreviewProject,state:PreviewVideoProduction,targets:
   let view:ComfyBatchView
   try{
     // Null source ID keeps existing Live Director and editor ingestion untouched.
-    view=comfyQueueService.startBatch({projectId:null,outputDir:dir,scenes:plans,reuseExistingOutputs:false,queueSizeLimit:3})
+    view=comfyQueueService.startBatch({projectId:null,outputDir:dir,scenes:plans,reuseExistingOutputs:false,queueSizeLimit:3,...(preset?{preset}:{})})
   }catch(e){
     const created=comfyQueueService.listViews().find(v=>v.batch.outputDir===dir)
     if(!created)delete state.batch
@@ -336,6 +345,7 @@ function appendClips(timeline:EditorTimeline,incoming:EditorClip[],tracks:Editor
 
 /** Leva ao Editor as cenas prontas que ainda não estão lá. Pode rodar várias vezes na mesma produção. */
 async function deliver(p:PreviewProject,state:PreviewVideoProduction){
+  if(p.showId)throw new Error('As músicas do show vão juntas para o Editor. Use "Montar o show".')
   if(state.delivered)return
   if(!readyScenes(state).length)throw new Error('Nenhum vídeo pronto para enviar ao Editor.')
   let editor=state.editorProjectId?editorRepository.getProject(state.editorProjectId):null
@@ -372,14 +382,7 @@ async function deliver(p:PreviewProject,state:PreviewVideoProduction){
     if(!current||first&&current.timeline.clips.length)throw new Error('A timeline de destino foi alterada. Nenhuma edição manual foi sobrescrita.')
     let timeline:EditorTimeline
     if(first){
-      timeline={...data.timeline,clips,tracks:[{id:'captions',kind:'text' as const,name:'Legenda',muted:false,hidden:false,locked:false},...data.timeline.tracks]}
-      for(const c of p.captions??[]){
-        if(c.end<=c.start||c.start>=p.duration)continue
-        const result=insertTextClip(timeline,'classic-bold',{trackId:'captions',start:c.start,duration:Math.min(c.end,p.duration)-c.start,exactStart:true,title:c.text,subtitle:''})
-        timeline=result.timeline
-        const clip=timeline.clips.find(x=>x.id===result.clipId)
-        if(clip?.text){clip.text.yPercent=88;clip.text.motionId=null;clip.text.align='center';clip.text.titleStyle={fontSizePercent:3.5,color:'#ffffff',textTransform:'none'};clip.text.showPlate=false}
-      }
+      timeline=addPreviewCaptions({...data.timeline,clips,tracks:[CAPTION_TRACK,...data.timeline.tracks]},p.captions,p.duration)
     }else timeline=appendClips(current.timeline,clips,data.timeline.tracks)
     const original=first?timeline:appendClips(editorRepository.getAiOriginalTimeline(editor.id)??current.timeline,clips,data.timeline.tracks)
     const updated=editorRepository.updateProject(editor.id,{timeline,expectedVersion:current.timelineVersion})
@@ -420,10 +423,10 @@ async function advance(id:string){
   if(state.status!=='running'){stopSession(id);return state}
   try{
     const p=currentApproved(id,state.revision)
-    await deliverProgress(state)
+    if(!p.showId)await deliverProgress(state)
     if(state.batch)return state
     if(state.scenes.some(s=>s.status==='uncertain')){state.status='uncertain';stopSession(id);return write(state)}
-    const waiting=state.scenes.filter(s=>s.status==='waiting')
+    const {only}=state,waiting=state.scenes.filter(s=>s.status==='waiting'&&(!only||only.includes(s.sceneId)))
     // One engine at a time, so the two queues never double the configured concurrency.
     if(waiting.length){
       validatePlan(p,state)
@@ -436,9 +439,11 @@ async function advance(id:string){
       else await startFlow(p,state,targets)
       return state
     }
+    // Pedido parcial do show: as outras cenas esperam a confirmação delas.
+    if(only){delete state.only;if(state.scenes.some(s=>s.status==='waiting')){state.status='paused';stopSession(id);return write(state)}}
     if(state.scenes.some(s=>s.status==='failed')){state.status='failed';stopSession(id);return write(state)}
-    await deliver(p,state)
-    if(!state.delivered)throw new Error('Há vídeo pronto sem arquivo no disco. Regenere a cena antes de concluir.')
+    if(!p.showId)await deliver(p,state)
+    if(!p.showId&&!state.delivered)throw new Error('Há vídeo pronto sem arquivo no disco. Regenere a cena antes de concluir.')
     state.status='complete';stopSession(id);return write(state)
   }catch(e){
     state.error=message(e)
@@ -447,10 +452,13 @@ async function advance(id:string){
     stopSession(id);return write(state)
   }
 }
+let onSettled:((id:string)=>void)|null=null
+/** Avisa quando a produção de uma montagem para, por qualquer motivo. */
+export function onShowVideosSettled(listener:typeof onSettled){onSettled=listener}
 function schedule(id:string){
   sessions.add(id)
   if(!timer){timer=setInterval(()=>{
-    for(const id of sessions)if(!locks.has(id))void exclusive(id,()=>advance(id)).catch(()=>stopSession(id))
+    for(const id of sessions)if(!locks.has(id))void exclusive(id,()=>advance(id)).catch(()=>stopSession(id)).finally(()=>{if(!sessions.has(id))onSettled?.(id)})
     if(!sessions.size&&timer){clearInterval(timer);timer=undefined}
   },2000);timer.unref()}
 }
@@ -481,7 +489,32 @@ export async function getPreviewVideos(id:string){
     return state
   })
 }
-export async function controlPreviewVideos(id:string,revision:number,action:PreviewVideoAction,confirmed:boolean,sceneId?:string){
+/** Duas músicas do mesmo show nunca disputam a placa. */
+function assertShowIdle(p:PreviewProject,proof:boolean){
+  const show=p.showId?showOfPreview(p.id):null
+  if(show&&!proof&&show.proof?.status!=='approved')throw new Error('Veja a prova antes de gerar o show.')
+  const other=show?.songs.find(id=>id!==p.id&&videoRun(id))
+  if(other)throw new Error(`Espere os vídeos de "${readPreviewPlan(other).name}" terminarem.`)
+}
+/** A receita do show mudou depois da prova: o que já foi feito continua valendo. */
+export async function adoptShowPreset(id:string,replace?:{sceneId:string;video:PreviewVideoFile}){
+  return exclusive(id,async()=>{
+    const state=read(id);if(!state)return null
+    if(state.batch||sessions.has(id))throw new Error('Espere a prova terminar.')
+    const p=currentApproved(id,state.revision),{comfyPreset,comfySettingsKey}=settingsKeys(p)
+    Object.assign(state,{comfyPreset,comfySettingsKey})
+    const planned=new Map(planPreviewVideos(p,comfyPreset).scenes.map(s=>[s.sceneId,s]))
+    for(const s of state.scenes){
+      const next=planned.get(s.sceneId)
+      if(s.engine!=='comfy'||next?.engine!=='comfy')continue
+      s.prompt=next.prompt;s.fingerprint=fingerprint(next,comfySettingsKey)
+      if(s.sceneId===replace?.sceneId){if(s.video)(s.previousVideos??=[]).push(s.video);s.video=replace.video;s.status='ready';delete s.error}
+    }
+    return write(state)
+  })
+}
+/** `only`: gera apenas estas cenas e para; é a prova do show. */
+export async function controlPreviewVideos(id:string,revision:number,action:PreviewVideoAction,confirmed:boolean,sceneId?:string,only?:string[]){
   if(action==='pause'||action==='cancel'){
     const current=read(id)
     if(current?.revision===revision){stopSession(id);await locks.get(id)?.catch(()=>undefined)}
@@ -522,6 +555,10 @@ export async function controlPreviewVideos(id:string,revision:number,action:Prev
     if(action==='deliver'){await deliver(p,state);if(state.delivered)state.status='complete';return write(state)}
     if(!confirmed)throw new Error('Autorize custos de GPU/Flow e envio das referências antes de iniciar.')
     if(sessions.has(id))return state
+    // Antes da aprovação, da prova só se refazem as cenas dela.
+    const proof=action==='retry'&&sceneId&&p.showId?showOfPreview(id)?.proof:undefined
+    const proofScene=proof?.status==='review'&&proof.previewId===id&&proof.sceneIds.includes(sceneId!)
+    assertShowIdle(p,Boolean(only)||proofScene)
     await refresh(state)
     if(state.status==='uncertain'||state.scenes.some(s=>s.status==='uncertain'))throw new Error('Há uma tarefa incerta; confirme o resultado no provedor antes de reenviar.')
     if(action==='retry'){
@@ -531,7 +568,12 @@ export async function controlPreviewVideos(id:string,revision:number,action:Prev
       if(state.delivered||targets.some(s=>state.editorSceneIds?.includes(s.sceneId))){archive(state);state.deliveryNumber++;delete state.editorProjectId;delete state.editorSceneIds;state.delivered=false}
       attempted.delete(id)
       for(const s of targets){s.status='waiting';delete s.error}
-    }else if(state.status==='complete'||state.status==='failed')throw new Error('Use regenerar para as cenas desejadas.')
+      // No show, as cenas que ainda esperam nunca foram confirmadas: refazer gera só o que a pessoa pediu.
+      if(p.showId)only=targets.map(s=>s.sceneId)
+    }else if(only)for(const s of state.scenes){if(only.includes(s.sceneId)&&s.status==='failed'){s.status='waiting';delete s.error}}
+    else if(state.status==='complete'||state.status==='failed')throw new Error('Use regenerar para as cenas desejadas.')
+    // Continuar um pedido parcial do show continua só ele.
+    if(only)state.only=only;else if(!p.showId)delete state.only
     alignEngines(p,state)
     validatePlan(p,state)
     if(state.batch?.id){

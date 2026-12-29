@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { hasShow } from './PreviewShowStore'
 import path from 'node:path'
 import { randomUUID,createHash } from 'node:crypto'
 import { getUserDataPath } from '../../paths'
@@ -53,7 +54,11 @@ const imageExts=new Set(['.png','.jpg','.jpeg','.webp'])
 const audioExts=new Set(['.wav','.mp3','.m4a','.aac','.flac','.ogg'])
 const active=new Set<string>()
 const automaticWorkers=new Set<string>()
+/** Há um executor nesta sessão? Depois de reabrir o app, o plano ainda diz "criando". */
+export const automaticWorking=(id:string)=>automaticWorkers.has(id)
 const pauseRequested=new Set<string>()
+/** A pausa foi pedida, e a etapa em andamento ainda está terminando. */
+export const automaticPausing=(id:string)=>pauseRequested.has(id)&&automaticWorkers.has(id)
 const waveformJobs=new Map<string,Promise<EditorWaveform>>()
 function hash(s:string|Buffer){return createHash('sha256').update(s).digest('hex')}
 function copyTo(id:string,source:string,kind:'images'|'references'|'audio'):string {
@@ -92,6 +97,8 @@ function otherPreviews(id:string):PreviewProject[]{
   const root=path.dirname(projectDir(id))
   return (fs.existsSync(root)?fs.readdirSync(root):[]).filter(v=>v!==id).flatMap(v=>{try{return [read(v)]}catch{return []}}).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))
 }
+/** O show desta montagem, se houver. Plano ausente ou inválido conta como clipe comum. */
+const showIdOf=(id:string)=>{try{return read(id).showId}catch{return undefined}}
 /** A primeira cena de cada outro clipe, de qualquer faixa: nenhuma abertura se repete. */
 export function openingsFromOtherPreviews(id:string,limit=40):{track:PreviewScene['track'];title:string;shot:string}[]{
   return otherPreviews(id).flatMap(p=>{
@@ -101,7 +108,9 @@ export function openingsFromOtherPreviews(id:string,limit=40):{track:PreviewScen
 }
 /** Lugar, luz e história já usados nos outros clipes, para a próxima ideia ser outra. */
 export function ideasFromOtherPreviews(id:string,limit=12):string[]{
-  return otherPreviews(id).flatMap(p=>{
+  // Músicas do mesmo show ficam no mesmo lugar de propósito.
+  const showId=showIdOf(id)
+  return otherPreviews(id).filter(p=>!showId||p.showId!==showId).flatMap(p=>{
     const c=p.automation?.config.concept
     return c?[[c.title,c.story.slice(0,160),c.scenery.slice(0,160),c.lighting.slice(0,100),c.palette.slice(0,80)].filter(Boolean).join(' | ')]:[]
   }).slice(0,limit)
@@ -211,6 +220,7 @@ export function catalogPreview():PreviewCatalog {
         readySceneCount:p.scenes.filter(s=>Boolean(displayImage(s))).length,
         coverUrl:previewCoverUrl(p),
         automationRunning:automationRunning(p.automation),
+        ...(p.showId?{showId:p.showId}:{}),
         duration:p.duration,
         updatedAt:p.updatedAt,
         approvedRevision:p.approvedRevision,
@@ -222,14 +232,14 @@ export function catalogPreview():PreviewCatalog {
     return {id:p.id,name:p.name,...(p.channelId!==undefined?{channelId:p.channelId}:{}),channelName:p.channelName??null,tracks}
   })}
 }
-export async function createPreview(input:{projectId:string;trackId:string;mode:PreviewProject['mode'];importLive:boolean;secondaryChannelId?:string|null}):Promise<PreviewProject>{
+export async function createPreview(input:{projectId:string;trackId:string;mode:PreviewProject['mode'];importLive:boolean;secondaryChannelId?:string|null;/** Música de um show: a montagem nasce com o ID reservado por ele. */show?:{id:string;previewId:string}}):Promise<PreviewProject>{
   const source=projectRepository.get(input.projectId),track=musicRepository.get(input.trackId)
   if(!source||source.workspace==='flow'||!track||track.projectId!==source.id)throw new Error('Escolha música e projeto válidos.')
   if(input.secondaryChannelId&&input.secondaryChannelId===source.channelId)throw new Error('Escolha um segundo cantor diferente do primeiro.')
   if(input.secondaryChannelId&&!readArtistCastForChannel(input.secondaryChannelId))throw new Error('Cadastre o segundo cantor em Canais antes de criar a dupla.')
   const duration=await probeAudioDuration(track.originalPath)
   if(!duration||duration<=0)throw new Error('Não foi possível medir a música original.')
-  const id=randomUUID()
+  const id=input.show?.previewId??randomUUID()
   const cast=readArtistCastForChannel(source.channelId)
   let live:LiveDirectorProjectPlan|null=null
   if(input.importLive){
@@ -243,7 +253,7 @@ export async function createPreview(input:{projectId:string;trackId:string;mode:
   const second=secondaryChannelId?readArtistCastForChannel(secondaryChannelId):null
   const layout=defaultStage(randomUUID,[cast?.stageName??source.channelName??'Cantor',...(second?[second.stageName]:[])],cast?.bandMembers??[])
   const initialCaptions=resolvePreviewCaptions(source.id,track.id,duration)
-  const p:PreviewProject={schemaVersion:1,id,sourceProjectId:source.id,trackId:track.id,name:previewName(source.name,track.name),channelName:source.channelName??null,sourceChannelId:source.channelId,...(second?{secondaryChannelId}:{}),masterPath,masterUrl:toAtlasMediaUrl(masterPath),duration,mode:input.mode,imageModel:DEFAULT_PREVIEW_IMAGE_MODEL,revision:1,layoutId:layout.id,layouts:[layout],references:[],scenes:[],...(initialCaptions.length?{captions:initialCaptions}:{}),approvedRevision:null,flowProjectId:null,flowBatchId:null,createdAt:now(),updatedAt:now()}
+  const p:PreviewProject={schemaVersion:1,id,sourceProjectId:source.id,trackId:track.id,name:previewName(source.name,track.name),channelName:source.channelName??null,sourceChannelId:source.channelId,...(second?{secondaryChannelId}:{}),...(input.show?{showId:input.show.id}:{}),masterPath,masterUrl:toAtlasMediaUrl(masterPath),duration,mode:input.mode,imageModel:DEFAULT_PREVIEW_IMAGE_MODEL,revision:1,layoutId:layout.id,layouts:[layout],references:[],scenes:[],...(initialCaptions.length?{captions:initialCaptions}:{}),approvedRevision:null,flowProjectId:null,flowBatchId:null,createdAt:now(),updatedAt:now()}
   const addIf=(f:string|null|undefined,n:string,r:PreviewReference['role'])=>f&&fs.existsSync(f)?addReference(p,f,n,r):null
   const mainRef=addIf(cast?.characterSheetPath??cast?.primaryPhotoPath,'CharacterSheet · '+(cast?.stageName??'Cantor'),'singer')
   if(mainRef)layout.entities[0].referenceIds.push(mainRef.id)
@@ -292,8 +302,10 @@ export function editorsUsingPreview(id:string){
   return editorRepository.listProjects().filter(e=>editorRepository.listAssets(e.id).some(a=>path.resolve(a.sourcePath).toLowerCase().startsWith(base)))
 }
 /** Só confere, sem apagar nada. `removedEditors` são as edições que saem na mesma exclusão. */
-export function assertPreviewRemovable(id:string,removedEditors:ReadonlySet<string>=new Set()):PreviewProject{
+export function assertPreviewRemovable(id:string,removedEditors:ReadonlySet<string>=new Set(),wholeShow=false):PreviewProject{
   const p=syncPreview(id)
+  // Criação interrompida deixa músicas sem show: essas saem sozinhas.
+  if(p.showId&&!wholeShow&&hasShow(p.showId))throw new Error('Esta música faz parte de um show. Exclua o show inteiro.')
   // O plano pode dizer "gerando" depois de o app reabrir; só há trabalho de verdade com um executor nesta sessão ou cena no Flow.
   if(active.has(id)||automaticWorkers.has(id))throw new Error(`A produção automática de "${p.name}" no Atlas Preview está em andamento. Pause e espere a etapa atual terminar antes de excluir.`)
   const batches=p.flowProjectId&&p.flowProjectId!==p.sourceProjectId?flowVideoRepository.listBatches(p.flowProjectId):[]
@@ -308,8 +320,8 @@ export function assertPreviewRemovable(id:string,removedEditors:ReadonlySet<stri
  * Exclui só a montagem: a pasta dela vai para a Lixeira e o projeto Flow interno some do banco.
  * O projeto musical, a faixa original e a análise da letra não são tocados.
  */
-export async function deletePreview(id:string,trash:(dir:string)=>Promise<void>,removedEditors?:ReadonlySet<string>):Promise<void>{
-  const p=assertPreviewRemovable(id,removedEditors)
+export async function deletePreview(id:string,trash:(dir:string)=>Promise<void>,removedEditors?:ReadonlySet<string>,wholeShow=false):Promise<void>{
+  const p=assertPreviewRemovable(id,removedEditors,wholeShow)
   const flowId=p.flowProjectId&&p.flowProjectId!==p.sourceProjectId?p.flowProjectId:null
   await trash(projectDir(id))
   if(fs.existsSync(planFile(id)))throw new Error('A montagem não pôde ir para a Lixeira. Nada foi excluído.')
@@ -694,13 +706,14 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       if(s.track==='audience'&&setRef&&houseRef&&explicitRefs.has(houseRef))explicitRefs.delete(setRef)
       const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
       const hasCrowd=p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience')
-      const place=far?stageFarPrompt(hasCrowd):hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),hasCrowd,cameraFacesHouse(camera),story,!!angle||closeOnPerformer(layout,camera,s.track)):''
+      const place=far?stageFarPrompt(hasCrowd):hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),hasCrowd,cameraFacesHouse(camera),story,!!angle||closeOnPerformer(layout,camera,s.track),angle):''
       // Vale também para B-roll do Chat ou escrito à mão; só cede quando alguém anexou a foto do cantor ou da banda.
       const brollLock=broll&&!far&&!brollMayShowPerformance(p.automation?.config.presentation)&&!p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='singer'||r.role==='band'))
       const objectNames=(p.automation?.references??[]).filter(j=>isObjectReferenceKey(j.key)&&j.referenceId&&explicitRefs.has(j.referenceId)).map(j=>j.title)
       const shown=stageForScene(layout,s,p.references.filter(r=>explicitRefs.has(r.id)))
       // B-roll automático mostra o lugar, não o palco marcado: a foto do cenário basta, e o guia puxaria de volta o plano aberto.
-      const useGuide=!(far&&explicitRefs.size)&&!(story&&explicitRefs.size)&&!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)
+      // Na beira do palco o cantor sai da marca dele, e o guia o poria de volta no microfone.
+      const useGuide=!(far&&explicitRefs.size)&&!(story&&explicitRefs.size)&&!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)&&!(angle==='edge'&&explicitRefs.size)
       const registeredGuide=useGuide?flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:guideFile(p,shown.layout,camera),name:'Guia espacial · '+camera.name,type:'cenario',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true}):null
       const ids:string[]=registeredGuide?[registeredGuide.id]:[]
       for(const rid of explicitRefs){
@@ -709,7 +722,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(hasActiveLook?WARDROBE_LOCK_PROMPT:'')+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand)+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):'')+directorRulesPrompt(fixedRules,{track:s.track,story,wholeStage:far}),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(hasActiveLook?WARDROBE_LOCK_PROMPT:'')+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand,hasCrowd)+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):'')+directorRulesPrompt(fixedRules,{track:s.track,story,wholeStage:far}),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}
@@ -722,13 +735,17 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
 }
 
 /** Prepare one independent visual continuity package. Only untouched musical cuts can be replaced. */
-export async function startAutomaticPreview(id:string,expected:number,config:PreviewAutomaticConfig,confirmedPaidRun:boolean,uploadConsent:boolean):Promise<PreviewProject>{
+/** Cenas que a pessoa já mexeu; cortes vazios da música não contam. */
+export const hasManualDirection=(p:PreviewProject)=>p.scenes.some(s=>s.locked||s.inputRevision!==1||s.images.length||s.generation||s.imagePrompt||s.videoPrompt||s.referenceIds.length||s.motion.length||!/^Corte \d+$/.test(s.title))
+
+export async function startAutomaticPreview(id:string,expected:number,config:PreviewAutomaticConfig,confirmedPaidRun:boolean,uploadConsent:boolean,fromShow=false):Promise<PreviewProject>{
   if(!confirmedPaidRun||!uploadConsent)throw new Error('Confirme a geração de imagens e o direito de uso das referências.')
   config=fitPresentation(config)
   if(active.has(id)||automaticWorkers.has(id))throw new Error('Já existe uma produção automática em andamento.')
   const p=syncPreview(id);checkRevision(p,expected)
+  if(p.showId&&!fromShow)throw new Error('Esta música faz parte de um show. Aprove a ideia na primeira música do show.')
   if(p.automation)throw new Error('Este Preview já tem uma produção automática. Retome-a ou crie outro Preview.')
-  if(p.scenes.some(s=>s.locked||s.inputRevision!==1||s.images.length||s.generation||s.imagePrompt||s.videoPrompt||s.referenceIds.length||s.motion.length||!/^Corte \d+$/.test(s.title)))throw new Error('Este Preview já contém direção manual. Crie um novo Preview para não sobrescrever suas cenas.')
+  if(hasManualDirection(p))throw new Error('Este Preview já contém direção manual. Crie um novo Preview para não sobrescrever suas cenas.')
   const source=projectRepository.get(p.sourceProjectId)
   if(!source)throw new Error('Projeto musical não encontrado.')
   const main=readArtistCastForChannel(source.channelId)
@@ -800,6 +817,72 @@ export async function startAutomaticPreview(id:string,expected:number,config:Pre
   if(!tellsStory(config.presentation))stageJob.prompt+=' Fixed equipment positions, in meters relative to the stage center: '+validatedLayout.entities.filter(e=>e.kind!=='audience').map(e=>e.name+': X='+e.position.x+', Y='+e.position.y).join('; ')+'. For the empty set render equipment only, no performers.'
   p.automation={config,status:'analyzing',phase:'analyzing',references,sceneReferences:{},...(config.autoReview===false?{}:{imageReview:{limit:extraImageLimit(p.duration),used:0,references:{},scenes:{}}})}
   save(p,true);launchAutomatic(id);return p
+}
+
+export const MANUAL_SONG='Esta música já tem cenas feitas à mão. Apague essas cenas para o show criar as dela.'
+/** As outras músicas do show usam uma cópia do visual da principal; trocar só aqui deixaria o show com duas roupas. */
+function assertOwnVisual(a:PreviewProject['automation']){
+  if(a?.showVisual)throw new Error('O visual do show muda só na música que define o visual. Abra essa música para trocar.')
+}
+/** Copia para esta montagem as referências da música principal do show; devolve o ID novo de cada uma. */
+function copySharedReferences(p:PreviewProject,lead:PreviewProject,ids:Iterable<string>):Map<string,string>{
+  const copies=new Map<string,string>()
+  for(const id of new Set(ids)){
+    const from=lead.references.find(r=>r.id===id)
+    if(!from||!fs.existsSync(from.path))throw new Error('Uma imagem do visual do show não foi encontrada na primeira música.')
+    copies.set(id,addReference(p,from.path,from.name,from.role).id)
+  }
+  return copies
+}
+/** Música de um show: começa com o palco, a roupa e as referências prontas da música principal. Nada do visual vai de novo ao Flow. */
+export function startSharedAutomaticPreview(id:string,lead:PreviewProject,config:PreviewAutomaticConfig):PreviewProject{
+  if(active.has(id)||automaticWorkers.has(id))throw new Error('Já existe uma produção automática em andamento.')
+  const p=syncPreview(id),shared=lead.automation
+  if(p.automation)throw new Error('Esta música já começou.')
+  if(hasManualDirection(p))throw new Error(MANUAL_SONG)
+  if(!shared||shared.references.some(j=>j.status!=='ready'||!j.referenceId))throw new Error('O visual da primeira música ainda não está pronto.')
+  const layout=structuredClone(stage(lead,lead.layoutId))
+  const placed=[...layout.entities.flatMap(e=>e.referenceIds),...layout.cameras.map(c=>c.photoRefId),layout.backdropRefId].filter((r):r is string=>!!r)
+  const copies=copySharedReferences(p,lead,[...shared.references.flatMap(j=>[j.referenceId!,...j.sourceIds]),...placed])
+  layout.id=randomUUID()
+  for(const e of layout.entities)e.referenceIds=e.referenceIds.map(r=>copies.get(r)!)
+  for(const c of layout.cameras)if(c.photoRefId)c.photoRefId=copies.get(c.photoRefId)!
+  if(layout.backdropRefId)layout.backdropRefId=copies.get(layout.backdropRefId)!
+  validateLayout(p,layout)
+  p.layouts.push(layout);p.layoutId=layout.id;p.mode='automatic';p.scenes=[]
+  p.imageModel=lead.imageModel;p.aiProvider=lead.aiProvider
+  const references=shared.references.map((j):PreviewReferenceJob=>({
+    key:j.key,title:j.title,role:j.role,prompt:j.prompt,dependencies:[...j.dependencies],sourceIds:j.sourceIds.map(r=>copies.get(r)!),...(j.cameraId?{cameraId:j.cameraId}:{}),
+    status:'ready',referenceId:copies.get(j.referenceId!)!,historyReferenceIds:[copies.get(j.referenceId!)!],
+  }))
+  p.automation={config,status:'analyzing',phase:'analyzing',references,sceneReferences:{},showVisual:Object.fromEntries(shared.references.map(j=>[j.key,j.referenceId!])),
+    ...(config.autoReview===false?{}:{imageReview:{limit:extraImageLimit(p.duration),used:0,references:{},scenes:{}}})}
+  // A conferência já aconteceu na música principal.
+  for(const j of references)acceptReference(p,j)
+  save(p,true);launchAutomatic(id);return p
+}
+/** Traz da música principal só as referências pedidas. Cenas travadas ficam como estão. */
+export function replaceSharedReferences(id:string,lead:PreviewProject,keys:readonly string[]):PreviewProject{
+  const p=syncPreview(id),a=p.automation
+  if(!a||!keys.length)return p
+  if(active.has(id)||automaticWorkers.has(id)||p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??'')))throw new Error('Espere as imagens desta música terminarem para trocar o visual.')
+  assertVideosIdle(id)
+  const from=lead.automation!.references.filter(j=>keys.includes(j.key))
+  const copies=copySharedReferences(p,lead,from.map(j=>j.referenceId!))
+  for(const source of from){
+    const job=a.references.find(j=>j.key===source.key)
+    if(!job)continue
+    recordReferenceHistory(job,job.referenceId)
+    job.referenceId=copies.get(source.referenceId!)!;job.prompt=source.prompt;job.status='ready';job.error=undefined
+    recordReferenceHistory(job,job.referenceId)
+    clearSupersededConceptFields(a.config.concept,job.key)
+    acceptReference(p,job)
+    a.showVisual={...a.showVisual,[job.key]:source.referenceId!}
+  }
+  cleanScenesForChangedReferences(p,keys)
+  if(a.phase!=='frames')return save(p,true)
+  bindGeneratedReferences(p,a.status==='review'?'review':'paused')
+  return p
 }
 
 function recordReferenceHistory(job:PreviewReferenceJob,refId:string|undefined){
@@ -1210,6 +1293,7 @@ export async function regenerateAutomaticReference(id:string,expected:number,inp
   const p=syncPreview(id);checkRevision(p,expected)
   const a=p.automation
   if(!a)throw new Error('Este Preview não possui referências de produção automática.')
+  assertOwnVisual(a)
   if(a.phase==='analyzing')throw new Error('Aguarde a análise da música terminar antes de regenerar referências.')
   syncReferenceJobs(p)
   const target=a.references.find(j=>j.key===input.key)
@@ -1272,6 +1356,7 @@ export function selectAutomaticReferenceVersion(id:string,expected:number,key:st
   const p=syncPreview(id);checkRevision(p,expected)
   const a=p.automation
   if(!a)throw new Error('Este Preview não possui referências de produção automática.')
+  assertOwnVisual(a)
   const job=a.references.find(j=>j.key===key)
   if(!job)throw new Error('Referência da produção não encontrada.')
   if(['queued','running','uncertain'].includes(job.status))throw new Error('Aguarde esta referência terminar antes de trocar a versão.')
@@ -1315,6 +1400,7 @@ export function importAutomaticReference(id:string,expected:number,key:string,fi
   const p=syncPreview(id);checkRevision(p,expected)
   const a=p.automation
   if(!a)throw new Error('Este Preview não possui referências de produção automática.')
+  assertOwnVisual(a)
   if(a.phase==='analyzing')throw new Error('Aguarde a análise da música terminar antes de importar referências.')
   const job=a.references.find(j=>j.key===key)
   if(!job)throw new Error('Referência da produção não encontrada.')

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { singerShots, type ShotBeat } from './shotGrammar'
+import { SHOT_ANGLES, shotSide } from './shotAngles'
 
 const song: ShotBeat[] = ['intro', 'verse', 'verse', 'pre_chorus', 'chorus', 'chorus', 'verse', 'verse', 'chorus', 'bridge', 'climax', 'outro']
   .map((trigger) => ({ trigger }))
@@ -63,5 +64,50 @@ describe('planos do cantor nascem da música', () => {
   it('a luz aprovada na ideia do clipe não recebe sugestão concorrente', () => {
     for (const shot of direct('projeto-a', { lightFromIdea: true })) expect(shot.light).toBe('')
     expect(direct('projeto-a')[1]!.light).not.toBe('')
+  })
+})
+
+describe('sequência profissional, no show e nos clipes', () => {
+  const long: ShotBeat[] = ['intro', 'verse', 'verse', 'pre_chorus', 'chorus', 'chorus', 'chorus', 'verse', 'verse', 'pre_chorus', 'chorus', 'chorus', 'bridge', 'bridge', 'climax', 'climax', 'chorus', 'outro', 'outro'].map((trigger) => ({ trigger }))
+  const seeds = Array.from({ length: 40 }, (_, i) => `musica-${i}`)
+  const angles = (seed: string, crowd: boolean, beats = long) => singerShots(beats, { seed, bpm: 96, withBand: true, lightFromIdea: false, crowd }).map((s) => s.angle)
+  const special = (a: string) => Boolean(SHOT_ANGLES[a as keyof typeof SHOT_ANGLES].special)
+  it.each([true, false])('com plateia %s: não repete, não cruza o eixo e alterna ângulo novo com plano limpo', (crowd) => {
+    for (const seed of seeds) for (const beats of [long, song, long.slice(0, 2), long.slice(0, 3)]) {
+      const list = angles(seed, crowd, beats)
+      list.slice(1).forEach((a, i) => {
+        const before = list[i]!
+        expect(a).not.toBe(before)
+        expect(new Set([shotSide(before), shotSide(a)])).not.toEqual(new Set(['left', 'right']))
+        expect(special(before) && special(a)).toBe(false)
+      })
+      list.forEach((a, i) => { if (special(a)) expect(list.slice(Math.max(0, i - 3), i)).not.toContain(a) })
+      for (const a of new Set(list.filter(special))) expect(list.filter((x) => x === a).length).toBeLessThanOrEqual(a === 'edge' ? 1 : 2)
+    }
+  })
+  it('o show abre e fecha com ângulo de show, e mostra vários deles', () => {
+    for (const seed of seeds) {
+      const list = angles(seed, true)
+      expect(['backlight', 'crowd', 'through']).toContain(list[0]); expect(list.at(-1)).toBe('turned')
+      expect(list.filter(special).length).toBeGreaterThanOrEqual(7); expect(new Set(list.filter(special)).size).toBeGreaterThanOrEqual(5)
+    }
+    expect(new Set(seeds.map((s) => angles(s, true)[0])).size).toBe(3)
+  })
+  it('o clipe ganha ângulos novos, sem plateia nem beira de palco', () => {
+    for (const seed of seeds) {
+      const list = angles(seed, false)
+      expect(list.filter((a) => a === 'crowd' || a === 'edge')).toEqual([])
+      expect(list.filter(special).length).toBeGreaterThanOrEqual(4)
+    }
+    expect(new Set(seeds.flatMap((s) => angles(s, false)).filter(special))).toEqual(new Set(['high', 'through', 'floor', 'backlight', 'turned']))
+  })
+  it('a beira do palco fica no trecho íntimo ou no fim, e a plateia no refrão, no clímax ou na abertura', () => {
+    for (const seed of seeds) angles(seed, true).forEach((a, i) => {
+      if (a === 'edge') expect(['intro', 'verse', 'outro']).toContain(long[i]!.trigger)
+      if (a === 'crowd' && i) expect(['chorus', 'climax']).toContain(long[i]!.trigger)
+    })
+  })
+  it('com os dois juntos, nenhum ângulo esconde um deles', () => {
+    for (const seed of seeds) for (const a of angles(seed, true, long.map((b) => ({ ...b, together: true })))) expect(['profile', 'through', 'turned', 'edge']).not.toContain(a)
   })
 })

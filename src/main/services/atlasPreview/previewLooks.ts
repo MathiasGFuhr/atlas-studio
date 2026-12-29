@@ -24,11 +24,13 @@ export function looksFromOtherPreviews(previewDir: string, channelIds: readonly 
   const own = path.basename(previewDir)
   const artists = new Set(channelIds.filter(Boolean))
   if (!artists.size) return []
+  // No mesmo show a roupa é a mesma de propósito.
+  const showId = readJson<PreviewProject>(path.join(previewDir, 'plan.json'))?.showId
   return (fs.existsSync(root) ? fs.readdirSync(root) : [])
     .filter((id) => id !== own)
     .flatMap((id) => {
       const plan = readJson<PreviewProject>(path.join(root, id, 'plan.json'))
-      if (!plan) return []
+      if (!plan || (showId && plan.showId === showId)) return []
       const sameArtist = artists.has(plan.sourceChannelId) || artists.has(plan.automation?.config.secondaryChannelId)
       if (!sameArtist) return []
       const idea = plan.automation?.config.concept ?? readJson<{ idea?: PreviewConceptIdea | null }>(path.join(root, id, 'concept.json'))?.idea

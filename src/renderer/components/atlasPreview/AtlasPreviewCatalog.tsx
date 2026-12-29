@@ -28,6 +28,10 @@ import '../../styles/projectCatalog.css'
 import type { MusicInboxItem } from '@shared/musicInbox'
 import { useSongPlayer } from '../../hooks/useSongPlayer'
 import { SongPreview } from '../musicInbox/SongPreview'
+import type { PreviewShowView } from '@shared/atlasPreview/show'
+import { groupShows } from './showCreator'
+import { ShowCatalogCard } from './ShowCatalogCard'
+import { ShowCreatorPanel, type ShowCreatorPanelProps } from './ShowCreatorPanel'
 
 const MODES = [
   ['manual', 'Manual'],
@@ -205,6 +209,8 @@ export interface AtlasPreviewCreatorProps {
   /** Músicas esperando clipe, para escolher sem procurar o arquivo. */
   inbox: MusicInboxItem[]
   busy: boolean
+  /** O formulário do show guarda as próprias escolhas. */
+  show: ShowCreatorPanelProps
   onClose: () => void
   onChangeSinger: (id: string) => void
   onChangeSecond: (id: string | null) => void
@@ -233,6 +239,7 @@ function PreviewCreatorPanel({
   existing,
   inbox,
   busy,
+  show,
   onClose,
   onChangeSinger,
   onChangeSecond,
@@ -244,6 +251,11 @@ function PreviewCreatorPanel({
   onImportMusic,
   onCreatePreview,
 }: AtlasPreviewCreatorProps) {
+  const [kind, setKind] = useState<'song' | 'show'>('song')
+  useEffect(() => {
+    if (!open) return
+    setKind('song')
+  }, [open])
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -278,6 +290,20 @@ function PreviewCreatorPanel({
         </button>
       </div>
 
+      <fieldset className="flex flex-wrap gap-2">
+        <legend className="sr-only">Quantas músicas</legend>
+        {([['song', 'Uma música'], ['show', 'Show com várias']] as const).map(([id, label]) => (
+          <label
+            key={id}
+            className="inline-flex min-h-9 cursor-pointer items-center rounded-full border border-border px-4 text-sm font-medium text-muted transition-colors hover:text-text has-checked:border-transparent has-checked:bg-text has-checked:text-bg has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent has-disabled:opacity-45"
+          >
+            <input type="radio" name="preview-kind" className="sr-only" checked={kind === id} disabled={busy} onChange={() => setKind(id)} />
+            {label}
+          </label>
+        ))}
+      </fieldset>
+
+      {kind === 'show' ? <ShowCreatorPanel {...show} /> : <>
       <div className="grid grid-cols-1 items-end gap-3 md:grid-cols-2">
         {!existing && (
           <label className="flex min-w-0 flex-col gap-1.5">
@@ -419,6 +445,7 @@ function PreviewCreatorPanel({
           {busy ? 'Aguarde…' : 'Criar clipe'}
         </Button>
       </div>
+      </>}
     </Card>
   )
 }
@@ -452,6 +479,7 @@ function InboxPicker({ items, selectedId, busy, onPick }: { items: MusicInboxIte
 
 export interface AtlasPreviewCatalogProps {
   groups: PreviewCatalogArtistGroup[]
+  shows: PreviewShowView[]
   selectedGroupKey: string | null
   loading: boolean
   /** A lista nem chegou a carregar: mostra só o erro, nunca "nenhum cantor". */
@@ -465,6 +493,8 @@ export interface AtlasPreviewCatalogProps {
   onBackToArtists: () => void
   onOpenPreview: (preview: PreviewCatalogItem, groupKey: string) => void
   onDeletePreview: (preview: PreviewCatalogItem) => void
+  onOpenShow: (view: PreviewShowView, groupKey: string) => void
+  onDeleteShow: (view: PreviewShowView) => void
   onOpenCreator: () => void
   onGoToChannels: () => void
 }
@@ -475,6 +505,7 @@ export interface AtlasPreviewCatalogProps {
  */
 export function AtlasPreviewCatalog({
   groups,
+  shows,
   selectedGroupKey,
   loading,
   loadFailed,
@@ -487,6 +518,8 @@ export function AtlasPreviewCatalog({
   onBackToArtists,
   onOpenPreview,
   onDeletePreview,
+  onOpenShow,
+  onDeleteShow,
   onOpenCreator,
   onGoToChannels,
 }: AtlasPreviewCatalogProps) {
@@ -505,13 +538,16 @@ export function AtlasPreviewCatalog({
     [groups, query],
   )
 
-  const visiblePreviews = useMemo(
+  const visibleCards = useMemo(
     () =>
-      selected?.previews.filter((preview) =>
-        matchesCatalogSearch(query, preview.name, preview.channelName),
-      ) ?? [],
-    [selected, query],
+      groupShows(selected?.previews ?? [], shows).filter((card) =>
+        card.kind === 'clip'
+          ? matchesCatalogSearch(query, card.preview.name, card.preview.channelName)
+          : matchesCatalogSearch(query, card.view.show.name, ...card.previews.map((preview) => preview.name)),
+      ),
+    [selected, shows, query],
   )
+  const selectedCount = groupShows(selected?.previews ?? [], shows).length
 
   useEffect(() => {
     if (!loading) titleRef.current?.focus({ preventScroll: true })
@@ -591,8 +627,8 @@ export function AtlasPreviewCatalog({
                 {selected.name}
               </h1>
               <p>
-                {selected.previews.length}{' '}
-                {selected.previews.length === 1 ? 'montagem' : 'montagens'} no Atlas Preview
+                {selectedCount}{' '}
+                {selectedCount === 1 ? 'montagem' : 'montagens'} no Atlas Preview
               </p>
             </div>
           </header>
@@ -606,15 +642,25 @@ export function AtlasPreviewCatalog({
 
           <PreviewCreatorPanel {...creator} />
 
-          {visiblePreviews.length > 0 ? (
+          {visibleCards.length > 0 ? (
             <div className="project-catalog-grid" aria-label={`Montagens de ${selected.name}`}>
-              {visiblePreviews.map((preview) => (
-                <PreviewCatalogCard
-                  key={preview.id}
-                  preview={preview}
+              {visibleCards.map((card) => card.kind === 'show' ? (
+                <ShowCatalogCard
+                  key={card.view.show.id}
+                  view={card.view}
+                  previews={card.previews}
+                  updatedAt={card.updatedAt}
                   busy={busy}
-                  onOpen={() => onOpenPreview(preview, selected.key)}
-                  onDelete={() => onDeletePreview(preview)}
+                  onOpen={() => onOpenShow(card.view, selected.key)}
+                  onDelete={() => onDeleteShow(card.view)}
+                />
+              ) : (
+                <PreviewCatalogCard
+                  key={card.preview.id}
+                  preview={card.preview}
+                  busy={busy}
+                  onOpen={() => onOpenPreview(card.preview, selected.key)}
+                  onDelete={() => onDeletePreview(card.preview)}
                 />
               ))}
             </div>
@@ -656,7 +702,7 @@ export function AtlasPreviewCatalog({
           {visibleArtists.length > 0 ? (
             <div className="catalog-artist-grid" aria-label="Cantores do Atlas Preview">
               {visibleArtists.map((group) => {
-                const count = group.previews.length
+                const count = groupShows(group.previews, shows).length
                 const generating = group.previews.some((preview) => preview.videoRun)
                 return (
                   <button

@@ -5,6 +5,7 @@ import type {
   ComfyApiWorkflow,
   ComfyBatch,
   ComfyBatchView,
+  ComfyBuiltInPreset,
   ComfyJob,
   ComfyScenePlan,
   ComfyWorkflowMapping,
@@ -17,6 +18,7 @@ import {
   comfyUploadName,
   countComfyJobs,
   estimateComfyTiming,
+  getBuiltInComfyWorkflow,
   jobsToSubmit,
   pickComfyVideoOutput,
   randomComfySeed,
@@ -172,7 +174,7 @@ export class ComfyQueueService {
     this.timer = null
   }
 
-  startBatch(input: { projectId: string | null; outputDir: string; scenes: ComfyScenePlan[]; reuseExistingOutputs?: boolean; queueSizeLimit?: number }): ComfyBatchView {
+  startBatch(input: { projectId: string | null; outputDir: string; scenes: ComfyScenePlan[]; reuseExistingOutputs?: boolean; queueSizeLimit?: number; /** Receita só deste lote, sem mudar a configuração; sai em 1080p. */ preset?: ComfyBuiltInPreset }): ComfyBatchView {
     if (input.scenes.length === 0) throw new Error('Nenhuma cena pronta para enviar.')
     const active = this.store.activeBatches()
     if (active.some((batch) => batchOwner(batch) === batchOwner(input))) {
@@ -187,13 +189,18 @@ export class ComfyQueueService {
     const allSaved = input.scenes.every(scene => saved.has(scene.sceneNumber))
     let setup: ComfyBatchSetup | undefined
     if (!allSaved) {
-      const config = this.store.getConfig()
+      const recipe = input.preset ? getBuiltInComfyWorkflow(input.preset) : null
+      const stored = this.store.getConfig()
+      const config = recipe ? { ...stored, workflowPreset: recipe.preset, workflowMapping: recipe.mapping, cropTo1080p: true } : stored
       if (config.lipsyncRunpodAutomatic) {
         if (!this.managedRunpod || !this.store.updateBatchSetup || !this.store.getBatchSetup) throw new Error('GPU automática indisponível.')
         this.managedRunpod.validateStart()
-        const workflow = this.store.getWorkflow()
+        const workflow = recipe?.workflow ?? this.store.getWorkflow()
         if (!workflow || !config.workflowMapping || config.workflowPreset === 'custom') throw new Error('Selecione um workflow LTX oficial para GPU automática.')
         setup = { workflow, mapping: config.workflowMapping, baseUrl: '', queueSize: config.queueSize, trimToAudio: config.trimToAudio, cropTo1080p: Boolean(config.cropTo1080p), managedRunpod: { preset: config.workflowPreset } }
+      } else if (recipe) {
+        if (!config.baseUrl) throw new Error('Informe a URL do ComfyUI em Configurações.')
+        setup = { workflow: recipe.workflow, mapping: recipe.mapping, baseUrl: config.baseUrl, queueSize: config.queueSize, trimToAudio: config.trimToAudio, cropTo1080p: true }
       } else setup = this.requireSetup()
       setup = { ...setup, reuseExistingOutputs, ...(input.queueSizeLimit ? { queueSize: Math.min(setup.queueSize, Math.max(1, Math.floor(input.queueSizeLimit))) } : {}) }
     }

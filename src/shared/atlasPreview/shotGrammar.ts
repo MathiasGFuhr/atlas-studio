@@ -3,7 +3,7 @@
  * ângulo, movimento e luz. A semente do projeto evita que dois clipes saiam iguais.
  * Todos os planos vão da cintura para cima, com a boca legível, porque viram LipSync.
  */
-import { SHOT_ANGLES, type ShotAngle } from './shotAngles'
+import { HIDES_PARTNER, SHOT_ANGLES, shotSide, type ShotAngle } from './shotAngles'
 
 export type ShotFunction = 'intimate' | 'turn' | 'lift' | 'peak' | 'rest'
 /** `together`: os dois cantores no quadro, onde o perfil esconderia um deles. */
@@ -25,11 +25,46 @@ const TRIGGER_FUNCTION: Record<string, ShotFunction> = {
 
 /** Ângulos de cada função. A câmera, a lente e o texto de cada um ficam em shotAngles.ts. */
 const ANGLES: Record<ShotFunction, readonly ShotAngle[]> = {
-  intimate: ['left', 'long', 'profile', 'right'],
-  turn: ['profile', 'right', 'long'],
-  lift: ['medium', 'left', 'low', 'right'],
-  peak: ['low', 'medium', 'long'],
-  rest: ['long', 'profile', 'left'],
+  intimate: ['left', 'long', 'profile', 'right', 'edge', 'through', 'backlight', 'high'],
+  turn: ['profile', 'right', 'long', 'turned', 'through', 'high'],
+  lift: ['medium', 'left', 'low', 'right', 'crowd', 'floor', 'high'],
+  peak: ['low', 'medium', 'long', 'floor', 'crowd', 'backlight'],
+  rest: ['long', 'profile', 'left', 'turned', 'backlight', 'edge'],
+}
+/** O show abre com impacto e fecha com o cantor diante da multidão. */
+const OPENERS: readonly ShotAngle[] = ['backlight', 'crowd', 'through']
+const CLOSER: ShotAngle = 'turned'
+/** Plano de frente que cabe depois de qualquer outro. */
+const NEUTRAL: readonly ShotAngle[] = ['long', 'medium', 'low']
+const maxUses = (angle: ShotAngle) => (!SHOT_ANGLES[angle].special ? Infinity : angle === 'edge' ? 1 : 2)
+const crosses = (a: ShotAngle, b: ShotAngle) => shotSide(a) !== shotSide(b) && shotSide(a) !== 'front' && shotSide(b) !== 'front'
+/** Corte que um editor aceitaria: outro ângulo, sem cruzar o eixo e sem dois planos de impacto colados. */
+const cuts = (a: ShotAngle | undefined, b: ShotAngle) => !a || (a !== b && !crosses(a, b) && !(SHOT_ANGLES[a].special && SHOT_ANGLES[b].special))
+
+/** A sequência inteira de ângulos. `crowd`: show com plateia, que ganha as câmeras de show e um impacto a cada duas cenas. */
+function angleSequence(beats: readonly ShotBeat[], kinds: readonly ShotFunction[], seed: string, crowd: boolean): ShotAngle[] {
+  const list: ShotAngle[] = [], used = new Map<ShotAngle, number>()
+  const count = (angle: ShotAngle) => used.get(angle) ?? 0
+  const turnOf = (salt: string, length: number) => seedHash(seed + salt) % length
+  const closes = (i: number) => crowd && i === beats.length - 1 && i > 0 && !beats[i]!.together
+  beats.forEach((beat, i) => {
+    const previous = list[i - 1], kind = kinds[i]!
+    const fits = (angle: ShotAngle) => (crowd || !SHOT_ANGLES[angle].audience) && !(beat.together && HIDES_PARTNER.includes(angle)) && count(angle) < maxUses(angle) && cuts(previous, angle)
+      // Um plano de impacto que volta logo perde a força.
+      && !(SHOT_ANGLES[angle].special && list.slice(-3).includes(angle)) && !(angle === CLOSER && closes(beats.length - 1) && beats.length - 1 - i <= 3 && i < beats.length - 1)
+      // A última cena já tem dono: a penúltima prepara o corte para ela, e uma vaga fica guardada.
+      && !(closes(i + 1) && !cuts(angle, CLOSER)) && !(angle === CLOSER && closes(beats.length - 1) && i < beats.length - 1 && count(angle) + 1 >= maxUses(angle))
+    const pool = i === 0 && crowd ? OPENERS : closes(i) ? [CLOSER] : ANGLES[kind]
+    const from = turnOf(`${kind}:framing`, pool.length)
+    const turned = [...pool.slice(from), ...pool.slice(0, from)].filter(fits)
+    const clean = turned.filter((a) => !SHOT_ANGLES[a].special), special = turned.filter((a) => SHOT_ANGLES[a].special)
+    const calm = i >= (crowd ? 1 : 2) && list.slice(crowd ? -1 : -2).every((a) => !SHOT_ANGLES[a].special)
+    const wanted = (calm || (i === 0 && crowd) || closes(i)) && special.length ? special : clean.length ? clean : NEUTRAL.filter(fits)
+    const angle = [...wanted].sort((a, b) => count(a) - count(b))[0] ?? NEUTRAL.find((a) => cuts(previous, a))!
+    used.set(angle, count(angle) + 1)
+    list.push(angle)
+  })
+  return list
 }
 
 /** Nos momentos grandes o cantor aparece dentro da banda, não sozinho no vazio. */
@@ -40,6 +75,11 @@ const CALM = ['Slow lateral drift', 'Slow floating Steadicam move', 'Very slow a
 const STEADY = ['Subtle lateral slide', 'Short arc around the performer', 'Slow crane rise beside the performer']
 const DRIVEN = ['Confident lateral slide', 'Confident arc around the performer', 'Confident crane rise beside the performer']
 const PULSING = ['Living handheld with a clear rhythmic pulse', 'Quick lateral slide', 'Energetic arc around the performer']
+
+/** Onde um arco esconderia a boca ou poria a mão de alguém na frente dela. */
+const MOVES_FOR: Partial<Record<ShotAngle, string>> = {
+  through: 'Slow lateral drift', turned: 'Subtle lateral slide', crowd: 'Living handheld with a gentle rhythmic pulse', edge: 'Slow floating Steadicam move', floor: 'Slow lateral drift at floor height',
+}
 
 const LIGHTS = [
   'warm practical backlight tracing the hair',
@@ -65,19 +105,16 @@ function movements(kind: ShotFunction, bpm: number | null): string[] {
 
 export function singerShots(
   beats: readonly ShotBeat[],
-  options: { seed: string; bpm: number | null; withBand: boolean; lightFromIdea: boolean },
+  options: { seed: string; bpm: number | null; withBand: boolean; lightFromIdea: boolean; crowd?: boolean },
 ): SingerShot[] {
   const uses = new Map<ShotFunction, number>()
-  let previous: ShotAngle | undefined
-  return beats.map((beat) => {
-    const kind = TRIGGER_FUNCTION[beat.trigger ?? ''] ?? 'intimate'
+  const kinds = beats.map((beat) => TRIGGER_FUNCTION[beat.trigger ?? ''] ?? 'intimate')
+  const angles = angleSequence(beats, kinds, options.seed, Boolean(options.crowd))
+  return kinds.map((kind, i) => {
     const use = uses.get(kind) ?? 0
     uses.set(kind, use + 1)
     const pick = <T,>(pool: readonly T[], salt: string, at = use): T => pool[(seedHash(options.seed + salt) + at) % pool.length]!
-    const pool = beat.together ? ANGLES[kind].filter((a) => a !== 'profile') : ANGLES[kind]
-    let angle = pick(pool, kind + ':framing')
-    if (angle === previous) angle = pick(pool, kind + ':framing', use + 1)
-    previous = angle
+    const angle = angles[i]!
     let framing = SHOT_ANGLES[angle].shot
     if (options.withBand && (kind === 'lift' || kind === 'peak')) framing += `, ${pick(BAND_CONTEXT, 'band')}`
     return {
@@ -85,9 +122,9 @@ export function singerShots(
       purpose: PURPOSE[kind],
       angle,
       framing,
-      movement: pick(movements(kind, options.bpm), kind + ':movement'),
+      movement: MOVES_FOR[angle] ?? pick(movements(kind, options.bpm), kind + ':movement'),
       // Uma luz por função em cada clipe: a cena muda junto com a música, sem piscar entre planos iguais.
-      light: options.lightFromIdea ? '' : LIGHTS[seedHash(options.seed + 'light:' + kind) % LIGHTS.length]!,
+      light: options.lightFromIdea || angle === 'backlight' ? '' : LIGHTS[seedHash(options.seed + 'light:' + kind) % LIGHTS.length]!,
     }
   })
 }

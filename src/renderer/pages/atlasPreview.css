@@ -13,7 +13,7 @@
 .ap-secondary{color:inherit;background:rgba(148,163,184,.09);border-color:var(--ap-line)}
 .ap-button:disabled,.ap-shell fieldset:disabled{opacity:.46;cursor:not-allowed}
 .ap-shell button:focus-visible,.ap-shell input:focus-visible,.ap-shell textarea:focus-visible,.ap-shell select:focus-visible{outline:2px solid var(--ap-accent);outline-offset:2px}
-.ap-shell :is(input:not([type=checkbox]):not([type=range]),select,textarea):not(.ap-comfy-bar *):not(.ap-ai-picker *){width:100%;min-width:0;padding:8px 9px;border:1px solid var(--ap-line);border-radius:7px;background:var(--ap-panel);color:inherit;font:inherit}
+.ap-shell :is(input:not([type=checkbox]):not([type=range]):not([type=radio]),select,textarea):not(.ap-comfy-bar *):not(.ap-ai-picker *){width:100%;min-width:0;padding:8px 9px;border:1px solid var(--ap-line);border-radius:7px;background:var(--ap-panel);color:inherit;font:inherit}
 .ap-shell select option{background:var(--color-elevated);color:var(--color-text)}
 .ap-shell textarea{resize:vertical}
 .ap-field{display:flex;flex-direction:column;gap:5px;min-width:0}
@@ -547,3 +547,43 @@
 .ap-voice-pick button:disabled{cursor:not-allowed}
 .ap-voice-play:focus-visible,.ap-voice-pick button:focus-visible{outline:2px solid var(--color-accent);outline-offset:1px}
 @media(max-width:720px){.ap-voices-list li{grid-template-columns:76px minmax(0,1fr)}.ap-voice-pick,.ap-voice-who{grid-column:2;justify-self:start}}
+/* Show com várias músicas: a faixa é o próprio show, e cada música ocupa o tempo dela. */
+.ap-show{display:grid;gap:12px;margin-bottom:22px;padding:14px 16px 16px;border-radius:16px;background:var(--color-card)}
+.ap-show-head{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap}
+.ap-show-head>div:first-child{min-width:0}
+.ap-show-head h2{font-size:17px;font-weight:700;letter-spacing:-.01em;overflow-wrap:anywhere}
+.ap-show-head p{font-size:13px;color:var(--color-muted);font-variant-numeric:tabular-nums}
+/* Um botão forte por tela: se a etapa aberta já tem o dela, o do show fica discreto. */
+.ap-shell:has(.ap-top-action .ap-button:not(.ap-secondary)) .ap-show-action{color:inherit;background:rgba(148,163,184,.09);border-color:var(--ap-line)}
+.ap-show-songs{display:flex;gap:4px;margin:0;padding:0;list-style:none}
+.ap-show-songs li{flex:1 1 0;min-width:0}
+.ap-show-songs button{display:grid;gap:3px;width:100%;min-height:52px;padding:8px 12px;border-radius:10px;background:var(--color-elevated);color:var(--color-muted);text-align:left;cursor:pointer;transition:background .15s ease,color .15s ease}
+.ap-show-songs button:hover{background:var(--color-hover);color:var(--color-text)}
+.ap-show-songs button[aria-current]{background:var(--color-text);color:var(--color-bg)}
+.ap-show-songs button:focus-visible{outline:2px solid var(--color-accent);outline-offset:2px}
+.ap-show-songs strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:650}
+.ap-show-songs span{display:flex;align-items:center;gap:5px;min-width:0;font-size:12px;line-height:1.35}
+.ap-show-songs svg{flex:none}
+.ap-show-songs button[aria-current] span{color:inherit}
+.ap-show-songs .ap-tone-work{color:var(--color-text)}
+.ap-proof{display:grid;gap:22px}
+.ap-proof-actions{display:flex;justify-content:flex-end;gap:8px}
+.ap-types-few>div{grid-template-columns:repeat(2,minmax(0,1fr))}
+.ap-proof-choice{display:flex;align-items:center;gap:8px 20px;flex-wrap:wrap;margin:10px 0 0;padding:0;border:0}
+.ap-proof-choice label{display:inline-flex;white-space:nowrap;align-items:center;gap:7px;min-height:32px;font-size:14px;cursor:pointer}
+.ap-proof-choice input{flex:none;margin:0;accent-color:var(--color-accent)}
+.ap-proof-choice legend{padding:0;margin-bottom:6px;font-size:14px;font-weight:650}
+.ap-scene-videos{margin:0}
+.ap-scene-videos video{display:block;width:100%;aspect-ratio:16/9;border-radius:12px;background:var(--color-cinema-stage);object-fit:cover}
+.ap-scene-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px}
+.ap-scene-videos p{margin-top:6px;font-size:13px;font-weight:600}
+.ap-scene-videos p span{font-weight:400;color:var(--color-muted);font-variant-numeric:tabular-nums}
+.ap-scene-videos figcaption{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;margin-top:8px;font-size:14px}
+@media(max-width:760px){.ap-show-songs{flex-wrap:wrap}.ap-show-songs li{flex-basis:45%}}
+@media(prefers-reduced-motion:reduce){.ap-show-songs button{transition:none}}
+.ap-flags{display:grid;gap:6px}
+.ap-flags h3{font-size:17px;font-weight:700}
+.ap-flags ul{display:grid;margin:6px 0 0;padding:0;list-style:none}
+.ap-flags li{display:grid;grid-template-columns:minmax(260px,420px) minmax(0,1fr);gap:12px 20px;align-items:start;padding:14px 0;border-top:1px solid var(--ap-line)}
+.ap-flags li>div{display:grid;gap:10px;font-size:14px;line-height:1.5}
+@media(max-width:760px){.ap-flags li{grid-template-columns:1fr}}

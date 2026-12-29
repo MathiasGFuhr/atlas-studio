@@ -11,7 +11,7 @@ import { previewNeuralMemories } from './previewNeuralMemories'
 import { runReleaseAi } from '../production/releaseAi'
 import { DEFAULT_FIX, FRAME_PROBLEMS, type FrameFlag, type FrameLookalikes, type FrameProblem, type PreviewImageReview } from '../../../shared/atlasPreview/imageReview'
 import { displayImage, type PreviewAiProvider, type PreviewProject, type PreviewReference, type PreviewReferenceJob, type PreviewScene } from '../../../shared/atlasPreview/contracts'
-import { sceneCamera } from '../../../shared/atlasPreview/shotAngles'
+import { angleSurroundings, sceneAngle, sceneCamera, SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { projectEntities } from '../../../shared/atlasPreview/stageGeometry'
 import { tellsStory } from '../../../shared/atlasPreview/presentations'
 import { isReferenceDependentStale, replaceSupersededReferences } from '../../../shared/atlasPreview/referenceConsistency'
@@ -162,10 +162,15 @@ function framePositions(p: PreviewProject, scene: PreviewScene): string {
   if (!['singer', 'band'].includes(scene.track) || tellsStory(p.automation?.config.presentation)) return ''
   const layout = p.layouts.find((l) => l.id === scene.layoutId), camera = layout && sceneCamera(layout, scene)
   if (!layout || !camera) return ''
-  return projectEntities(layout, camera)
+  const angle = sceneAngle(layout, scene)
+  const asked = angle && SHOT_ANGLES[angle].special && scene.track === 'singer'
+    ? `câmera de propósito ${SHOT_ANGLES[angle].label}: ${angleSurroundings(angle, false, layout.entities.some((e) => e.kind === 'musician'), layout.entities.some((e) => e.kind === 'audience'))} Isto foi pedido e não é defeito; o rosto e a boca precisam estar visíveis` : ''
+  if (angle === 'edge') return asked
+  const places = projectEntities(layout, camera)
     .filter((e) => ['singer', 'musician'].includes(e.entity.kind) && e.base.x >= 0 && e.base.x <= 1)
     .sort((a, b) => a.base.x - b.base.x)
     .map((e) => `${e.entity.name} a ${Math.round(e.base.x * 100)}% da esquerda`).join('; ')
+  return [asked, places].filter(Boolean).join('; ')
 }
 
 function reviewFrames(p: PreviewProject, scenes: readonly PreviewScene[]): ReviewFrame[] {

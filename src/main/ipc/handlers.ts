@@ -239,6 +239,7 @@ import { registerFlowStudioHandlers } from './flowStudioHandlers'
 import { registerAiStudioHandlers } from './aiStudioHandlers'
 import { registerNeuralHandlers } from './neuralHandlers'
 import { registerAtlasPreviewHandlers } from './atlasPreviewHandlers'
+import { registerAtlasPreviewShowHandlers } from './atlasPreviewShowHandlers'
 import { registerLiveDirectorHandlers } from './liveDirectorHandlers'
 import { registerCompilationHandlers } from './compilationHandlers'
 import { isLiveDirectorManagedProject } from '../services/liveDirector/LiveDirectorService'
@@ -2245,6 +2246,7 @@ export function registerIpcHandlers(deps: {
     runtimeManager,
     antigravityService,
   })
+  registerAtlasPreviewShowHandlers({ claudeService, codexService, runtimeManager, antigravityService })
   registerLiveDirectorHandlers({
     claudeService,
     codexService,

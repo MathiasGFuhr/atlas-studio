@@ -5,6 +5,8 @@ import type { NeuralProductionProject, NeuralProductionProjectQuery, NeuralProdu
 import type { NeuralCheckAllResult, NeuralMissionEndInput, NeuralMissionStartInput, NeuralMissionView, NeuralUnresolvedList } from '../shared/neural/missions'
 import type { NeuralCapabilityCatalog } from '../shared/neural/capabilityCatalog'
 import type { PreviewCatalog, PreviewProject, PreviewEdit, PreviewReference, PreviewAutomaticConfig, PreviewReferenceRegenerateInput } from '../shared/atlasPreview/contracts'
+import type { PreviewShowView } from '../shared/atlasPreview/show'
+import type { ComfyBuiltInPreset } from '../shared/comfyWorkflows'
 import type { PreviewAiChatSnapshot, PreviewAiSendInput, PreviewAiSendResult } from '../shared/atlasPreview/chat'
 import type { NeuralChatQuery, NeuralChatSaveMemoryInput, NeuralChatSaveMemoryResult, NeuralChatSendInput, NeuralChatSendResult, NeuralChatSnapshot, NeuralCinematographyMetricsSnapshot, NeuralCinematographyPlanInput, NeuralCinematographyPlanResult, NeuralDecisionFeedbackInput, NeuralDecisionFeedbackResult, NeuralObsidianExportInput, NeuralObsidianExportResult, NeuralObsidianImportInput, NeuralObsidianImportResult, NeuralSaveCinematographyInput, NeuralVisualStudyInput, NeuralVisualStudyResult, NeuralWebResearchQuery, NeuralWebResearchRequest, NeuralWebResearchSnapshot, NeuralWebBudgetInput, NeuralWebCandidateInput, NeuralSetEnabledInput, NeuralSetContinuityInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralVisionInspectionInput, NeuralVisionInspection, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
 import type { NeuralActionAccessQuery, NeuralActionAccess, NeuralSetActionAccessInput, NeuralActionProject, NeuralActionProjectQuery, NeuralActionClips, NeuralProposeLockActionInput, NeuralProposeEditorPackageInput, NeuralUndoEditorActionInput, NeuralProposeEditorActionInput, NeuralConfirmLockActionInput, NeuralReconcileLockActionInput, NeuralLockActionView } from '../shared/neural/contracts'
@@ -732,6 +734,23 @@ const api = {
       ipcRenderer.invoke(IPC.neural.exportObsidianMarkdown, input) as Promise<NeuralObsidianExportResult>,
     importObsidianMarkdown: (input: NeuralObsidianImportInput) =>
       ipcRenderer.invoke(IPC.neural.importObsidianMarkdown, input) as Promise<NeuralObsidianImportResult>,
+  },
+  atlasPreviewShows: {
+    list: () => ipcRenderer.invoke(IPC.atlasPreviewShows.list) as Promise<PreviewShowView[]>,
+    create: (input: { name: string; songs: { projectId: string; trackId: string }[]; secondaryChannelId: string | null }) => ipcRenderer.invoke(IPC.atlasPreviewShows.create, input) as Promise<PreviewShowView>,
+    get: (id: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.get, id) as Promise<PreviewShowView>,
+    reorder: (id: string, songs: string[]) => ipcRenderer.invoke(IPC.atlasPreviewShows.reorder, id, songs) as Promise<PreviewShowView>,
+    start: (id: string, revision: number, config: PreviewAutomaticConfig, paid: boolean, consent: boolean) => ipcRenderer.invoke(IPC.atlasPreviewShows.start, id, revision, config, paid, consent) as Promise<PreviewShowView>,
+    pauseImages: (id: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.pauseImages, id) as Promise<PreviewShowView>,
+    resumeImages: (id: string, paid: boolean, consent: boolean) => ipcRenderer.invoke(IPC.atlasPreviewShows.resumeImages, id, paid, consent) as Promise<PreviewShowView>,
+    applyVisual: (id: string, previewId: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.applyVisual, id, previewId) as Promise<PreviewProject>,
+    startProof: (id: string, confirmed: boolean, preset?: ComfyBuiltInPreset) => ipcRenderer.invoke(IPC.atlasPreviewShows.startProof, id, confirmed, preset) as Promise<PreviewShowView>,
+    approveProof: (id: string, preset: ComfyBuiltInPreset) => ipcRenderer.invoke(IPC.atlasPreviewShows.approveProof, id, preset) as Promise<PreviewShowView>,
+    startVideos: (id: string, confirmed: boolean) => ipcRenderer.invoke(IPC.atlasPreviewShows.startVideos, id, confirmed) as Promise<PreviewShowView>,
+    pauseVideos: (id: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.pauseVideos, id) as Promise<PreviewShowView>,
+    acceptVideo: (id: string, previewId: string, sceneId: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.acceptVideo, id, previewId, sceneId) as Promise<PreviewShowView>,
+    assemble: (id: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.assemble, id) as Promise<{ editorProjectId: string }>,
+    remove: (id: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.remove, id) as Promise<void>,
   },
   atlasPreview: {
     catalog: () => ipcRenderer.invoke(IPC.atlasPreview.catalog) as Promise<PreviewCatalog>,

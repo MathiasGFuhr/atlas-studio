@@ -175,6 +175,14 @@ function playing(name: string): Playing | null {
   }
 }
 
+/** O que se mexe em volta do cantor nos ângulos novos, sempre longe da boca. */
+const AROUND: Partial<Record<NonNullable<PreviewScene['angle']>, string>> = {
+  through: 'The soft foreground shape stays along its edge of the picture, clear of the face.',
+  turned: "The singer keeps the face turned to this side from the first second to the last, and everything beyond moves softly.",
+  crowd: "The soft raised hands and phones along the bottom edge sway with the music and stay below the singer's face.",
+  edge: "The hands of the front row reach up and sway gently, always below the singer's face.",
+}
+
 /** Texto do vídeo que vai para o ComfyUI: o quadro (no canto), a atuação guiada pelo áudio, a cena e o que se mantém. Só frases afirmativas. */
 export function buildPreviewComfyPrompt(p: PreviewProject, s: PreviewScene, preset?: string): string {
   const [subject, pool]: [string, CameraMove[]?] = beatStage(s) ? ['the stage', ['slide', 'rise']] : crowdSinging(s) ? ['the audience', ['slide', 'float', 'handheld']] : s.track === 'band' ? ['the musician'] : ['the subject']
@@ -211,7 +219,7 @@ export function buildPreviewComfyPrompt(p: PreviewProject, s: PreviewScene, pres
     const many = mode === 'duet', who = many ? 'the singers' : 'the singer'
     return join(
       `One continuous take that starts on the supplied opening frame, filmed by a camera that is always gently moving. ${many ? 'The singers stay' : 'The singer stays'} the same size in the picture from the first second to the last, with the same space around ${many ? 'their' : 'the'} head and shoulders and the same place behind. Same face, hair and clothes as the opening frame throughout.`,
-      act, singerDirection(p, s, who), FRAME, REAL_FOOTAGE,
+      act, singerDirection(p, s, who), (s.angle && AROUND[s.angle]) ?? '', FRAME, REAL_FOOTAGE,
     )
   }
   return join(

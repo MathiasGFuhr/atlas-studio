@@ -91,7 +91,7 @@ export function normalizeStageLayout(layout: StageLayout): StageLayout {
 }
 
 /** De onde a câmera filma o cantor ou o músico. A posição, a altura e a lente de cada um ficam em shotAngles.ts. */
-export const ShotAngleSchema = z.enum(['long', 'left', 'right', 'profile', 'medium', 'low', 'detail'])
+export const ShotAngleSchema = z.enum(['long', 'left', 'right', 'profile', 'medium', 'low', 'detail', 'high', 'through', 'floor', 'backlight', 'turned', 'crowd', 'edge'])
 export const MotionSegmentSchema = z.object({ start: z.number().finite().min(0), end: z.number().finite().positive(), camera: z.string().max(200), action: z.string().max(1000) }).strict()
 export const SceneDraftSchema = z.object({
   track: PreviewTrackSchema, title: z.string().trim().min(1).max(160),
@@ -202,6 +202,8 @@ export interface PreviewAutomation {
   /** Quantas cenas a IA escreveu; ausente em produções anteriores a isso. */
   direction?: {total:number;written:number;writing?:boolean;provider?:string;memories?:number};
   imageReview?: PreviewAutoReview;
+  /** Música de um show: qual versão do visual da principal está em uso, por item. */
+  showVisual?: Record<string, string>;
 }
 /** Com as referências prontas, a IA já pode mudar cenas: a criação automática lê o plano de novo a cada envio. */
 export const automationBlocksAiEdits = (a: PreviewAutomation|undefined) => !!a && a.status!=='review' && a.phase!=='frames'
@@ -229,6 +231,8 @@ export interface PreviewProject {
   automation?: PreviewAutomation; sourceChannelId?: string|null;
   /** Segundo cantor escolhido ao criar a montagem. */
   secondaryChannelId?: string|null;
+  /** Música de um show: divide o visual com as outras e é montada junto com elas. */
+  showId?: string;
   approvedRevision: number|null; flowProjectId: string|null; flowBatchId: string|null; createdAt: string; updatedAt: string
 }
 /** Projeto criado pela música tem o nome dela: não repete. */
@@ -246,7 +250,7 @@ export interface PreviewCatalogSource {
 }
 export interface PreviewCatalogItem
   extends Pick<PreviewProject, 'id' | 'name' | 'channelName' | 'duration' | 'updatedAt' | 'approvedRevision'> {
-  sourceProjectId?: string; sourceChannelId?: string | null; mode?: PreviewProject['mode'];
+  sourceProjectId?: string; sourceChannelId?: string | null; mode?: PreviewProject['mode']; showId?: string
   sceneCount?: number; readySceneCount?: number; coverUrl?: string | null; automationRunning?: boolean
   /** Presente só enquanto há vídeos desta montagem sendo gerados. */
   videoRun?: { ready: number; total: number }

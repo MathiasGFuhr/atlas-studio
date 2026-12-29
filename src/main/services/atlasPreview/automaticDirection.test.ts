@@ -416,3 +416,19 @@ describe('escolha do editor junto da escuta e do tipo de clipe', () => {
     }
   })
 })
+
+describe('ângulos novos na montagem', () => {
+  const song = ['Verso', 'Verso', 'Refrão', 'Refrão', 'Verso', 'Refrão', 'Verso', 'Refrão', 'Refrão']
+  const sungAngles = (patch: Partial<PreviewAutomaticConfig>) => scenes(song, patch).filter((s) => s.track === 'singer').sort((a, b) => a.start - b.start)
+  it('show e DVD com plateia usam as câmeras de show; os outros clipes, só as que servem a eles', () => {
+    for (const presentation of ['show', 'dvd'] as const) {
+      const list = sungAngles({ presentation, audience: true })
+      expect(list.at(-1)!.angle).toBe('turned'); expect(list.at(-1)!.imagePrompt).toMatch(/microphone held in one hand/); expect(list.at(-1)!.imagePrompt).not.toContain('at their exact microphone')
+      expect(['backlight', 'crowd', 'through']).toContain(list[0]!.angle)
+    }
+    for (const patch of [{ presentation: 'clip' }, { presentation: 'studio', audience: false }, { presentation: 'show', audience: false }] as const) {
+      const list = sungAngles(patch).map((s) => s.angle)
+      expect(list.some((a) => a && SHOT_ANGLES[a].special)).toBe(true); expect(list).not.toContain('crowd'); expect(list).not.toContain('edge')
+    }
+  })
+})
