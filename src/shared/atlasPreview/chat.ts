@@ -253,6 +253,7 @@ export const PreviewAiActionSchema = z.discriminatedUnion('kind', [
     key: z.string().trim().min(1).max(64),
     prompt: z.string().trim().min(1).max(8000).optional(),
     adjustment: z.string().trim().min(1).max(1500).optional(),
+    includeDependents: z.boolean().optional(),
     requestRegenerate: z.boolean().optional(),
   }),
   z.object({
@@ -315,6 +316,12 @@ export interface PreviewAiChatSceneRef {
   end: number
 }
 
+/** Referência visual que estava em foco quando a mensagem foi enviada. */
+export interface PreviewAiChatReferenceRef {
+  key: string
+  title: string
+}
+
 export interface PreviewAiChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -323,6 +330,7 @@ export interface PreviewAiChatMessage {
   provider?: PreviewAiProvider
   voiceAudio?: VoiceAudioMeta
   scene?: PreviewAiChatSceneRef
+  reference?: PreviewAiChatReferenceRef
   actions?: PreviewAiAppliedAction[]
   recommendedGenerateSceneIds?: string[]
   recommendedRegenerateRefKeys?: string[]
@@ -343,6 +351,8 @@ export const PreviewAiSendInputSchema = z.object({
   provider: PreviewAiProviderSchema.nullable().optional(),
   playheadSec: z.number().finite().min(0).nullable().optional(),
   selectedSceneId: z.string().trim().min(1).max(128).nullable().optional(),
+  selectedReferenceKey: z.string().trim().min(1).max(64).nullable().optional(),
+  surface: z.enum(['visual', 'scenes']).optional(),
   voiceAudio: VoiceAudioMetaSchema.nullable().optional(),
 }).strict()
 

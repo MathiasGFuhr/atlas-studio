@@ -18,14 +18,14 @@ vi.mock('../services/atlasPreview/AtlasPreviewService', () => ({
   catalogPreview: spies.service, createPreview: spies.create, deletePreview: spies.remove, setPreviewSceneWriter: vi.fn(), setPreviewImageReviewer: vi.fn(), syncPreview: spies.service,
   patchPreview: spies.service, importPreviewReference: spies.service, seedMusicCuts: spies.service,
   previewGuide: spies.service, previewWaveform: spies.service, generatePreviewImages: spies.service,
-  startAutomaticPreview: spies.service, pauseAutomaticPreview: spies.service, resumeAutomaticPreview: spies.service, finishAutomaticPreview: spies.service,
+  startAutomaticPreview: spies.service, pauseAutomaticPreview: spies.service, resumeAutomaticPreview: spies.service, finishAutomaticPreview: spies.service, resetAutomaticToIdea: spies.service,
   regenerateAutomaticReference: spies.service, selectAutomaticReferenceVersion: spies.service, importAutomaticReference: spies.service, reconcilePreviewFlow: spies.service, readPreviewPlan: vi.fn(() => ({ sourceProjectId: 'p1' })),
 }))
 vi.mock('../services/atlasPreview/previewImageReview', () => ({ createPreviewImageReviewer: vi.fn(), reviewPreviewImages: spies.service }))
 vi.mock('../services/atlasPreview/AtlasPreviewChatService', () => ({
   getPreviewChat: spies.service, sendPreviewChat: spies.service, clearPreviewChat: spies.service,
 }))
-vi.mock('../services/atlasPreview/previewConceptService', () => ({ getPreviewConcept: spies.service, savePreviewConcept: spies.service, askPreviewConcept: spies.service, assertPreviewConceptIdle: spies.service }))
+vi.mock('../services/atlasPreview/previewConceptService', () => ({ getPreviewConcept: spies.service, savePreviewConcept: spies.service, askPreviewConcept: spies.service, assertPreviewConceptIdle: spies.service, clearPreviewConceptError: spies.service }))
 vi.mock('../services/atlasPreview/previewVoiceService', () => ({ getPreviewVoices: spies.service, savePreviewVoices: spies.service, startManualVoices: spies.service, allTogether: spies.service, listenPreviewVoices: spies.listen, cancelPreviewVoices: spies.cancel }))
 vi.mock('../services/atlasPreview/AtlasPreviewVideoProductionService', () => ({getPreviewVideos:spies.service,preparePreviewVideos:spies.service,controlPreviewVideos:spies.service,onPreviewDelivered:vi.fn(),withPreviewVideoActivity:(catalog:unknown)=>catalog}))
 import { registerAtlasPreviewHandlers } from './atlasPreviewHandlers'
@@ -36,9 +36,9 @@ describe('Atlas Preview – registro de todos os IPCs liberados para todos os us
     spies.handlers.clear()
     registerAtlasPreviewHandlers()
   })
-  it('registra todos os 34 canais do Atlas Preview e valida IDs com segurança', async () => {
+  it('registra todos os 35 canais do Atlas Preview e valida IDs com segurança', async () => {
     const channels = Object.values(IPC.atlasPreview)
-    expect(channels).toHaveLength(34)
+    expect(channels).toHaveLength(35)
     expect([...spies.handlers.keys()].sort()).toEqual([...channels].sort())
     await expect(spies.handlers.get(IPC.atlasPreview.get)!(null, '../fora')).rejects.toThrow()
     expect(spies.service).not.toHaveBeenCalled()

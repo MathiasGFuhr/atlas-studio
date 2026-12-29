@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react'
-import { Check, Image, Loader2, Map as MapIcon, Pause, Play, RefreshCw, Upload } from 'lucide-react'
+import { Check, Image, Loader2, Map as MapIcon, MessageSquare, Pause, Play, RefreshCw, Upload } from 'lucide-react'
 import { automationRunning, dependentReferenceJobs, displayImage, type PreviewProject, type PreviewReference, type PreviewReferenceJob, type PreviewReferenceRegenerateInput } from '../../../shared/atlasPreview/contracts'
 import { isReferenceDependentStale, staleDependentReferenceJobs } from '../../../shared/atlasPreview/referenceConsistency'
+import type { PlaybackStore } from '../../lib/editor/playbackStore'
 import { Modal } from '../Modal'
 import { Button, Field, thumbUrl } from './controls'
 import { getAtlasApi } from '../../lib/api'
@@ -9,6 +10,8 @@ import { applyVisualToAll } from './showView'
 import type { ShowSongContext } from './useShow'
 import { uncertainImages, uncertainNames, uncertainTitle, type PreviewStep } from './previewSteps'
 import { StepAction } from './StepHeader'
+import { PreviewAiChatPanel } from './PreviewAiChatPanel'
+import type { PreviewAiChatSession } from './usePreviewAiChat'
 
 const statuses={waiting:'Aguardando a vez',queued:'Na fila',running:'Criando…',ready:'Pronta',failed:'Falhou',uncertain:'Conferir no Flow'}
 function directionText(d:NonNullable<NonNullable<PreviewProject['automation']>['direction']>):string{
@@ -56,8 +59,10 @@ function visualText(p:PreviewProject,fixed=false):string{
   if(a.status==='frames')return 'As cenas já estão sendo criadas a partir dele. '+look
   return look
 }
-export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,onResume,onFinish,onReconcile,onRegenerateReference,onSelectReferenceVersion,onImportReference,onStep,show,onVisualApplied}:{
+export function VisualStep({p,busy,slot,modelField,aiPicker,chat,store,selectedRefKey,onSelectRefKey,videoRunning,onFocusScene,onGenerateScenes,onRegenerateReferenceFromChat,onOpenStage,onPause,onResume,onFinish,onReconcile,onRegenerateReference,onSelectReferenceVersion,onImportReference,onStep,show,onVisualApplied}:{
   p:PreviewProject;busy:boolean;slot:HTMLElement|null;modelField:ReactNode;aiPicker?:ReactNode
+  chat?:PreviewAiChatSession;store?:PlaybackStore;selectedRefKey?:string|null;onSelectRefKey?:(key:string|null)=>void;videoRunning?:boolean
+  onFocusScene?:(sceneId:string|undefined,startSec:number|undefined)=>void;onGenerateScenes?:(sceneIds:string[])=>void;onRegenerateReferenceFromChat?:(key:string)=>void
   onOpenStage:()=>void;onPause:()=>void;onResume:()=>void;onFinish:()=>void
   onReconcile:(confirmResetUnverified:boolean)=>Promise<unknown>|void
   onRegenerateReference:(input:PreviewReferenceRegenerateInput)=>Promise<unknown>|void
@@ -71,6 +76,7 @@ export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,
   const [modalKey,setModalKey]=useState<string|null>(null)
   const [previewRefId,setPreviewRefId]=useState<string|null>(null)
   const [regenMode,setRegenMode]=useState(false)
+  const [chatFocusSignal,setChatFocusSignal]=useState(0)
   // O texto fica guardado por referência: fechar a janela ou uma recusa do Flow não apaga o que foi escrito.
   const [regenTexts,setRegenTexts]=useState<Record<string,{adjustment:string;prompt:string|null}>>({})
   const [includeDependents,setIncludeDependents]=useState(true)
@@ -79,6 +85,7 @@ export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,
   const scenesBusy=p.scenes.some(s=>['queued','running','uncertain'].includes(s.generation?.status??''))
   const uncertainItems=uncertainImages(p)
   const activeJob=modalKey&&a?a.references.find(j=>j.key===modalKey)??null:null
+  const selectedReference=selectedRefKey&&a?a.references.find(j=>j.key===selectedRefKey):undefined
   const regenText=activeJob?regenTexts[activeJob.key]:undefined
   const adjustment=regenText?.adjustment??'',customPrompt=regenText?.prompt??activeJob?.prompt??''
   const setRegenText=(patch:Partial<{adjustment:string;prompt:string|null}>)=>{if(modalKey)setRegenTexts(all=>({...all,[modalKey]:{...(all[modalKey]??{adjustment:'',prompt:null}),...patch}}))}
@@ -87,9 +94,15 @@ export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,
   const affectedDependents=activeJob&&a?dependentReferenceJobs(a.references,activeJob.key).filter(d=>d.status!=='waiting'||d.referenceId||d.flowSceneId):[]
 
   const fixed=!!show&&!show.isLead
+  const showChat=!fixed&&Boolean(chat&&store)
   const outdated=show?.isLead?show.view.songs.filter(s=>s.staleVisual):show?.song.staleVisual?[show.song]:[]
   const useVisual=()=>void show!.act(()=>applyVisualToAll(outdated,async id=>{const next=await getAtlasApi().atlasPreviewShows.applyVisual(show!.view.show.id,id);if(id===p.id)onVisualApplied?.(next)}))
   const lockReason=fixed?`Para trocar, abra "${show.leadName}"`:busy?'Aguarde a operação atual':a?.phase==='analyzing'?'Aguarde a análise da música':activeJob&&['queued','running','uncertain'].includes(activeJob.status)?'Aguarde esta imagem terminar':scenesBusy?'Para trocar, pause e espere as cenas em andamento':''
+
+  function focusReferenceForChat(key:string){
+    onSelectRefKey?.(key)
+    setChatFocusSignal(n=>n+1)
+  }
 
   function openReference(job:PreviewReferenceJob){
     const versions=jobVersions(job,p.references)
@@ -137,14 +150,25 @@ export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,
     const working=['queued','running'].includes(j.status)
     const stale=staleKeys.has(j.key)
     const label=j.pendingRegenerate?'Será refeita ao concluir':stale?'Desatualizada':j.status==='ready'?'':statuses[j.status]
-    return <button type="button" key={j.key} className={'ap-visual-card'+(big&&index===0?' ap-visual-main':'')+(ref&&(j.status!=='ready'||stale)?' ap-visual-redo':'')} aria-label={`Abrir ${j.title}${label?`, ${label}`:''}`} onClick={()=>openReference(j)}>
-      {ref?<img src={thumbUrl(ref.url,big&&index===0?1080:360)} alt=""/>:<span className="ap-visual-blank">{working?<Loader2 size={24} className="ap-spin"/>:<Image size={24}/>}</span>}
-      <span className="ap-visual-name">{j.title}{label&&<small className={j.status==='failed'||stale?'ap-bad':undefined}>{working&&ref&&<Loader2 size={12} className="ap-spin"/>} {label}</small>}</span>
-    </button>
+    const focused=showChat&&selectedReference?.key===j.key
+    return <div key={j.key} className={'ap-visual-card'+(big&&index===0?' ap-visual-main':'')+(ref&&(j.status!=='ready'||stale)?' ap-visual-redo':'')+(focused?' ap-visual-selected':'')}>
+      <button type="button" className="ap-visual-open" aria-label={`Abrir ${j.title}${label?`, ${label}`:''}`} onClick={()=>openReference(j)}>
+        {ref?<img src={thumbUrl(ref.url,big&&index===0?1080:360)} alt=""/>:<span className="ap-visual-blank">{working?<Loader2 size={24} className="ap-spin"/>:<Image size={24}/>}</span>}
+        <span className="ap-visual-name">{j.title}{label&&<small className={j.status==='failed'||stale?'ap-bad':undefined}>{working&&ref&&<Loader2 size={12} className="ap-spin"/>} {label}</small>}</span>
+      </button>
+      {showChat&&<button type="button" className={'ap-visual-chat-btn'+(focused?' active':'')} aria-pressed={focused} aria-label={`Falar com a IA sobre ${j.title}`} title={`Falar com a IA sobre ${j.title}`} onClick={()=>focusReferenceForChat(j.key)}><MessageSquare size={14}/></button>}
+    </div>
   }
+  const visualReadOnlyReason=a.phase==='analyzing'?'Aguarde a análise da música terminar para alterar referências pelo chat.':videoRunning?'Os vídeos estão sendo gerados. A IA responde, mas só altera referências depois que terminarem.':scenesBusy?'Há cenas sendo geradas agora. Pause ou espere terminar para trocar uma referência.':undefined
+  const refGenerateDisabled=busy||Boolean(videoRunning)||scenesBusy||a.phase==='analyzing'
+  const introToolbar=fixed?(aiPicker||stopped):stopped
+  const gallery=<>
+    {people.length>0&&<div className="ap-visual-grid">{people.map((j,i)=>card(j,i,true))}</div>}
+    {angles.length>0&&<><h3 className="ap-visual-heading">Ângulos do palco</h3><div className="ap-visual-angles">{angles.map((j,i)=>card(j,i,false))}</div></>}
+  </>
   return <>
     <StepAction slot={slot}>{running&&<Button secondary disabled={busy} title="Impede novos envios; o que já foi enviado pode terminar" onClick={onPause}><Pause size={15}/> Pausar</Button>}{stopped?<Button disabled={busy} onClick={onResume}><Play size={15}/> Continuar</Button>:<Button onClick={()=>onStep('scenes')}>Ver as cenas</Button>}</StepAction>
-    <div className="ap-step-intro"><div><h2>{visualTitle(p)}</h2><p>{visualText(p,fixed)}</p></div>{(aiPicker||stopped)&&<div className="ap-stage-toolbar">{aiPicker}{stopped&&<Button secondary disabled={busy} onClick={onFinish}>Encerrar e editar à mão</Button>}</div>}</div>
+    <div className="ap-step-intro"><div><h2>{visualTitle(p)}</h2><p>{visualText(p,fixed)}</p></div>{introToolbar&&<div className="ap-stage-toolbar">{fixed&&aiPicker}{stopped&&<Button secondary disabled={busy} onClick={onFinish}>Encerrar e editar à mão</Button>}</div>}</div>
     {a.status!=='review'&&<div className="ap-visual-progress"><div><span>Visual: {refsReady} de {a.references.length}</span><progress aria-label="Imagens do visual prontas" max={Math.max(1,a.references.length)} value={refsReady}/></div><div><span>Cenas: {ready} de {p.scenes.length}</span><progress aria-label="Cenas prontas" max={Math.max(1,p.scenes.length)} value={ready}/></div></div>}
     {fixed&&<div className="ap-tip"><p>O visual é o mesmo do show inteiro. Trocas são feitas em "{show.leadName}".</p><Button secondary onClick={show.openLead}>Abrir essa música</Button></div>}
     {outdated.length>0&&show&&<div className="ap-notice-line" role="status"><p><strong>{fixed?'O visual do show mudou.':outdated.length===1?`"${outdated[0].name}" ainda usa o visual anterior.`:`${outdated.length} músicas ainda usam o visual anterior.`}</strong> As cenas prontas e as travadas não são refeitas sozinhas.</p><Button secondary disabled={busy||show.busy} onClick={useVisual}>{fixed?'Usar o visual novo':'Usar este visual nas outras músicas'}</Button></div>}
@@ -153,8 +177,32 @@ export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,
     {!running&&reviewNotes(p).map(n=><div key={n.key} className="ap-notice-line" role="status"><p><strong>{n.title}.</strong> {n.note}</p><Button secondary aria-label={`Ver ${n.title}`} onClick={()=>{const job=a.references.find(j=>j.key===n.key);if(job)openReference(job)}}>Ver imagem</Button></div>)}
     {a.imageReview?.skipped?.references&&<p className="ap-hint" role="status">O visual seguiu sem a conferência da IA: {a.imageReview.skipped.references}</p>}
     {uncertainItems.length>0&&<div className="ap-notice-line" role="region" aria-label="Imagens sem confirmação"><p><strong>{uncertainTitle(uncertainItems.length)}.</strong> {uncertainNames(uncertainItems)}{uncertainItems[0]?.detail?` · ${uncertainItems[0].detail}`:''}</p><div className="ap-stage-toolbar"><Button secondary disabled={busy} onClick={()=>void onReconcile(false)}><RefreshCw size={14}/> Conferir no Flow</Button><Button secondary disabled={busy} onClick={()=>void onReconcile(true)}>Já conferi, liberar</Button></div></div>}
-    {people.length>0&&<div className="ap-visual-grid">{people.map((j,i)=>card(j,i,true))}</div>}
-    {angles.length>0&&<><h3 className="ap-visual-heading">Ângulos do palco</h3><div className="ap-visual-angles">{angles.map((j,i)=>card(j,i,false))}</div></>}
+    {showChat&&chat&&store
+      ?<div className="ap-visual-layout">
+        <div className="ap-visual-gallery">{gallery}</div>
+        <aside className="ap-side ap-chat-panel ap-visual-chat" aria-label="Conversa com a IA sobre o visual">
+          <div className="ap-side-head"><h2>Conversa com a IA</h2></div>
+          <PreviewAiChatPanel
+            chat={chat}
+            project={p}
+            store={store}
+            surface="visual"
+            selectedReference={selectedReference}
+            focusSignal={chatFocusSignal}
+            disabled={busy}
+            generateDisabled={busy||Boolean(videoRunning)||a.status!=='review'&&a.phase!=='frames'}
+            referenceGenerateDisabled={refGenerateDisabled}
+            readOnlyReason={visualReadOnlyReason}
+            onFocusScene={(sceneId,startSec)=>onFocusScene?.(sceneId,startSec)}
+            onClearScene={()=>{}}
+            onSelectReference={key=>onSelectRefKey?.(key)}
+            onClearReference={()=>onSelectRefKey?.(null)}
+            onGenerateScenes={ids=>onGenerateScenes?.(ids)}
+            onRegenerateReference={onRegenerateReferenceFromChat}
+          />
+        </aside>
+      </div>
+      :gallery}
     <footer className="ap-step-footer"><span>{refsReady} de {a.references.length} imagens prontas{a.direction?` · ${directionText(a.direction)}`:''}</span>
       <Button secondary onClick={onOpenStage}><MapIcon size={15}/> Palco e câmeras</Button>
       <details className="ap-more"><summary>Opções avançadas</summary><div>{modelField}</div></details>
@@ -164,6 +212,7 @@ export function VisualStep({p,busy,slot,modelField,aiPicker,onOpenStage,onPause,
           <div className="ap-panel-head">
             <p>{activeJob.pendingRegenerate?'Será refeita ao concluir':isReferenceDependentStale(a.references,activeJob)?'Desatualizada — feita com versão anterior':statuses[activeJob.status]}{lockReason?` · ${lockReason}`:''}</p>
             <div className="ap-stage-toolbar">
+              {showChat&&<Button secondary onClick={()=>{const key=activeJob.key;setModalKey(null);focusReferenceForChat(key)}}><MessageSquare size={14}/> Pedir mudança à IA</Button>}
               <Button secondary disabled={!!lockReason} onClick={()=>void importFromPc(activeJob.key)}><Upload size={14}/> Usar uma foto do computador</Button>
               {!regenMode&&<Button secondary disabled={!!lockReason} onClick={()=>setRegenMode(true)}><RefreshCw size={14}/> Criar outra</Button>}
             </div>

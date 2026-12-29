@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { PreviewProject, PreviewScene } from '../../../shared/atlasPreview/contracts'
 import type { PreviewAiChatMessage } from '../../../shared/atlasPreview/chat'
-import { lastSceneAsk, lastSceneReply, revisionWhenSceneFree, sceneRequestPhase } from './sceneRequest'
+import { lastSceneAsk, lastSceneReply, revisionWhenSceneFree, revisionWhenTargetFree, sceneRequestPhase } from './sceneRequest'
 
 const scene = (over: Partial<PreviewScene> = {}): PreviewScene =>
   ({ id: 's', inputRevision: 1, chosenImageId: 'i', images: [{ id: 'i', inputRevision: 1, createdAt: '2026-12-25T10:00:00Z' }], ...over }) as unknown as PreviewScene
@@ -59,5 +59,13 @@ describe('pedido de mudança da cena', () => {
     expect(lastSceneAsk(chat, [], 's')).toBe('banda de frente')
     expect(lastSceneAsk(chat, [{ sceneId: 's', text: 'mais perto' }, { sceneId: 'outra', text: 'x' }], 's')).toBe('mais perto')
     expect(lastSceneAsk(chat, [], 'nova')).toBeNull()
+  })
+
+  it('novo pedido na mesma referência do Visual espera ela terminar e usa a revisão nova', async () => {
+    const project = (revision: number, status: string) =>
+      ({ revision, scenes: [], automation: { references: [{ key: 'singer', status }] } }) as unknown as PreviewProject
+    const load = vi.fn().mockResolvedValueOnce(project(2, 'running')).mockResolvedValue(project(3, 'ready'))
+    expect(await revisionWhenTargetFree(load, { sceneId: null, referenceKey: 'singer' }, 1)).toBe(3)
+    expect(load).toHaveBeenCalledTimes(2)
   })
 })

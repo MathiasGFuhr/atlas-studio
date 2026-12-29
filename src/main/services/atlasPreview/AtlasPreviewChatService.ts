@@ -60,9 +60,11 @@ import {
   shotsFromOtherPreviews,
   getPreviewProjectDir,
   patchPreview,
+  regenerateAutomaticReference,
   seedMusicCuts,
   selectAutomaticReferenceVersion,
   syncPreview,
+  updateAutomaticReferencePrompt,
 } from './AtlasPreviewService'
 import {
   controlPreviewVideos,
@@ -1801,6 +1803,7 @@ const ASYNC_OR_EXTERNAL_KINDS = new Set<PreviewAiAction['kind']>([
   'approve_displayed_frames',
   'repair_short_gaps',
   'approve_montage',
+  'update_reference_prompt',
   'select_reference_version',
   'set_comfy_settings',
   'prepare_video_production',
@@ -1827,11 +1830,14 @@ export async function sendPreviewChat(
   deps: PreviewChatRuntimeDeps = {},
 ): Promise<PreviewAiSendResult> {
   const currentProject = syncPreview(input.previewId)
-  // Pedido de uma cena vale sobre a montagem de agora: outros pedidos podem ter respondido antes deste sair.
+  // Pedido de uma cena ou referência vale sobre a montagem de agora: outros pedidos podem ter respondido antes deste sair.
   if (input.selectedSceneId && !currentProject.scenes.some((s) => s.id === input.selectedSceneId)) {
     throw new Error('A cena deste pedido não existe mais.')
   }
-  if (!input.selectedSceneId && currentProject.revision !== input.revision) {
+  if (input.selectedReferenceKey && !currentProject.automation?.references.some((r) => r.key === input.selectedReferenceKey)) {
+    throw new Error('A referência deste pedido não existe mais.')
+  }
+  if (!input.selectedSceneId && !input.selectedReferenceKey && currentProject.revision !== input.revision) {
     throw new Error('A montagem mudou antes do envio. Tente novamente.')
   }
   const providers = listPreviewAiProviders(deps)
@@ -1854,6 +1860,9 @@ export async function sendPreviewChat(
   const targetScene = input.selectedSceneId
     ? currentProject.scenes.find((s) => s.id === input.selectedSceneId)
     : undefined
+  const targetReference = input.selectedReferenceKey
+    ? currentProject.automation?.references.find((r) => r.key === input.selectedReferenceKey)
+    : undefined
   const userMessage: PreviewAiChatMessage = {
     id: randomUUID(),
     role: 'user',
@@ -1871,12 +1880,21 @@ export async function sendPreviewChat(
           },
         }
       : {}),
+    ...(targetReference
+      ? {
+          reference: {
+            key: targetReference.key,
+            title: targetReference.title,
+          },
+        }
+      : {}),
   }
 
   const context = await collectFullPreviewSystemContext({
     project: currentProject,
     previewDir: getPreviewProjectDir(input.previewId),
     selectedSceneId: input.selectedSceneId ?? null,
+    selectedReferenceKey: input.selectedReferenceKey ?? null,
   })
 
   const memories = await previewNeuralMemories(currentProject)
@@ -1892,6 +1910,8 @@ export async function sendPreviewChat(
     userText: userMessage.text,
     playheadSec: input.playheadSec ?? null,
     selectedSceneId: input.selectedSceneId ?? null,
+    selectedReferenceKey: input.selectedReferenceKey ?? null,
+    surface: input.surface ?? (input.selectedReferenceKey ? 'visual' : 'scenes'),
   })
 
   const raw = await runPreviewAiProvider(chosenProvider, prompt, context, deps)
@@ -1930,6 +1950,48 @@ async function generateAskedScene(previewId: string, sceneId: string): Promise<{
   }
 }
 
+/**
+ * No Visual, pedir a troca de uma referência já dispara a geração dela no Flow (imagens não têm custo).
+ * Se algum bloqueio impedir o envio imediato, o novo texto continua salvo e o botão de regenerar aparece no chat.
+ */
+async function regenerateAskedReference(
+  previewId: string,
+  key: string,
+  includeDependents: boolean,
+): Promise<{ project: PreviewProject; action: PreviewAiAppliedAction } | null> {
+  await waitForPreviewIdle(previewId)
+  const current = syncPreview(previewId)
+  const job = current.automation?.references.find((j) => j.key === key)
+  if (!job) return null
+  try {
+    assertVideosIdle(previewId)
+    const project = await regenerateAutomaticReference(previewId, current.revision, {
+      key,
+      includeDependents,
+      confirmedPaidRun: true,
+      uploadConsent: true,
+    })
+    return {
+      project,
+      action: {
+        kind: 'update_reference_prompt',
+        status: 'applied',
+        summary: `Criando a nova imagem de "${job.title}" no Flow`,
+      },
+    }
+  } catch (err) {
+    return {
+      project: syncPreview(previewId),
+      action: {
+        kind: 'update_reference_prompt',
+        status: 'skipped',
+        summary: `O novo texto de "${job.title}" está salvo, mas a imagem não começou.`,
+        error: err instanceof Error ? err.message : String(err),
+      },
+    }
+  }
+}
+
 async function applyPreviewReply(
   input: PreviewAiSendInput,
   deps: PreviewChatRuntimeDeps,
@@ -1952,6 +2014,7 @@ async function applyPreviewReply(
   }))
   const regenSceneIds = new Set<string>()
   const regenRefKeys = new Set<string>()
+  const regenRefIncludeDeps = new Map<string, boolean>()
   let focusSceneId: string | null = null
   let seekSec: number | null = null
   let videoProductionUpdated = false
@@ -2119,6 +2182,24 @@ async function applyPreviewReply(
           status: 'applied',
           summary: `Música analisada (${plan.bpm ? `${Math.round(plan.bpm)} BPM · ` : ''}${cleaned.length} trechos de legenda · ${plan.cuts.length} cortes)`,
         })
+      } else if (action.kind === 'update_reference_prompt') {
+        await waitForPreviewIdle(input.previewId)
+        updatedProject = syncPreview(input.previewId)
+        const updated = updateAutomaticReferencePrompt(input.previewId, updatedProject.revision, {
+          key: action.key,
+          ...(action.prompt !== undefined ? { prompt: action.prompt } : {}),
+          ...(action.adjustment !== undefined ? { adjustment: action.adjustment } : {}),
+        })
+        updatedProject = updated.project
+        if (action.requestRegenerate !== false) {
+          regenRefKeys.add(action.key)
+          regenRefIncludeDeps.set(action.key, action.includeDependents ?? true)
+        }
+        appliedActions.push({
+          kind: action.kind,
+          status: 'applied',
+          summary: `Prompt da referência "${updated.title}" atualizado${action.requestRegenerate !== false ? ' (pronta para regenerar)' : ''}`,
+        })
       } else if (action.kind === 'select_reference_version') {
         const job = updatedProject.automation?.references.find((j) => j.key === action.key)
         const historyIds = job?.historyReferenceIds ?? []
@@ -2196,6 +2277,25 @@ async function applyPreviewReply(
     }
     // Se o envio falhou, o botão de gerar continua disponível para tentar de novo.
     if (sent?.action.status !== 'skipped') regenSceneIds.delete(askedSceneId)
+  }
+
+  const autoRefKey =
+    input.selectedReferenceKey && regenRefKeys.has(input.selectedReferenceKey)
+      ? input.selectedReferenceKey
+      : input.surface === 'visual' && regenRefKeys.size === 1
+        ? [...regenRefKeys][0]!
+        : null
+  if (autoRefKey) {
+    const sent = await regenerateAskedReference(
+      input.previewId,
+      autoRefKey,
+      regenRefIncludeDeps.get(autoRefKey) ?? true,
+    )
+    if (sent) {
+      updatedProject = sent.project
+      appliedActions.push(sent.action)
+    }
+    if (sent?.action.status !== 'skipped') regenRefKeys.delete(autoRefKey)
   }
 
   const recommendedGenerateSceneIds = [...regenSceneIds]

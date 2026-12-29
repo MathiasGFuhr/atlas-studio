@@ -338,6 +338,7 @@ export const mockApi = {
     catalog: async () => ({ sources: [], previews: [] }),
     create: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
     get: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
+    resetIdea: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
     regenerateReference: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
     selectReferenceVersion: async () => { throw new Error('Atlas Preview requer o aplicativo desktop.') },
     importAutomaticReference: async () => null,

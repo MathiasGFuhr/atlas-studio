@@ -768,6 +768,7 @@ const api = {
     pauseAutomatic: (id:string,revision:number) => ipcRenderer.invoke(IPC.atlasPreview.pauseAutomatic,id,revision) as Promise<PreviewProject>,
     resumeAutomatic: (id:string,revision:number,paid:boolean,consent:boolean) => ipcRenderer.invoke(IPC.atlasPreview.resumeAutomatic,id,revision,paid,consent) as Promise<PreviewProject>,
     finishAutomatic: (id:string,revision:number) => ipcRenderer.invoke(IPC.atlasPreview.finishAutomatic,id,revision) as Promise<PreviewProject>,
+    resetIdea: (id:string,revision:number) => ipcRenderer.invoke(IPC.atlasPreview.resetIdea,id,revision) as Promise<PreviewProject>,
     regenerateReference: (id:string,revision:number,input:PreviewReferenceRegenerateInput) => ipcRenderer.invoke(IPC.atlasPreview.regenerateReference,id,revision,input) as Promise<PreviewProject>,
     selectReferenceVersion: (id:string,revision:number,key:string,referenceId:string) => ipcRenderer.invoke(IPC.atlasPreview.selectReferenceVersion,id,revision,key,referenceId) as Promise<PreviewProject>,
     importAutomaticReference: (id:string,revision:number,key:string) => ipcRenderer.invoke(IPC.atlasPreview.importAutomaticReference,id,revision,key) as Promise<PreviewProject|null>,

@@ -253,12 +253,42 @@ function ConceptChat({ concept, disabled, tools }: { concept: PreviewConceptStat
   )
 }
 
-/** Depois de iniciada a produção, a ideia aprovada fica só para consulta. */
-export function ApprovedConcept({ idea, singer, config }: { idea: PreviewConceptIdea; singer: string; config: PreviewConceptState['config'] }) {
+/** Depois de iniciada a produção, a ideia aprovada fica visível para consulta e pode ser refeita quando a criação estiver parada. */
+export function ApprovedConcept({
+  idea,
+  singer,
+  config,
+  canReset = false,
+  resetDisabled = false,
+  resetHint = '',
+  onReset,
+}: {
+  idea: PreviewConceptIdea
+  singer: string
+  config: PreviewConceptState['config']
+  canReset?: boolean
+  resetDisabled?: boolean
+  resetHint?: string
+  onReset?: () => void
+}) {
   return (
     <section className="ap-idea-approved" aria-label="Ideia aprovada">
-      <h2>{idea.title || 'Ideia sem nome'}</h2>
-      <p className="ap-hint">Esta ideia já virou imagens e fica aqui para consulta. Para mudar algo, troque uma imagem no Visual ou peça na conversa das Cenas.</p>
+      <div className="ap-step-intro">
+        <div>
+          <h2>{idea.title || 'Ideia sem nome'}</h2>
+          <p className="ap-hint">
+            Esta ideia já virou imagens. Você pode trocar uma referência no Visual, pedir mudanças nas Cenas{canReset ? ' ou refazer a ideia.' : '.'}
+            {resetHint ? ` ${resetHint}` : ''}
+          </p>
+        </div>
+        {canReset && onReset && (
+          <div className="ap-stage-toolbar">
+            <Button secondary disabled={resetDisabled} title={resetHint || 'Voltar para a etapa Ideia e editar ou pedir outra ideia'} onClick={onReset}>
+              <RefreshCw size={15} /> Refazer a ideia
+            </Button>
+          </div>
+        )}
+      </div>
       <dl>
         {ideaFields({ config }, singer).filter((f) => idea[f.key]).map((f) => <div key={f.key} className={f.key === 'story' ? 'ap-idea-wide' : undefined}><dt>{f.label}</dt><dd>{idea[f.key]}</dd></div>)}
         {idea.objects?.map((o) => <div key={o.name}><dt>Objeto · {o.name}</dt><dd>{o.look}</dd></div>)}

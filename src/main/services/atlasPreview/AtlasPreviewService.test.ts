@@ -24,7 +24,7 @@ vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>f}))
 vi.mock('../editor/editorMedia',()=>({buildWaveform:vi.fn()}))
 vi.mock('../audio/audioProbe',()=>({probeAudioDuration:async()=>mocks.duration}))
 vi.mock('../flow/FlowMusicPlanService',()=>({getFlowMusicSnapshot:()=>({plan:mocks.musicPlan()}),analyzeFlowMusic:vi.fn()}))
-import { readPreviewPlan, applyPreviewBatchMutation, waitForPreviewIdle, openingsFromOtherPreviews,shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, setPreviewImageReviewer, getPreviewProjectDir, catalogPreview, createPreview,seedMusicCuts, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview } from './AtlasPreviewService'
+import { readPreviewPlan, applyPreviewBatchMutation, waitForPreviewIdle, openingsFromOtherPreviews,shotsFromOtherPreviews, deletePreview, setPreviewSceneWriter, setPreviewImageReviewer, getPreviewProjectDir, catalogPreview, createPreview,seedMusicCuts, importPreviewReference, patchPreview, generatePreviewImages, syncPreview,startAutomaticPreview,pauseAutomaticPreview,resumeAutomaticPreview,regenerateAutomaticReference,selectAutomaticReferenceVersion,importAutomaticReference,reconcilePreviewFlow,finishAutomaticPreview,resetAutomaticToIdea,updateAutomaticReferencePrompt } from './AtlasPreviewService'
 import { writePreviewVoices } from './previewVoiceStore'
 
 let remoteScenes:any[]
@@ -1490,5 +1490,93 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    }finally{
      setPreviewSceneWriter(null)
    }
+ })
+ it('resets an approved production back to editable Idea, cleans generated references and lets the user start a new idea',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   const officialIds=p.references.map(r=>r.id)
+   const concept={
+     title:'Pés no Chão',story:'História inicial',mood:'Firme',
+     wardrobeSinger:'Túnica cinza',wardrobeSecond:'',wardrobeBand:'Lã escura',
+     scenery:'Galpão de madeira',props:'Cadeira baixa',lighting:'Âmbar quente',palette:'Grafite e âmbar',
+     camera:'35mm',audience:'Plateia atenta',moments:[{start:0,end:12,title:'Abertura',idea:'Entrada no tablado'}],
+   }
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,concept},true,true)
+   // Enquanto está rodando, não pode resetar antes de pausar
+   expect(()=>resetAutomaticToIdea(p.id,p.revision)).toThrow(/Pause/)
+
+   // Avança todas as referências e encerra em revisão
+   for(let i=0;i<16&&p.automation?.phase!=='frames';i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n)
+     p=syncPreview(p.id)
+   }
+   p=pauseAutomaticPreview(p.id,p.revision)
+   await vi.advanceTimersByTimeAsync(1800)
+   for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n)
+   p=syncPreview(p.id)
+   expect(p.references.length).toBeGreaterThan(officialIds.length)
+   expect(p.scenes.length).toBeGreaterThan(0)
+
+   // Refazer a ideia limpa automação, cenas e referências geradas, preservando as oficiais e concept.json
+   p=resetAutomaticToIdea(p.id,p.revision)
+   expect(p.automation).toBeUndefined()
+   expect(p.scenes).toHaveLength(0)
+   expect(p.approvedRevision).toBeNull()
+   expect(p.references.map(r=>r.id)).toEqual(officialIds)
+   const activeLayout=p.layouts.find(l=>l.id===p.layoutId)!
+   expect(activeLayout.backdropRefId).toBeNull()
+   expect(activeLayout.entities.find(e=>e.kind==='singer')?.referenceIds).toContain(officialIds[0])
+
+   const storedConcept=JSON.parse(fs.readFileSync(path.join(getPreviewProjectDir(p.id),'concept.json'),'utf8'))
+   expect(storedConcept.idea.title).toBe('Pés no Chão')
+   expect(storedConcept.config.presentation).toBe('show')
+
+   // Permite aprovar e iniciar uma nova ideia logo em seguida
+   const secondConcept={...concept,title:'Noite de Pedra',wardrobeSinger:'Sobretudo azul marinho'}
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,concept:secondConcept},true,true)
+   expect(p.automation?.config.concept?.title).toBe('Noite de Pedra')
+ })
+ it('allows editing and regenerating one reference in Visual even while another unrelated reference is failed',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+   await vi.advanceTimersByTimeAsync(1801)
+   // Primeira onda: singer pronto, band falho, stage pronto
+   const singerJob=syncPreview(p.id).automation!.references.find(r=>r.key==='singer')!
+   const bandJob=syncPreview(p.id).automation!.references.find(r=>r.key==='band')!
+   for(const scene of remoteScenes){
+     if(scene.id===bandJob.flowSceneId){
+       scene.status='failed'
+       scene.jobs=[{step:'image',status:'failed',reconciliationRequired:false}]
+       scene.errorMessage='Generation failed'
+     }else{
+       finish(remoteScenes.indexOf(scene))
+     }
+   }
+   await vi.advanceTimersByTimeAsync(3600)
+   p=syncPreview(p.id)
+   expect(p.automation?.status).toBe('failed')
+   expect(p.automation?.references.find(r=>r.key==='singer')?.status).toBe('ready')
+   expect(p.automation?.references.find(r=>r.key==='band')?.status).toBe('failed')
+
+   // Atualiza o prompt do cantor durante a etapa Visual parada por falha em outra referência
+   const edited=updateAutomaticReferencePrompt(p.id,p.revision,{key:'singer',adjustment:'dark navy wool coat with silver clasp'})
+   p=edited.project
+   expect(p.automation?.references.find(r=>r.key==='singer')?.prompt).toContain('dark navy wool coat with silver clasp')
+
+   // Regenera apenas o cantor sem travar no band falho
+   const scenesBefore=remoteScenes.length
+   p=await regenerateAutomaticReference(p.id,p.revision,{key:'singer',includeDependents:true,confirmedPaidRun:true,uploadConsent:true})
+   expect(p.automation?.status).toBe('references')
+   await vi.advanceTimersByTimeAsync(1801)
+   expect(remoteScenes.length).toBe(scenesBefore+1)
+   finish(remoteScenes.length-1)
+   await vi.advanceTimersByTimeAsync(1801)
+   p=syncPreview(p.id)
+   expect(p.automation?.references.find(r=>r.key==='singer')?.status).toBe('ready')
+   expect(p.automation?.references.find(r=>r.key==='singer')?.historyReferenceIds).toHaveLength(2)
+   expect(p.automation?.references.find(r=>r.key==='band')?.status).toBe('failed')
+   expect(p.automation?.status).toBe('paused')
  })
 })
