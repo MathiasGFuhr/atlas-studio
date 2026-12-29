@@ -65,4 +65,28 @@ describe('estado do clipe de cada projeto', () => {
     const running = projectClipStates({ userData: root, listEditorProjects: () => [], isAutomaticRunning: (id) => id === 'm' })
     expect(running.a.step).toEqual({ stage: 'images', activity: 'checking', done: 0, total: 1 })
   })
+
+  it('propaga a prontidão de publicação recebida para cada projeto', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clip-state-'))
+    roots.push(root)
+    write(path.join(root, 'final.mp4'), 'video')
+
+    let seenExported: string[] = []
+    const states = projectClipStates({
+      userData: root,
+      listEditorProjects: () => [{ id: 'e1', musicProjectId: 'exp', lastExportPath: path.join(root, 'final.mp4') }],
+      readPublicationReadiness: (exportedIds) => {
+        seenExported = [...exportedIds]
+        return {
+          exp: { hasTitle: false, hasThumbnail: false },
+          other: { hasTitle: true, hasThumbnail: true },
+        }
+      },
+    })
+
+    expect(seenExported).toEqual(['exp'])
+    expect(states.exp.exported).toBe(true)
+    expect(states.exp.publication).toEqual({ hasTitle: false, hasThumbnail: false })
+    expect(states.other.publication).toEqual({ hasTitle: true, hasThumbnail: true })
+  })
 })

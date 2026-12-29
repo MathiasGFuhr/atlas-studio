@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, CalendarDays, Check, FolderOpen, ImageOff, Loader2, Clock3, Music2, Pencil, Trash2 } from 'lucide-react'
+import { ArrowUpRight, CalendarDays, Check, CircleDashed, FolderOpen, ImageOff, Loader2, Clock3, Music2, Pencil, Trash2 } from 'lucide-react'
 import type { Project } from '@shared/types'
 import type { ProjectCatalogCover, ProjectCatalogCoverKind } from '@shared/projectCatalogCover'
 import { PROJECT_ACTIVITY_KINDS, PROJECT_ACTIVITY_LABELS, type ProjectCatalogActivity } from '@shared/projectCatalogActivity'
+import { describePublicationPending, type ProjectPublicationReadiness } from '@shared/projectClipState'
 import { CLIP_STAGES, describeClipStep, type ClipStep } from '@shared/projectClipStep'
+import { productionPath } from '@shared/productionCenter'
 import { parseDateKey } from '@shared/channelVideos'
 import { projectPath } from '../lib/environments'
 import { formatRelativeDate } from '../lib/utils'
@@ -29,10 +31,12 @@ interface ProjectCatalogCardProps {
   sameName?: boolean
   /** Há show com conteúdo no Live Director. */
   liveShow?: boolean
+  /** Itens de publicação já definidos (título e thumb), para avisar o que falta ao publicar. */
+  publication?: ProjectPublicationReadiness
 }
 
 /** A compact catalogue entry; the complete publication remains in the project detail. */
-export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true, cover, activity, done = false, step, sameName = false, liveShow = false }: ProjectCatalogCardProps) {
+export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true, cover, activity, done = false, step, sameName = false, liveShow = false, publication }: ProjectCatalogCardProps) {
   const linked = Boolean(project.scheduledVideoId)
   // Publication images remain visible during the asynchronous initial lookup.
   const thumbnail = cover === undefined && linked ? project.scheduledVideoThumbnailDataUrl : cover?.url
@@ -53,6 +57,10 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
   const progress = done || published || (scheduled && !step && !liveShow) ? null
     : !step && liveShow ? { text: 'Show começado no Live Director', alert: false }
     : describeClipStep(step)
+  const publicationPending = describePublicationPending(project, publication, {
+    done,
+    coverKind: thumbnail && failedThumbnail !== thumbnail ? coverKind : undefined,
+  })
   const stageIndex = step ? CLIP_STAGES.findIndex(stage => stage.id === step.stage) : -1
   const publicationDate = linked && project.scheduledDate ? formatPublicationDate(project.scheduledDate) : null
   const shortPublicationDate = project.scheduledDate
@@ -162,6 +170,23 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
             ) : null}
           </div>
         )}
+        {publicationPending && (
+          <div className="project-catalog-release">
+            <p className="project-catalog-release-text">{publicationPending.text}</p>
+            <ul className="project-catalog-release-items" aria-label="Checklist de publicação">
+              {publicationPending.items.map((item) => (
+                <li key={item.id} data-done={item.done}>
+                  {item.done ? (
+                    <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <CircleDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  )}
+                  {item.label}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <div className="project-catalog-meta text-xs text-muted">
           {linked && project.scheduledVideoStatus ? (
             <StatusBadge status={project.scheduledVideoStatus} />
@@ -191,7 +216,17 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
         <time dateTime={project.updatedAt} title={`Atualizado em ${new Date(project.updatedAt).toLocaleString('pt-BR')}`} className="min-w-0 text-xs text-muted-2">
           {formatRelativeDate(project.updatedAt)}
         </time>
-        {(onEdit || onDelete) && <div className="ml-auto flex shrink-0 items-center gap-1">
+        {(publicationPending || onEdit || onDelete) && <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {publicationPending && (
+            <Link
+              to={productionPath(project.id, 'publication')}
+              aria-label={`Abrir publicação de ${project.name}`}
+              className="project-catalog-publication-link"
+            >
+              <span>Publicação</span>
+              <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            </Link>
+          )}
           {onDelete && <Button
             variant="ghost"
             className="project-catalog-delete -my-1.5 h-7 w-7 hover:text-danger"

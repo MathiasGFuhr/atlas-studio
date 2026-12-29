@@ -73,6 +73,7 @@ async function verify({ evaluate, resize, screenshot }) {
   await countCards(6)
   assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('[aria-labelledby="agendados"] .project-catalog-title')).map(el => el.textContent.trim())`), ['Próximo lançamento'])
   assert.equal(await evaluate(`document.querySelector('[aria-labelledby="agendados"] .project-catalog-step')`), null)
+  assert.equal(await evaluate(`document.querySelector('[aria-labelledby="agendados"] .project-catalog-release')`), null)
   assert.ok(await evaluate(`document.querySelector('[aria-labelledby="agendados"] .project-catalog-meta').textContent.includes('Agendando')`))
   assert.ok(await evaluate(`document.querySelector('[aria-labelledby="agendados"] .project-catalog-meta').textContent.includes('Pronto')`))
   assert.equal(await evaluate(`document.querySelector('[aria-labelledby="em-andamento"]').textContent.includes('Próximo lançamento')`), false)
@@ -182,6 +183,13 @@ async function verify({ evaluate, resize, screenshot }) {
   await countCards(7)
   await waitFor(badge('O Medo Não Mora Aqui','videos','running'))
   assert.equal(await evaluate('document.querySelectorAll(".project-catalog-activity-badge").length'),1)
+  assert.ok(await evaluate(`document.querySelector('[aria-labelledby="prontos"] .project-catalog-release-text')?.textContent?.includes('Falta título, thumb e agendar')`))
+  assert.ok(await evaluate(`Boolean(document.querySelector('[aria-labelledby="prontos"] a.project-catalog-publication-link[href*="aba=publication"]'))`))
+  if(screenshot){
+    await evaluate(`document.querySelector('[aria-labelledby="prontos"]').scrollIntoView({block:'end'}); true`)
+    await sleep(80)
+    await screenshot('daniel-prontos-1280')
+  }
   await evaluate('document.querySelectorAll(".project-catalog-cover img").forEach(img=>img.loading="eager"); true')
   await waitFor('Boolean(document.querySelector(".project-catalog-cover .lucide-image-off"))')
   assert.ok(await evaluate('Array.from(document.querySelectorAll(".project-catalog-card h3")).some(h=>h.textContent==="Publicação antiga")'))

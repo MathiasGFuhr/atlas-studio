@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isProjectVideoDone, splitSingerProjects } from './projectClipState'
+import { describePublicationPending, doneProjectSortRank, isProjectVideoDone, splitSingerProjects } from './projectClipState'
 
 const project = (id: string, extra: Record<string, unknown> = {}) => ({ id, ...extra })
 const song = (projectId: string, status: 'todo' | 'done' = 'todo') => ({ projectId, status })
@@ -49,5 +49,91 @@ describe('tela do cantor', () => {
     expect(isProjectVideoDone(project('publicado', { scheduledVideoStatus: 'publicado' }), inbox, states)).toBe(true)
     expect(isProjectVideoDone(agenda('pendente'), inbox, states)).toBe(false)
     expect(isProjectVideoDone(agenda('sem-clipe'), inbox, states)).toBe(false)
+  })
+
+  it('ordena Prontos deixando vídeos ainda não publicados antes dos já publicados', () => {
+    const items = [
+      { id: 'pub-1', scheduledVideoStatus: 'publicado' },
+      { id: 'exp-1', scheduledVideoStatus: null },
+      { id: 'pub-2', scheduledVideoStatus: 'publicado' },
+      { id: 'exp-2', scheduledVideoStatus: 'editando' },
+    ]
+    items.sort((a, b) => doneProjectSortRank(a) - doneProjectSortRank(b))
+    expect(items.map((item) => item.id)).toEqual(['exp-1', 'exp-2', 'pub-1', 'pub-2'])
+  })
+
+  it('resume o que falta para publicar quando o vídeo está pronto e ainda não publicado', () => {
+    const empty = describePublicationPending(
+      { scheduledVideoStatus: null, scheduledVideoTitle: null },
+      { hasTitle: false, hasThumbnail: false },
+      { done: true },
+    )
+    expect(empty?.text).toBe('Falta título, thumb e agendar')
+    expect(empty?.items).toEqual([
+      { id: 'title', label: 'Título', done: false },
+      { id: 'thumbnail', label: 'Thumb', done: false },
+      { id: 'schedule', label: 'Agendar', done: false },
+    ])
+
+    const withTitleAndCandidates = describePublicationPending(
+      { scheduledVideoStatus: null, scheduledVideoTitle: null },
+      { hasTitle: true, hasThumbnail: false, hasThumbCandidates: true },
+      { done: true, coverKind: 'scene' },
+    )
+    expect(withTitleAndCandidates?.text).toBe('Falta escolher thumb e agendar')
+
+    const onlySchedule = describePublicationPending(
+      { scheduledVideoStatus: null, scheduledVideoTitle: null },
+      { hasTitle: true, hasThumbnail: false },
+      { done: true, coverKind: 'thumbnail' },
+    )
+    expect(onlySchedule?.text).toBe('Falta agendar')
+    expect(onlySchedule?.items.map((i) => i.done)).toEqual([true, true, false])
+
+    const scheduledNoThumb = describePublicationPending(
+      { scheduledVideoStatus: 'agendando', scheduledVideoTitle: 'Título no calendário' },
+      { hasTitle: false, hasThumbnail: false },
+      { done: true },
+    )
+    expect(scheduledNoThumb?.text).toBe('Falta thumb')
+    expect(scheduledNoThumb?.items).toEqual([
+      { id: 'title', label: 'Título', done: true },
+      { id: 'thumbnail', label: 'Thumb', done: false },
+      { id: 'schedule', label: 'Agendado', done: true },
+    ])
+  })
+
+  it('não mostra pendência quando ainda não está pronto, já está publicado, completo ou sem leitura', () => {
+    expect(
+      describePublicationPending(
+        { scheduledVideoStatus: null, scheduledVideoTitle: null },
+        { hasTitle: false, hasThumbnail: false },
+        { done: false },
+      ),
+    ).toBeNull()
+
+    expect(
+      describePublicationPending(
+        { scheduledVideoStatus: 'publicado', scheduledVideoTitle: null },
+        { hasTitle: false, hasThumbnail: false },
+        { done: true },
+      ),
+    ).toBeNull()
+
+    expect(
+      describePublicationPending(
+        { scheduledVideoStatus: 'agendando', scheduledVideoTitle: 'Ok' },
+        { hasTitle: true, hasThumbnail: true },
+        { done: true },
+      ),
+    ).toBeNull()
+
+    expect(
+      describePublicationPending(
+        { scheduledVideoStatus: null, scheduledVideoTitle: null },
+        undefined,
+        { done: true },
+      ),
+    ).toBeNull()
   })
 })
