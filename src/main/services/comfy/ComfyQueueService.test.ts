@@ -51,6 +51,9 @@ class MemoryStore implements ComfyStore {
     this.batches.set(batch.id, { ...batch })
     for (const job of jobs) this.jobs.set(job.id, { ...job, output: null })
   }
+  addJob(job: ComfyJob) {
+    this.jobs.set(job.id, { ...job, output: null })
+  }
   getBatchSetup(id: string) { return this.batchSetups.get(id) ?? null }
   getBatch(id: string) {
     const batch = this.batches.get(id)
@@ -1017,6 +1020,88 @@ describe('ComfyQueueService', () => {
       managed.config = { ...managed.config, baseUrl: 'https://nova-8188.proxy.runpod.net' }
       service.retryFailed(batch.id)
       expect(managed.getBatchSetup(batch.id)).toMatchObject({ baseUrl: 'https://nova-8188.proxy.runpod.net', podReleased: undefined })
+    })
+
+    it('recusa reenviar para o final da fila quando a GPU já começou a ser encerrada no fim do lote', async () => {
+      let unblockRelease: (() => void) | null = null
+      release.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+        unblockRelease = () => resolve(true)
+      }))
+      const { batch } = service.startBatch({ projectId: 'p', outputDir, scenes: scenes(1) })
+      for (let i = 0; i < 4; i += 1) await cycle()
+      comfy.finishRunning()
+      await cycle()
+      const closingTick = service.tick()
+      await vi.waitFor(() => expect(unblockRelease).not.toBeNull())
+      expect(() => service.requeueJobToEnd(batch.id, scenes(1)[0]!)).toThrow(/não está mais rodando/)
+      unblockRelease!()
+      await closingTick
+      expect(managed.getBatch(batch.id)?.status).toBe('done')
+    })
+  })
+
+  describe('reenvio ao final da fila durante geração em andamento', () => {
+    it('recoloca uma cena pronta no final da fila com nova seed, depois das cenas que ainda faltam', async () => {
+      store.config = { ...store.config, queueSize: 1 }
+      const list = scenes(3)
+      const { batch } = service.startBatch({ projectId: null, outputDir, scenes: list, reuseExistingOutputs: false })
+      await cycle()
+      const firstSeed = store.listJobs(batch.id).find((job) => job.refId === 'ref-1')!.seed
+      comfy.finishRunning()
+      await cycle()
+      expect(store.listJobs(batch.id).find((job) => job.refId === 'ref-1')?.status).toBe('done')
+      expect(store.listJobs(batch.id).find((job) => job.refId === 'ref-2')?.status).toBe('queued')
+      expect(store.listJobs(batch.id).find((job) => job.refId === 'ref-3')?.status).toBe('pending')
+
+      service.requeueJobToEnd(batch.id, list[0]!)
+      const requeued = store.listJobs(batch.id).find((job) => job.refId === 'ref-1')!
+      expect(requeued.status).toBe('pending')
+      expect(requeued.seed).not.toBe(firstSeed)
+
+      // Cena 2 termina: a próxima a entrar precisa ser a cena 3 (original), não a cena 1 reenviada.
+      comfy.finishRunning()
+      await cycle()
+      expect(store.listJobs(batch.id).find((job) => job.refId === 'ref-3')?.status).toBe('queued')
+      expect(store.listJobs(batch.id).find((job) => job.refId === 'ref-1')?.status).toBe('pending')
+
+      // Cena 3 termina: agora sim entra a cena 1 no final da fila.
+      comfy.finishRunning()
+      await cycle()
+      expect(store.listJobs(batch.id).find((job) => job.refId === 'ref-1')?.status).toBe('queued')
+      comfy.finishRunning()
+      await cycle()
+      await cycle()
+      expect(store.getBatch(batch.id)?.status).toBe('done')
+      expect(store.listJobs(batch.id).every((job) => job.status === 'done')).toBe(true)
+    })
+
+    it('aceita adicionar no final da fila uma cena pronta de outro lote e recusa quando pausado, concluído ou já ativa', async () => {
+      store.config = { ...store.config, queueSize: 1 }
+      const list = scenes(3)
+      const { batch } = service.startBatch({ projectId: null, outputDir, scenes: [list[1]!, list[2]!], reuseExistingOutputs: false })
+      await cycle()
+      // Cena 2 já está ativa no ComfyUI: recusa duplicar.
+      expect(() => service.requeueJobToEnd(batch.id, list[1]!)).toThrow(/já está na fila/)
+      // Cena 1 não estava neste lote: entra no final, depois da cena 3.
+      service.requeueJobToEnd(batch.id, list[0]!)
+      comfy.finishRunning()
+      await cycle()
+      expect(store.listJobs(batch.id).find((job) => job.refId === 'ref-3')?.status).toBe('queued')
+      expect(store.listJobs(batch.id).find((job) => job.refId === 'ref-1')?.status).toBe('pending')
+
+      // Pausado: não permite reenviar nem retoma o lote sozinho.
+      service.pause(batch.id)
+      expect(() => service.requeueJobToEnd(batch.id, list[1]!)).toThrow(/não está mais rodando/)
+      expect(store.getBatch(batch.id)?.status).toBe('paused')
+
+      service.resume(batch.id)
+      await cycle()
+      for (let i = 0; i < 6 && store.getBatch(batch.id)?.status !== 'done'; i += 1) {
+        if (comfy.order.length > 0) comfy.finishRunning()
+        await cycle()
+      }
+      expect(store.getBatch(batch.id)?.status).toBe('done')
+      expect(() => service.requeueJobToEnd(batch.id, list[0]!)).toThrow(/não está mais rodando/)
     })
   })
 })

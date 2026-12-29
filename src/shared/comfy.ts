@@ -819,10 +819,12 @@ export function comfyOutputPrefix(batchId: string, sceneNumber: number): string 
 }
 
 /**
- * Quantos e quais trabalhos pendentes entram na fila agora, em ordem de cena.
+ * Quantos e quais trabalhos pendentes entram na fila agora, em ordem de entrada (`createdAt`) e depois de cena.
+ * Cenas do lote inicial compartilham o mesmo `createdAt` (seguem `sceneNumber`); cenas reenviadas durante a
+ * execução ganham `createdAt` posterior e vão sempre para o final da fila, na ordem em que foram pedidas.
  * `occupiedElsewhere` conta cenas de outros projetos que já estão no ComfyUI (a janela é global).
  */
-export function jobsToSubmit<T extends Pick<ComfyJob, 'status' | 'sceneNumber'>>(
+export function jobsToSubmit<T extends Pick<ComfyJob, 'status' | 'sceneNumber'> & { createdAt?: string }>(
   jobs: T[],
   queueSize: number,
   occupiedElsewhere = 0,
@@ -832,7 +834,12 @@ export function jobsToSubmit<T extends Pick<ComfyJob, 'status' | 'sceneNumber'>>
   if (free === 0) return []
   return jobs
     .filter((job) => job.status === 'pending')
-    .sort((a, b) => a.sceneNumber - b.sceneNumber)
+    .sort((a, b) => {
+      const ta = a.createdAt ? Date.parse(a.createdAt) : 0
+      const tb = b.createdAt ? Date.parse(b.createdAt) : 0
+      if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb
+      return a.sceneNumber - b.sceneNumber
+    })
     .slice(0, free)
 }
 

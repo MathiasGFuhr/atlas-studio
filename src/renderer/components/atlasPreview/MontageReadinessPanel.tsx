@@ -20,7 +20,8 @@ export function HiddenLipSyncPanel({trims,busy,onTrim}:{trims:ReturnType<typeof 
 
 /** Lista completa do que falta, para quem prefere resolver item por item. */
 export function MontageReadinessPanel({total,busy,check,repairs,onApproveFrames,onRepair,onFocusScene,onFocusGap}:{total:number;busy:boolean;check:ReturnType<typeof inspectPreviewMontage>;repairs:ReturnType<typeof planShortGapRepairs>;onApproveFrames:()=>void;onRepair:()=>void;onFocusScene:(s:PreviewScene)=>void;onFocusGap:(gap:PreviewGap)=>void}){
-  const issues=[...check.processing.map(s=>({s,label:s.generation?.status==='uncertain'?'Conferir no Flow':'Sendo criada'})),...check.missing.map(s=>({s,label:s.images.some(i=>i.inputRevision===s.inputRevision)?'Escolha a imagem':'Sem imagem atual'})),...check.unapproved.map(s=>({s,label:'Falta aprovar'}))]
+  const missingLabel=(s:PreviewScene)=>s.generation?.status==='failed'?`Falhou${s.generation.error?` · ${s.generation.error}`:''}`:s.generation?.status==='cancelled'?'Cancelada':s.images.some(i=>i.inputRevision===s.inputRevision)?'Escolha a imagem':'Sem imagem atual'
+  const issues=[...check.processing.map(s=>({s,label:s.generation?.status==='uncertain'?'Conferir no Flow':'Sendo criada'})),...check.missing.map(s=>({s,label:missingLabel(s)})),...check.unapproved.map(s=>({s,label:'Falta aprovar'}))]
   return <section className="ap-readiness" id="ap-readiness" aria-label="Tudo o que falta">
     <div className="ap-panel-head"><div><h2>Tudo o que falta</h2><p>{check.approvedCount} de {total} imagens aprovadas</p></div>
       <div className="ap-stage-toolbar">

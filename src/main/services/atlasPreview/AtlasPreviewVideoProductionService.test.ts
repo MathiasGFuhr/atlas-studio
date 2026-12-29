@@ -9,14 +9,14 @@ import { createEmptyTimeline, normalizeTimeline } from '../../../shared/editor/t
 const mock=vi.hoisted(()=>({
   root:'',p:null as unknown as PreviewProject,
   comfyConfig:{workflowPreset:'ltx-2.3-hq-a',durationPadding:1,queueSize:7,workflowMapping:{},baseUrl:'http://comfy',lipsyncRunpodAutomatic:false,hasRunpodApiKey:false} as Record<string,unknown>,
-  comfyStart:vi.fn(),comfyView:vi.fn(),comfyPause:vi.fn(),comfyResume:vi.fn(),comfySwitch:vi.fn(),comfyRefresh:vi.fn(),comfyCancel:vi.fn(),comfyList:vi.fn(),
+  comfyStart:vi.fn(),comfyView:vi.fn(),comfyPause:vi.fn(),comfyResume:vi.fn(),comfySwitch:vi.fn(),comfyRefresh:vi.fn(),comfyCancel:vi.fn(),comfyList:vi.fn(),comfyRequeue:vi.fn(),
   flowCreate:vi.fn(),flowAdd:vi.fn(),flowStart:vi.fn(),flowPause:vi.fn(),flowResume:vi.fn(),flowCancel:vi.fn(),flowGet:vi.fn(),flowAck:vi.fn(),register:vi.fn(),
   checkOwner:vi.fn(),ffmpeg:vi.fn(),probe:vi.fn(),importMedia:vi.fn(),editorCreate:vi.fn(),editorGet:vi.fn(),editorList:vi.fn(),editorUpdate:vi.fn(),editorRecord:vi.fn(),editorOriginal:vi.fn(),
   capabilities:vi.fn(),ensureFlow:vi.fn(),podSetup:vi.fn(),podCleanup:vi.fn(),
 }))
 vi.mock('./AtlasPreviewService',()=>({getPreviewProjectDir:()=>mock.root,readPreviewPlan:()=>structuredClone(mock.p),ensurePreviewVideoFlow:mock.ensureFlow}))
 vi.mock('../security/ownerStationGate',()=>({ownerStationGate:{assertAllowed:mock.checkOwner}}))
-vi.mock('../comfy',()=>({comfyQueueService:{startBatch:mock.comfyStart,view:mock.comfyView,pause:mock.comfyPause,resume:mock.comfyResume,useCurrentServer:mock.comfySwitch,refreshServer:mock.comfyRefresh,cancel:mock.comfyCancel,listViews:mock.comfyList}}))
+vi.mock('../comfy',()=>({comfyQueueService:{startBatch:mock.comfyStart,view:mock.comfyView,pause:mock.comfyPause,resume:mock.comfyResume,useCurrentServer:mock.comfySwitch,refreshServer:mock.comfyRefresh,cancel:mock.comfyCancel,listViews:mock.comfyList,requeueJobToEnd:mock.comfyRequeue}}))
 vi.mock('../comfy/comfyStore',()=>({sqliteComfyStore:{getConfig:()=>({...mock.comfyConfig}),getWorkflow:()=>({}),getBatchSetup:mock.podSetup,readManualPodCleanup:mock.podCleanup}}))
 vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{
   getActiveProviderId:()=> 'flowpilot',getActiveProvider:()=>({isMock:false,capabilitiesForDispatch:mock.capabilities}),
@@ -29,6 +29,7 @@ vi.mock('../editor/editorMedia',()=>({probeEditorMedia:mock.probe,importEditorMe
 vi.mock('../../repositories/editorRepository',()=>({editorRepository:{createProject:mock.editorCreate,getProject:mock.editorGet,listProjects:mock.editorList,updateProject:mock.editorUpdate,recordAiAssembledTimeline:mock.editorRecord,getAiOriginalTimeline:mock.editorOriginal}}))
 vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>'atlas-media://'+f}))
 import { getPreviewVideos,preparePreviewVideos,controlPreviewVideos,onPreviewDelivered,withPreviewVideoActivity } from './AtlasPreviewVideoProductionService'
+import { canRequeueComfyScene, isPreviewComfyRunning } from '../../../shared/atlasPreview/videoProduction'
 
 let comfy:any,flow:any,editor:any,sourceVideo:string
 const tick=()=>vi.advanceTimersByTimeAsync(2000)
@@ -54,7 +55,14 @@ beforeEach(()=>{
   mock.ffmpeg.mockImplementation(async(args:string[])=>fs.writeFileSync(args.at(-1)!,'wav'))
   mock.probe.mockResolvedValue({kind:'video',duration:8,width:1600,height:896,fps:30})
   mock.comfyStart.mockImplementation(input=>{
-    comfy={batch:{id:'comfy-batch',status:'running'},jobs:input.scenes.map((s:any)=>({refId:s.refId,status:'pending'}))}
+    comfy={batch:{id:'comfy-batch',status:'running',outputDir:input.outputDir},jobs:input.scenes.map((s:any)=>({refId:s.refId,audioPath:s.audioPath,status:'pending'}))}
+    return comfy
+  })
+  mock.comfyRequeue.mockImplementation((_batchId:string,scene:any)=>{
+    if(!comfy||comfy.batch.status!=='running')throw new Error('O ComfyUI não está mais rodando este lote.')
+    const existing=comfy.jobs.find((j:any)=>j.refId===scene.refId)
+    if(existing){existing.status='pending';existing.outputPath=null;existing.audioPath=scene.audioPath}
+    else comfy.jobs.push({refId:scene.refId,audioPath:scene.audioPath,status:'pending'})
     return comfy
   })
   mock.comfyView.mockImplementation(()=>comfy)
@@ -404,5 +412,69 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     expect(pausedAfterReject?.status).toBe('paused')
     expect(pausedAfterReject?.batch).toBeUndefined()
     expect(pausedAfterReject?.error).toMatch(/Armazenamento seguro/i)
+  })
+  it('recoloca uma cena de LipSync no final da fila enquanto o ComfyUI roda, guarda a versão anterior e atualiza o clipe no Editor',async()=>{
+    const secondVideo=path.join(mock.root,'render-v2.mp4')
+    fs.writeFileSync(secondVideo,'fixture-v2')
+    mock.p.scenes=[
+      mock.p.scenes[0],
+      {...mock.p.scenes[0],id:'cantor2',title:'Cantor 2',start:6,end:10},
+    ]
+    await preparePreviewVideos('preview',1)
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    // Primeira cena pronta e já entregue ao Editor; a segunda ainda está no ComfyUI.
+    comfy.jobs[0]={...comfy.jobs[0],status:'done',outputPath:sourceVideo}
+    comfy.jobs[1]={...comfy.jobs[1],status:'queued'}
+    await tick()
+    const mid=await getPreviewVideos('preview')
+    expect(isPreviewComfyRunning(mid,1)).toBe(true)
+    expect(canRequeueComfyScene(mid,1,'cantor')).toBe(true)
+    expect(canRequeueComfyScene(mid,1,'cantor2')).toBe(false)
+    expect(mid?.editorSceneIds).toEqual(['cantor'])
+    const firstAssetId=editor.timeline.clips.find((c:any)=>c.id==='cantor')?.assetId
+    const firstVideoPath=mid?.scenes.find(s=>s.sceneId==='cantor')?.video?.path
+
+    await expect(controlPreviewVideos('preview',1,'requeue',false,'cantor')).rejects.toThrow(/Autorize/)
+    const requeued=await controlPreviewVideos('preview',1,'requeue',true,'cantor')
+    expect(mock.comfyRequeue).toHaveBeenCalledTimes(1)
+    expect(mock.comfyStart).toHaveBeenCalledTimes(1)
+    expect(mock.comfyResume).not.toHaveBeenCalled()
+    expect(requeued.scenes.find(s=>s.sceneId==='cantor')).toMatchObject({status:'queued',comfyJobStatus:'pending'})
+    expect(canRequeueComfyScene(requeued,1,'cantor')).toBe(false)
+
+    // Cena 2 termina, depois o novo take da cena 1 termina e atualiza o mesmo projeto do Editor.
+    comfy.jobs[1]={...comfy.jobs[1],status:'done',outputPath:sourceVideo}
+    comfy.jobs[0]={...comfy.jobs[0],status:'done',outputPath:secondVideo}
+    comfy.batch.status='done'
+    await tick()
+    const done=await getPreviewVideos('preview')
+    expect(done).toMatchObject({status:'complete',delivered:true,editorProjectId:'editor-preview'})
+    const updatedScene=done?.scenes.find(s=>s.sceneId==='cantor')
+    expect(updatedScene?.video?.path).not.toBe(firstVideoPath)
+    expect(updatedScene?.previousVideos?.map(v=>v.path)).toContain(firstVideoPath)
+    expect(mock.editorCreate).toHaveBeenCalledTimes(1)
+    const updatedClip=editor.timeline.clips.find((c:any)=>c.id==='cantor')
+    expect(updatedClip?.assetId).not.toBe(firstAssetId)
+    expect(done?.editorReplaceSceneIds).toBeUndefined()
+  })
+  it('só permite reenviar LipSync para o final da fila enquanto o ComfyUI estiver rodando (recusa pausado, encerrado ou na etapa Flow)',async()=>{
+    await preparePreviewVideos('preview',1)
+    await expect(controlPreviewVideos('preview',1,'requeue',true,'cantor')).rejects.toThrow(/enquanto o ComfyUI estiver rodando/)
+    expect(mock.comfyStart).not.toHaveBeenCalled()
+
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    // Cena do ComfyUI termina e produção passa para o Flow: ComfyUI não está mais rodando.
+    comfy.jobs[0]={...comfy.jobs[0],status:'done',outputPath:sourceVideo}
+    comfy.batch.status='done'
+    await tick()
+    const inFlow=await getPreviewVideos('preview')
+    expect(inFlow?.batch?.engine).toBe('flow')
+    expect(isPreviewComfyRunning(inFlow,1)).toBe(false)
+    expect(canRequeueComfyScene(inFlow,1,'cantor')).toBe(false)
+    await expect(controlPreviewVideos('preview',1,'requeue',true,'cantor')).rejects.toThrow(/enquanto o ComfyUI estiver rodando/)
+    expect(mock.comfyStart).toHaveBeenCalledTimes(1)
+    expect(mock.comfyRequeue).not.toHaveBeenCalled()
+    mock.flowPause.mockImplementation(()=>{flow.status='paused'})
+    await controlPreviewVideos('preview',1,'pause',false)
   })
 })

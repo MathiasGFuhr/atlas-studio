@@ -9,7 +9,7 @@ import {
 } from '../../../shared/comfy'
 import { displayImage, resolvePreviewVideoEngine, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { FLOW_VIDEO_MAX_SECONDS } from '../../../shared/atlasPreview/timeline'
-import { lipsyncDoneText, previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
+import { canRequeueComfyScene, lipsyncDoneText, previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
 import { ComfyRunpodBar } from '../lipsync/ComfyRunpodBar'
 import { useConfirm } from '../../hooks/useConfirm'
@@ -24,7 +24,7 @@ import { getAtlasApi } from '../../lib/api'
 /** Erros do ComfyClient quando o endereço da placa não atende mais. */
 const GPU_GONE=/^O ComfyUI respondeu (404|5\d\d)|^Não foi possível falar com o ComfyUI/
 
-type Action='start'|'pause'|'cancel'|'retry'|'deliver'|'release'
+type Action='start'|'pause'|'cancel'|'retry'|'requeue'|'deliver'|'release'
 
 function comfyPresetLabel(preset:string|undefined,customName?:string):string{
   if(!preset)return 'ComfyUI'
@@ -119,6 +119,16 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
       message:`Pode consumir créditos do Flow ou cobrar GPU. ${retry?'Os vídeos anteriores serão preservados.':'São feitas até três gerações por vez.'}\n\nAo continuar, você confirma que tem direito de usar as imagens e a música.`,
       confirmLabel:retry?'Regenerar':current?.status==='paused'?'Retomar':'Gerar vídeos',
       onConfirm:()=>onControl(action,sceneId),
+    })
+  }
+
+  const authorizeRequeue=(target:NonNullable<typeof current>['scenes'][number])=>{
+    ask({
+      title:'Gerar o LipSync desta cena de novo?',
+      details:[{label:'Cena',value:target.title},{label:'Fila',value:'Vai para o final da fila atual do ComfyUI'}],
+      message:'Só envia enquanto o ComfyUI estiver rodando, usando a GPU que já está ligada. O vídeo anterior continua guardado.',
+      confirmLabel:'Enviar pro fim da fila',
+      onConfirm:()=>onControl('requeue',target.sceneId),
     })
   }
 
@@ -242,9 +252,10 @@ export function VideoProductionPanel({p,state,selected,busy,slot,onPrepare,onCon
     })}</div>}
     {current&&selectedVideo&&<section className="ap-video-selected" aria-label="Vídeo escolhido">
       <div className="ap-panel-head"><div><h2>{selectedVideo.title}</h2><p>{selectedVideo.start.toFixed(2)} a {selectedVideo.end.toFixed(2)} s · {selectedVideo.engine==='comfy'?'ComfyUI':'Flow'} · {previewVideoLabel(selectedVideo)}</p></div><div className="ap-stage-toolbar">
+        {canRequeueComfyScene(current,p.revision,selectedVideo.sceneId)&&<Button disabled={busy||!approved} onClick={()=>authorizeRequeue(selectedVideo)}><RefreshCw size={13}/> Gerar LipSync de novo (fim da fila)</Button>}
         {idle&&['ready','failed'].includes(selectedVideo.status)&&<Button secondary disabled={busy||!approved} onClick={()=>authorize('retry',selectedVideo.sceneId)}><RefreshCw size={13}/> Refazer só esta cena</Button>}
         <Button secondary onClick={()=>onShowScene(selectedVideo.sceneId)}>Ver nas cenas</Button></div></div>
-      {show&&selectedVideo.video&&<SceneVideos key={selectedVideo.video.path} title={selectedVideo.title} videos={[{file:selectedVideo.video}]} masterUrl={p.masterUrl} start={selectedVideo.start} end={selectedVideo.end}/>}
+      {selectedVideo.video&&<SceneVideos key={selectedVideo.video.path} title={selectedVideo.title} videos={[{file:selectedVideo.video}]} masterUrl={p.masterUrl} start={selectedVideo.start} end={selectedVideo.end}/>}
       {selectedVideo.error&&<p className="ap-error">{selectedVideo.error}</p>}
       <details><summary>Texto usado neste vídeo</summary><pre>{selectedVideo.prompt}</pre></details>
     </section>}

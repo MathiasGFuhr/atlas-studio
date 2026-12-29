@@ -1579,4 +1579,63 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    expect(p.automation?.references.find(r=>r.key==='band')?.status).toBe('failed')
    expect(p.automation?.status).toBe('paused')
  })
+ it('uma cena que falha no Flow não para as outras e a montagem abre em revisão com a cena marcada como falha',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null},true,true)
+   // Avança até a primeira onda de frames
+   for(let i=0;i<24&&!p.scenes.some(s=>s.generation);i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     p=syncPreview(p.id)
+     if(!p.scenes.some(s=>s.generation))for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n)
+   }
+   expect(p.scenes.length).toBeGreaterThan(3)
+   const failedScene=p.scenes.find(s=>s.generation)!,failedFlowId=failedScene.generation!.flowSceneId
+   const remote=remoteScenes.find(r=>r.id===failedFlowId)!
+   remote.status='failed'
+   remote.jobs=[{step:'image',status:'failed',reconciliationRequired:false}]
+   remote.errorMessage='Generation blocked by safety filter'
+   for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n)
+
+   // Próxima onda continua normalmente sem reenviar a cena que falhou
+   const sentAfterFirstWave=mocks.addScene.mock.calls.length
+   await vi.advanceTimersByTimeAsync(1800)
+   p=syncPreview(p.id)
+   expect(p.automation?.status).toBe('frames')
+   expect(mocks.addScene.mock.calls.length).toBeGreaterThan(sentAfterFirstWave)
+   expect(p.scenes.find(s=>s.id===failedScene.id)?.generation).toMatchObject({status:'failed',flowSceneId:failedFlowId,error:'Generation blocked by safety filter'})
+
+   // Conclui todas as demais cenas até finalizar em revisão
+   for(let i=0;i<30&&p.automation?.status==='frames';i++){
+     for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n)
+     await vi.advanceTimersByTimeAsync(1800)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.status).toBe('review')
+   const done=p.scenes.filter(s=>s.id!==failedScene.id)
+   expect(done.length).toBeGreaterThan(0)
+   expect(done.every(s=>s.images.length===1)).toBe(true)
+   const stillFailed=p.scenes.find(s=>s.id===failedScene.id)!
+   expect(stillFailed.images).toHaveLength(0)
+   expect(stillFailed.generation?.status).toBe('failed')
+   expect(stillFailed.generation?.error).toBe('Generation blocked by safety filter')
+ })
+ it('se nenhuma cena do clipe conseguir gerar imagem, para em falha em vez de abrir revisão vazia',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,audience:false},true,true)
+   for(let i=0;i<24&&!p.scenes.some(s=>s.generation);i++){
+     await vi.advanceTimersByTimeAsync(1800)
+     p=syncPreview(p.id)
+     if(!p.scenes.some(s=>s.generation))for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n)
+   }
+   for(let i=0;i<30&&p.automation?.status==='frames';i++){
+     for(const r of remoteScenes)if(r.status==='queued'){r.status='failed';r.jobs=[{step:'image',status:'failed',reconciliationRequired:false}];r.errorMessage='Quota reached'}
+     await vi.advanceTimersByTimeAsync(1800)
+     p=syncPreview(p.id)
+   }
+   expect(p.automation?.status).toBe('failed')
+   expect(p.automation?.error).toMatch(/Nenhuma cena foi concluída/)
+   expect(p.scenes.every(s=>!s.images.length)).toBe(true)
+ })
 })

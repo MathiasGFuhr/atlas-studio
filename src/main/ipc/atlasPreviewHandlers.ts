@@ -69,7 +69,7 @@ export function registerAtlasPreviewHandlers(deps: PreviewChatRuntimeDeps & Prev
   ipcMain.handle(IPC.atlasPreview.reconcileFlow,async(_e,p,r,confirmReset)=>reconcilePreviewFlow(id.parse(p),rev.parse(r),z.boolean().optional().default(false).parse(confirmReset)))
   ipcMain.handle(IPC.atlasPreview.videoGet,async(_e,p)=>getPreviewVideos(id.parse(p)))
   ipcMain.handle(IPC.atlasPreview.videoPrepare,async(_e,p,r)=>preparePreviewVideos(id.parse(p),rev.parse(r)))
-  ipcMain.handle(IPC.atlasPreview.videoControl,async(_e,p,r,a,confirmed,scene)=>controlPreviewVideos(id.parse(p),rev.parse(r),z.enum(['start','pause','cancel','retry','deliver','release']).parse(a),z.boolean().parse(confirmed),id.optional().parse(scene)))
+  ipcMain.handle(IPC.atlasPreview.videoControl,async(_e,p,r,a,confirmed,scene)=>controlPreviewVideos(id.parse(p),rev.parse(r),z.enum(['start','pause','cancel','retry','requeue','deliver','release']).parse(a),z.boolean().parse(confirmed),id.optional().parse(scene)))
   ipcMain.handle(IPC.atlasPreview.reviewImages,async(_e,p,withAi)=>reviewPreviewImages(syncPreview(id.parse(p)),z.boolean().parse(withAi),deps))
   ipcMain.handle(IPC.atlasPreview.chatGet,async(_e,p)=>getPreviewChat(id.parse(p),deps))
   ipcMain.handle(IPC.atlasPreview.chatSend,async(_e,input)=>sendPreviewChat(PreviewAiSendInputSchema.parse(input),deps))

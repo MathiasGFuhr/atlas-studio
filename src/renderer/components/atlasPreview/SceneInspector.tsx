@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Check, Loader2, MessageSquare, RefreshCw, Send } from 'lucide-react'
 import { PREVIEW_LANES, resolvePreviewVideoEngine, sceneLabel, sceneLane, toSceneDraft, type PreviewProject, type PreviewScene, type SceneDraft } from '../../../shared/atlasPreview/contracts'
+import { previewVideoLabel, type PreviewVideoScene } from '../../../shared/atlasPreview/videoProduction'
 import { Button, Field, thumbUrl } from './controls'
 import { ChatRequestStatus } from './ChatRequests'
 import { RememberRule } from './RememberRule'
@@ -59,10 +60,16 @@ interface SceneInspectorProps {
   onRelease: () => void
   /** Cena nova num trecho vazio: fecha o espaço com as vizinhas. `possible` falso quando elas não alcançam. */
   gap?: { possible: boolean; onClose: () => void }
+  /** Vídeo desta cena na produção atual; permite reenviar LipSync para o final da fila enquanto o ComfyUI roda. */
+  videoScene?: PreviewVideoScene
+  comfyRunning?: boolean
+  canRequeueLipSync?: boolean
+  requeueBusy?: boolean
+  onRequeueLipSync?: () => void
 }
 
 /** Cena escolhida: pedir mudança, refazer a imagem e trocar a versão. Tempo e faixa mudam na linha do tempo. */
-export function SceneInspector({ project, draft, scene, busy, generateBusy, chat, chatDisabled, onOpenChat, singing, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock, onReconcile, onRelease, reconcileBusy, gap }: SceneInspectorProps) {
+export function SceneInspector({ project, draft, scene, busy, generateBusy, chat, chatDisabled, onOpenChat, singing, onChange, onSave, onDiscard, onCancel, onGenerate, onChoose, onUnlock, onReconcile, onRelease, reconcileBusy, gap, videoScene, comfyRunning, canRequeueLipSync, requeueBusy, onRequeueLipSync }: SceneInspectorProps) {
   const dirty = scene ? JSON.stringify(toSceneDraft(scene)) !== JSON.stringify(draft) : true
   const [showText, setShowText] = useState(dirty || !scene?.images.length)
   const locked = !!scene?.locked
@@ -83,6 +90,13 @@ export function SceneInspector({ project, draft, scene, busy, generateBusy, chat
         <button type="button" className="ap-link" onClick={onCancel}>Fechar</button>
       </div>
       {scene?.generation?.error && !uncertain && <p className="ap-error">{scene.generation.error}</p>}
+      {scene && videoScene?.engine === 'comfy' && canRequeueLipSync && onRequeueLipSync && <div className="ap-notice-line" role="region" aria-label="LipSync em andamento">
+        <p><strong>{videoScene.status === 'failed' ? 'O LipSync desta cena falhou.' : 'Não gostou do LipSync?'}</strong> Gere de novo usando o ComfyUI que já está rodando — a cena vai para o final da fila e o vídeo anterior fica guardado.</p>
+        <Button disabled={requeueBusy} onClick={onRequeueLipSync}>{requeueBusy ? <Loader2 size={14} className="ap-spin" /> : <RefreshCw size={14} />} Gerar LipSync de novo</Button>
+      </div>}
+      {scene && comfyRunning && videoScene?.engine === 'comfy' && ['queued', 'running'].includes(videoScene.status) && <div className="ap-notice-line" role="status">
+        <p><Loader2 size={14} className="ap-spin" /> <strong>{videoScene.video ? 'Novo LipSync no final da fila.' : 'LipSync em andamento.'}</strong> {previewVideoLabel(videoScene)}.</p>
+      </div>}
       {!scene ? <>
         {gap && <div className="ap-notice-line">
           <p><strong>Trecho vazio.</strong> {gap.possible ? 'Remova o espaço esticando as cenas ao lado, ou descreva abaixo uma cena nova.' : 'As cenas ao lado não alcançam este trecho. Descreva uma cena nova ou destrave as vizinhas.'}</p>

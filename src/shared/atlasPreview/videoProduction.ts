@@ -4,8 +4,8 @@ import type { ComfyBatchStatus, ComfyBatchView, ComfyJobStatus, ComfyTiming } fr
 import { PREVIEW_TRACKS, selectedImage, resolvePreviewVideoEngine, type PreviewProject, type PreviewScene, type PreviewTrack } from './contracts'
 import { productionManifest } from './timeline'
 
-/** `release`: o usuário conferiu no provedor e solta as cenas incertas. Nada é reenviado. */
-export type PreviewVideoAction = 'start'|'pause'|'cancel'|'retry'|'deliver'|'release'
+/** `release`: o usuário conferiu no provedor e solta as cenas incertas. Nada é reenviado. `requeue`: recoloca uma cena LipSync no final da fila do ComfyUI já em execução (nunca liga GPU nova). */
+export type PreviewVideoAction = 'start'|'pause'|'cancel'|'retry'|'requeue'|'deliver'|'release'
 export type PreviewVideoStatus = 'waiting'|'queued'|'running'|'ready'|'failed'|'uncertain'|'skipped'
 export type PreviewVideoFile = { path:string; url:string; duration:number; width:number; height:number; fps:number }
 export interface PreviewComfyProgress {
@@ -31,7 +31,7 @@ export interface PreviewVideoProduction {
   previewId:string; revision:number; status:'prepared'|'running'|'paused'|'failed'|'complete'|'uncertain'
   scenes:PreviewVideoScene[]; editorProjectId?:string; delivered?:boolean; error?:string
   /** Cenas já colocadas no Editor; `delivered` só vale com todas. */
-  editorSceneIds?:string[]; editorError?:string
+  editorSceneIds?:string[]; editorReplaceSceneIds?:string[]; editorError?:string
   /** Prova do show: só estas cenas saem agora. */
   only?:string[]
   /** Durable reservation; never repeat an ambiguous submission. */
@@ -100,6 +100,24 @@ export function lipsyncDoneText(state:PreviewVideoProduction|null):string|null {
     gpu?.off?null:gpu?.message,
     left===0?null:left===1?'Falta só uma cena do Flow.':'Faltam só as cenas do Flow.',
   ].filter(Boolean).join(' ')
+}
+/** O ComfyUI desta revisão está ativamente rodando agora (sem encerrar nem pausar). */
+export function isPreviewComfyRunning(state:PreviewVideoProduction|null,revision:number):boolean {
+  return Boolean(
+    state&&
+    state.revision===revision&&
+    state.status==='running'&&
+    state.batch?.engine==='comfy'&&
+    state.batch.id&&
+    state.comfyProgress?.batchStatus==='running',
+  )
+}
+/** Cena de LipSync elegível para voltar ao final da fila enquanto o ComfyUI ainda está rodando. */
+export function canRequeueComfyScene(state:PreviewVideoProduction|null,revision:number,sceneId:string|null|undefined):boolean {
+  if(!sceneId||!isPreviewComfyRunning(state,revision))return false
+  if(state!.only&&!state!.only.includes(sceneId))return false
+  const scene=state!.scenes.find(s=>s.sceneId===sceneId)
+  return Boolean(scene&&scene.engine==='comfy'&&(scene.status==='ready'||scene.status==='failed'))
 }
 const COMFY_JOB_STAGE_LABEL:Partial<Record<ComfyJobStatus,string>>={
   pending:'Aguardando no Atlas',
