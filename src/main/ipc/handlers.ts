@@ -338,8 +338,15 @@ export function registerIpcHandlers(deps: {
     return getProjectCatalogActivity()
   })
   ipcMain.handle(IPC.projects.clipStates, async () => {
-    const [{ projectClipStates }, { editorRepository }, { getUserDataPath }, { automaticWorking }] = await Promise.all([
+    const [
+      { projectClipStates },
+      { readProjectsPublicationReadiness },
+      { editorRepository },
+      { getUserDataPath },
+      { automaticWorking },
+    ] = await Promise.all([
       import('../services/production/projectClipStates'),
+      import('../services/production/projectPublicationReadiness'),
       import('../repositories/editorRepository'),
       import('../paths'),
       import('../services/atlasPreview/AtlasPreviewService'),
@@ -348,6 +355,7 @@ export function registerIpcHandlers(deps: {
       userData: getUserDataPath(),
       listEditorProjects: () => editorRepository.listProjects(),
       isAutomaticRunning: automaticWorking,
+      readPublicationReadiness: readProjectsPublicationReadiness,
     })
   })
   ipcMain.handle(IPC.projects.get, (_e, id: string) => projectRepository.get(id))

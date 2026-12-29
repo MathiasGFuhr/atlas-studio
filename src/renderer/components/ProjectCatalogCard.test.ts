@@ -71,4 +71,56 @@ describe('card do projeto', () => {
     expect(redoing).toContain('aria-valuenow="23"')
     expect(redoing).toContain('data-alert="false"')
   })
+
+  it('mostra o que falta para publicar em vídeo exportado ainda não publicado e oferece atalho para Publicação', () => {
+    const html = render({
+      done: true,
+      cover: { kind: 'scene', url: 'data:image/jpeg;base64,abc' },
+      publication: { hasTitle: false, hasThumbnail: false },
+    })
+    expect(html).toContain('project-catalog-release')
+    expect(html).toContain('Falta título, thumb e agendar')
+    expect(html).toContain('Título')
+    expect(html).toContain('Thumb')
+    expect(html).toContain('Agendar')
+    expect(html).toContain('href="/musica/projetos/a?aba=publication"')
+    expect(html).toContain('Pronto')
+  })
+
+  it('mostra apenas o que falta quando parte da publicação já está pronta e some quando publicado ou completo', () => {
+    const onlySchedule = render({
+      done: true,
+      cover: { kind: 'thumbnail', url: 'data:image/jpeg;base64,abc' },
+      publication: { hasTitle: true, hasThumbnail: true },
+    })
+    expect(onlySchedule).toContain('Falta agendar')
+    expect(onlySchedule).toContain('data-done="true"')
+
+    const scheduledNoThumb = render({
+      project: {
+        ...project,
+        scheduledVideoId: 'v1',
+        scheduledVideoStatus: 'agendando',
+        scheduledVideoTitle: 'Título pronto',
+        scheduledDate: '2026-12-31',
+      } as Project,
+      done: true,
+      publication: { hasTitle: true, hasThumbnail: false },
+    })
+    expect(scheduledNoThumb).toContain('Falta thumb')
+    expect(scheduledNoThumb).toContain('Agendado')
+
+    const published = render({
+      project: {
+        ...project,
+        scheduledVideoId: 'v2',
+        scheduledVideoStatus: 'publicado',
+        scheduledDate: '2026-12-28',
+      } as Project,
+      done: true,
+      publication: { hasTitle: false, hasThumbnail: false },
+    })
+    expect(published).not.toContain('project-catalog-release')
+    expect(published).not.toContain('?aba=publication')
+  })
 })

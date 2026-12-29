@@ -32,11 +32,12 @@ function normalizedPath(value: string) { return path.resolve(value).replace(/\\/
 function imageFile(value: unknown): value is string {
   return localPath(value) && IMAGE_EXTENSIONS.has(path.extname(value).toLowerCase())
 }
-function readableImage(filePath: unknown): filePath is string {
+export function isReadableProjectImage(filePath: unknown): filePath is string {
   if (!imageFile(filePath)) return false
   try { const stat = fs.lstatSync(filePath); return stat.isFile() && stat.size > 0 && stat.size <= MAX_BYTES }
   catch { return false }
 }
+const readableImage = isReadableProjectImage
 function readDirectory(dir: string): fs.Dirent[] {
   if (!localPath(dir)) return []
   try { return fs.lstatSync(dir).isDirectory() ? fs.readdirSync(dir, { withFileTypes: true }) : [] }
@@ -86,6 +87,11 @@ function folderThumbnails(root: string | null): string[] {
     }
   }
   return found.sort((a,b) => b.score-a.score || b.mtime-a.mtime || a.filePath.localeCompare(b.filePath)).map(x=>x.filePath).slice(0,MAX_CANDIDATES)
+}
+
+/** Verifica se a pasta vinculada já contém um arquivo de thumbnail legível. */
+export function hasProjectFolderThumbnail(root: string | null): boolean {
+  return folderThumbnails(root).length > 0
 }
 
 function linkedFlow(project: Project, getFlowProjects: () => Project[]): string | null {

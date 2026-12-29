@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { ClipStates } from '../../../shared/projectClipState'
+import type { ClipStates, ProjectPublicationReadiness } from '../../../shared/projectClipState'
 import { clipStep, type ClipStepPlan, type ClipStepVideo } from '../../../shared/projectClipStep'
 import { exportedProjectIds, type ExportedVideoDeps } from '../musicInbox/exportedVideo'
 
@@ -16,11 +16,12 @@ function entries(dir: string): fs.Dirent[] {
   return fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : []
 }
 
-/** Leitura única das montagens, shows e exportações; só lê arquivos, sem tocar em nada. */
+/** Leitura única das montagens, shows, exportações e prontidão de publicação; só lê arquivos e banco, sem tocar em nada. */
 export function projectClipStates(deps: {
   userData: string
   listEditorProjects: ExportedVideoDeps['listEditorProjects']
   isAutomaticRunning?: (previewId: string) => boolean
+  readPublicationReadiness?: (exportedIds: ReadonlySet<string>) => Record<string, ProjectPublicationReadiness>
 }): ClipStates {
   const states: ClipStates = {}
   const state = (id: string) => (states[id] ??= { previewId: null, liveShow: false, exported: false })
@@ -59,6 +60,15 @@ export function projectClipStates(deps: {
     if (started && typeof plan.projectId === 'string') state(plan.projectId).liveShow = true
   }
 
-  for (const id of exportedProjectIds({ previewRoot, listEditorProjects: deps.listEditorProjects })) state(id).exported = true
+  const exported = exportedProjectIds({ previewRoot, listEditorProjects: deps.listEditorProjects })
+  for (const id of exported) state(id).exported = true
+
+  if (deps.readPublicationReadiness) {
+    const readiness = deps.readPublicationReadiness(exported)
+    for (const [id, publication] of Object.entries(readiness)) {
+      state(id).publication = publication
+    }
+  }
+
   return states
 }
