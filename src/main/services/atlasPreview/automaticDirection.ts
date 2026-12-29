@@ -8,7 +8,7 @@ import { singerShots, type SingerShot } from '../../../shared/atlasPreview/shotG
 import { detailCamera, SHOT_ANGLES, spreadAngles, type ShotAngle } from '../../../shared/atlasPreview/shotAngles'
 import { visibleSpan } from '../../../shared/atlasPreview/timeline'
 import { splitCutsByCrowd, voiceAt, voiceTakes, type PreviewVoice, type PreviewVoiceTake, type PreviewVoiceTurn } from '../../../shared/atlasPreview/voices'
-import { hasBigStage,PRESENTATIONS,tellsStory } from '../../../shared/atlasPreview/presentations'
+import { hasBigStage,PRESENTATIONS,showCameras,tellsStory } from '../../../shared/atlasPreview/presentations'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { LIVE_DIRECTOR_CREATIVE_REPERTOIRE,type LiveDirectorCreativeEnergy,pickVariedConcertIdeaForSegment } from '../../../shared/liveDirector/creativeRepertoire'
 import { analyzeMusicalStructure } from '../neural/NeuralCinematographyPlanner'
@@ -94,7 +94,7 @@ function soloVoice(voice:PreviewVoice|undefined,layout:StageLayout):{name:string
   if(!second||!voice||voice==='both')return null
   return voice==='primary'?{name:first,other:second}:{name:second,other:first}
 }
-const soloCue=(solo:{name:string;other:string})=>`Only ${solo.name} sings, at their own assigned microphone; ${solo.other} is out of frame or softly out of focus with mouth closed`
+const soloCue=(solo:{name:string;other:string},angle?:ShotAngle)=>`Only ${solo.name} sings, ${atMicrophone(angle,'at their own assigned microphone')}; ${solo.other} is out of frame or softly out of focus with mouth closed`
 /** Divide o corte cantado onde a voz muda, no meio da pausa, sem deixar pedaço menor que 1 s. */
 export function splitCutsByVoice<C extends {editStartSec:number;editEndSec:number}>(cuts:C[],takes:PreviewVoiceTake[],isSung:(cut:C,index:number)=>boolean):C[]{
   const changes=takes.slice(1).flatMap((take,i)=>take.voice===takes[i].voice?[]:[Math.round((takes[i].end+take.start)*50)/100])
@@ -157,8 +157,8 @@ export function directAutomaticScene(scene:AutomaticScene,written:WrittenScene,c
   const objects=storyObjects(config)
   next.objects=[...new Set([...(written.objects??[]).filter(k=>objects.some(o=>o.key===k)),...objectsInText(`${written.shot} ${written.motion}`,objects)])]
   if(track==='singer'&&tellsStory(config.presentation))next.shot+=`. ${solo?.name??singers.join(' and ')} singing, ${solo||singers.length===1?'mouth':'both mouths'} sharp and clearly readable`+(solo?`. Only ${solo.name} sings; ${solo.other} is out of frame or softly out of focus with mouth closed`:'')
-  else if(track==='singer'&&solo)next.shot+=`. ${solo.name}, mouth sharp and clearly readable. ${soloCue(solo)}`
-  else if(track==='singer')next.shot+=`. ${singers.join(' and ')}, ${singers.length>1?'both at their assigned microphones, both mouths':'mouth'} sharp and clearly readable at the exact microphone`
+  else if(track==='singer'&&solo)next.shot+=`. ${solo.name}, mouth sharp and clearly readable. ${soloCue(solo,base.angle)}`
+  else if(track==='singer')next.shot+=`. ${singers.join(' and ')}, ${singers.length>1?'both at their assigned microphones, both mouths':'mouth'} sharp and clearly readable ${atMicrophone(base.angle,'at the exact microphone')}`
   if(track==='band'){
     const name=findMusician(musicians.map(e=>e.name),written.musician)
     const m=musicians.find(e=>e.name===name)
@@ -171,13 +171,16 @@ export function directAutomaticScene(scene:AutomaticScene,written:WrittenScene,c
   return composeScene(next,config,layout)
 }
 
+/** Longe da marca ou virado para trás, o cantor leva o microfone na mão. */
+const atMicrophone=(angle:ShotAngle|undefined,fixed:string)=>angle==='edge'||angle==='turned'?'with the microphone held in one hand just below the chin':fixed
+
 /** Texto fixo do cantor: o plano da parte da música, com quem canta. */
 function sungShot(spec:AutomaticSceneSpec,look:SingerShot,config:PreviewAutomaticConfig,layout:StageLayout):string{
   const names=singerNames(layout),solo=soloVoice(spec.voice,layout),duo=names.length>1&&!solo,who=solo?.name??names[0]
   if(tellsStory(config.presentation))return `${look.framing} of ${duo?names.join(' and '):who} singing inside the story, in the place where it happens, mouth sharp and clearly readable`
   const shot=duo
     ? `${look.framing}, two-shot of ${names.join(' and ')}, both remaining at their assigned microphones; show both faces and mouths clearly readable, no invented attribution of which voice sings`
-    : `${look.framing} of ${who}, mouth sharp and clearly readable at their exact microphone${solo?'. '+soloCue(solo):''}`
+    : `${look.framing} of ${who}, mouth sharp and clearly readable ${atMicrophone(look.angle,'at their exact microphone')}${solo?'. '+soloCue(solo,look.angle):''}`
   return shot+(look.light?`. Light accent consistent with the set: ${look.light}`:'')
 }
 
@@ -460,7 +463,7 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   })
   const inOrder=[...specs].sort((a,b)=>a.start-b.start)
   const sung=inOrder.filter(s=>s.track==='singer')
-  const looks=singerShots(sung.map(s=>({trigger:s.trigger,together:singers.length>1&&!soloVoice(s.voice,layout)})),{seed:p.id,bpm:plan.bpm??null,withBand:config.withBand&&musicians.length>0&&!story,lightFromIdea:!!config.concept?.lighting?.trim()})
+  const looks=singerShots(sung.map(s=>({trigger:s.trigger,together:singers.length>1&&!soloVoice(s.voice,layout)})),{seed:p.id,bpm:plan.bpm??null,withBand:config.withBand&&musicians.length>0&&!story,lightFromIdea:!!config.concept?.lighting?.trim(),crowd:showCameras(config)})
   sung.forEach((s,i)=>{
     const look=looks[i]
     s.angle=look.angle

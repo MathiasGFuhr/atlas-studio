@@ -276,3 +276,20 @@ describe('palco de longe', () => {
     expect(out.provider).toBe('Claude')
   })
 })
+
+describe('ângulos de show na escrita', () => {
+  it('a IA sabe o que está em volta da câmera, e só esses ângulos aceitam plateia de costas ou câmera por trás', async () => {
+    const scenes = skeleton()
+    answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => good(scenes[i], i)) } }))
+    await writePreviewScenes({ project, scenes, config, layout })
+    const prompt = m.ai.mock.calls[0][1].prompt as string
+    expect(prompt).toContain('head turned back over that shoulder'); expect(prompt).toContain('CÂMERAS ESPECIAIS')
+    const singer = scenes.find((s) => s.spec.track === 'singer')!
+    const check = (angle: 'left' | 'turned' | 'crowd' | 'backlight', shot: string) => rejectWrittenScene({ ...singer, spec: { ...singer.spec, angle } }, { track: 'singer', title: 'x', shot, motion: 'Slow lateral drift', musician: '' }, [], ['Marcos'], musicians)
+    const behind = 'Chest-up shot from behind the shoulder, face turned back and singing, crowd glowing beyond'
+    expect(check('turned', behind)).toBeNull(); expect(check('left', behind)).toContain('cantor cantando fica de perto')
+    expect(check('crowd', 'Chest-up shot past fans seen from behind, silhouettes of raised hands along the bottom edge')).toBeNull()
+    expect(check('backlight', 'Chest-up shot, the singer is a dark silhouette against the lights')).toContain('cantor cantando fica de perto')
+    expect(check('turned', 'Full-body shot from behind the shoulder, face turned back and singing to us')).toContain('cantor cantando fica de perto')
+  })
+})

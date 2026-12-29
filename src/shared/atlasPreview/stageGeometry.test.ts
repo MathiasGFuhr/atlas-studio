@@ -54,3 +54,13 @@ describe('lado da plateia', () => {
     expect(locationPrompt('audience', true, true, true)).not.toContain('perform facing the audience')
   })
 })
+
+describe('lugar nos ângulos do show', () => {
+  const at = (angle: 'crowd' | 'edge' | 'turned' | 'left') => locationPrompt('singer', true, true, angle === 'turned', false, true, angle)
+  it('do meio da plateia e na beira do palco, o público aparece; nos outros, não', () => {
+    expect(at('left')).toContain('no spectators')
+    for (const angle of ['crowd', 'edge'] as const) { expect(at(angle)).not.toContain('no spectators'); expect(at(angle)).toContain('never any crowd, seats or balcony behind') }
+    expect(at('crowd')).toContain('down in the audience'); expect(at('edge')).toContain('front edge of the stage'); expect(at('edge')).not.toContain('well inside its edges')
+  })
+  it('de trás, o rosto vira para a câmera', () => { expect(at('turned')).toContain('head turned back'); expect(at('turned')).not.toContain('they are seen from behind') })
+})

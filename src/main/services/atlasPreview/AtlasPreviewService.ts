@@ -702,13 +702,14 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       if(s.track==='audience'&&setRef&&houseRef&&explicitRefs.has(houseRef))explicitRefs.delete(setRef)
       const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
       const hasCrowd=p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience')
-      const place=far?stageFarPrompt(hasCrowd):hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),hasCrowd,cameraFacesHouse(camera),story,!!angle||closeOnPerformer(layout,camera,s.track)):''
+      const place=far?stageFarPrompt(hasCrowd):hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),hasCrowd,cameraFacesHouse(camera),story,!!angle||closeOnPerformer(layout,camera,s.track),angle):''
       // Vale também para B-roll do Chat ou escrito à mão; só cede quando alguém anexou a foto do cantor ou da banda.
       const brollLock=broll&&!far&&!brollMayShowPerformance(p.automation?.config.presentation)&&!p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='singer'||r.role==='band'))
       const objectNames=(p.automation?.references??[]).filter(j=>isObjectReferenceKey(j.key)&&j.referenceId&&explicitRefs.has(j.referenceId)).map(j=>j.title)
       const shown=stageForScene(layout,s,p.references.filter(r=>explicitRefs.has(r.id)))
       // B-roll automático mostra o lugar, não o palco marcado: a foto do cenário basta, e o guia puxaria de volta o plano aberto.
-      const useGuide=!(far&&explicitRefs.size)&&!(story&&explicitRefs.size)&&!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)
+      // Na beira do palco o cantor sai da marca dele, e o guia o poria de volta no microfone.
+      const useGuide=!(far&&explicitRefs.size)&&!(story&&explicitRefs.size)&&!(broll&&shown.note&&explicitRefs.size)&&!(s.track==='audience'&&explicitRefs.size)&&!(angle==='edge'&&explicitRefs.size)
       const registeredGuide=useGuide?flowImagesRegistry.registerImage({projectId:p.flowProjectId!,localPath:guideFile(p,shown.layout,camera),name:'Guia espacial · '+camera.name,type:'cenario',origin:'project_folder',approvalStatus:'approved',reusable:true,uploadRightsConsented:true}):null
       const ids:string[]=registeredGuide?[registeredGuide.id]:[]
       for(const rid of explicitRefs){
@@ -717,7 +718,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(hasActiveLook?WARDROBE_LOCK_PROMPT:'')+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand)+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):'')+directorRulesPrompt(fixedRules,{track:s.track,story,wholeStage:far}),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(hasActiveLook?WARDROBE_LOCK_PROMPT:'')+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand,hasCrowd)+(brollLock?BROLL_PROMPT:'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):'')+directorRulesPrompt(fixedRules,{track:s.track,story,wholeStage:far}),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}

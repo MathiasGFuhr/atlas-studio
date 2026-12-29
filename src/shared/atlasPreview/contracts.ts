@@ -91,7 +91,7 @@ export function normalizeStageLayout(layout: StageLayout): StageLayout {
 }
 
 /** De onde a câmera filma o cantor ou o músico. A posição, a altura e a lente de cada um ficam em shotAngles.ts. */
-export const ShotAngleSchema = z.enum(['long', 'left', 'right', 'profile', 'medium', 'low', 'detail'])
+export const ShotAngleSchema = z.enum(['long', 'left', 'right', 'profile', 'medium', 'low', 'detail', 'high', 'through', 'floor', 'backlight', 'turned', 'crowd', 'edge'])
 export const MotionSegmentSchema = z.object({ start: z.number().finite().min(0), end: z.number().finite().positive(), camera: z.string().max(200), action: z.string().max(1000) }).strict()
 export const SceneDraftSchema = z.object({
   track: PreviewTrackSchema, title: z.string().trim().min(1).max(160),

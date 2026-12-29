@@ -196,3 +196,15 @@ describe('a câmera se move como numa filmagem profissional, nunca parada', () =
     expect(build('singer', 'Slow lateral drift')).toMatch(/Camera: a slow/)
   })
 })
+
+describe('vídeo dos ângulos novos', () => {
+  it('diz o que se mexe em volta sem cobrir a boca, e os ângulos antigos não mudam', () => {
+    const singer = of((s) => s.draft.track === 'singer')
+    const at = (angle?: string) => buildPreviewVideoPrompt(project, { ...singer.draft, id: 's', angle } as unknown as PreviewScene, 'ltx-2.3-hq-a')
+    expect(at('left')).toBe(at(undefined))
+    expect(at('crowd')).toMatch(/raised hands and phones[^.]*below the singer's face/)
+    expect(at('edge')).toMatch(/front row[^.]*below the singer's face/)
+    expect(at('turned')).toMatch(/face turned to this side from the first second to the last/)
+    expect(at('through')).toMatch(/foreground[^.]*clear of the face/)
+  })
+})

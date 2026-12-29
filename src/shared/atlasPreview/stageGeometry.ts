@@ -1,4 +1,4 @@
-import { normalizeStageName, type PreviewReference, type PreviewScene, type StageLayout, type StageCamera, type StageEntity, type Vec3 } from './contracts'
+import { normalizeStageName, type SceneDraft, type PreviewReference, type PreviewScene, type StageLayout, type StageCamera, type StageEntity, type Vec3 } from './contracts'
 
 const sub = (a: Vec3, b: Vec3): Vec3 => ({x:a.x-b.x,y:a.y-b.y,z:a.z-b.z})
 const dot = (a: Vec3,b: Vec3) => a.x*b.x+a.y*b.y+a.z*b.z
@@ -103,27 +103,30 @@ export function closeOnPerformer(layout:StageLayout,camera:StageCamera,track:Pre
   return !!nearest&&nearest.base.y>1
 }
 /** As fotos da banda e do cantor podem ter outro lugar ao fundo, que o gerador copia para a cena. Diz qual foto manda no lugar e mantém o elenco no palco. */
-export function locationPrompt(track:PreviewScene['track'],houseView:boolean,hasAudience:boolean,facesHouse:boolean,story=false,close=false):string{
+export function locationPrompt(track:PreviewScene['track'],houseView:boolean,hasAudience:boolean,facesHouse:boolean,story=false,close=false,angle?:SceneDraft['angle']):string{
   // No clipe com história o cantor sai do cenário principal: a trava de lugar único o prenderia lá.
   if(story&&(track==='singer'||track==='broll'))return '\nSTORY LOCATION: this is a narrative music video, not a concert. The scene happens in the place the shot describes. If that is the place in the attached set photo, match it exactly: same architecture, materials and landscape. If it is another place, it is a real location of the same story and region, with a matching color treatment. Never a concert stage, stage lighting, an audience or a microphone stand. Reference photos of the singer give ONLY face, body and clothing: completely ignore the place, objects and light behind them.'
   const lock='\nLOCATION LOCK: the attached set photo is the one and only location of this whole video. Same building or landscape, floor, backdrop, structure, time of day and light.'
   if(track==='broll')return '\nLOCATION LOCK: this shot happens in the same region, time of day, weather and light as the attached set photo, in that place or in its real surroundings. Do not copy the framing of the photo.'+(hasAudience&&!houseView?' Never show the audience area or empty seats: frame another part of the place.':'')
   // A foto de cenário é do lugar vazio; sem isto as cadeiras saem vazias quando a câmera olha para o público.
-  const onStage=close&&!facesHouse&&track!=='audience'
+  const onStage=close&&!facesHouse&&track!=='audience'&&angle!=='crowd'&&angle!=='edge'
   const crowd=hasAudience&&!onStage?' FULL HOUSE: this is a live show with its audience present. Whenever any part of the audience area, seats, floor or balconies is visible, even dark or out of focus, it is packed with people facing the stage: never empty seats, empty rows or an empty floor. The set photo without people shows only the place, not the attendance.':''
   const identity=' Reference photos of the singer, the band and the microphone give ONLY faces, bodies, clothing and instruments: completely ignore the place, landscape, buildings, vehicles, people and light behind them, even when they show a different stage.'
   const unseen=' If the set photo is an interior, every direction of the camera shows that same interior: no sky, daylight, mountains, field, grass, fence or open-air stage. If it is outdoors, keep that same landscape. Any part of the place the photos do not show stays dark and out of focus, never a different place.'
   const house=houseView&&track==='audience'?' The attached audience photo gives only the look of the hall and its light: do not copy its camera position on the stage.':houseView?' The attached photo looking out to the audience shows the opposite side of this same place: use it only for what is in front of the stage, never behind the performers when the camera faces the stage.':''
   const cast=track==='audience'
     ?' CROWD SHOT: the camera is down inside the audience area, at eye level among the people, not on the stage. The featured people are part of the crowd: behind the barricade, shoulder to shoulder with their neighbors, partly overlapped by them, with the same body scale as everyone at that distance and only their immediate neighbors sharp. Nobody stands alone, on the stage or in the gap between barricade and stage, and nobody is larger than the people beside them. Keep the stage floor and monitors out of frame. Candid documentary realism: ordinary people of varied ages, natural skin and gestures, nobody posing for the camera. If the singer or band is visible, they are up on the stage.'
+    :angle==='edge'?' The singer is at the front edge of the stage, still ON the stage floor, never on the ground or among the audience; every band member stays well inside the stage, next to their own equipment.'
     :' If the set has a stage, the singer and every band member stand ON the stage floor, well inside its edges, next to their own equipment: never on the ground, beside or in front of the stage, or among the audience.'
   // Sem dizer o lado, o gerador põe a plateia atrás dos músicos, como se tocassem de costas para ela.
+  const view=angle==='crowd'?'SHOW SHOT: the camera is down in the audience, close to the stage and looking up at the performer. Only soft dark hands and phones, seen from behind, rise along the bottom edge between the camera and the stage. The attached full-stage photo gives the place and the people, not the distance.'
+    :angle==='edge'?'SHOW SHOT: the camera is beside the performer at the front edge of the stage. The first row appears only in one lower corner, on the ground in front of the stage, below the performer.':''
   const side=track==='audience'||!hasAudience?'':' AUDIENCE SIDE: the singer and every band member perform facing the audience, which is only in front of the stage. '+(facesHouse
-    ?'This camera is behind the performers looking out: they are seen from behind, and the crowd beyond them faces the camera.'
+    ?angle==='turned'?'This camera is behind the singer looking out: the body faces the crowd, the head turned back toward this camera with the whole singing face visible, and the crowd beyond faces the camera.':'This camera is behind the performers looking out: they are seen from behind, and the crowd beyond them faces the camera.'
     :'This camera looks toward the stage: behind the performers there is only the back of the stage and its backdrop, never any crowd, seats or balcony behind them. '+(onStage
       // As fotos de palco têm cabeças do público embaixo; no close elas saíam entre o cantor e a banda, com ele no meio da plateia.
       ?'CLOSE SHOT: the camera is up on the stage with the performer, and the whole audience is behind the camera, out of frame: no spectators, heads, shoulders, raised hands, phones or barricade anywhere in the image. From the performer back to the rest of the band there is only the same continuous stage floor and equipment. The attached full-stage photo was taken from the audience: never copy the heads and barricade at the bottom of it. Any stands behind the stage stay dark and out of focus.'
-      :'If the crowd appears, it is in the foreground between the camera and the stage, seen from behind.'))
+      :view||'If the crowd appears, it is in the foreground between the camera and the stage, seen from behind.'))
   return lock+identity+unseen+house+crowd+side+cast
 }
 /** Quem está atrás do cantor também tem rosto: a prancha da banda vai junto e o texto proíbe músico inventado. */

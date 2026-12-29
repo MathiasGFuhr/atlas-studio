@@ -53,6 +53,8 @@ export const PRESENTATION_IDS = Object.keys(PRESENTATIONS) as PreviewPresentatio
 
 /** Tipos com palco grande, onde cabe o plano de longe com as luzes na batida. */
 export const hasBigStage = (presentation: PreviewPresentation | undefined) => presentation === 'show' || presentation === 'dvd'
+/** Show ou DVD com plateia: as câmeras do meio do público e da beira do palco existem. */
+export const showCameras = (config: { presentation: PreviewPresentation; audience: boolean } | undefined): boolean => Boolean(config?.audience && hasBigStage(config.presentation))
 
 /** O clipe em que o cantor vive a história: sai do palco, sem microfone, e aparece também sem cantar. */
 export const tellsStory = (presentation: PreviewPresentation | undefined) => presentation === 'clip'

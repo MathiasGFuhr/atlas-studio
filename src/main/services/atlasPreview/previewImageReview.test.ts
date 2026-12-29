@@ -9,6 +9,8 @@ vi.mock('../production/releaseAi', () => ({ runReleaseAi: m.ai }))
 vi.mock('./previewNeuralMemories', () => ({ previewNeuralMemories: async () => ({ block: '', count: 1, fixedRules: ['proibido criar cantor fora do palco'] }) }))
 import { resolveFfmpegPath } from '../audio/ffmpeg'
 import type { PreviewProject } from '../../../shared/atlasPreview/contracts'
+import { defaultStage } from '../../../shared/atlasPreview/stageGeometry'
+import { addDetailCameras } from './automaticDirection'
 import { createPreviewImageReviewer, reviewFramesWithAi, findLookalikeFrames, type ReviewFrame } from './previewImageReview'
 
 let dir = ''
@@ -86,6 +88,20 @@ describe('conferência da produção automática', () => {
     const p = build()
     await createPreviewImageReviewer({}).scenes(p, p.scenes)
     expect(m.ai.mock.calls[0]![1].prompt).toContain('- proibido criar cantor fora do palco')
+  })
+  it('a câmera de show pedida não vira defeito, e a posição do mapa não vale na beira do palco', async () => {
+    m.ai.mockReset().mockResolvedValue({ provider: 'Codex', data: { flags: [] } })
+    let n = 0
+    const layout = defaultStage(() => `m${++n}`, ['Daniel'], [{ name: 'Léo', instrument: 'Bateria' }]); addDetailCameras(layout, true)
+    const p = build(), close = layout.cameras.find((c) => c.name.startsWith('Close · Daniel'))!.id
+    const ask = async (angle: string) => {
+      const scenes = [{ ...p.scenes[0]!, track: 'singer', layoutId: layout.id, cameraId: close, angle }] as unknown as PreviewProject['scenes']
+      m.ai.mockClear(); await createPreviewImageReviewer({}).scenes({ ...p, layouts: [layout], scenes }, scenes)
+      return m.ai.mock.calls[0]![1].prompt as string
+    }
+    expect(await ask('left')).toMatch(/posição pedida: Daniel a \d+%/)
+    expect(await ask('crowd')).toMatch(/câmera de propósito do meio da plateia[^\n]*Isto foi pedido e não é defeito[^\n]*Daniel a \d+%/)
+    const edge = await ask('edge'); expect(edge).toContain('câmera de propósito agachado na beira do palco'); expect(edge).not.toMatch(/Daniel a \d+%/)
   })
   it('repetida no clipe inteiro: primeiro refaz a segunda do par, depois a que voltou igual', async () => {
     m.ai.mockReset().mockResolvedValue({ provider: 'Codex', data: { flags: [] } })

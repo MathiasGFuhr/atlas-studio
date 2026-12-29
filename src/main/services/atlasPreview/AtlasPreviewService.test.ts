@@ -984,10 +984,11 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      for(const o of sent(track)){
        expect(o.imagePrompt).toContain('LOCATION LOCK')
        expect(o.imagePrompt).toContain('ignore the place, landscape')
-       expect(o.imagePrompt).toContain('stand ON the stage floor')
-       // De perto, o público fica atrás da câmera: pedir plateia no quadro punha cabeças entre o cantor e a banda.
-       expect(o.imagePrompt).toContain('the camera is up on the stage')
-       expect(o.imagePrompt).not.toContain('FULL HOUSE')
+       expect(o.imagePrompt).toMatch(/stand ON the stage floor|still ON the stage floor/)
+       // De perto, o público fica atrás da câmera: pedir plateia no quadro punha cabeças entre o cantor e a banda. Só as câmeras de show a mostram.
+       const seesCrowd=['crowd','edge','turned'].includes(p.scenes.find(s=>o.imagePrompt.startsWith(s.imagePrompt))!.angle!)
+       expect(o.imagePrompt.includes('the camera is up on the stage')).toBe(!seesCrowd)
+       expect(o.imagePrompt.includes('FULL HOUSE')).toBe(seesCrowd)
        expect(o.imagePrompt).toContain(rule)
        expect(o.refOverrides.includeIds.length).toBeLessThanOrEqual(5)
      }
@@ -1005,7 +1006,7 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
      const scene=p.scenes.find(s=>o.imagePrompt.startsWith(s.imagePrompt))!,angle=SHOT_ANGLES[scene.angle!]
      expect(['front','left','right','rear'].filter(k=>o.refOverrides.includeIds.includes(path_(k)))).toEqual([angle.photo])
      expect(o.imagePrompt).toContain('CAMERA OPERATOR: '+angle.shot)
-     expect(o.imagePrompt).toContain('Camera '+angle.label)
+     expect(o.imagePrompt.includes('Camera '+angle.label)).toBe(scene.angle!=='edge')
      expect(o.imagePrompt).toContain('BAND LOCK')
      expect(o.imagePrompt).toContain('Baterista')
    }
@@ -1042,6 +1043,26 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    mocks.addScene.mockClear()
    await generatePreviewImages(p.id,p.revision,[target.id],true,true)
    expect(mocks.addScene.mock.calls[0][1].refOverrides.includeIds).toEqual(expect.arrayContaining([file('singer'),file('microphone'),file('band'),file(SHOT_ANGLES[target.angle!].photo)]))
+ })
+ it('cada ângulo novo vai ao Flow com a foto do lado certo, sem passar do limite de imagens',async()=>{
+   vi.useFakeTimers();castFixture()
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null},true,true)
+   const settle=async(done:()=>boolean)=>{for(let i=0;i<40&&!done();i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);p=syncPreview(p.id)}}
+   await settle(()=>p.automation?.status==='review')
+   const file=(key:string)=>p.references.find(r=>r.id===p.automation!.references.find(r=>r.key===key)!.referenceId)!.path
+   const target=p.scenes.find(s=>s.track==='singer')!.id
+   for(const angle of ['high','through','floor','backlight','turned','crowd','edge'] as const){
+     p=await patchPreview(p.id,p.revision,{kind:'updateScene',sceneId:target,scene:{...toSceneDraft(p.scenes.find(s=>s.id===target)!),angle}})
+     mocks.addScene.mockClear()
+     p=await generatePreviewImages(p.id,p.revision,[target],true,true)
+     const sent=mocks.addScene.mock.calls[0][1],ids=sent.refOverrides.includeIds as string[]
+     expect([angle,['front','left','right','rear'].filter(k=>ids.includes(file(k)))]).toEqual([angle,[SHOT_ANGLES[angle].photo]])
+     expect(ids).toEqual(expect.arrayContaining([file('singer'),file('band')]));expect(ids.length).toBeLessThanOrEqual(5)
+     expect([angle,sent.imagePrompt.includes('Spatial layout reference')]).toEqual([angle,angle!=='edge'])
+     expect(sent.imagePrompt).toContain('CAMERA OPERATOR: '+SHOT_ANGLES[angle].shot)
+     await settle(()=>!p.scenes.find(s=>s.id===target)!.generation||p.scenes.find(s=>s.id===target)!.images.some(i=>i.inputRevision===p.scenes.find(s=>s.id===target)!.inputRevision))
+   }
  })
  it('sem banda na apresentação, a cena do cantor não leva músicos',async()=>{
    vi.useFakeTimers();castFixture()
