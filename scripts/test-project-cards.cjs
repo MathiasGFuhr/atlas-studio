@@ -80,7 +80,7 @@ async function verify({ evaluate, resize, screenshot }) {
   assert.equal(await evaluate('document.querySelectorAll(".catalog-artist-card").length'),0)
   assert.equal(await evaluate('document.querySelector(".catalog-singer-title h1").textContent'),'Maggie Holloway')
   assert.equal(await evaluate('document.querySelectorAll(".artist-catalog-workspace select").length'),0)
-  assert.equal(await evaluate('document.querySelectorAll(".project-catalog-card button").length'),6)
+  assert.equal(await evaluate('document.querySelectorAll(".project-catalog-card button").length'),7)
   assert.equal(await evaluate('document.querySelectorAll(".project-catalog-card a button").length'),0)
   assert.ok(await evaluate('Array.from(document.querySelectorAll(".project-catalog-card h3")).every(h=>h.textContent!=="Faithful God")'))
   await waitFor('Boolean(document.querySelector(".project-catalog-cover[data-cover-kind=scenario] img"))')
@@ -185,11 +185,21 @@ async function verify({ evaluate, resize, screenshot }) {
   assert.equal(await evaluate('document.querySelectorAll(".project-catalog-activity-badge").length'),1)
   assert.ok(await evaluate(`document.querySelector('[aria-labelledby="prontos"] .project-catalog-release-text')?.textContent?.includes('Falta título, thumb e agendar')`))
   assert.ok(await evaluate(`Boolean(document.querySelector('[aria-labelledby="prontos"] a.project-catalog-publication-link[href*="aba=publication"]'))`))
+  const markPubBtn = 'button[aria-label="Marcar O Deus de Milagres como publicado"]'
+  assert.ok(await evaluate(`Boolean(document.querySelector(${JSON.stringify(markPubBtn)}))`))
   if(screenshot){
     await evaluate(`document.querySelector('[aria-labelledby="prontos"]').scrollIntoView({block:'end'}); true`)
     await sleep(80)
     await screenshot('daniel-prontos-1280')
   }
+  await click(markPubBtn)
+  await waitFor('document.querySelector("[role=dialog],[role=alertdialog]")?.textContent.includes("O Deus de Milagres")')
+  await clickText('Marcar como publicado')
+  await waitFor(`!document.querySelector(${JSON.stringify(markPubBtn)})`)
+  assert.equal(await evaluate(`document.querySelector('[aria-labelledby="prontos"] .project-catalog-release')`), null)
+  assert.ok(await evaluate(`document.querySelector('[aria-labelledby="prontos"] .project-catalog-meta').textContent.includes('Publicado')`))
+  assert.equal(await evaluate('window.testPublished.length'), 1)
+  assert.equal(await evaluate('window.testPublished[0].status'), 'publicado')
   await evaluate('document.querySelectorAll(".project-catalog-cover img").forEach(img=>img.loading="eager"); true')
   await waitFor('Boolean(document.querySelector(".project-catalog-cover .lucide-image-off"))')
   assert.ok(await evaluate('Array.from(document.querySelectorAll(".project-catalog-card h3")).some(h=>h.textContent==="Publicação antiga")'))
@@ -211,7 +221,7 @@ async function verify({ evaluate, resize, screenshot }) {
   await click('[data-testid=detail-back]')
   await countCards(1)
   assert.equal(await evaluate('document.querySelector(".project-catalog-card h3").textContent'),'Primeira música')
-  return {ok:true,widths:checks,actions:['artist gallery only','portrait fallback','empty artist visible','artist search','isolated artist projects','project search','scheduled list','remove from card','publication cover','project navigation','back restores singer','legacy publication','unassigned project','orphan project','prefilled creation','project reference covers','selected artist cover requests','automatic thumbnail promotion','activity by project and generation type','simultaneous activity and publication','automatic queue refresh and removal','activity isolated by singer']}
+  return {ok:true,widths:checks,actions:['artist gallery only','portrait fallback','empty artist visible','artist search','isolated artist projects','project search','scheduled list','remove from card','publication cover','project navigation','back restores singer','legacy publication','unassigned project','orphan project','prefilled creation','project reference covers','selected artist cover requests','automatic thumbnail promotion','activity by project and generation type','simultaneous activity and publication','automatic queue refresh and removal','activity isolated by singer','mark published from card']}
 }
 
 async function main() {

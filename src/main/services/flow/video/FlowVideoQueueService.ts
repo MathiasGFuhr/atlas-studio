@@ -359,8 +359,17 @@ export class FlowVideoQueueService {
     this.mockProvider = options.mockProvider ?? new MockFlowProvider({ delayMs: options.mockDelayMs ?? 250 })
   }
 
+  private projectChangeListeners = new Set<(projectId: string) => void>()
+
   attachWindow(getWindow: () => BrowserWindow | null) {
     this.getWindow = getWindow
+  }
+
+  subscribeProjectChanges(listener: (projectId: string) => void): () => void {
+    this.projectChangeListeners.add(listener)
+    return () => {
+      this.projectChangeListeners.delete(listener)
+    }
   }
 
   stop() {
@@ -3814,6 +3823,13 @@ export class FlowVideoQueueService {
     const pending = this.dispatchSnapshotTimers.get(projectId)
     if (pending) clearTimeout(pending)
     this.dispatchSnapshotTimers.delete(projectId)
+    for (const listener of this.projectChangeListeners) {
+      try {
+        listener(projectId)
+      } catch {
+        /* listener isolado não interfere no snapshot */
+      }
+    }
     const win = this.getWindow()
     if (!win || win.isDestroyed()) return
     try {

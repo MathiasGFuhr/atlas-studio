@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { AtlasTask } from './types'
 import {
+  deriveReleaseNotifications,
   deriveTaskNotifications,
+  deriveUpdateNotification,
   mergeReadKeys,
   normalizeNotificationReadKeys,
   notificationDueHint,
+  sortNotifications,
   taskNotificationId,
   unreadNotifications,
+  type ReleaseNotificationRecord,
 } from './notifications'
 
 function task(partial: Partial<AtlasTask> & Pick<AtlasTask, 'id' | 'title'>): AtlasTask {
@@ -104,5 +108,60 @@ describe('notificações de tarefas', () => {
     expect(keys).toEqual([items[0].id])
     expect(unreadNotifications(items, keys)).toHaveLength(0)
     expect(mergeReadKeys([], [items[0].id, items[0].id])).toEqual([items[0].id])
+  })
+})
+
+describe('notificações do pacote de lançamento', () => {
+  const now = new Date(2026, 11, 30, 13, 0, 0)
+  const sameDay = new Date(2026, 11, 30, 12, 48, 0).toISOString()
+  const otherDay = new Date(2026, 11, 29, 9, 15, 0).toISOString()
+
+  it('formata títulos, descrição, tradução, thumbs e capas com horário e link direto para Publicação', () => {
+    const records: ReleaseNotificationRecord[] = [
+      { id: 'r1', projectId: 'p1', projectName: 'Poeira e Graça', itemKind: 'titles', createdAt: sameDay },
+      { id: 'r2', projectId: 'p1', projectName: 'Poeira e Graça', itemKind: 'description', createdAt: sameDay },
+      { id: 'r3', projectId: 'p1', projectName: 'Poeira e Graça', itemKind: 'translation', createdAt: sameDay },
+      { id: 'r4', projectId: 'p2', projectName: 'O Velho Ficou Prá Trás', itemKind: 'thumbnail', readyCount: 3, totalCount: 3, createdAt: sameDay },
+      { id: 'r5', projectId: 'p3', projectName: 'Meu Filho Voltou', itemKind: 'cover', readyCount: 2, totalCount: 3, createdAt: otherDay },
+      { id: 'r6', projectId: 'p4', projectName: 'Não Foi Por Merecer', itemKind: 'thumbnail', readyCount: 1, totalCount: 1, createdAt: sameDay },
+    ]
+    const items = deriveReleaseNotifications(records, now)
+    expect(items).toHaveLength(6)
+    expect(items.find((i) => i.id === 'r1')).toMatchObject({
+      kind: 'release-ready',
+      title: 'Títulos e descrição prontos',
+      body: 'Poeira e Graça',
+      hint: 'Pronto às 12:48',
+      href: '/musica/projetos/p1?aba=publication',
+      actionLabel: 'Abrir projeto',
+    })
+    expect(items.find((i) => i.id === 'r2')?.title).toBe('Descrição pronta')
+    expect(items.find((i) => i.id === 'r3')?.title).toBe('Tradução dos títulos pronta')
+    expect(items.find((i) => i.id === 'r4')).toMatchObject({
+      title: 'Thumbs prontas',
+      body: 'O Velho Ficou Prá Trás',
+      hint: '3 prontas · 12:48',
+      href: '/musica/projetos/p2?aba=publication',
+    })
+    expect(items.find((i) => i.id === 'r5')).toMatchObject({
+      title: 'Capas prontas',
+      body: 'Meu Filho Voltou',
+      hint: '2 de 3 prontas · 29/12 às 09:15',
+    })
+    expect(items.find((i) => i.id === 'r6')).toMatchObject({
+      title: 'Thumb pronta',
+      hint: 'Pronta às 12:48',
+    })
+  })
+
+  it('prioriza atualização, depois entregas do pacote de lançamento mais recentes, depois tarefas', () => {
+    const update = deriveUpdateNotification({ state: 'available', availableVersion: '2.0.186' })!
+    const release = deriveReleaseNotifications([
+      { id: 'rel-old', projectId: 'p1', projectName: 'Antiga', itemKind: 'cover', createdAt: otherDay },
+      { id: 'rel-new', projectId: 'p2', projectName: 'Nova', itemKind: 'titles', createdAt: sameDay },
+    ], now)
+    const tasks = deriveTaskNotifications([task({ id: 't1', title: 'Tarefa', dueDate: '2026-09-14' })], today)
+    const ordered = sortNotifications([...tasks, ...release, update])
+    expect(ordered.map((i) => i.id)).toEqual([update.id, 'rel-new', 'rel-old', tasks[0].id])
   })
 })

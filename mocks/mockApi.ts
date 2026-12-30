@@ -376,6 +376,8 @@ export const mockApi = {
     releaseReferences:async(_id:string,_paths:string[]):Promise<ReleaseView>=>{throw new Error('Referências disponíveis no aplicativo desktop.')},
     releaseArt:async(_id:string,_request:ReleaseArtRequest):Promise<ReleaseView>=>{throw new Error('Geração de imagens disponível no aplicativo desktop.')},
     releaseUseArt:async(_id:string,_artId:string):Promise<ReleaseUseResult>=>{throw new Error('Arte disponível no aplicativo desktop.')},
+    releaseNotifications:async()=>[],
+    onReleaseNotification:()=>()=>{},
     productionCreateFlow:async(_id:string):Promise<ProductionCenterSnapshot>=>{throw new Error('Criação do Flow disponível no aplicativo desktop.')},
 
     list: async (filters?: {

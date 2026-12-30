@@ -124,6 +124,7 @@
 .project-catalog-release-items li[data-done='false'] svg {
   color: var(--color-caution);
 }
+.project-catalog-publish-btn,
 .project-catalog-publication-link {
   display: inline-flex;
   align-items: center;
@@ -136,10 +137,25 @@
   color: var(--color-text);
   transition: color 150ms ease, background-color 150ms ease;
 }
+.project-catalog-publish-btn {
+  cursor: pointer;
+}
+.project-catalog-publish-btn svg {
+  color: var(--color-success);
+}
+.project-catalog-publish-btn:hover:not(:disabled) {
+  color: var(--color-success);
+  background: var(--color-success-subtle);
+}
+.project-catalog-publish-btn:disabled {
+  opacity: .6;
+  cursor: progress;
+}
 .project-catalog-publication-link:hover {
   color: var(--color-accent);
   background: var(--color-hover);
 }
+.project-catalog-publish-btn:focus-visible,
 .project-catalog-publication-link:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
@@ -185,6 +201,7 @@
 @media (prefers-reduced-motion: reduce) {
   .project-catalog-card,
   .project-catalog-arrow,
+  .project-catalog-publish-btn,
   .project-catalog-publication-link {
     transition: none;
   }

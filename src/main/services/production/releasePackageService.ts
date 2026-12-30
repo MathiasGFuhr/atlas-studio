@@ -22,6 +22,7 @@ import { localImageThumbUrl, localImageUrl } from '../media/localImageUrl'
 import { sharedPromptService } from '../quickPrompts/sharedPromptService'
 import { sanitizeWindowsFolderName } from '../storage/projectFolders'
 import { neuralReleaseMemories, runReleaseAi } from './releaseAi'
+import { recordReleaseNotification } from './releaseNotifications'
 import { thumbWorkDir, type ThumbSubject } from './thumbnailDirector'
 import { chooseCandidateFrames, liveDirectorVisualReferences, montageFrames, montageVisualReferences, videoFrames } from './thumbnailFrames'
 import { finishThumbs, startThumbs, type ThumbPorts } from './thumbnailRun'
@@ -248,9 +249,45 @@ function thumbReferences(project: Project, state: State): ReleaseReference[] {
   }))
 }
 
+function isArtStillActive(art: ReleaseArt): boolean {
+  if (art.kind === 'thumbnail' && art.thumb) {
+    return art.thumb.step !== 'done' && isReleaseArtActive(art.status)
+  }
+  return isReleaseArtActive(art.status)
+}
+
+function notifyCompletedArtGroups(
+  id: string,
+  kind: 'thumbnail' | 'cover',
+  state: State,
+  candidateGroups: ReadonlySet<string>,
+): void {
+  if (!candidateGroups.size) return
+  const project = projectRepository.get(id)
+  if (!project || project.workspace === 'flow') return
+  for (const group of candidateGroups) {
+    const groupArts = state.art.filter(a => a.kind === kind && a.group === group)
+    if (!groupArts.length) continue
+    if (groupArts.some(isArtStillActive)) continue
+    const ready = groupArts.filter(a => a.status === 'ready' && isFile(a.filePath))
+    if (!ready.length) continue
+    const readySig = createHash('sha1').update(ready.map(a => a.id).sort().join(',')).digest('hex').slice(0, 10)
+    recordReleaseNotification({
+      id: `release-ready:${id}:${kind}:${group}:${readySig}`,
+      projectId: id,
+      projectName: project.name,
+      channelName: project.channelName ?? null,
+      itemKind: kind,
+      readyCount: ready.length,
+      totalCount: groupArts.length,
+    })
+  }
+}
+
 function sync(id: string): State {
   const state = read(id)
   let changed = false
+  const changedCoverGroups = new Set<string>()
   for (const art of state.art) {
     // Depois da fotografia, a thumb segue por conta do Atlas: o Flow não muda mais o andamento dela.
     if (art.thumb && art.thumb.step !== 'photo') continue
@@ -267,14 +304,50 @@ function sync(id: string): State {
     // "ready" só vale com o arquivo no disco.
     const next = status === 'ready' && !asset ? 'uncertain' : status
     if (next === art.status && art.filePath === asset?.filePath) continue
+    const wasActive = isReleaseArtActive(art.status)
     art.status = next
     if (asset) art.filePath = asset.filePath
     if (next === 'failed' || next === 'uncertain') art.error = own?.errorMessage ?? art.error
     else delete art.error
     changed = true
+    if (art.kind === 'cover' && wasActive && !isReleaseArtActive(next) && art.group) {
+      changedCoverGroups.add(art.group)
+    }
   }
   if (changed) save(id, state)
+  if (changedCoverGroups.size > 0) notifyCompletedArtGroups(id, 'cover', state, changedCoverGroups)
   return state
+}
+
+/** Sincroniza capas de pacotes de lançamento quando o Flow conclui uma imagem em segundo plano. */
+export function notifyReleaseFlowProjectChanged(flowProjectId: string): void {
+  const cleanFlowId = flowProjectId?.trim()
+  if (!cleanFlowId) return
+  try {
+    const rows = getDb().prepare('SELECT key, value FROM app_settings WHERE key LIKE ?').all(KEY + '%') as Array<{ key: string; value: string }>
+    for (const row of rows) {
+      const musicId = row.key.slice(KEY.length)
+      if (!musicId) continue
+      try {
+        const parsed = JSON.parse(row.value) as Partial<State>
+        if (parsed.flowProjectId !== cleanFlowId) continue
+        if (!(parsed.art ?? []).some(a => a.kind === 'cover' && isReleaseArtActive(a.status))) continue
+        sync(musicId)
+      } catch {
+        /* pacote isolado inválido não interrompe os demais */
+      }
+    }
+  } catch {
+    /* banco indisponível no encerramento */
+  }
+}
+
+let flowWatcherInstalled = false
+export function startReleaseFlowNotifications(): void {
+  if (flowWatcherInstalled) return
+  if (typeof flowVideoQueueService.subscribeProjectChanges !== 'function') return
+  flowWatcherInstalled = true
+  flowVideoQueueService.subscribeProjectChanges(notifyReleaseFlowProjectChanged)
 }
 function savedPublicationTitleOf(project: Project): string {
   try {
@@ -332,12 +405,21 @@ function collectRejectedDescriptions(before: State): string[] {
 export function generateReleaseTexts(id: string, deps: NeuralChatRuntimeDeps, request?: ReleaseTextsRequest): Promise<ReleaseView> {
   const provider = request?.provider ?? null
   if (request?.scope === 'translation') return exclusive(id, { stage: 'translation', kind: null }, async () => {
-    requireProject(id)
+    const project = requireProject(id)
     const titles = read(id).texts?.titles
     if (!titles?.length) throw new Error('Gere os títulos antes de traduzir.')
     const { data } = await runReleaseAi(deps, { name: 'release-translation', schema: RELEASE_TRANSLATION_SCHEMA, prompt: buildReleaseTranslationPrompt(titles), ...(provider ? { provider } : {}) })
     const translated = withTranslations(titles, data), latest = read(id)
     save(id, { ...latest, texts: { ...latest.texts!, titles: translated } })
+    const nowIso = new Date().toISOString()
+    recordReleaseNotification({
+      id: `release-ready:${id}:translation:${nowIso}`,
+      projectId: id,
+      projectName: project.name,
+      channelName: project.channelName ?? null,
+      itemKind: 'translation',
+      createdAt: nowIso,
+    })
     return view(id, null)
   })
   return exclusive(id, { stage: 'profile', kind: null }, async () => {
@@ -370,6 +452,15 @@ export function generateReleaseTexts(id: string, deps: NeuralChatRuntimeDeps, re
       language: input.language, provider: description.provider, memoriesUsed: input.memoriesUsed, generatedAt: new Date().toISOString(),
     }
     save(id, { ...latest, texts, learning, rejectedTitles, rejectedDescriptions })
+    const itemKind = descriptionOnly ? 'description' : 'titles'
+    recordReleaseNotification({
+      id: `release-ready:${id}:${itemKind}:${texts.generatedAt}`,
+      projectId: id,
+      projectName: project.name,
+      channelName: project.channelName ?? null,
+      itemKind,
+      createdAt: texts.generatedAt,
+    })
     return view(id, null)
   })
 }
@@ -539,7 +630,19 @@ const finishing = new Set<string>()
 function finishInBackground(id: string, deps: NeuralChatRuntimeDeps, requestedTitle?: string, provider?: AtlasAiProviderId | null): void {
   if (finishing.has(id)) return
   finishing.add(id)
-  void (async () => { const project = requireProject(id); await finishThumbs(thumbPorts(project, publicationTitle(id, project, requestedTitle)), deps, undefined, provider) })()
+  const trackedGroups = new Set(
+    read(id).art
+      .filter(a => a.kind === 'thumbnail' && isArtStillActive(a))
+      .map(a => a.group)
+      .filter((g): g is string => Boolean(g)),
+  )
+  void (async () => {
+    const project = requireProject(id)
+    await finishThumbs(thumbPorts(project, publicationTitle(id, project, requestedTitle)), deps, undefined, provider)
+    if (trackedGroups.size > 0) {
+      notifyCompletedArtGroups(id, 'thumbnail', sync(id), trackedGroups)
+    }
+  })()
     .catch(error => logger.warn('thumbs.background_failed', { projectId: id, error: errorText(error) }))
     .finally(() => finishing.delete(id))
 }

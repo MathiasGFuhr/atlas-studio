@@ -1,5 +1,6 @@
 import type { AtlasTask } from './types'
 import { daysBetweenYmd, dueDateState, todayYmd } from './tasks'
+import { productionPath } from './productionCenter'
 import {
   UPDATE_SETTINGS_HREF,
   formatVersionTag,
@@ -8,7 +9,20 @@ import {
   type AppUpdateState,
 } from './updates'
 
-export type AtlasNotificationKind = 'task-overdue' | 'task-today' | 'app-update'
+export type AtlasNotificationKind = 'task-overdue' | 'task-today' | 'app-update' | 'release-ready'
+
+export type ReleaseNotificationItemKind = 'titles' | 'description' | 'translation' | 'thumbnail' | 'cover'
+
+export interface ReleaseNotificationRecord {
+  id: string
+  projectId: string
+  projectName: string
+  channelName?: string | null
+  itemKind: ReleaseNotificationItemKind
+  readyCount?: number
+  totalCount?: number
+  createdAt: string
+}
 
 export interface AtlasNotification {
   id: string
@@ -17,7 +31,9 @@ export interface AtlasNotification {
   body: string
   hint: string
   href: string
+  actionLabel?: string
   taskId?: string
+  projectId?: string
   sortAt: string
   createdAt: string
 }
@@ -101,11 +117,86 @@ export function deriveUpdateNotification(
   }
 }
 
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+function formatNotificationClock(iso: string, now = new Date()): { sameDay: boolean; text: string } {
+  const date = new Date(iso)
+  if (!Number.isFinite(date.getTime())) return { sameDay: true, text: '' }
+  const hhmm = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  if (sameDay) return { sameDay: true, text: hhmm }
+  return { sameDay: false, text: `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)} às ${hhmm}` }
+}
+
+function releaseNotificationTitle(record: ReleaseNotificationRecord): string {
+  switch (record.itemKind) {
+    case 'titles':
+      return 'Títulos e descrição prontos'
+    case 'description':
+      return 'Descrição pronta'
+    case 'translation':
+      return 'Tradução dos títulos pronta'
+    case 'thumbnail':
+      return record.totalCount === 1 ? 'Thumb pronta' : 'Thumbs prontas'
+    case 'cover':
+      return record.totalCount === 1 ? 'Capa pronta' : 'Capas prontas'
+  }
+}
+
+function releaseNotificationHint(record: ReleaseNotificationRecord, now = new Date()): string {
+  const clock = formatNotificationClock(record.createdAt, now)
+  const total = record.totalCount ?? 0
+  const ready = record.readyCount ?? 0
+  if (total > 1 && ready > 0) {
+    const countText = ready >= total ? `${ready} prontas` : `${ready} de ${total} prontas`
+    return clock.text ? `${countText} · ${clock.text}` : countText
+  }
+  const word = record.itemKind === 'titles' ? 'Pronto' : 'Pronta'
+  if (!clock.text) return word
+  return clock.sameDay ? `${word} às ${clock.text}` : `${word} em ${clock.text}`
+}
+
+export function formatReleaseNotification(
+  record: ReleaseNotificationRecord,
+  now = new Date(),
+): AtlasNotification {
+  return {
+    id: record.id,
+    kind: 'release-ready',
+    title: releaseNotificationTitle(record),
+    body: record.projectName,
+    hint: releaseNotificationHint(record, now),
+    href: productionPath(record.projectId, 'publication'),
+    actionLabel: 'Abrir projeto',
+    projectId: record.projectId,
+    sortAt: record.createdAt,
+    createdAt: record.createdAt,
+  }
+}
+
+export function deriveReleaseNotifications(
+  records: ReleaseNotificationRecord[],
+  now = new Date(),
+): AtlasNotification[] {
+  const byId = new Map<string, AtlasNotification>()
+  for (const record of records) {
+    if (!record.id || !record.projectId || byId.has(record.id)) continue
+    byId.set(record.id, formatReleaseNotification(record, now))
+  }
+  return sortNotifications([...byId.values()])
+}
+
 function kindRank(kind: AtlasNotificationKind): number {
   if (kind === 'app-update') return 0
-  if (kind === 'task-overdue') return 1
-  if (kind === 'task-today') return 2
-  return 3
+  if (kind === 'release-ready') return 1
+  if (kind === 'task-overdue') return 2
+  if (kind === 'task-today') return 3
+  return 4
 }
 
 export function sortNotifications(items: AtlasNotification[]): AtlasNotification[] {

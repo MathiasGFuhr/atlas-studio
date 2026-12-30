@@ -259,6 +259,14 @@ const api = {
     releaseReferences: (id: string, paths: string[]) => ipcRenderer.invoke(IPC.projects.releaseReferences, id, paths) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseArt: (id: string, request: import('../shared/releasePackage').ReleaseArtRequest) => ipcRenderer.invoke(IPC.projects.releaseArt, id, request) as Promise<import('../shared/releasePackage').ReleaseView>,
     releaseUseArt: (id: string, artId: string) => ipcRenderer.invoke(IPC.projects.releaseUseArt, id, artId) as Promise<import('../shared/releasePackage').ReleaseUseResult>,
+    releaseNotifications: () => ipcRenderer.invoke(IPC.projects.releaseNotifications) as Promise<import('../shared/notifications').ReleaseNotificationRecord[]>,
+    onReleaseNotification: (callback: (record: import('../shared/notifications').ReleaseNotificationRecord) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, record: import('../shared/notifications').ReleaseNotificationRecord) => callback(record)
+      ipcRenderer.on(IPC.projects.releaseNotification, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.projects.releaseNotification, listener)
+      }
+    },
     productionCreateFlow: (id: string) => ipcRenderer.invoke(IPC.projects.productionCreateFlow, id) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
     list: (filters?: {
       projectType?: ProjectType

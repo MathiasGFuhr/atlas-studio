@@ -39,6 +39,7 @@ const channels = [
 ]
 window.testCreated = []
 window.testRemoved = []
+window.testPublished = []
 window.catalogRequests = []
 window.catalogThumbnailReady = false
 window.catalogActivityRequests = 0
@@ -54,6 +55,7 @@ const concept = 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www
 window.atlas = {
   projects: {
     list: async () => [...projects],
+    get: async id => projects.find(p => p.id === id) ?? null,
     clipStates: async () => ({
       p0: {previewId:'a',liveShow:false,exported:false,step:{stage:'images',done:11,total:59}},
       p2: {previewId:'b',liveShow:false,exported:false,step:{stage:'references',done:1,total:4}},
@@ -88,6 +90,28 @@ window.atlas = {
       const project = {...input,id:'new-project',songLyrics:'',createdAt:now,updatedAt:now,projectFolderPath:null,channelName:channels.find(c=>c.id===input.channelId)?.name}
       projects.push(project)
       return project
+    }
+  },
+  videos: {
+    create: async input => {
+      const id = 'v-created-' + (window.testPublished.length + 1)
+      window.testPublished.push({ kind: 'create', id, ...input })
+      const project = projects.find(p => p.id === input.projectId)
+      if (project) {
+        project.scheduledVideoId = id
+        project.scheduledVideoStatus = input.status
+        project.scheduledDate = input.scheduledDate
+        project.scheduledVideoTitle = input.title
+        project.scheduledVideoChannelId = input.channelId
+        project.scheduledVideoChannelName = channels.find(c => c.id === input.channelId)?.name ?? null
+      }
+      return { id, ...input, thumbnailPath: '', thumbnailDataUrl: null, scriptId: null, createdAt: now, updatedAt: now }
+    },
+    update: async (id, patch) => {
+      window.testPublished.push({ kind: 'update', id, ...patch })
+      const project = projects.find(p => p.scheduledVideoId === id)
+      if (project && patch.status) project.scheduledVideoStatus = patch.status
+      return { id, channelId: project?.channelId ?? 'daniel', title: project?.scheduledVideoTitle ?? project?.name ?? '', description: '', thumbnailPath: '', thumbnailDataUrl: null, scheduledDate: project?.scheduledDate ?? '2026-12-30', status: patch.status ?? 'publicado', scriptId: null, projectId: project?.id ?? null, projectFolderPath: project?.projectFolderPath ?? null, publicationKind: 'video', createdAt: now, updatedAt: now }
     }
   },
   channels: { list: async () => channels },

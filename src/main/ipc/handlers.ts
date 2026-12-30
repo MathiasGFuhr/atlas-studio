@@ -374,6 +374,11 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.projects.releaseReferences, async (_e, id: string, paths: string[]) => (await release()).setReleaseReferences(id, paths))
   ipcMain.handle(IPC.projects.releaseArt, async (_e, id: string, request: import('../../shared/releasePackage').ReleaseArtRequest) => (await release()).generateReleaseArt(id, request, releaseDeps))
   ipcMain.handle(IPC.projects.releaseUseArt, async (_e, id: string, artId: string) => (await release()).applyReleaseArt(id, artId))
+  ipcMain.handle(IPC.projects.releaseNotifications, async () => {
+    const { listReleaseNotifications } = await import('../services/production/releaseNotifications')
+    return listReleaseNotifications()
+  })
+  void release().then((mod) => mod.startReleaseFlowNotifications()).catch(() => undefined)
   ipcMain.handle(IPC.projects.productionCreateFlow, async (_e, id: string) => {
     // Reuse the same local Flow project/batch creation as the gallery. No remote generation.
     const { flowVideoQueueService } = await import('../services/flow/video/FlowVideoQueueService')

@@ -7,6 +7,7 @@ import { AppSidebar } from './components/AppSidebar'
 import { ActiveProjectsBar } from './components/ActiveProjectsBar'
 import { TopBar } from './components/TopBar'
 import { ToastProvider } from './components/Toast'
+import { ReleaseNotificationBridge } from './components/ReleaseNotificationBridge'
 import { CreateActionsProvider } from './components/CreateActionsProvider'
 import { RouteLoadingBar, RouteTransition } from './components/RouteTransition'
 import { INTRO_TOUR_STEPS } from './tours/introTour'
@@ -513,6 +514,7 @@ export default function App() {
           <ChatDock />
           <ComfyQueueDock />
           <TeamChatIncoming accountId={session.user.id} />
+          <ReleaseNotificationBridge />
         </Suspense>
 
         {firstExperienceOpen ? (

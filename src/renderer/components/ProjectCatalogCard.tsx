@@ -20,6 +20,8 @@ interface ProjectCatalogCardProps {
   project: Project
   onEdit?: (project: Project) => void
   onDelete?: (project: Project) => void
+  onMarkPublished?: (project: Project) => void
+  markingPublished?: boolean
   showChannel?: boolean
   cover?: ProjectCatalogCover | null
   activity?: ProjectCatalogActivity
@@ -36,7 +38,7 @@ interface ProjectCatalogCardProps {
 }
 
 /** A compact catalogue entry; the complete publication remains in the project detail. */
-export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true, cover, activity, done = false, step, sameName = false, liveShow = false, publication }: ProjectCatalogCardProps) {
+export function ProjectCatalogCard({ project, onEdit, onDelete, onMarkPublished, markingPublished = false, showChannel = true, cover, activity, done = false, step, sameName = false, liveShow = false, publication }: ProjectCatalogCardProps) {
   const linked = Boolean(project.scheduledVideoId)
   // Publication images remain visible during the asynchronous initial lookup.
   const thumbnail = cover === undefined && linked ? project.scheduledVideoThumbnailDataUrl : cover?.url
@@ -54,6 +56,7 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
   const folder = project.projectFolderPath
   const published = linked && project.scheduledVideoStatus === 'publicado'
   const scheduled = linked && project.scheduledVideoStatus === 'agendando'
+  const canMarkPublished = Boolean(onMarkPublished && !published && (done || scheduled) && (linked || project.channelId))
   const progress = done || published || (scheduled && !step && !liveShow) ? null
     : !step && liveShow ? { text: 'Show começado no Live Director', alert: false }
     : describeClipStep(step)
@@ -216,7 +219,24 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
         <time dateTime={project.updatedAt} title={`Atualizado em ${new Date(project.updatedAt).toLocaleString('pt-BR')}`} className="min-w-0 text-xs text-muted-2">
           {formatRelativeDate(project.updatedAt)}
         </time>
-        {(publicationPending || onEdit || onDelete) && <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {(canMarkPublished || publicationPending || onEdit || onDelete) && <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+          {canMarkPublished && (
+            <button
+              type="button"
+              disabled={markingPublished}
+              title="Marcar como publicado"
+              aria-label={`Marcar ${project.name} como publicado`}
+              className="project-catalog-publish-btn"
+              onClick={() => onMarkPublished!(project)}
+            >
+              {markingPublished ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+              ) : (
+                <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{markingPublished ? 'Marcando...' : 'Publicado'}</span>
+            </button>
+          )}
           {publicationPending && (
             <Link
               to={productionPath(project.id, 'publication')}

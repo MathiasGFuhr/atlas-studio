@@ -8,22 +8,34 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, CheckCircle2, Info, X } from 'lucide-react'
 import { stripTechnicalErrorWrappers, toUserFacingError } from '@shared/userFacingError'
 import { getFabBottomClearance, subscribeFabBottomClearance } from '../lib/fabClearance'
 import { cn } from '../lib/utils'
 
 type ToastTone = 'default' | 'success' | 'error'
 
+type ToastAction = {
+  label: string
+  onClick: () => void
+}
+
+type ToastPushOptions = {
+  title?: string
+  durationMs?: number
+  action?: ToastAction
+}
+
 type ToastItem = {
   id: string
   title: string
   message: string
   tone: ToastTone
+  action?: ToastAction
 }
 
 type ToastContextValue = {
-  push: (message: string, tone?: ToastTone) => void
+  push: (message: string, tone?: ToastTone, options?: ToastPushOptions) => void
   pushError: (error: unknown, fallback?: string) => void
 }
 
@@ -91,12 +103,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   )
 
   const push = useCallback(
-    (message: string, tone: ToastTone = 'default') => {
+    (message: string, tone: ToastTone = 'default', options?: ToastPushOptions) => {
       const prepared = prepareToastMessage(message, tone)
       if (!prepared) return
+      const duration = options?.durationMs ?? (options?.action ? 6500 : TOAST_DURATION_MS[tone])
       appendToast(
-        { id: crypto.randomUUID(), title: TOAST_TITLE[tone], message: prepared, tone },
-        TOAST_DURATION_MS[tone],
+        {
+          id: crypto.randomUUID(),
+          title: options?.title?.trim() || TOAST_TITLE[tone],
+          message: prepared,
+          tone,
+          ...(options?.action ? { action: options.action } : {}),
+        },
+        duration,
       )
     },
     [appendToast],
@@ -174,6 +193,19 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void
           {item.title}
         </p>
         <p className="mt-0.5 text-[13px] leading-snug text-text">{item.message}</p>
+        {item.action ? (
+          <button
+            type="button"
+            className="mt-2 inline-flex items-center gap-1 rounded-md border border-border bg-elevated px-2.5 py-1 text-xs font-semibold text-text transition-colors hover:border-border-strong hover:bg-hover hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            onClick={() => {
+              onDismiss()
+              item.action?.onClick()
+            }}
+          >
+            <span>{item.action.label}</span>
+            <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
 
       <button

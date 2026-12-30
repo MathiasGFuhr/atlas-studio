@@ -123,4 +123,43 @@ describe('card do projeto', () => {
     expect(published).not.toContain('project-catalog-release')
     expect(published).not.toContain('?aba=publication')
   })
+
+  it('exibe botão para marcar como publicado em vídeos prontos ou agendados e oculta nos demais casos', () => {
+    const withChannel = { ...project, channelId: 'artur' } as Project
+    const onMarkPublished = () => {}
+
+    const readyHtml = render({
+      project: withChannel,
+      done: true,
+      publication: { hasTitle: false, hasThumbnail: true },
+      onMarkPublished,
+    })
+    expect(readyHtml).toContain('project-catalog-publish-btn')
+    expect(readyHtml).toContain('aria-label="Marcar Road como publicado"')
+    expect(readyHtml).toContain('Publicado')
+
+    const scheduledHtml = render({
+      project: { ...withChannel, scheduledVideoId: 'v1', scheduledVideoStatus: 'agendando', scheduledDate: '2026-12-31' } as Project,
+      done: false,
+      onMarkPublished,
+    })
+    expect(scheduledHtml).toContain('project-catalog-publish-btn')
+
+    const loadingHtml = render({
+      project: withChannel,
+      done: true,
+      onMarkPublished,
+      markingPublished: true,
+    })
+    expect(loadingHtml).toContain('disabled=""')
+
+    // Em andamento, já publicado ou sem canal/vínculo não mostram o botão.
+    expect(render({ project: withChannel, done: false, onMarkPublished })).not.toContain('project-catalog-publish-btn')
+    expect(render({
+      project: { ...withChannel, scheduledVideoId: 'v2', scheduledVideoStatus: 'publicado' } as Project,
+      done: true,
+      onMarkPublished,
+    })).not.toContain('project-catalog-publish-btn')
+    expect(render({ project: { ...project, channelId: null } as Project, done: true, onMarkPublished })).not.toContain('project-catalog-publish-btn')
+  })
 })

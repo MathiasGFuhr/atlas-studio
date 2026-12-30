@@ -13,7 +13,8 @@ import { ProjectCatalogCard } from '../components/ProjectCatalogCard'
 import { EMPTY_PROJECT_FORM, ProjectEditorModal, type ProjectFormValues } from '../components/ProjectEditorModal'
 import { getAtlasApi } from '../lib/api'
 import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
-import { onVideosChanged } from '../lib/videoEvents'
+import { notifyVideosChanged, onVideosChanged } from '../lib/videoEvents'
+import { markProjectPublished } from '../lib/markProjectPublished'
 import { useToast } from '../components/Toast'
 import { projectPath } from '../lib/environments'
 import { parseDateKey } from '@shared/channelVideos'
@@ -50,6 +51,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
   const [clipStates, setClipStates] = useState<ClipStates>({})
   const [clipFor, setClipFor] = useState<{ id: string; channelId: string; name: string } | null>(null)
   const [importing, setImporting] = useState(false)
+  const [markingPublishedId, setMarkingPublishedId] = useState<string | null>(null)
   const { allowed: canUseLiveDirector } = useOptionalOwnerStationAccess()
   const loadSeq = useRef(0)
   const titleRef = useRef<HTMLHeadingElement>(null)
@@ -119,7 +121,34 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
     })
   }
 
+  function askMarkPublished(project: Project) {
+    if (markingPublishedId) return
+    const alreadyLinked = Boolean(project.scheduledVideoId)
+    ask({
+      title: 'Marcar como publicado',
+      message: alreadyLinked
+        ? `“${project.name}” passa para Publicado no calendário do canal.`
+        : `“${project.name}” será registrado como publicado hoje no calendário do canal.`,
+      confirmLabel: 'Marcar como publicado',
+      onConfirm: async () => {
+        setMarkingPublishedId(project.id)
+        try {
+          await markProjectPublished(api, project.id, () => {
+            notifyVideosChanged()
+            notifyProjectsChanged()
+          })
+          push(`“${project.name}” marcado como publicado.`, 'success')
+        } catch (error) {
+          pushError(error, 'Não foi possível marcar o projeto como publicado.')
+        } finally {
+          setMarkingPublishedId(null)
+        }
+      },
+    })
+  }
+
   const { snapshot: inbox, loading: inboxLoading, apply: applyInbox } = useMusicInbox()
+  const channelIds = useMemo(() => new Set(channels.map(channel => channel.id)), [channels])
   const groups = useMemo(() => groupProjectCatalog(projects, channels), [projects, channels])
   const selected = selectedKey !== null ? groups.find(group => group.key === selectedKey) : undefined
   const selectedProjects = selected?.projects
@@ -371,7 +400,26 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
                   <section key={id} aria-labelledby={id} className="mb-6">
                     <h2 id={id} className="mb-2 font-display text-base font-semibold text-text">{title} <span className="tabular-nums text-muted">{list.length}</span></h2>
                     <div className="project-catalog-grid" aria-label={`${title} de ${selected.name}`}>
-                      {list.map(project => <ProjectCatalogCard key={project.id} project={project} onDelete={askRemove} done={id === 'prontos' || isProjectVideoDone(project, inbox.items, clipStates)} showChannel={false} step={clipStates[project.id]?.step} liveShow={clipStates[project.id]?.liveShow} publication={clipStates[project.id]?.publication} sameName={sameNames.has(project.id)} cover={coverResults.scope === scope ? coverResults.byId[project.id] : undefined} activity={activityResults.scope === scope ? activityResults.byId[project.id] : undefined} />)}
+                      {list.map(project => {
+                        const canPublish = Boolean(project.scheduledVideoId || (project.channelId && channelIds.has(project.channelId)))
+                        return (
+                          <ProjectCatalogCard
+                            key={project.id}
+                            project={project}
+                            onDelete={askRemove}
+                            onMarkPublished={canPublish ? askMarkPublished : undefined}
+                            markingPublished={markingPublishedId === project.id}
+                            done={id === 'prontos' || isProjectVideoDone(project, inbox.items, clipStates)}
+                            showChannel={false}
+                            step={clipStates[project.id]?.step}
+                            liveShow={clipStates[project.id]?.liveShow}
+                            publication={clipStates[project.id]?.publication}
+                            sameName={sameNames.has(project.id)}
+                            cover={coverResults.scope === scope ? coverResults.byId[project.id] : undefined}
+                            activity={activityResults.scope === scope ? activityResults.byId[project.id] : undefined}
+                          />
+                        )
+                      })}
                     </div>
                   </section>
                 ))}

@@ -40,7 +40,8 @@ vi.mock('./releaseAi', () => ({ neuralReleaseMemories: async () => ({ block: 'go
 vi.mock('./releaseEvidence', () => ({ readReleaseEvidence: () => ({ evidence: m.evidence, captionsLanguage: null }), forgetReleaseEvidence: vi.fn(), readChannelLearning: () => ({ approved: [{ title: 'Aprovado antes', edited: false }], rejected: [] }), saveArtistGenres: m.saveGenres }))
 vi.mock('./youtubeSignals', () => ({ enrichYoutubeExamples: async (list: unknown) => list, downloadThumbnails: async () => ({ files: [], numbers: [] }), readOwnChannelResults: async () => ({ results: [], resultsNote: 'sem canal' }) }))
 import { runFfmpeg } from '../audio/ffmpeg'
-import { applyReleaseArt, generateReleaseArt, generateReleaseTexts, getRelease, selectReleaseTitle, setReleaseGenres } from './releasePackageService'
+import { listReleaseNotifications } from './releaseNotifications'
+import { applyReleaseArt, generateReleaseArt, generateReleaseTexts, getRelease, notifyReleaseFlowProjectChanged, selectReleaseTitle, setReleaseGenres } from './releasePackageService'
 
 const deps = {}, consent = { confirmedPaidRun: true, uploadConsent: true }
 const thumbs = { ...consent, scope: 'thumbnail' as const }, coversOnly = { ...consent, scope: 'cover' as const }
@@ -434,5 +435,48 @@ describe('Pacote de lançamento', () => {
     m.start.mockImplementationOnce(async () => { for (const s of m.scenes) { s.status = 'generating_image'; s.jobs = [{}] } throw new Error('caiu') })
     await expect(generateReleaseArt('t9', coversOnly, deps)).rejects.toThrow('caiu')
     expect(savedArt('t9').every(a => a.status === 'uncertain')).toBe(true)
+  })
+
+  it('notifica quando títulos/descrição, thumbs e capas ficam prontos sem duplicar nem notificar artes antigas já prontas', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    // 1) Títulos e descrição
+    await generateReleaseTexts('n1', deps)
+    expect(listReleaseNotifications()).toEqual([
+      expect.objectContaining({ projectId: 'n1', projectName: 'Minha Música', itemKind: 'titles' }),
+    ])
+
+    // 2) Nova descrição
+    await generateReleaseTexts('n1', deps, { scope: 'description' })
+    expect(listReleaseNotifications().map(n => n.itemKind)).toContain('description')
+
+    // 3) Thumbs: dispara uma única notificação ao concluir o lote inteiro (3 prontas)
+    await generateReleaseArt('n1', thumbs, deps)
+    deliver('thumb-flow.png')
+    await settle()
+    const thumbNotifs = listReleaseNotifications().filter(n => n.itemKind === 'thumbnail')
+    expect(thumbNotifs).toHaveLength(1)
+    expect(thumbNotifs[0]).toMatchObject({ projectId: 'n1', readyCount: 3, totalCount: 3 })
+
+    // 4) Capas: ao concluir no Flow em segundo plano (notifyReleaseFlowProjectChanged), notifica sem precisar abrir a tela
+    m.scenes = []
+    await generateReleaseArt('n2', coversOnly, deps)
+    expect(listReleaseNotifications().filter(n => n.projectId === 'n2')).toHaveLength(0)
+    deliver('cover-flow.png')
+    notifyReleaseFlowProjectChanged('flow')
+    const coverNotifs = listReleaseNotifications().filter(n => n.projectId === 'n2' && n.itemKind === 'cover')
+    expect(coverNotifs).toHaveLength(1)
+    expect(coverNotifs[0]).toMatchObject({ projectId: 'n2', readyCount: 3, totalCount: 3 })
+
+    // 5) Reabrir getRelease num projeto antigo já pronto não gera notificação duplicada nem fantasma
+    const oldFile = path.join(m.root, 'old-cover.png')
+    fs.writeFileSync(oldFile, 'old')
+    m.values.set('release_package:v1:old-proj', JSON.stringify({
+      texts: null, research: null, rejectedTitles: [], references: [], flowProjectId: 'flow', flowBatchId: 'b',
+      art: [{ id: 'old-1', kind: 'cover', status: 'ready', filePath: oldFile, group: '2026-12-01T10:00:00Z', createdAt: '2026-12-01T10:00:00Z', concept: 'c', typography: '', palette: '', prompt: '' }],
+    }))
+    const beforeCount = listReleaseNotifications().length
+    getRelease('old-proj')
+    getRelease('n2')
+    expect(listReleaseNotifications()).toHaveLength(beforeCount)
   })
 })

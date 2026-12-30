@@ -864,6 +864,8 @@ export const IPC = {
     releaseReferences: 'projects:releaseReferences',
     releaseArt: 'projects:releaseArt',
     releaseUseArt: 'projects:releaseUseArt',
+    releaseNotifications: 'projects:releaseNotifications',
+    releaseNotification: 'projects:releaseNotification',
   },
   channels: {
     list: 'channels:list',
