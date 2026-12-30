@@ -52,6 +52,7 @@ import { editorRepository } from '../../repositories/editorRepository'
 import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { flowVideoRepository } from '../../repositories/flowVideoRepository'
 import { projectRepository } from '../../repositories/projectRepository'
+import { productionCenterRepository } from '../../repositories/productionCenterRepository'
 import { persistentProductionQueueStore } from '../aiStudio/PersistentProductionQueueStore'
 import { AtlasToolsExecutor } from '../aiStudio/AtlasToolsExecutor'
 import {
@@ -63,7 +64,7 @@ import { runFfmpegResult } from '../audio/ffmpeg'
 import { createCreativeRuntimeMcpExtension } from '../creativeRuntime/CreativeRuntimeMcpExtension'
 import { flowVideoQueueService } from '../flow/video/FlowVideoQueueService'
 import { buildEditorMcpSessionToolPolicy } from './editorMcpSession'
-import { executeEditorAtlasFlowTool, reconcileEditorAtlasFlow } from './EditorAtlasFlowService'
+import { confirmPendingEditorAtlasFlowPlan, executeEditorAtlasFlowTool, reconcileEditorAtlasFlow } from './EditorAtlasFlowService'
 
 const IMAGE_MODEL: FlowProviderModelOption = {
   id: 'Nano Banana 3',
@@ -1016,5 +1017,168 @@ describe('Editor com IA — Geração autônoma de novas cenas (regressão ponta
     }, auth)
     expect(promoted.status).toBe('ok')
     expect((promoted.data as any)).toMatchObject({ kind: 'cenario', tag: 'cenario', name: 'Cenário Promovido', approval: 'approved', uploadAuthorized: true })
+  })
+
+  it('reutiliza o projeto remoto do Atlas Preview quando o Editor/música está vinculado a outro projeto local do Flow da mesma produção e dispara plano salvo', async () => {
+    const { editor, musicProject, folder } = await seedMusicVideoInEditor({ name: 'Não Foi Por Merecer' })
+
+    // 1) Atlas Preview criou seu próprio projeto Flow local com o remoto da produção.
+    const previewId = 'prev-nao-foi-por-merecer'
+    const remoteId = '1572638a-0e7a-4fc2-9175-1619b525c00d'
+    const previewDir = path.join(tempRoot, 'atlas-preview', previewId)
+    fs.mkdirSync(path.join(previewDir, 'video-production'), { recursive: true })
+    const previewFlow = projectRepository.create({
+      name: 'Atlas Preview · Não Foi Por Merecer',
+      projectType: 'music',
+      workspace: 'flow',
+      projectFolderPath: path.join(previewDir, 'flow-output'),
+    })
+    const previewBatch = flowVideoRepository.createBatch({
+      projectId: previewFlow.id,
+      title: 'Atlas Preview · Frames',
+      flowProjectMode: 'existing',
+      flowProjectId: remoteId,
+      flowProjectTitle: 'Atlas Preview · Não Foi Por Merecer',
+    })
+
+    const stageImg = path.join(folder, 'cenario-lagoa.png')
+    await makePng(stageImg, '0x2d5a7b')
+    fs.writeFileSync(path.join(previewDir, 'plan.json'), JSON.stringify({
+      schemaVersion: 1,
+      id: previewId,
+      name: 'Não Foi Por Merecer',
+      sourceProjectId: musicProject!.id,
+      sourceChannelId: editor.channelId,
+      flowProjectId: previewFlow.id,
+      flowBatchId: previewBatch.id,
+      references: [
+        { id: 'ref-stage', name: 'Cenário principal da história', role: 'stage', path: stageImg, url: '' },
+      ],
+    }), 'utf8')
+    fs.writeFileSync(path.join(previewDir, 'video-production', 'state.json'), JSON.stringify({
+      previewId,
+      revision: 1,
+      editorProjectId: editor.id,
+      scenes: [],
+    }), 'utf8')
+
+    // 2) A música/Editor já tem OUTRO projeto Flow local vinculado (sem remoto próprio nos lotes).
+    const editorFlow = projectRepository.create({
+      name: 'Não Foi Por Merecer · Flow',
+      projectType: 'music',
+      workspace: 'flow',
+      channelId: editor.channelId,
+    })
+    productionCenterRepository.mutate(musicProject!.id, { kind: 'link_flow', flowProjectId: editorFlow.id })
+
+    // 3) Também existe um binding canônico prévio em ai_studio_flow_project_bindings sob outra chave da MESMA música.
+    persistentProductionQueueStore.upsertFlowProjectBinding({
+      runId: 'previous-editor-of-same-song',
+      ownerUserId: 'local_default',
+      projectId: musicProject!.id,
+      flowProjectId: remoteId,
+      flowProjectUrl: `https://labs.google/fx/tools/flow/project/${remoteId}`,
+      flowProjectTitle: 'Atlas Preview · Não Foi Por Merecer',
+    })
+
+    vi.spyOn(flowVideoQueueService, 'getCapabilities').mockResolvedValue(makeCaps())
+    const startBatchSpy = vi.spyOn(flowVideoQueueService, 'startBatch').mockImplementation(async (batchId) => {
+      const b = flowVideoRepository.getBatch(batchId)!
+      for (const s of b.scenes) flowVideoRepository.updateScene(s.id, { status: 'queued' })
+      return flowVideoRepository.updateBatch(batchId, { status: 'running' })!
+    })
+
+    const auth = {
+      authVerified: true,
+      authenticatedUserId: 'local_default',
+      editorDirectionContext: { editorProjectId: editor.id, getAudiovisualFormat: () => undefined },
+    }
+
+    // Contexto recupera referências e enxerga o projeto remoto do Preview.
+    const ctx = await executeEditorAtlasFlowTool('atlas_flow_context', {}, auth)
+    expect(ctx.status).toBe('ok')
+    expect((ctx.data as any).linked.id).toBe(editorFlow.id)
+    expect((ctx.data as any).remote.id).toBe(remoteId)
+    expect((ctx.data as any).referenceSummary).toMatchObject({ hasScenario: true })
+
+    // Salva plano antes de vincular remoto e depois chama atlas_flow_link + confirmação do plano.
+    const planned = await executeEditorAtlasFlowTool('atlas_flow_plan', {
+      scenes: [{ mode: 'direct_video', sceneContext: 'venue', videoPrompt: 'Barco azul e branco vazio no píer ao amanhecer', startSec: 0, timelineDurationSec: 7 }],
+    }, auth)
+    expect(planned.status).toBe('ok')
+    const planId = (planned.data as any).id as string
+
+    const linked = await executeEditorAtlasFlowTool('atlas_flow_link', {}, auth)
+    expect(linked.status, JSON.stringify(linked.error)).toBe('ok')
+    expect((linked.data as any).flowProjectId).toBe(remoteId)
+    expect((linked.data as any).remoteCreated).toBe(false)
+
+    const confirmed = await confirmPendingEditorAtlasFlowPlan(editor.id, planId)
+    expect(confirmed.status, JSON.stringify(confirmed.error)).toBe('ok')
+    expect((confirmed.data as any).flowProjectId).toBe(remoteId)
+    expect(startBatchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('mantém bloqueio fail-closed quando o projeto remoto pertence de fato a outra produção/música', async () => {
+    const { editor: editorA } = await seedMusicVideoInEditor({ name: 'Música A' })
+    const { musicProject: musicB } = await seedMusicVideoInEditor({ name: 'Música B' })
+
+    const flowA = projectRepository.create({ name: 'Flow A', projectType: 'music', workspace: 'flow', channelId: editorA.channelId })
+    const flowB = projectRepository.create({ name: 'Flow B', projectType: 'music', workspace: 'flow', channelId: musicB!.channelId })
+    const remoteFromOtherBatch = '99999999-aaaa-4bbb-8ccc-000000000099'
+    const remoteFromOtherBinding = '88888888-aaaa-4bbb-8ccc-000000000088'
+    const remoteSharedWithOtherBinding = '77777777-aaaa-4bbb-8ccc-000000000077'
+
+    flowVideoRepository.createBatch({
+      projectId: flowB.id,
+      title: 'Lote de outra produção',
+      flowProjectMode: 'existing',
+      flowProjectId: remoteFromOtherBatch,
+      flowProjectTitle: 'Música B',
+    })
+    persistentProductionQueueStore.upsertFlowProjectBinding({
+      runId: 'run-of-music-b',
+      ownerUserId: 'local_default',
+      projectId: musicB!.id,
+      flowProjectId: remoteFromOtherBinding,
+      flowProjectUrl: `https://labs.google/fx/tools/flow/project/${remoteFromOtherBinding}`,
+      flowProjectTitle: 'Música B',
+    })
+    const authA = {
+      authVerified: true,
+      authenticatedUserId: 'local_default',
+      editorDirectionContext: { editorProjectId: editorA.id, getAudiovisualFormat: () => undefined },
+    }
+    await executeEditorAtlasFlowTool('atlas_flow_link', { projectId: flowA.id, ensureRemote: false }, authA)
+
+    const blockedByBatch = await executeEditorAtlasFlowTool('atlas_flow_link', { flowProjectId: remoteFromOtherBatch }, authA)
+    expect(blockedByBatch.status).toBe('fatal_error')
+    expect(blockedByBatch.error?.message).toContain('já pertence a outra produção')
+
+    const blockedByBinding = await executeEditorAtlasFlowTool('atlas_flow_link', { flowProjectId: remoteFromOtherBinding }, authA)
+    expect(blockedByBinding.status).toBe('fatal_error')
+    expect(blockedByBinding.error?.message).toContain('já pertence a outra produção')
+
+    // Mesmo que exista uma linha da própria música A, uma segunda linha pertencente à música B deve manter o bloqueio.
+    persistentProductionQueueStore.upsertFlowProjectBinding({
+      runId: editorA.musicProjectId!,
+      ownerUserId: 'local_default',
+      projectId: editorA.musicProjectId!,
+      flowProjectId: remoteSharedWithOtherBinding,
+      flowProjectUrl: `https://labs.google/fx/tools/flow/project/${remoteSharedWithOtherBinding}`,
+      flowProjectTitle: 'Música A',
+    })
+    persistentProductionQueueStore.upsertFlowProjectBinding({
+      runId: 'run-of-music-b-shared',
+      ownerUserId: 'local_default',
+      projectId: musicB!.id,
+      flowProjectId: remoteSharedWithOtherBinding,
+      flowProjectUrl: `https://labs.google/fx/tools/flow/project/${remoteSharedWithOtherBinding}`,
+      flowProjectTitle: 'Música B',
+    })
+
+    const blockedByMixedBinding = await executeEditorAtlasFlowTool('atlas_flow_link', { flowProjectId: remoteSharedWithOtherBinding }, authA)
+    expect(blockedByMixedBinding.status).toBe('fatal_error')
+    expect(blockedByMixedBinding.error?.message).toContain('já pertence a outra produção')
   })
 })

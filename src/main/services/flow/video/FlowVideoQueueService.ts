@@ -1195,14 +1195,20 @@ export class FlowVideoQueueService {
     }
   }
 
-  private isRemoteProjectOwnedByOtherLocalProject(remoteFlowProjectId: string, currentProjectId: string): boolean {
+  private isRemoteProjectOwnedByOtherLocalProject(
+    remoteFlowProjectId: string,
+    currentProjectId: string,
+    allowedLocalProjectIds?: ReadonlySet<string>,
+  ): boolean {
     const target = remoteFlowProjectId.trim().toLowerCase()
     if (!target) return false
     try {
       const rows = getDb()
         .prepare(`SELECT DISTINCT project_id FROM flow_video_batches WHERE LOWER(TRIM(flow_project_id)) = ?`)
         .all(target) as Array<{ project_id: string }>
-      return rows.some((r) => r.project_id && r.project_id !== currentProjectId)
+      return rows.some(
+        (r) => r.project_id && r.project_id !== currentProjectId && !allowedLocalProjectIds?.has(r.project_id),
+      )
     } catch {
       return false
     }
@@ -1223,6 +1229,7 @@ export class FlowVideoQueueService {
       title?: string | null
       remoteFlowProjectId?: string | null
       remoteFlowProjectTitle?: string | null
+      sameProductionLocalProjectIds?: readonly string[]
       isRemoteIdBoundElsewhere?: (remoteId: string) => boolean
     } = {},
   ): Promise<EnsureRemoteFlowProjectResult> {
@@ -1241,6 +1248,7 @@ export class FlowVideoQueueService {
       title?: string | null
       remoteFlowProjectId?: string | null
       remoteFlowProjectTitle?: string | null
+      sameProductionLocalProjectIds?: readonly string[]
       isRemoteIdBoundElsewhere?: (remoteId: string) => boolean
     },
   ): Promise<EnsureRemoteFlowProjectResult> {
@@ -1282,8 +1290,13 @@ export class FlowVideoQueueService {
       }
     }
 
+    const allowedLocalIds = new Set<string>(
+      (opts.sameProductionLocalProjectIds ?? []).map((id) => id?.trim()).filter((id): id is string => Boolean(id)),
+    )
+    allowedLocalIds.add(projectId)
+
     const ownedElsewhere = (remoteId: string) =>
-      this.isRemoteProjectOwnedByOtherLocalProject(remoteId, projectId) ||
+      this.isRemoteProjectOwnedByOtherLocalProject(remoteId, projectId, allowedLocalIds) ||
       Boolean(opts.isRemoteIdBoundElsewhere?.(remoteId))
 
     if (explicitId) {
