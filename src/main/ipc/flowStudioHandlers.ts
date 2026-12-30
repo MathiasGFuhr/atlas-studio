@@ -207,8 +207,13 @@ export function registerFlowStudioHandlers() {
       flowVideoQueueService.getWorkspaceSnapshot(input.projectId, input.activeBatchId),
   )
 
-  ipcMain.handle(IPC.flowVideo.getCapabilities, (_e, providerId?: string) =>
-    flowVideoQueueService.getCapabilities(providerId),
+  ipcMain.handle(
+    IPC.flowVideo.getCapabilities,
+    (_e, providerId?: string, options?: { forceRefresh?: boolean }) =>
+      flowVideoQueueService.getCapabilities(
+        providerId,
+        options?.forceRefresh ? { forceRefresh: true } : undefined,
+      ),
   )
 
   ipcMain.handle(IPC.flowVideo.getProviderConfig, () =>

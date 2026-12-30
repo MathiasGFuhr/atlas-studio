@@ -805,9 +805,14 @@ export class FlowVideoQueueService {
     }
   }
 
-  async getCapabilities(providerIdOverride?: string): Promise<FlowProviderCapabilities> {
+  async getCapabilities(
+    providerIdOverride?: string,
+    options?: { forceRefresh?: boolean },
+  ): Promise<FlowProviderCapabilities> {
     const provider = this.getActiveProvider(providerIdOverride)
-    const caps = await (provider.capabilitiesForDispatch?.() ?? provider.capabilities({ probeMode: 'quick' }))
+    const caps = options?.forceRefresh
+      ? await provider.capabilities({ probeMode: 'quick', forceRefresh: true })
+      : await (provider.capabilitiesForDispatch?.() ?? provider.capabilities({ probeMode: 'quick' }))
     if (!caps.connected && !caps.isMock && ['flowpilot', 'atlas_flow'].includes(provider.id)) {
       this.maybeTriggerBackgroundAutoStart()
     }

@@ -17,6 +17,7 @@ import type { NeuralChatRuntimeDeps } from '../services/neural/NeuralChatService
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/)
 const songs = z.array(id).min(1).max(SHOW_MAX_SONGS)
 const preset = z.enum([SHOW_PRESET, SHOW_COMMON_PRESET])
+const flowVideoModel = z.string().trim().min(1).max(120).optional()
 /** Gasto só com confirmação explícita. */
 const confirmed = z.literal(true)
 const create = z.object({ name: z.string().max(120), songs: z.array(z.object({ projectId: id, trackId: id }).strict()).max(SHOW_MAX_SONGS), secondaryChannelId: id.nullable() }).strict()
@@ -49,9 +50,9 @@ export function registerAtlasPreviewShowHandlers(deps: NeuralChatRuntimeDeps & P
   ipcMain.handle(IPC.atlasPreviewShows.pauseImages, async (_e, show) => pauseShowImages(id.parse(show)))
   ipcMain.handle(IPC.atlasPreviewShows.resumeImages, async (_e, show, paid, consent) => resumeShowImages(id.parse(show), confirmed.parse(paid), confirmed.parse(consent)))
   ipcMain.handle(IPC.atlasPreviewShows.applyVisual, async (_e, show, song) => applyShowVisual(id.parse(show), id.parse(song)))
-  ipcMain.handle(IPC.atlasPreviewShows.startProof, async (_e, show, ok, recipe) => startShowProof(id.parse(show), confirmed.parse(ok), preset.optional().parse(recipe)))
+  ipcMain.handle(IPC.atlasPreviewShows.startProof, async (_e, show, ok, recipe, videoModel) => startShowProof(id.parse(show), confirmed.parse(ok), preset.optional().parse(recipe), flowVideoModel.parse(videoModel)))
   ipcMain.handle(IPC.atlasPreviewShows.approveProof, async (_e, show, recipe) => approveShowProof(id.parse(show), preset.parse(recipe)))
-  ipcMain.handle(IPC.atlasPreviewShows.startVideos, async (_e, show, ok) => startShowVideos(id.parse(show), confirmed.parse(ok)))
+  ipcMain.handle(IPC.atlasPreviewShows.startVideos, async (_e, show, ok, videoModel) => startShowVideos(id.parse(show), confirmed.parse(ok), flowVideoModel.parse(videoModel)))
   ipcMain.handle(IPC.atlasPreviewShows.pauseVideos, async (_e, show) => pauseShowVideos(id.parse(show)))
   ipcMain.handle(IPC.atlasPreviewShows.acceptVideo, async (_e, show, song, scene) => {
     const showId = id.parse(show), previewId = id.parse(song)

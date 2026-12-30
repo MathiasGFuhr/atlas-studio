@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, Check, ExternalLink, Film, Loader2, Pause, Play, RefreshCw, Square } from 'lucide-react'
 import {
@@ -11,13 +11,15 @@ import {
 import { displayImage, resolvePreviewVideoEngine, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { FLOW_VIDEO_MAX_SECONDS } from '../../../shared/atlasPreview/timeline'
 import { canRequeueComfyScene, lipsyncDoneText, previewVideoLabel, type PreviewVideoProduction } from '../../../shared/atlasPreview/videoProduction'
-import { defaultFlowAnimationModel, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS, type FlowProviderModelOption } from '../../../shared/flowVideo'
+import { findAccountFlowVideoModel, formatFlowVideoModelMeta } from '../../../shared/flowVideo'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
 import { ComfyRunpodBar } from '../lipsync/ComfyRunpodBar'
 import { useConfirm } from '../../hooks/useConfirm'
 import type { ConfirmDetail } from '../Modal'
 import { useToast } from '../Toast'
 import { Button, Field, thumbUrl } from './controls'
+import { FlowVideoConfirmModal } from './FlowVideoConfirmModal'
+import type { FlowVideoAccountState } from './flowVideoSelection'
 import { StepAction } from './StepHeader'
 import { SceneVideos } from './SceneVideos'
 import type { ShowSongContext } from './useShow'
@@ -35,7 +37,7 @@ function comfyPresetLabel(preset:string|undefined,customName?:string):string{
   return isComfyBuiltInPreset(preset)?COMFY_WORKFLOW_PRESET_LABELS[preset]:preset
 }
 
-export function VideoProductionPanel({p,liveModels,onFlowModel,state,selected,busy,slot,onPrepare,onControl,onPick,onShowScene,onGoScenes,show}:{p:PreviewProject;/** Modelos que o Flow oferece agora; vazio usa a lista conhecida. */liveModels:FlowProviderModelOption[];onFlowModel:(model:string|null)=>void;state:PreviewVideoProduction|null;selected:string|null;busy:boolean;slot:HTMLElement|null;onPrepare:()=>void;onControl:(action:Action,sceneId?:string)=>void;onPick:(id:string|null)=>void;onShowScene:(id:string)=>void;onGoScenes:()=>void;/** Num show, quem gera e monta é o botão do show. */show?:ShowSongContext}){
+export function VideoProductionPanel({p,flowAccount,onRefreshFlowModels,onFlowModel,state,selected,busy,slot,onPrepare,onControl,onPick,onShowScene,onGoScenes,show}:{p:PreviewProject;/** Modelos reais descobertos na conta Google Flow conectada. */flowAccount:FlowVideoAccountState;onRefreshFlowModels:()=>Promise<unknown>|void;onFlowModel:(model:string|null)=>Promise<boolean>|void;state:PreviewVideoProduction|null;selected:string|null;busy:boolean;slot:HTMLElement|null;onPrepare:()=>void;onControl:(action:Action,sceneId?:string)=>void;onPick:(id:string|null)=>void;onShowScene:(id:string)=>void;onGoScenes:()=>void;/** Num show, quem gera e monta é o botão do show. */show?:ShowSongContext}){
   const comfyQueue=useComfyQueue()
   const {ask,dialog}=useConfirm()
   const refreshComfyQueue=comfyQueue.refresh
@@ -44,6 +46,7 @@ export function VideoProductionPanel({p,liveModels,onFlowModel,state,selected,bu
   const [expanded,setExpanded]=useState(false)
   const [advanced,setAdvanced]=useState(false)
   const [now,setNow]=useState(()=>Date.now())
+  const [flowAuth,setFlowAuth]=useState<{action:'start'|'retry';sceneId?:string;title:string;details:ConfirmDetail[];message:string;confirmLabel:string}|null>(null)
   const current=state?.revision===p.revision?state:null
   const approved=p.approvedRevision===p.revision
   const ready=current?.scenes.filter(s=>s.status==='ready').length??0
@@ -58,6 +61,9 @@ export function VideoProductionPanel({p,liveModels,onFlowModel,state,selected,bu
   const hasComfyScenes=
     p.scenes.some(s=>resolvePreviewVideoEngine(s)==='comfy')||
     Boolean(current?.scenes.some(s=>s.engine==='comfy'&&s.status!=='skipped'))
+  const hasFlowScenes=
+    p.scenes.some(s=>resolvePreviewVideoEngine(s)==='flow')||
+    Boolean(current?.scenes.some(s=>s.engine==='flow'&&s.status!=='skipped'))
   // Antes da aprovação não há vídeo para gerar: configurar GPU ali só vira alerta sem motivo.
   const videoStep=approved||Boolean(current)||Boolean(state?.batch)
   const hasWaitingComfy=Boolean(current?.scenes.some(s=>s.engine==='comfy'&&['waiting','failed'].includes(s.status)))
@@ -83,6 +89,13 @@ export function VideoProductionPanel({p,liveModels,onFlowModel,state,selected,bu
     comfyConfig?.workflowPreset&&current.comfyPreset&&comfyConfig.workflowPreset!==current.comfyPreset&&
     current.scenes.some(s=>s.engine==='comfy'&&s.status!=='skipped'),
   )
+
+  const autoRefreshedFlow=useRef(false)
+  useEffect(()=>{
+    if(!videoStep||!hasFlowScenes||flowAccount.discoveredLive||flowAccount.loading||autoRefreshedFlow.current)return
+    autoRefreshedFlow.current=true
+    void onRefreshFlowModels()
+  },[videoStep,hasFlowScenes,flowAccount.discoveredLive,flowAccount.loading,onRefreshFlowModels])
 
   useEffect(()=>{
     if(!comfyBatchId)return
@@ -113,9 +126,10 @@ export function VideoProductionPanel({p,liveModels,onFlowModel,state,selected,bu
     finally{setSavingPreset(false)}
   }
   const pending=current?current.scenes.filter(s=>!['ready','skipped'].includes(s.status)).map(s=>s.engine):p.scenes.map(resolvePreviewVideoEngine)
-  const flowModels=liveModels.length?liveModels:GOOGLE_FLOW_FALLBACK_VIDEO_MODELS.filter(m=>m.supportsImageToVideo)
-  const flowDefault=defaultFlowAnimationModel(flowModels)
-  const flowModelLabel=p.videoModel?flowModels.find(m=>m.id===p.videoModel)?.label??p.videoModel:flowDefault?.label??'modelo ativo'
+  const accountFlowModels=flowAccount.models
+  const matchedFlowModel=findAccountFlowVideoModel(p.videoModel,accountFlowModels)
+  const flowModelUnavailable=Boolean(p.videoModel&&flowAccount.discoveredLive&&!matchedFlowModel)
+  const flowModelLabel=matchedFlowModel?(matchedFlowModel.label||matchedFlowModel.id):p.videoModel?p.videoModel:current?.flowModel?current.flowModel:'escolher ao gerar'
   const modelsLocked=busy||running||Boolean(state?.batch)
   const modelsLockedTitle=running?'Pause a produção para trocar o modelo.':state?.batch?'Encerre a geração atual para trocar o modelo.':undefined
 
@@ -129,7 +143,6 @@ export function VideoProductionPanel({p,liveModels,onFlowModel,state,selected,bu
     if(targets.length)details.push({label:retry?'Vídeos a regenerar':'Vídeos a gerar',value:[comfy?`${comfy} no ComfyUI`:null,flow?`${flow} no Flow`:null].filter(Boolean).join(' · ')})
     const slow=targets.filter(s=>s.engine==='flow'&&s.end-s.start>FLOW_VIDEO_MAX_SECONDS+1e-6).length
     if(slow)details.push({label:'Câmera lenta',value:`${slow} ${slow===1?'cena passa':'cenas passam'} dos ${FLOW_VIDEO_MAX_SECONDS} s do Flow`})
-    if(flow)details.push({label:'Modelo no Flow',value:flowModelLabel})
     if(usesComfy&&comfyConfig){
       if(!show&&comfy)details.push({label:'Modelo do LipSync',value:comfyPresetLabel(comfyConfig.workflowPreset,comfyConfig.workflowName)})
       details.push({label:'Execução do ComfyUI',value:comfyConfig.lipsyncRunpodAutomatic?'GPU automática (RunPod)':'URL manual'})
@@ -137,13 +150,18 @@ export function VideoProductionPanel({p,liveModels,onFlowModel,state,selected,bu
       else if(comfyConfig.baseUrl)details.push({label:'Servidor',value:comfyConfig.baseUrl.replace(/^https?:\/\//,'').replace(/\/+$/,'')})
       details.push({label:'Ao terminar',value:comfyConfig.lipsyncRunpodAutomatic||comfyConfig.runpodAutoStopManualPod!==false?'Desliga e apaga o Pod':'Mantém o Pod ligado'})
     }
-    ask({
-      title:retry?(sceneId?'Regenerar esta cena?':'Repetir os vídeos com falha?'):current?.status==='paused'?'Retomar a produção dos vídeos?':'Gerar os vídeos?',
-      details,
-      message:`Pode consumir créditos do Flow ou cobrar GPU. ${retry?'Os vídeos anteriores serão preservados.':'São feitas até três gerações por vez.'}\n\nAo continuar, você confirma que tem direito de usar as imagens e a música.`,
-      confirmLabel:retry?'Regenerar':current?.status==='paused'?'Retomar':'Gerar vídeos',
-      onConfirm:()=>onControl(action,sceneId),
-    })
+    const title=retry?(sceneId?'Regenerar esta cena?':'Repetir os vídeos com falha?'):current?.status==='paused'?'Retomar a produção dos vídeos?':'Gerar os vídeos?'
+    const message=`Pode consumir créditos do Flow ou cobrar GPU. ${retry?'Os vídeos anteriores serão preservados.':'São feitas até três gerações por vez.'}\n\nAo continuar, você confirma que tem direito de usar as imagens e a música.`
+    const confirmLabel=retry?'Regenerar':current?.status==='paused'?'Retomar':'Gerar vídeos'
+    const resumingExistingFlowBatch=state?.batch?.engine==='flow'
+    if(flow>0&&!resumingExistingFlowBatch){
+      setFlowAuth({action,sceneId,title,details,message,confirmLabel})
+      return
+    }
+    if(flow>0&&resumingExistingFlowBatch){
+      details.push({label:'Modelo no Flow',value:current?.flowModel||flowModelLabel})
+    }
+    ask({title,details,message,confirmLabel,onConfirm:()=>onControl(action,sceneId)})
   }
 
   const authorizeRequeue=(target:NonNullable<typeof current>['scenes'][number])=>{
@@ -197,6 +215,28 @@ export function VideoProductionPanel({p,liveModels,onFlowModel,state,selected,bu
 
   return <section className="ap-videos" aria-label="Produção de vídeos">
     {dialog}
+    <FlowVideoConfirmModal
+      open={Boolean(flowAuth)}
+      title={flowAuth?.title??''}
+      details={flowAuth?.details??[]}
+      message={flowAuth?.message??''}
+      confirmLabel={flowAuth?.confirmLabel??'Gerar vídeos'}
+      needsFlowModel
+      savedModel={p.videoModel}
+      account={flowAccount}
+      onRefreshModels={onRefreshFlowModels}
+      onClose={()=>setFlowAuth(null)}
+      onConfirm={async chosenModel=>{
+        const target=flowAuth
+        if(!target)return
+        if(chosenModel&&chosenModel!==p.videoModel){
+          const ok=await onFlowModel(chosenModel)
+          if(ok===false)return
+        }
+        setFlowAuth(null)
+        onControl(target.action,target.sceneId)
+      }}
+    />
     <StepAction slot={slot}>
       {running&&<Button secondary disabled={busy} onClick={()=>onControl('pause')}><Pause size={15}/> Pausar</Button>}
       {primary==='approve'&&<Button onClick={onGoScenes}>Voltar para as cenas</Button>}
@@ -208,11 +248,15 @@ export function VideoProductionPanel({p,liveModels,onFlowModel,state,selected,bu
     </StepAction>
     <div className="ap-step-intro"><div><h2>{title}</h2><p role="status">{text}</p></div>
       <div className="ap-stage-toolbar ap-video-models">
-        {videoStep&&pending.includes('flow')&&<div title={modelsLockedTitle}><Field label="Modelo de vídeo (Flow)"><select value={p.videoModel??''} disabled={modelsLocked} onChange={e=>onFlowModel(e.target.value||null)}>
-          <option value="">Automático{flowDefault?` (${flowDefault.label})`:''}</option>
-          {p.videoModel&&!flowModels.some(m=>m.id===p.videoModel)&&<option value={p.videoModel}>{p.videoModel}</option>}
-          {flowModels.map(m=><option key={m.id} value={m.id}>{m.label||m.id}</option>)}
-        </select></Field></div>}
+        {videoStep&&hasFlowScenes&&<div title={modelsLockedTitle}><Field label="Modelo de vídeo (Flow)"><div className="ap-flow-model-row"><select value={matchedFlowModel?.id??p.videoModel??''} disabled={modelsLocked||accountFlowModels.length===0} onChange={e=>void onFlowModel(e.target.value||null)}>
+          {accountFlowModels.length===0
+            ? <option value="">{flowAccount.loading?'Consultando modelos da conta…':!flowAccount.connected||!flowAccount.authenticated?'Conecte o Google Flow':'Atualize para listar modelos'}</option>
+            : <>
+                {!p.videoModel&&<option value="">Escolher ao gerar…</option>}
+                {flowModelUnavailable&&p.videoModel&&<option value={p.videoModel} disabled>{p.videoModel} (indisponível nesta conta)</option>}
+                {accountFlowModels.map(m=>{const meta=formatFlowVideoModelMeta(m);return <option key={m.id} value={m.id}>{meta?`${m.label||m.id} · ${meta}`:(m.label||m.id)}</option>})}
+              </>}
+        </select><button type="button" className="ap-icon-button ap-flow-refresh-btn" title="Atualizar modelos disponíveis na sua conta Google Flow" aria-label="Atualizar modelos do Flow" disabled={flowAccount.loading||modelsLocked} onClick={()=>void onRefreshFlowModels()}><RefreshCw size={14} className={flowAccount.loading?'ap-spin':undefined}/></button></div></Field></div>}
         {videoStep&&!show&&comfyConfig&&pending.includes('comfy')&&<div title={modelsLockedTitle}><Field label="Modelo do LipSync"><select value={comfyConfig.workflowPreset} disabled={modelsLocked||savingPreset} onChange={e=>void changePreset(e.target.value)}>
           {comfyConfig.workflowPreset==='custom'&&<option value="custom">{comfyPresetLabel('custom',comfyConfig.workflowName)}</option>}
           {COMFY_BUILT_IN_PRESETS.map(preset=><option key={preset} value={preset}>{COMFY_WORKFLOW_PRESET_LABELS[preset]}</option>)}

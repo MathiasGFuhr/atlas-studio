@@ -41,6 +41,8 @@ export interface PreviewShow {
   images: 'idle' | 'running' | 'paused'
   videos: { status: 'idle' | 'running' | 'paused'; queue: { previewId: string; revision: number }[]; current?: string }
   preset: ComfyBuiltInPreset
+  /** Modelo de vídeo escolhido no Google Flow para as cenas Flow do show. */
+  videoModel?: string | null
   proof?: ShowProof
   /** Aviso por música. */
   notes: Record<string, string>

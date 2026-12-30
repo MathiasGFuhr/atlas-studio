@@ -260,6 +260,7 @@ export const GOOGLE_FLOW_FALLBACK_VIDEO_MODELS: FlowProviderModelOption[] = [
     resolutions: ['720p', '1080p'],
     maxImageVariants: 1,
     audio: true,
+    discoveredFromProvider: false,
   },
   {
     id: 'Veo 3.1 - Quality',
@@ -273,6 +274,7 @@ export const GOOGLE_FLOW_FALLBACK_VIDEO_MODELS: FlowProviderModelOption[] = [
     resolutions: ['720p', '1080p'],
     maxImageVariants: 1,
     audio: true,
+    discoveredFromProvider: false,
   },
   {
     id: 'Veo 2 - Fast',
@@ -286,6 +288,7 @@ export const GOOGLE_FLOW_FALLBACK_VIDEO_MODELS: FlowProviderModelOption[] = [
     resolutions: ['720p'],
     maxImageVariants: 1,
     audio: false,
+    discoveredFromProvider: false,
   },
   {
     id: 'Veo 2 - Quality',
@@ -299,8 +302,126 @@ export const GOOGLE_FLOW_FALLBACK_VIDEO_MODELS: FlowProviderModelOption[] = [
     resolutions: ['720p'],
     maxImageVariants: 1,
     audio: false,
+    discoveredFromProvider: false,
   },
 ]
+
+export interface AccountFlowVideoModels {
+  /** Modelos de vídeo realmente disponíveis na conta Google Flow conectada (nunca inclui fallback estático). */
+  models: FlowProviderModelOption[]
+  /** True quando a lista veio da sondagem real do provedor/conta conectada. */
+  discoveredLive: boolean
+  connected: boolean
+  authenticated: boolean
+  authHint: string | null
+  busyWithRunningJob: boolean
+}
+
+export function normalizeFlowVideoModelKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[\[\]()]/g, ' ')
+    .replace(/[–—-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Localiza um modelo de vídeo dentro dos modelos reais da conta sem trocar modalidade (ex.: Lower Priority ↔ padrão). */
+export function findAccountFlowVideoModel<T extends { id: string }>(
+  requestedId: string | null | undefined,
+  models: readonly T[],
+): T | undefined {
+  const trimmed = requestedId?.trim()
+  if (!trimmed) return undefined
+  const exact = models.find((m) => m.id === trimmed)
+  if (exact) return exact
+  const lower = trimmed.toLowerCase()
+  const ci = models.find((m) => m.id.trim().toLowerCase() === lower)
+  if (ci) return ci
+  const key = normalizeFlowVideoModelKey(trimmed)
+  return models.find((m) => normalizeFlowVideoModelKey(m.id) === key)
+}
+
+/** Extrai exclusivamente os modelos de vídeo realmente disponíveis na conta Google Flow conectada. */
+export function resolveAccountFlowVideoModels(
+  caps: FlowProviderCapabilities | null | undefined,
+): AccountFlowVideoModels {
+  if (!caps) {
+    return {
+      models: [],
+      discoveredLive: false,
+      connected: false,
+      authenticated: false,
+      authHint: null,
+      busyWithRunningJob: false,
+    }
+  }
+
+  const dedupe = (list: readonly FlowProviderModelOption[]): FlowProviderModelOption[] => {
+    const seen = new Set<string>()
+    const out: FlowProviderModelOption[] = []
+    for (const item of list) {
+      const id = item.id?.trim()
+      if (!id || item.supportsImageToVideo === false || item.supportsVideo === false) continue
+      const key = id.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(item)
+    }
+    return out
+  }
+
+  const i2vDiscovered = dedupe(caps.imageToVideo?.discoveredModels ?? [])
+  const directDiscovered = dedupe(caps.directVideo?.discoveredModels ?? [])
+  const explicitFromModels = dedupe(
+    (caps.imageToVideo?.models ?? []).filter((m) => m.discoveredFromProvider === true),
+  )
+  const providerDeclared =
+    caps.connected && caps.authenticated && caps.imageToVideo?.supported
+      ? dedupe((caps.imageToVideo?.models ?? []).filter((m) => m.discoveredFromProvider !== false))
+      : []
+
+  const models =
+    i2vDiscovered.length > 0
+      ? i2vDiscovered
+      : directDiscovered.length > 0
+        ? directDiscovered
+        : explicitFromModels.length > 0
+          ? explicitFromModels
+          : providerDeclared
+
+  return {
+    models,
+    discoveredLive: models.length > 0,
+    connected: Boolean(caps.connected),
+    authenticated: Boolean(caps.authenticated),
+    authHint: caps.authHint ?? caps.error ?? null,
+    busyWithRunningJob: Boolean(caps.busyWithRunningJob),
+  }
+}
+
+/** Formata apenas dados reais devolvidos pelo FlowPilot (créditos e durações) sem inventar tarifas. */
+export function formatFlowVideoModelMeta(model: FlowProviderModelOption): string {
+  const parts: string[] = []
+  if (typeof model.credits === 'number' && Number.isFinite(model.credits) && model.credits >= 0) {
+    parts.push(model.credits === 0 ? '0 créd.' : `${model.credits} créd.`)
+  } else if (model.credits && typeof model.credits === 'object') {
+    const values = Object.values(model.credits).filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0)
+    if (values.length > 0) {
+      const min = Math.min(...values)
+      const max = Math.max(...values)
+      parts.push(min === max ? (min === 0 ? '0 créd.' : `${min} créd.`) : `${min}–${max} créd.`)
+    }
+  }
+  const durations = (model.durations ?? []).filter((d) => Number.isFinite(d) && d > 0).sort((a, b) => a - b)
+  if (durations.length === 1) {
+    parts.push(`${durations[0]} s`)
+  } else if (durations.length > 1) {
+    parts.push(`${durations.slice(0, -1).join(', ')} ou ${durations[durations.length - 1]} s`)
+  }
+  return parts.join(' · ')
+}
 
 /**
  * Google Flow (Veo 3.1) só aceita 8s no modo Vídeo direto com referências (Ingredients to Video).

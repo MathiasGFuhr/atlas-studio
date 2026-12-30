@@ -30,7 +30,7 @@ vi.mock('../editor/editorMedia',()=>({probeEditorMedia:mock.probe,importEditorMe
 vi.mock('../../repositories/editorRepository',()=>({editorRepository:{createProject:mock.editorCreate,getProject:mock.editorGet,listProjects:mock.editorList,updateProject:mock.editorUpdate,recordAiAssembledTimeline:mock.editorRecord,getAiOriginalTimeline:mock.editorOriginal}}))
 vi.mock('../media/localImageUrl',()=>({toAtlasMediaUrl:(f:string)=>'atlas-media://'+f}))
 import { getPreviewVideos,preparePreviewVideos,controlPreviewVideos,onPreviewDelivered,withPreviewVideoActivity } from './AtlasPreviewVideoProductionService'
-import { DEFAULT_VIDEO_GENERATION_SETTINGS } from '../../../shared/flowVideo'
+import { DEFAULT_VIDEO_GENERATION_SETTINGS, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS } from '../../../shared/flowVideo'
 import { canRequeueComfyScene, isPreviewComfyRunning, planPreviewVideos } from '../../../shared/atlasPreview/videoProduction'
 
 let comfy:any,flow:any,editor:any,sourceVideo:string
@@ -616,5 +616,59 @@ describe('Atlas Preview - produção isolada até o Editor',()=>{
     expect(lastStartArg.scenes[0].prompt).not.toMatch(/lime-green|pullover|brooch/i)
     expect(lastStartArg.scenes[0].prompt).toContain('Catch him mid-word.')
     await controlPreviewVideos('preview',1,'pause',false)
+  })
+  it('em conta sem Lower Priority ignora modelos do fallback estático e só aceita modelos descobertos na conta',async()=>{
+    mock.p.scenes=[{...mock.p.scenes[1],start:0,end:10}]
+    mock.ensureFlow.mockReturnValue({id:'frames',projectId:'flow-preview',flowProjectId:'remote-preview',defaultSettings:{videoModel:null}})
+    const nonAdminDiscovered=[
+      {id:'Veo 3.1 - Lite',label:'Veo 3.1 - Lite (com áudio)',supportsVideo:true,supportsImageToVideo:true,durations:[4,6,8],discoveredFromProvider:true},
+      {id:'Veo 3.1 - Fast',label:'Veo 3.1 - Fast (com áudio)',supportsVideo:true,supportsImageToVideo:true,durations:[8],discoveredFromProvider:true},
+    ]
+    mock.capabilities.mockResolvedValue({
+      connected:true,
+      authenticated:true,
+      imageToVideo:{
+        supported:true,
+        discoveredModels:nonAdminDiscovered,
+        models:[...nonAdminDiscovered,...GOOGLE_FLOW_FALLBACK_VIDEO_MODELS],
+      },
+    })
+    await preparePreviewVideos('preview',1)
+
+    // Se o clipe veio com Lower Priority salvo, recusa nesta conta em vez de confiar no fallback.
+    mock.p.videoModel='Veo 3.1 - Lite [Lower Priority]'
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    expect(await getPreviewVideos('preview')).toMatchObject({status:'paused',error:expect.stringMatching(/Lower Priority.*Escolha outro modelo/)})
+    expect(mock.flowCreate).not.toHaveBeenCalled()
+
+    // Quando o usuário marca um modelo real da sua conta, envia exatamente ele.
+    mock.p.videoModel='Veo 3.1 - Fast'
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    expect(mock.flowAdd).toHaveBeenCalledWith('flow-videos',expect.objectContaining({
+      settings:expect.objectContaining({videoModel:'Veo 3.1 - Fast'}),
+    }))
+    await controlPreviewVideos('preview',1,'pause',false);await tick()
+  })
+  it('sem modelo salvo em conta sem Lower Priority nunca cai no Lower Priority do fallback',async()=>{
+    mock.p.scenes=[{...mock.p.scenes[1],start:0,end:10}]
+    mock.ensureFlow.mockReturnValue({id:'frames',projectId:'flow-preview',flowProjectId:'remote-preview',defaultSettings:{videoModel:null}})
+    const nonAdminDiscovered=[
+      {id:'Veo 3.1 - Fast',label:'Veo 3.1 - Fast (com áudio)',supportsVideo:true,supportsImageToVideo:true,durations:[8],discoveredFromProvider:true},
+    ]
+    mock.capabilities.mockResolvedValue({
+      connected:true,
+      authenticated:true,
+      imageToVideo:{
+        supported:true,
+        discoveredModels:nonAdminDiscovered,
+        models:[...nonAdminDiscovered,...GOOGLE_FLOW_FALLBACK_VIDEO_MODELS],
+      },
+    })
+    await preparePreviewVideos('preview',1)
+    await controlPreviewVideos('preview',1,'start',true);await tick()
+    expect(mock.flowAdd).toHaveBeenCalledWith('flow-videos',expect.objectContaining({
+      settings:expect.objectContaining({videoModel:'Veo 3.1 - Fast'}),
+    }))
+    await controlPreviewVideos('preview',1,'pause',false);await tick()
   })
 })

@@ -272,4 +272,15 @@ describe('prova', () => {
     m.plans.a!.approvedRevision = null
     await expect(startShowProof('show', true)).rejects.toThrow('Aprove as cenas de uma música para gerar a prova.')
   })
+  it('guarda o modelo de vídeo do Flow escolhido ao iniciar a prova e os vídeos do show', async () => {
+    await startShowProof('show', true, 'ltx-2.3-hq-b', 'Veo 3.1 - Fast')
+    expect(m.show.videoModel).toBe('Veo 3.1 - Fast')
+    done(['singer3', 'band1', 'audience2'])
+    m.compareStart.mockResolvedValue('lote')
+    m.compareRead.mockResolvedValue({ path: 'x', url: 'ok', duration: 5, width: 1600, height: 896, fps: 25 })
+    await steps(3)
+    await approveShowProof('show', 'ltx-2.3-hq-b')
+    await startShowVideos('show', true, 'Veo 3.1 - Quality')
+    expect(m.show.videoModel).toBe('Veo 3.1 - Quality')
+  })
 })

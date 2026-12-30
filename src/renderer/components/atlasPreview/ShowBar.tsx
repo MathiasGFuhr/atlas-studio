@@ -10,6 +10,8 @@ import type { ConfirmDetail } from '../Modal'
 import { Modal } from '../Modal'
 import { songTime } from '../musicInbox/SongPreview'
 import { Button } from './controls'
+import { FlowVideoConfirmModal } from './FlowVideoConfirmModal'
+import type { FlowVideoAccountState } from './flowVideoSelection'
 import { ProofDialog } from './ProofDialog'
 import { SetList } from './SetList'
 import { assembleWarning, pauseShow, showAction, songStatusText, songTone, type SongTone } from './showView'
@@ -19,11 +21,12 @@ const api = () => getAtlasApi().atlasPreviewShows
 const TONE_ICON: Record<SongTone, typeof Check> = { ok: Check, work: Loader2, wait: Clock3, bad: AlertTriangle, idle: Circle }
 
 /** O show acima das etapas: uma aba por música, no tamanho dela, e o próximo passo do conjunto. */
-export function ShowBar({ state, view, currentId, onOpenSong, onEditSong }: { state: ShowState; view: PreviewShowView; currentId: string; onOpenSong: (previewId: string) => void; onEditSong: (previewId: string, step: 'visual' | 'scenes') => void }) {
+export function ShowBar({ state, view, currentId, flowAccount, onRefreshFlowModels, onOpenSong, onEditSong }: { state: ShowState; view: PreviewShowView; currentId: string; flowAccount: FlowVideoAccountState; onRefreshFlowModels: () => Promise<unknown> | void; onOpenSong: (previewId: string) => void; onEditSong: (previewId: string, step: 'visual' | 'scenes') => void }) {
   const navigate = useNavigate()
   const { config } = useComfyQueue()
   const { ask, dialog } = useConfirm()
   const [open, setOpen] = useState<'proof' | 'order' | null>(null)
+  const [flowAuth, setFlowAuth] = useState<{ kind: 'proof'; preset: typeof show.preset; title: string; details: ConfirmDetail[]; message: string; confirmLabel: string } | { kind: 'videos'; title: string; details: ConfirmDetail[]; message: string; confirmLabel: string } | null>(null)
   const { show, songs } = view, { act, busy } = state
   const action = showAction(view)
   const total = songs.reduce((sum, s) => sum + s.duration, 0)
@@ -38,20 +41,23 @@ export function ShowBar({ state, view, currentId, onOpenSong, onEditSong }: { st
   const rights = 'Ao continuar, você confirma que tem direito de usar as imagens e as músicas.'
   function askProof(preset = show.preset) {
     const common = preset === SHOW_COMMON_PRESET
-    ask({
+    setFlowAuth({
+      kind: 'proof',
+      preset,
       title: preset === show.preset ? 'Gerar a prova do show?' : common ? 'Fazer a prova no modo comum?' : 'Fazer a prova em Full HD?',
       details: [{ label: 'Vídeos', value: common ? 'Cantor, banda e plateia no refrão' : 'Cantor, banda e plateia no refrão, e o cantor de novo no modo comum para comparar' }, { label: 'Qualidade', value: COMFY_WORKFLOW_PRESET_LABELS[preset] }, ...gpu()],
       message: `Você vê estas cenas antes de gerar o resto. Pode consumir créditos do Flow e cobrar GPU.\n\n${rights}`,
-      confirmLabel: 'Gerar a prova', onConfirm: () => act(() => api().startProof(show.id, true, ...(preset === show.preset ? [] : [preset] as const))),
+      confirmLabel: 'Gerar a prova',
     })
   }
   function askVideos() {
     const list = songs.filter((s) => s.canGenerate)
-    ask({
+    setFlowAuth({
+      kind: 'videos',
       title: list.length === 1 ? `Gerar os vídeos de "${list[0]!.name}"?` : `Gerar os vídeos de ${list.length} músicas?`,
       details: [{ label: 'Músicas', value: list.map((s) => s.name).join(', ') }, { label: 'Cenas', value: `${list.reduce((n, s) => n + s.scenes - s.readyVideos, 0)} para gerar` }, { label: 'Qualidade', value: COMFY_WORKFLOW_PRESET_LABELS[show.preset] }, ...gpu()],
       message: `Uma música é gerada por vez, com a mesma qualidade da prova. Pode consumir créditos do Flow e cobrar GPU por várias horas.\n\n${rights}`,
-      confirmLabel: 'Gerar vídeos', onConfirm: () => act(() => api().startVideos(show.id, true)),
+      confirmLabel: 'Gerar vídeos',
     })
   }
   const send = () => void act(() => api().assemble(show.id)).then((done) => { if (done) navigate('/editor/' + done.editorProjectId) })
@@ -74,6 +80,28 @@ export function ShowBar({ state, view, currentId, onOpenSong, onEditSong }: { st
   return (
     <section className="ap-show" aria-label={`Show ${show.name}`}>
       {dialog}
+      <FlowVideoConfirmModal
+        open={Boolean(flowAuth)}
+        title={flowAuth?.title ?? ''}
+        details={flowAuth?.details ?? []}
+        message={flowAuth?.message ?? ''}
+        confirmLabel={flowAuth?.confirmLabel ?? 'Gerar vídeos'}
+        needsFlowModel
+        savedModel={show.videoModel}
+        account={flowAccount}
+        onRefreshModels={onRefreshFlowModels}
+        onClose={() => setFlowAuth(null)}
+        onConfirm={(chosenModel) => {
+          const target = flowAuth
+          if (!target) return
+          setFlowAuth(null)
+          if (target.kind === 'proof') {
+            void act(() => api().startProof(show.id, true, target.preset, chosenModel ?? undefined))
+          } else {
+            void act(() => api().startVideos(show.id, true, chosenModel ?? undefined))
+          }
+        }}
+      />
       <div className="ap-show-head">
         <div><h2 title={show.name}>{show.name}</h2><p>{songs.length} músicas · {songTime(total)}</p></div>
         <div className="ap-stage-toolbar">

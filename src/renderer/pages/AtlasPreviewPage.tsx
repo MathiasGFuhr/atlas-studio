@@ -5,6 +5,8 @@ import { Check, Clapperboard, Loader2, Map as MapIcon, Maximize2, Minus, Pause, 
 import { getAtlasApi } from '../lib/api'
 import { useComfyQueue } from '../hooks/useComfyQueue'
 import { useConfirm } from '../hooks/useConfirm'
+import { useFlowVideoAccount } from '../hooks/useFlowVideoAccount'
+import type { FlowVideoAccountState } from '../components/atlasPreview/flowVideoSelection'
 import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
 import { importPreviewSourceTrack,importSongAsSource, upsertPreviewSource } from '../lib/atlasPreviewSources'
 import { useMusicInbox } from '../hooks/useMusicInbox'
@@ -136,7 +138,7 @@ function sceneSinger(p:PreviewProject,draft:SceneDraft):string|undefined{
   return voiceLabel(draft.voice,{primary:first??'Cantor',secondary:second??'Segundo cantor'})
 }
 /** `goTo` muda de etapa a pedido do show, uma vez: depois de atendido, `onWent` apaga o pedido. */
-function Workspace({initial,onBack,backLabel,show,goTo,onWent}:{initial:PreviewProject;onBack:()=>void;backLabel?:string;show?:ShowSongContext;goTo?:{step:PreviewStep}|null;onWent?:()=>void}){
+function Workspace({initial,onBack,backLabel,show,goTo,onWent,liveImageModels,flowAccount,onRefreshFlowModels}:{initial:PreviewProject;onBack:()=>void;backLabel?:string;show?:ShowSongContext;goTo?:{step:PreviewStep}|null;onWent?:()=>void;liveImageModels:FlowProviderModelOption[];flowAccount:FlowVideoAccountState;onRefreshFlowModels:()=>Promise<unknown>|void}){
   const comfyQueue=useComfyQueue()
   const {ask,dialog}=useConfirm()
   const [p,setP]=useState(initial)
@@ -161,10 +163,8 @@ function Workspace({initial,onBack,backLabel,show,goTo,onWent}:{initial:PreviewP
   const [focusRequest,setFocusRequest]=useState<{time:number}>()
   const [busy,setBusy]=useState(false),[error,setError]=useState('')
   const [videoProduction,setVideoProduction]=useState<PreviewVideoProduction|null>(null),[videoBusy,setVideoBusy]=useState(false)
-  const [liveImageModels,setLiveImageModels]=useState<FlowProviderModelOption[]>([]),[liveVideoModels,setLiveVideoModels]=useState<FlowProviderModelOption[]>([])
   const videoAction=useRef(false)
   const active=useRef(false);const snapshot=useRef(p);snapshot.current=p
-  useEffect(()=>{let alive=true;getAtlasApi().flowVideo?.getCapabilities?.().then(caps=>{if(!alive)return;if(Array.isArray(caps?.image?.models))setLiveImageModels(caps.image.models);if(Array.isArray(caps?.imageToVideo?.models))setLiveVideoModels(caps.imageToVideo.models)}).catch(()=>{/* fallback para modelos conhecidos */});return()=>{alive=false}},[])
   const imageModelOptions=useMemo(()=>{
     const seen=new Set<string>(),out:{id:string;label:string}[]=[]
     for(const m of [...liveImageModels,...GOOGLE_FLOW_FALLBACK_IMAGE_MODELS]){
@@ -408,7 +408,7 @@ function Workspace({initial,onBack,backLabel,show,goTo,onWent}:{initial:PreviewP
     {error&&<div role="alert" className="ap-error ap-error-sticky">{error} <button type="button" onClick={()=>setError('')}>Fechar</button></div>}
     {step==='idea'&&<IdeaStep p={p} busy={busy} concept={concept} slot={slot} modelField={modelField} aiPicker={aiPicker} stageDirty={stageDirty} videoRunning={videoRunning} onOpenStage={openStage} onSecondSinger={setSecondSinger} onStart={startAuto} onPause={pauseAuto} onResetIdea={askResetIdea} onStep={setStep} {...(show?{show}:{})}/>}
     {step==='visual'&&<VisualStep p={p} busy={busy} slot={slot} modelField={modelField} aiPicker={aiPicker} chat={chat} store={store} selectedRefKey={selectedRefKey} onSelectRefKey={setSelectedRefKey} videoRunning={videoRunning} onFocusScene={focusChatScene} onGenerateScenes={generate} onRegenerateReferenceFromChat={show&&!show.isLead?undefined:askRegenerateReference} onOpenStage={openStage} onPause={pauseAuto} onResume={resumeAuto} onFinish={askFinish} onReconcile={release=>release?askRelease():void reconcileFlow(false)} onRegenerateReference={input=>run(()=>api().regenerateReference(p.id,p.revision,input))} onSelectReferenceVersion={(key,refId)=>run(()=>api().selectReferenceVersion(p.id,p.revision,key,refId))} onImportReference={key=>run(()=>api().importAutomaticReference(p.id,p.revision,key))} onStep={setStep} {...(show?{show,onVisualApplied:setP}:{})}/>}
-    {step==='videos'&&<VideoProductionPanel p={p} liveModels={liveVideoModels} onFlowModel={videoModel=>void patch({kind:'videoModel',videoModel})} state={videoProduction} selected={selected} busy={busy||videoBusy||productionLocked} slot={slot} onPrepare={()=>void runVideo(()=>api().videoPrepare(p.id,p.revision))} onControl={(action,sceneId)=>void runVideo(()=>api().videoControl(p.id,videoProduction?.revision??p.revision,action,action==='start'||action==='retry'||action==='requeue'||action==='release',sceneId))} onPick={setSelected} onShowScene={id=>{const target=p.scenes.find(s=>s.id===id);if(!target)return;setStep('scenes');pick(target);setSideMode('inspector');focusTime(target.start)}} onGoScenes={()=>setStep('scenes')} {...(show?{show}:{})}/>}
+    {step==='videos'&&<VideoProductionPanel p={p} flowAccount={flowAccount} onRefreshFlowModels={onRefreshFlowModels} onFlowModel={async videoModel=>Boolean(await patch({kind:'videoModel',videoModel}))} state={videoProduction} selected={selected} busy={busy||videoBusy||productionLocked} slot={slot} onPrepare={()=>void runVideo(()=>api().videoPrepare(p.id,p.revision))} onControl={(action,sceneId)=>void runVideo(()=>api().videoControl(p.id,videoProduction?.revision??p.revision,action,action==='start'||action==='retry'||action==='requeue'||action==='release',sceneId))} onPick={setSelected} onShowScene={id=>{const target=p.scenes.find(s=>s.id===id);if(!target)return;setStep('scenes');pick(target);setSideMode('inspector');focusTime(target.start)}} onGoScenes={()=>setStep('scenes')} {...(show?{show}:{})}/>}
     {step==='scenes'&&<>
       <StepAction slot={slot}>
         {productionLocked?autoRunning?<><Button secondary disabled={busy} title="Impede novos envios; o que já foi enviado pode terminar" onClick={pauseAuto}><Pause size={15}/> Pausar</Button><Button disabled><Loader2 size={15} className="ap-spin"/> {checkingScenes?'Conferindo as cenas…':redoingScenes?'Refazendo cenas…':p.automation?.phase==='frames'?'Criando as cenas…':'Preparando visual…'}</Button></>:uncertain.length?<Button disabled={busy} onClick={()=>void reconcileFlow(false)}><RefreshCw size={15}/> Conferir no Flow</Button>:<Button disabled={busy} onClick={resumeAuto}><Play size={15}/> Continuar</Button>
@@ -447,6 +447,15 @@ function Workspace({initial,onBack,backLabel,show,goTo,onWent}:{initial:PreviewP
     <Modal open={stageOpen} size="2xl" title="Palco e câmeras" onClose={()=>setStageOpen(false)}><div className="ap-shell">{error&&<div role="alert" className="ap-error">{error}</div>}<StageStudio aiAllowed={!!p.aiCameras} chat={chat} onAiAllowed={allowed=>void patch({kind:'aiCameras',allowed})} onRestore={async layoutId=>{await patch({kind:'restoreStage',layoutId})}} layout={p.layouts.find(l=>l.id===p.layoutId)!} references={p.references} busy={editBusy} unsaved={stageDraft} onDraft={keepStageDraft} onSave={async(layout,applyToUnlocked)=>{await patch({kind:'layout',layout,applyToUnlocked})}} onImport={role=>void run(()=>api().importReference(p.id,p.revision,role))}/></div></Modal>
   </div>
 }
+function OpenedPreviewView({p,showState,view,song,lead,goTo,onWent,backLabel,onBack,onOpenSong}:{p:PreviewProject;showState:ReturnType<typeof useShow>;view:PreviewShowView|null;song:PreviewShowView['songs'][number]|undefined;lead:PreviewShowView['songs'][number]|undefined;goTo:{id:string;step:PreviewStep}|null;onWent:()=>void;backLabel?:string;onBack:()=>void;onOpenSong:(id:string,step?:PreviewStep)=>void}){
+  const flow=useFlowVideoAccount()
+  const refreshFlow=useCallback(()=>flow.refresh(true),[flow.refresh])
+  return <PageShell className="ap-shell">
+    {view&&<ShowBar state={showState} view={view} currentId={p.id} flowAccount={flow.account} onRefreshFlowModels={refreshFlow} onOpenSong={id=>onOpenSong(id)} onEditSong={onOpenSong}/>}
+    <Workspace key={p.id} initial={p} goTo={goTo?.id===p.id?goTo:null} onWent={onWent} liveImageModels={flow.imageModels} flowAccount={flow.account} onRefreshFlowModels={refreshFlow} {...(view&&song?{show:{view,song,isLead:song.previewId===view.show.leadId,leadName:lead?.name??'primeira música',busy:showState.busy,openLead:()=>onOpenSong(view.show.leadId),act:showState.act}}:{})} backLabel={backLabel} onBack={onBack}/>
+  </PageShell>
+}
+
 export function AtlasPreviewPage(){
   const navigate=useNavigate()
   const [searchParams,setSearchParams]=useSearchParams()
@@ -642,10 +651,7 @@ export function AtlasPreviewPage(){
     if(p.showId&&(!view||!song))return <PageShell className="ap-shell">
       {showState.error?<div role="alert" className="ap-error">{showState.error} <button type="button" onClick={()=>{setP(null);setSearchParams({})}}>Voltar</button></div>:<p role="status" className="ap-hint"><Loader2 size={14} className="ap-spin"/> Abrindo o show…</p>}
     </PageShell>
-    return <PageShell className="ap-shell">
-      {view&&<ShowBar state={showState} view={view} currentId={p.id} onOpenSong={id=>openSong(id)} onEditSong={openSong}/>}
-      <Workspace key={p.id} initial={p} goTo={goTo?.id===p.id?goTo:null} onWent={clearGoTo} {...(view&&song?{show:{view,song,isLead:song.previewId===view.show.leadId,leadName:lead?.name??'primeira música',busy:showState.busy,openLead:()=>openSong(view.show.leadId),act:showState.act}}:{})} backLabel={searchParams.get('producao')?'Voltar aos projetos':undefined} onBack={()=>{if(searchParams.get('producao')){navigate(projectCatalogPath(searchParams.get('cantor')??undefined));return}setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
-    </PageShell>
+    return <OpenedPreviewView p={p} showState={showState} view={view} song={song} lead={lead} goTo={goTo} onWent={clearGoTo} backLabel={searchParams.get('producao')?'Voltar aos projetos':undefined} onOpenSong={openSong} onBack={()=>{if(searchParams.get('producao')){navigate(projectCatalogPath(searchParams.get('cantor')??undefined));return}setP(null);setSearchParams(old=>{const next=new URLSearchParams(old);next.delete('preview');return next});void load()}}/>
   }
 
   return <PageShell key={selectedGroupKey||'artists'}>

@@ -145,7 +145,7 @@ function requeueCurrent(show: PreviewShow): void {
   delete show.videos.current
 }
 
-export async function startShowVideos(id: string, confirmed: boolean): Promise<PreviewShowView> {
+export async function startShowVideos(id: string, confirmed: boolean, videoModel?: string): Promise<PreviewShowView> {
   if (!confirmed) throw new Error(PAY)
   const show = readShow(id)
   if (show.proof?.status !== 'approved') throw new Error('Veja a prova antes de gerar o show.')
@@ -158,7 +158,9 @@ export async function startShowVideos(id: string, confirmed: boolean): Promise<P
     if (video?.revision !== p.revision || video.status !== 'complete') queue.push({ previewId: song, revision: p.revision })
   }
   if (!queue.length) throw new Error('Nenhuma música aprovada para gerar.')
+  const chosenFlowModel = videoModel?.trim() || undefined
   const next = update(id, (s) => {
+    if (chosenFlowModel) s.videoModel = chosenFlowModel
     s.videos = { status: 'running', queue }
     for (const { previewId } of queue) delete s.notes[previewId]
   })
@@ -219,7 +221,7 @@ async function stepVideos(id: string): Promise<void> {
   }
 }
 
-export async function startShowProof(id: string, confirmed: boolean, preset?: ComfyBuiltInPreset): Promise<PreviewShowView> {
+export async function startShowProof(id: string, confirmed: boolean, preset?: ComfyBuiltInPreset, videoModel?: string): Promise<PreviewShowView> {
   if (!confirmed) throw new Error(PAY)
   const show = readShow(id)
   if (show.proof?.status === 'running') return showView(show)
@@ -228,9 +230,10 @@ export async function startShowProof(id: string, confirmed: boolean, preset?: Co
   if (!song) throw new Error('Aprove as cenas de uma música para gerar a prova.')
   const old = show.proof, same = old?.previewId === song.id && old.revision === song.revision
   const change = preset && preset !== show.preset ? preset : undefined, before = change ? readVideoState(song.id) : null
+  const chosenFlowModel = videoModel?.trim() || undefined
   // Um lote que parou na outra qualidade, como sem placa livre, nunca seria aproveitado.
   if (before?.batch) await controlPreviewVideos(song.id, before.revision, 'cancel', false)
-  if (change) update(id, (s) => { s.preset = change })
+  if (change || chosenFlowModel) update(id, (s) => { if (change) s.preset = change; if (chosenFlowModel) s.videoModel = chosenFlowModel })
   const plan = await preparePreviewVideos(song.id, song.revision).catch((error: unknown) => {
     if (change) update(id, (s) => { s.preset = show.preset })
     throw error

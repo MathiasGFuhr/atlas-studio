@@ -5,7 +5,7 @@ import { planPreviewVideos, sameSceneInFormerPrompt, type PreviewComfyProgress, 
 import { countComfyJobs, getBuiltInComfyWorkflow, type ComfyBatchView } from '../../../shared/comfy'
 import { projectTimeline } from '../../../shared/atlasPreview/timeline'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
-import { createExactReferenceSelection, toRefSnapshot, defaultFlowAnimationModel, DEFAULT_VIDEO_GENERATION_SETTINGS, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS } from '../../../shared/flowVideo'
+import { createExactReferenceSelection, toRefSnapshot, defaultFlowAnimationModel, findAccountFlowVideoModel, resolveAccountFlowVideoModels, DEFAULT_VIDEO_GENERATION_SETTINGS, GOOGLE_FLOW_FALLBACK_VIDEO_MODELS } from '../../../shared/flowVideo'
 import type { EditorClip, EditorTimeline } from '../../../shared/editor/types'
 import { automationRunning, type PreviewCatalog, type PreviewProject } from '../../../shared/atlasPreview/contracts'
 import { comfyQueueService } from '../comfy'
@@ -67,16 +67,18 @@ function checkAssets(p:PreviewProject,state:PreviewVideoProduction){
 }
 /** O show tem receita própria, em Full HD. O clipe comum segue a configuração do app. */
 const showPreset=(p:PreviewProject)=>p.showId?showOfPreview(p.id)?.preset:undefined
+const showVideoModel=(p:PreviewProject)=>p.showId?showOfPreview(p.id)?.videoModel??undefined:undefined
 function comfyRecipe(p:PreviewProject){
   const cfg=sqliteComfyStore.getConfig(),preset=showPreset(p)
   if(!preset)return {...cfg,workflow:sqliteComfyStore.getWorkflow()}
   const {mapping,workflow}=getBuiltInComfyWorkflow(preset)
   return {...cfg,workflowPreset:preset,workflowMapping:mapping,cropTo1080p:true,workflow}
 }
-/** O modelo escolhido na etapa Vídeos vale mais que o do lote de imagens. */
+/** O modelo escolhido na etapa Vídeos (ou na confirmação do show) vale mais que o do lote de imagens. */
 function flowSettings(p:PreviewProject){
   const batch=p.flowBatchId?flowVideoRepository.getBatch(p.flowBatchId)?.defaultSettings:undefined
-  return p.videoModel?{...batch,videoModel:p.videoModel}:batch
+  const chosen=p.videoModel||showVideoModel(p)
+  return chosen?{...batch,videoModel:chosen}:batch
 }
 const flowKey=(settings:object)=>createHash('sha256').update(JSON.stringify([{...DEFAULT_VIDEO_GENERATION_SETTINGS,...settings},flowVideoQueueService.getActiveProviderId()])).digest('hex')
 function settingsKeys(p:PreviewProject){
@@ -324,13 +326,28 @@ async function startComfy(p:PreviewProject,state:PreviewVideoProduction,targets:
 }
 async function startFlow(p:PreviewProject,state:PreviewVideoProduction,targets:PreviewVideoScene[]){
   const frameBatch=ensurePreviewVideoFlow(p.id,state.revision)
-  const cfg={...DEFAULT_VIDEO_GENERATION_SETTINGS,...frameBatch.defaultSettings,...(p.videoModel?{videoModel:p.videoModel}:{}),aspectRatio:'16:9' as const,imageVariants:1}
+  const chosenModel=p.videoModel||showVideoModel(p)||undefined
+  const cfg={...DEFAULT_VIDEO_GENERATION_SETTINGS,...frameBatch.defaultSettings,...(chosenModel?{videoModel:chosenModel}:{}),aspectRatio:'16:9' as const,imageVariants:1}
   const provider=flowVideoQueueService.getActiveProvider()
   if(provider.isMock)throw new Error('Selecione um provedor Flow real para produzir vídeos.')
-  const caps=await (provider.capabilitiesForDispatch?.()??provider.capabilities())
+  let caps=await (provider.capabilitiesForDispatch?.()??provider.capabilities())
   if(!caps.connected||!caps.authenticated||!caps.imageToVideo.supported)throw new Error(caps.authHint||'O Flow não está pronto para animar imagens.')
-  const model=caps.imageToVideo.models.find(m=>m.id===cfg.videoModel)??(!cfg.videoModel?defaultFlowAnimationModel(caps.imageToVideo.models):undefined)
-  if(!model)throw new Error(cfg.videoModel?`O Flow não oferece "${cfg.videoModel}" agora. Escolha outro modelo no alto da tela e clique em "Continuar".`:'O Flow não oferece nenhum modelo de vídeo agora.')
+  let accountVideos=resolveAccountFlowVideoModels(caps)
+  if(accountVideos.models.length===0&&typeof provider.capabilities==='function'){
+    caps=await provider.capabilities({probeMode:'quick',forceRefresh:true})
+    if(!caps.connected||!caps.authenticated||!caps.imageToVideo.supported)throw new Error(caps.authHint||'O Flow não está pronto para animar imagens.')
+    accountVideos=resolveAccountFlowVideoModels(caps)
+  }
+  const model=cfg.videoModel
+    ? findAccountFlowVideoModel(cfg.videoModel,accountVideos.models)
+    : defaultFlowAnimationModel(accountVideos.models)
+  if(!model)throw new Error(
+    accountVideos.models.length===0
+      ? 'Não foi possível confirmar os modelos de vídeo da sua conta Google Flow agora. Conecte o Google Flow e escolha um modelo na etapa Vídeos.'
+      : cfg.videoModel
+        ? `O Flow não oferece "${cfg.videoModel}" nesta conta agora. Escolha outro modelo no alto da tela e clique em "Continuar".`
+        : 'O Flow não oferece nenhum modelo de vídeo nesta conta agora.',
+  )
   state.flowModel=model.id
   const durations=model.durations?.length?model.durations:flowDurations(p)
   // Cena maior que o limite do modelo: gera o máximo e o vídeo é esticado quando chega.

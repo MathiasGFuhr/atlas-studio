@@ -748,9 +748,9 @@ const api = {
     pauseImages: (id: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.pauseImages, id) as Promise<PreviewShowView>,
     resumeImages: (id: string, paid: boolean, consent: boolean) => ipcRenderer.invoke(IPC.atlasPreviewShows.resumeImages, id, paid, consent) as Promise<PreviewShowView>,
     applyVisual: (id: string, previewId: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.applyVisual, id, previewId) as Promise<PreviewProject>,
-    startProof: (id: string, confirmed: boolean, preset?: ComfyBuiltInPreset) => ipcRenderer.invoke(IPC.atlasPreviewShows.startProof, id, confirmed, preset) as Promise<PreviewShowView>,
+    startProof: (id: string, confirmed: boolean, preset?: ComfyBuiltInPreset, videoModel?: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.startProof, id, confirmed, preset, videoModel) as Promise<PreviewShowView>,
     approveProof: (id: string, preset: ComfyBuiltInPreset) => ipcRenderer.invoke(IPC.atlasPreviewShows.approveProof, id, preset) as Promise<PreviewShowView>,
-    startVideos: (id: string, confirmed: boolean) => ipcRenderer.invoke(IPC.atlasPreviewShows.startVideos, id, confirmed) as Promise<PreviewShowView>,
+    startVideos: (id: string, confirmed: boolean, videoModel?: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.startVideos, id, confirmed, videoModel) as Promise<PreviewShowView>,
     pauseVideos: (id: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.pauseVideos, id) as Promise<PreviewShowView>,
     acceptVideo: (id: string, previewId: string, sceneId: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.acceptVideo, id, previewId, sceneId) as Promise<PreviewShowView>,
     assemble: (id: string) => ipcRenderer.invoke(IPC.atlasPreviewShows.assemble, id) as Promise<{ editorProjectId: string }>,
@@ -1556,8 +1556,8 @@ const api = {
     exportMusicCuts: (projectId: string, trackId: string, planId: string) => ipcRenderer.invoke(IPC.flowVideo.exportMusicCuts, projectId, trackId, planId) as Promise<string>,
     getWorkspace: (input: { projectId: string; activeBatchId?: string | null }) =>
       ipcRenderer.invoke(IPC.flowVideo.getWorkspace, input) as Promise<FlowVideoWorkspaceSnapshot | null>,
-    getCapabilities: (providerId?: string) =>
-      ipcRenderer.invoke(IPC.flowVideo.getCapabilities, providerId) as Promise<FlowProviderCapabilities>,
+    getCapabilities: (providerId?: string, options?: { forceRefresh?: boolean }) =>
+      ipcRenderer.invoke(IPC.flowVideo.getCapabilities, providerId, options) as Promise<FlowProviderCapabilities>,
     getProviderConfig: () =>
       ipcRenderer.invoke(IPC.flowVideo.getProviderConfig) as Promise<FlowProviderConfigSummary>,
     updateProviderConfig: (patch: {

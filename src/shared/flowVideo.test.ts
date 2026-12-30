@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_VIDEO_GENERATION_SETTINGS,
   EMPTY_REF_OVERRIDE,
+  GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
   filterVideoScenes,
+  findAccountFlowVideoModel,
+  formatFlowVideoModelMeta,
   parseVideoBatchPrompts,
   pickNextVideoQueueAction,
+  resolveAccountFlowVideoModels,
   resolveFlowImageOnlyConcurrency,
   resolveFlowVideoConcurrency,
   resolveScopedReferences,
@@ -484,5 +488,66 @@ Panorâmica lateral`
     expect(
       startFrameIssues.some((i) => i.code === 'startframe_with_ingredients_forbidden'),
     ).toBe(true)
+  })
+
+  it('resolveAccountFlowVideoModels retorna apenas modelos reais da conta e ignora fallback Lower Priority em contas sem acesso', () => {
+    const nonAdminDiscovered = [
+      { id: 'Veo 3.1 - Lite', label: 'Veo 3.1 - Lite (com áudio)', supportsVideo: true, supportsImageToVideo: true, durations: [4, 6, 8], credits: 10, discoveredFromProvider: true },
+      { id: 'Veo 3.1 - Fast', label: 'Veo 3.1 - Fast (com áudio)', supportsVideo: true, supportsImageToVideo: true, durations: [8], credits: 20, discoveredFromProvider: true },
+    ]
+    const caps = makeCapabilities({
+      providerId: 'flowpilot',
+      providerKind: 'local_http',
+      isMock: false,
+      imageToVideo: {
+        supported: true,
+        discoveredModels: nonAdminDiscovered,
+        models: [...nonAdminDiscovered, ...GOOGLE_FLOW_FALLBACK_VIDEO_MODELS],
+        durations: [4, 6, 8],
+        aspectRatios: ['16:9', '9:16'],
+        resolutions: ['720p', '1080p'],
+      },
+    })
+
+    const resolved = resolveAccountFlowVideoModels(caps)
+    expect(resolved.discoveredLive).toBe(true)
+    expect(resolved.models.map((m) => m.id)).toEqual(['Veo 3.1 - Lite', 'Veo 3.1 - Fast'])
+    expect(findAccountFlowVideoModel('Veo 3.1 - Lite [Lower Priority]', resolved.models)).toBeUndefined()
+    expect(findAccountFlowVideoModel('Veo 3.1 - Fast', resolved.models)?.id).toBe('Veo 3.1 - Fast')
+
+    // Quando o provedor só tem a lista estática de fallback (sem descoberta ao vivo), não inventa modelos.
+    const fallbackOnly = resolveAccountFlowVideoModels(
+      makeCapabilities({
+        providerId: 'flowpilot',
+        providerKind: 'local_http',
+        isMock: false,
+        imageToVideo: {
+          supported: true,
+          discoveredModels: [],
+          models: GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
+          durations: [4, 6, 8],
+          aspectRatios: ['16:9'],
+          resolutions: ['720p'],
+        },
+      }),
+    )
+    expect(fallbackOnly.discoveredLive).toBe(false)
+    expect(fallbackOnly.models).toEqual([])
+    expect(GOOGLE_FLOW_FALLBACK_VIDEO_MODELS.every((m) => m.discoveredFromProvider === false)).toBe(true)
+  })
+
+  it('findAccountFlowVideoModel distingue Lower Priority do modelo padrão e formatFlowVideoModelMeta formata apenas dados reais', () => {
+    const adminModels = [
+      { id: 'Veo 3.1 - Lite [Lower Priority]', label: 'Veo 3.1 - Lite [Lower Priority]', credits: 0, durations: [4, 6, 8] },
+      { id: 'Veo 3.1 - Lite', label: 'Veo 3.1 - Lite (com áudio)', credits: { '4s': 10, '8s': 20 }, durations: [4, 6, 8] },
+      { id: 'Veo 3.1 - Quality', label: 'Veo 3.1 - Quality', durations: [8] },
+    ]
+    expect(findAccountFlowVideoModel('Veo 3.1 - Lite (Lower Priority)', adminModels)?.id).toBe(
+      'Veo 3.1 - Lite [Lower Priority]',
+    )
+    expect(findAccountFlowVideoModel('Veo 3.1 - Lite', adminModels)?.id).toBe('Veo 3.1 - Lite')
+    expect(formatFlowVideoModelMeta(adminModels[0]!)).toBe('0 créd. · 4, 6 ou 8 s')
+    expect(formatFlowVideoModelMeta(adminModels[1]!)).toBe('10–20 créd. · 4, 6 ou 8 s')
+    expect(formatFlowVideoModelMeta(adminModels[2]!)).toBe('8 s')
   })
 })
