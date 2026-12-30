@@ -151,6 +151,7 @@ import { EditorLibraryBar, EDITOR_LIBRARY_BAR_HEIGHT } from '../components/edito
 import type { EditorLibraryTool } from '../components/editor/editorLibraryTools'
 import type { AppliedTransitionItem } from '../components/editor/TransitionsLibraryPanel'
 import { MediaPanel } from '../components/editor/MediaPanel'
+import type { IncomingAiPromptDraft } from '../components/editor/AiDirectorLibraryPanel'
 import type { AuditionMotionState } from '../components/editor/MotionTitleOverlay'
 import type { MotionSelectionPayload } from '../components/editor/TextLibraryPanel'
 import { WatermarkConfigModal } from '../components/editor/WatermarkConfigModal'
@@ -396,6 +397,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [libraryTool, setLibraryTool] = useState<EditorLibraryTool>(() =>
     searchParams.get('tool') === 'ai' ? 'ai' : 'media',
   )
+  const [incomingAiPromptDraft, setIncomingAiPromptDraft] = useState<IncomingAiPromptDraft | null>(null)
   const routeProductionId = searchParams.get('producao')
   const [linkedMusicProjectId, setLinkedMusicProjectId] = useState<string | null>(
     project.musicProjectId ?? null,
@@ -2491,7 +2493,18 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               void flush().finally(() => navigate('/settings'))
             }}
             onAiToast={(message, tone) => push(message, tone ?? 'default')}
-            onOpenAiDirector={() => setLibraryTool('ai')}
+            incomingAiPromptDraft={incomingAiPromptDraft}
+            onConsumeIncomingAiPromptDraft={(nonce) => {
+              setIncomingAiPromptDraft((cur) => (cur && cur.nonce === nonce ? null : cur))
+            }}
+            onOpenAiDirector={(draft) => {
+              setIncomingAiPromptDraft({
+                text: draft?.text ?? '',
+                replaceExisting: draft?.replaceExisting,
+                nonce: Date.now(),
+              })
+              setLibraryTool('ai')
+            }}
             onRefreshProjectAssets={async () => {
               const fresh = await api.editor.get(project.id)
               if (mountedRef.current && fresh?.assets) {

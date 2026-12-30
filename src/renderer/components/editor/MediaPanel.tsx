@@ -60,10 +60,10 @@ import type {
 import type { EditorTimeline } from '@shared/editor/types'
 import type { MusicCaptionLanguage } from '@shared/musicAnalysis'
 import { AnimationsLibraryPanel } from './AnimationsLibraryPanel'
-import { AiDirectorLibraryPanel } from './AiDirectorLibraryPanel'
+import { AiDirectorLibraryPanel, type IncomingAiPromptDraft } from './AiDirectorLibraryPanel'
 import { CaptionsLibraryPanel } from './CaptionsLibraryPanel'
 import { EffectsLibraryPanel } from './EffectsLibraryPanel'
-import { RemotionLibraryPanel } from './RemotionLibraryPanel'
+import { RemotionLibraryPanel, type RemotionAiPromptDraft } from './RemotionLibraryPanel'
 import { TextLibraryPanel, type MotionSelectionPayload } from './TextLibraryPanel'
 import { TransitionsLibraryPanel, type AppliedTransitionItem } from './TransitionsLibraryPanel'
 
@@ -441,6 +441,8 @@ export function MediaPanel({
   onOpenSettings,
   onAiToast,
   onRefreshProjectAssets,
+  incomingAiPromptDraft = null,
+  onConsumeIncomingAiPromptDraft,
   onOpenAiDirector,
 }: {
   tool: EditorLibraryTool
@@ -507,7 +509,9 @@ export function MediaPanel({
   onOpenSettings?: () => void
   onAiToast?: (message: string, tone?: 'default' | 'success' | 'error') => void
   onRefreshProjectAssets?: () => Promise<EditorAsset[]>
-  onOpenAiDirector?: () => void
+  incomingAiPromptDraft?: IncomingAiPromptDraft | null
+  onConsumeIncomingAiPromptDraft?: (nonce: number) => void
+  onOpenAiDirector?: (draft?: RemotionAiPromptDraft) => void
 }) {
   const api = getAtlasApi()
   const [dragOver, setDragOver] = useState(false)
@@ -678,6 +682,8 @@ export function MediaPanel({
         selectedProvider={selectedAiProvider}
         aiStudioRunId={aiStudioRunId}
         initialAutonomyMode={initialAiAutonomyMode}
+        incomingPromptDraft={incomingAiPromptDraft}
+        onConsumeIncomingPromptDraft={onConsumeIncomingAiPromptDraft}
         onProviderChange={(provider) => onSelectAiProvider?.(provider)}
         onUpgradeFramesNow={() => onUpgradeFramesNow?.()}
         onApplyTimeline={(nextTimeline, summary) => onApplyAiTimeline?.(nextTimeline, summary)}
@@ -696,7 +702,7 @@ export function MediaPanel({
         assets={assets}
         onInsertAsset={onAdd}
         onRefreshProjectAssets={onRefreshProjectAssets ?? (async () => assets)}
-        onOpenAiDirector={() => onOpenAiDirector?.()}
+        onOpenAiDirector={(draft) => onOpenAiDirector?.(draft)}
         onToast={(message, tone) => onAiToast?.(message, tone)}
       />
     )

@@ -589,6 +589,12 @@ export function buildHumanProgressSteps(
   ]
 }
 
+export interface IncomingAiPromptDraft {
+  text: string
+  replaceExisting?: boolean
+  nonce: number
+}
+
 export interface AiDirectorLibraryPanelProps {
   projectId: string
   timeline: EditorTimeline
@@ -600,6 +606,8 @@ export interface AiDirectorLibraryPanelProps {
   initialAutonomyMode?: EditingDirectorAutonomyMode | null
   initialCreativeSession?: CreativeDirectorSessionSnapshot | null
   initialToolkitSnapshot?: CreativeToolkitSnapshot | null
+  incomingPromptDraft?: IncomingAiPromptDraft | null
+  onConsumeIncomingPromptDraft?: (nonce: number) => void
   onProviderChange: (provider: EditingDirectorProvider) => void
   onUpgradeFramesNow: () => void
   onApplyTimeline: (timeline: EditorTimeline, summary: string) => void
@@ -619,6 +627,8 @@ export function AiDirectorLibraryPanel({
   initialAutonomyMode = null,
   initialCreativeSession = null,
   initialToolkitSnapshot = null,
+  incomingPromptDraft = null,
+  onConsumeIncomingPromptDraft,
   onProviderChange,
   onUpgradeFramesNow,
   onApplyTimeline,
@@ -811,6 +821,41 @@ export function AiDirectorLibraryPanel({
     },
     [projectId],
   )
+
+  const instructionRef = useRef(instruction)
+  instructionRef.current = instruction
+  const lastAppliedDraftNonceRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!incomingPromptDraft) return
+    if (lastAppliedDraftNonceRef.current === incomingPromptDraft.nonce) return
+    lastAppliedDraftNonceRef.current = incomingPromptDraft.nonce
+    setPanelCollapsed(false)
+
+    const incomingText = incomingPromptDraft.text ?? ''
+    const shouldApplyText =
+      Boolean(incomingText.trim()) &&
+      (incomingPromptDraft.replaceExisting === true || !instructionRef.current.trim())
+    if (shouldApplyText) {
+      handleInstructionChange(incomingText)
+      setPromptExpanded(true)
+      onToast('Pedido Remotion pronto no chat — ajuste se quiser e aperte Enter.', 'default')
+    } else {
+      onToast('Editar IA aberto — complete seu pedido e aperte Enter.', 'default')
+    }
+    onConsumeIncomingPromptDraft?.(incomingPromptDraft.nonce)
+
+    const rafId = window.requestAnimationFrame(() => {
+      const el = document.getElementById('atlas-director-prompt-textarea')
+      if (el instanceof HTMLTextAreaElement) {
+        el.focus()
+        const end = el.value.length
+        el.setSelectionRange(end, end)
+        el.scrollIntoView({ block: 'nearest' })
+      }
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [handleInstructionChange, incomingPromptDraft, onConsumeIncomingPromptDraft, onToast])
 
   // Interface de chat agêntico: Enter envia, Shift+Enter quebra linha.
   const handlePromptKeyDown = useCallback(

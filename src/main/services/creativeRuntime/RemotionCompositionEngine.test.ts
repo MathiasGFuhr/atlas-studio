@@ -74,15 +74,21 @@ describe('RemotionCompositionEngine — contratos, segurança e política MCP', 
     expect(disallowedPkg.safe).toBe(false)
   })
 
-  it('valida limites de resolução, FPS e frameCount', () => {
+  it('valida limites de resolução, FPS e frameCount permitindo clipes completos e bloqueando excessos', () => {
     const ok = validateRemotionRenderBounds({ width: 1920, height: 1080, fps: 24, durationSec: 10 })
     expect(ok.frameCount).toBe(240)
     expect(ok.width).toBe(1920)
 
+    const fullClip = validateRemotionRenderBounds({ width: 1920, height: 1080, fps: 30, durationSec: 300 })
+    expect(fullClip.frameCount).toBe(9000)
+
     expect(() => validateRemotionRenderBounds({ width: 8000, height: 1080, fps: 24, durationSec: 2 })).toThrow(
       /REMOTION_LIMIT_EXCEEDED/,
     )
-    expect(() => validateRemotionRenderBounds({ width: 1920, height: 1080, fps: 60, durationSec: 120 })).toThrow(
+    expect(() => validateRemotionRenderBounds({ width: 1920, height: 1080, fps: 24, durationSec: 901 })).toThrow(
+      /REMOTION_LIMIT_EXCEEDED/,
+    )
+    expect(() => validateRemotionRenderBounds({ width: 1920, height: 1080, fps: 60, durationSec: 700 })).toThrow(
       /REMOTION_LIMIT_EXCEEDED/,
     )
   })

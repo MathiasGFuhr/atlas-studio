@@ -22,11 +22,11 @@ import type {
 } from '../aiModels/ModelServiceManager'
 import type { ScopedEditorMcpSession } from './editorMcpSession'
 
-const DEFAULT_MAX_LLM_STEPS = 10
-const MAX_COMPLETION_TOKENS = 4096
+const DEFAULT_MAX_LLM_STEPS = 25
+const MAX_COMPLETION_TOKENS = 8192
 const MAX_TOOL_DESCRIPTION_CHARS = 380
 const MAX_PROP_DESCRIPTION_CHARS = 160
-const MAX_TOOL_RESULT_CHARS = 14_000
+const MAX_TOOL_RESULT_CHARS = 24_000
 const MAX_IMAGES_PER_STEP = 3
 const MAX_SINGLE_IMAGE_BASE64_CHARS = 650_000
 const MAX_TOTAL_IMAGE_BASE64_CHARS = 1_600_000
@@ -145,19 +145,19 @@ function buildFreeModeSystemPrompt(prompt: string, provider: AiProviderId | 'fre
   return [
     prompt,
     '',
-    `MODO GRÁTIS ATIVO (${providerName} — um pedido focado por vez):`,
+    `MODO GRÁTIS ATIVO (${providerName} — com rodízio automático entre provedores gratuitos):`,
     '- Você tem acesso às mesmas ferramentas do Editor (timeline, Remotion, Code Lab, Blender, tipografia, stock, prévia, revisão e Atlas Flow) via chamadas nativas de função.',
     '- Combine leituras independentes em paralelo na mesma resposta para economizar pedidos da cota diária gratuita.',
     '- Ao ler a timeline, prefira `get_timeline` com `detail: "compact"` e filtre `rangeStartSec`/`rangeEndSec` quando trabalhar em um trecho específico (como intro ou encerramento).',
-    '- Execute integralmente o pedido focado deste turno (por exemplo: criar a intro, legenda cinética ou trecho editado no `render_remotion_video` ou `execute_creative_code` e já posicioná-lo na timeline com `timeline_apply_patch`).',
-    '- Se o usuário pedir para editar um clipe inteiro de vários minutos de uma só vez no modo grátis, execute a primeira entrega de maior impacto ou proponha fazer por partes (intro, verso/refrão, encerramento) para caber no limite diário gratuito.',
+    '- Execute integralmente o pedido deste turno (incluindo múltiplas composições no `render_remotion_video` ou `execute_creative_code` e aplicação na timeline com `timeline_apply_patch`).',
+    '- Se o pedido for muito extenso para um único turno no modo grátis, entregue o máximo possível já aplicado na timeline e indique claramente o que falta para o próximo comando.',
   ].join('\n')
 }
 
 export async function runFreeModelsEditorTurn(
   input: FreeModelsEditorTurnInput,
 ): Promise<FreeModelsEditorTurnResult> {
-  const maxSteps = Math.max(1, Math.min(20, Math.floor(input.maxSteps ?? DEFAULT_MAX_LLM_STEPS)))
+  const maxSteps = Math.max(1, Math.min(40, Math.floor(input.maxSteps ?? DEFAULT_MAX_LLM_STEPS)))
   const requestedModel = input.model?.trim() || null
   let activeProvider: AiProviderId | null = input.provider === 'free_auto' ? null : input.provider
   let activeModel =
