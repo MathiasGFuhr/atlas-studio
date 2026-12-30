@@ -427,6 +427,17 @@ export const persistentProductionQueueStore = {
     return row ? mapBindingRow(row) : null
   },
 
+  /** Lista todos os vínculos canônicos associados a um projeto remoto do Google Flow (sem LIMIT 1). */
+  listBindingsForFlowProject(flowProjectId: string): FlowProjectBindingRecord[] {
+    ensureTables()
+    const clean = flowProjectId.trim()
+    if (!clean) return []
+    const rows = getDb()
+      .prepare(`SELECT * FROM ai_studio_flow_project_bindings WHERE LOWER(TRIM(flow_project_id)) = LOWER(TRIM(?))`)
+      .all(clean) as Array<Record<string, unknown>>
+    return rows.map(mapBindingRow)
+  },
+
   /** Lista produções recentes com possíveis lotes persistidos para recuperação segura no boot. */
   listRecentRunsForBootRecovery(limit = 50): Array<{
     id: string

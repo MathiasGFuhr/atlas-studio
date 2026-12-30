@@ -27,7 +27,12 @@ import { resolveLinkedProductionRun, resolveProductionFlowProject } from '../aiS
 import { recordCanonicalFlowProjectBinding } from '../aiStudio/flowProjectBindingManager'
 import { persistentProductionQueueStore } from '../aiStudio/PersistentProductionQueueStore'
 import { buildFlowProjectUrl, extractFlowProjectIdFromText } from '../aiStudio/remoteFlowReconciliation'
-import { previewOriginForEditor, type PreviewOriginForEditor } from '../atlasPreview/previewEditorLink'
+import {
+  previewDeliveredEditorIds,
+  previewFlowProjectIdsForMusic,
+  previewOriginForEditor,
+  type PreviewOriginForEditor,
+} from '../atlasPreview/previewEditorLink'
 import { runFfmpeg } from '../audio/ffmpeg'
 import { defaultUniversalAssetBridgeService } from '../creativeRuntime/UniversalAssetBridgeService'
 import type { ExecutionAuthContext } from '../aiStudio/AtlasToolsExecutor'
@@ -220,6 +225,42 @@ function resolveRemoteInfo(p: EditorProject, owner: string, linkedFlowId: string
 function canonicalBindingKey(p: EditorProject, origin: EditorOriginContext): string {
   return origin.run?.id || origin.musicProjectId || p.id
 }
+function sameProductionLocalFlowIds(flowId: string, origin: EditorOriginContext): string[] {
+  const ids = new Set<string>([flowId])
+  if (origin.preview?.flowProjectId?.trim()) ids.add(origin.preview.flowProjectId.trim())
+  if (origin.musicProjectId?.trim()) {
+    ids.add(origin.musicProjectId.trim())
+    const musicLink = safe(() => readProductionFlowLink(origin.musicProjectId!))
+    if (musicLink?.trim()) ids.add(musicLink.trim())
+    if (!origin.preview) {
+      const musicPreviewFlows = safe(() => previewFlowProjectIdsForMusic(origin.musicProjectId!)) ?? []
+      if (musicPreviewFlows.length === 1) ids.add(musicPreviewFlows[0]!)
+    }
+  }
+  return [...ids]
+}
+function sameProductionBindingKeys(p: EditorProject, origin: EditorOriginContext): Set<string> {
+  const keys = new Set<string>([p.id])
+  if (origin.run?.id?.trim()) keys.add(origin.run.id.trim())
+  if (origin.musicProjectId?.trim()) keys.add(origin.musicProjectId.trim())
+  if (origin.preview?.previewId?.trim()) {
+    keys.add(origin.preview.previewId.trim())
+    for (const editorId of safe(() => previewDeliveredEditorIds(origin.preview!.previewId)) ?? []) {
+      if (editorId.trim()) keys.add(editorId.trim())
+    }
+  }
+  if (origin.preview?.flowProjectId?.trim()) keys.add(origin.preview.flowProjectId.trim())
+  return keys
+}
+function isCanonicalBindingSameProduction(
+  binding: { runId: string; projectId: string },
+  origin: EditorOriginContext,
+  sameKeys: ReadonlySet<string>,
+): boolean {
+  if (sameKeys.has(binding.runId)) return true
+  if (origin.musicProjectId && binding.projectId === origin.musicProjectId) return true
+  return false
+}
 function persistAllBindings(p: EditorProject, owner: string, origin: EditorOriginContext, flowId: string, remote?: { id: string; title?: string | null } | null) {
   save(LINK + p.id, flowId)
   if (p.musicProjectId && projectRepository.get(p.musicProjectId)?.workspace !== 'flow') {
@@ -231,11 +272,24 @@ function persistAllBindings(p: EditorProject, owner: string, origin: EditorOrigi
   }
   if (remote?.id?.trim()) {
     safe(() => {
+      const cleanRemoteId = remote.id.trim()
+      const defaultKey = canonicalBindingKey(p, origin)
+      const sameKeys = sameProductionBindingKeys(p, origin)
+      const existingBindings = typeof persistentProductionQueueStore.listBindingsForFlowProject === 'function'
+        ? (safe(() => persistentProductionQueueStore.listBindingsForFlowProject(cleanRemoteId)) ?? [])
+        : []
+      const allExistingSameProduction =
+        existingBindings.length > 0 &&
+        existingBindings.every((b) => isCanonicalBindingSameProduction(b, origin, sameKeys))
+      const targetRunId =
+        allExistingSameProduction && !existingBindings.some((b) => b.runId === defaultKey)
+          ? existingBindings[0]!.runId
+          : defaultKey
       recordCanonicalFlowProjectBinding({
-        runId: canonicalBindingKey(p, origin),
+        runId: targetRunId,
         projectId: origin.musicProjectId || p.id,
         ownerUserId: owner,
-        flowProjectId: remote.id.trim(),
+        flowProjectId: cleanRemoteId,
         flowProjectTitle: remote.title ?? null,
         reason: 'editor_atlas_flow_bound',
       })
@@ -641,13 +695,22 @@ async function ensureAndPersistRemoteBinding(
   const bindingKey = canonicalBindingKey(p, origin)
 
   if (typeof flowVideoQueueService.ensureRemoteFlowProject === 'function') {
+    const sameLocalFlowIds = sameProductionLocalFlowIds(flow.id, origin)
+    const sameKeys = sameProductionBindingKeys(p, origin)
     const res: EnsureRemoteFlowProjectResult = await flowVideoQueueService.ensureRemoteFlowProject(flow.id, {
       title: desiredTitle,
       remoteFlowProjectId: desiredRemoteId,
       remoteFlowProjectTitle: discovered?.title ?? desiredTitle,
+      sameProductionLocalProjectIds: sameLocalFlowIds,
       isRemoteIdBoundElsewhere: (candidateId) => {
+        const bindings = typeof persistentProductionQueueStore.listBindingsForFlowProject === 'function'
+          ? (safe(() => persistentProductionQueueStore.listBindingsForFlowProject(candidateId)) ?? [])
+          : []
+        if (bindings.length > 0) {
+          return bindings.some((b) => !isCanonicalBindingSameProduction(b, origin, sameKeys))
+        }
         const conflict = safe(() => persistentProductionQueueStore.findOtherRunBoundToFlowProject(candidateId, bindingKey))
-        return Boolean(conflict)
+        return Boolean(conflict && !isCanonicalBindingSameProduction(conflict, origin, sameKeys))
       },
     })
     if (res.status === 'conflict' || res.status === 'review') {

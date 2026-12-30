@@ -113,3 +113,16 @@ export function previewMusicProjectIdForEditor(editorProjectId:string):string|nu
 export function previewEditorIdsForMusic(musicProjectId:string):string[]{
   return [...new Set(children(previewRoot()).filter(id=>sourceMusicId(id)===musicProjectId).flatMap(deliveredEditorIds))]
 }
+/** Montagens entregues por um Atlas Preview específico (atual e histórico). */
+export function previewDeliveredEditorIds(previewId:string):string[]{
+  return previewId?[...new Set(deliveredEditorIds(previewId))]:[]
+}
+/** Projetos Flow locais criados pelo Atlas Preview para uma música específica. */
+export function previewFlowProjectIdsForMusic(musicProjectId:string):string[]{
+  if(!musicProjectId)return []
+  return [...new Set(children(previewRoot())
+    .map(id=>readJson(path.join(previewRoot(),id,'plan.json')))
+    .filter(plan=>plan?.sourceProjectId===musicProjectId)
+    .map(plan=>typeof plan?.flowProjectId==='string'?plan.flowProjectId.trim():'')
+    .filter(Boolean))]
+}
