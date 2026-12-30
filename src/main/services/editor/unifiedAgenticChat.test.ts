@@ -549,4 +549,64 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(res.toolsInvoked?.map((t) => t.toolName)).toEqual(['execute_creative_code', 'timeline_apply_patch'])
     expect(completeChatWithFailover).toHaveBeenCalledTimes(2)
   })
+
+  it('configura supervisão de inatividade, teto de 30 min e retomada automática ao usar Antigravity com MCP no Editor', async () => {
+    const project = seedProject()
+    const capturedOpts: Array<{
+      timeoutMs?: number
+      inactivityTimeoutMs?: number
+      maxWallClockMs?: number
+      maxResumeAttempts?: number
+      mcpServers?: Record<string, unknown>
+    }> = []
+
+    const antigravityService = {
+      getStatus: () => ({
+        connected: true,
+        authenticated: true,
+        authState: 'connected' as const,
+        version: '1.6.0',
+        runtimePath: 'C:/fake/agy.exe',
+        message: 'Conectado',
+        lastCheckedAt: new Date().toISOString(),
+      }),
+      runMediaStructuredPrompt: vi.fn(),
+      runAgenticChatTurn: vi.fn(async (opts: {
+        timeoutMs?: number
+        inactivityTimeoutMs?: number
+        maxWallClockMs?: number
+        maxResumeAttempts?: number
+        mcpServers?: Record<string, unknown>
+      }) => {
+        capturedOpts.push(opts)
+        return {
+          text: 'Intro cinematográfica aplicada na timeline.',
+          conversationId: 'conv-agy-ed-1',
+          modelUsed: 'gemini-4-neon-xhigh',
+          tokenUsage: null,
+        }
+      }),
+    }
+
+    const service = new EditorAiDirectorService(
+      { antigravityService },
+      new EditorConversationStore(tempRoot),
+    )
+
+    const res = await service.sendChatMessage({
+      projectId: project.id,
+      userText: 'Faz uma edição de nível absurdo para a intro desse vídeo',
+      provider: 'antigravity',
+      autonomyMode: 'autonomous_direction',
+    })
+
+    expect(res.ok).toBe(true)
+    expect(res.providerUsed).toBe('antigravity')
+    expect(capturedOpts).toHaveLength(1)
+    expect(capturedOpts[0]?.timeoutMs).toBe(30 * 60 * 1000)
+    expect(capturedOpts[0]?.inactivityTimeoutMs).toBe(12 * 60 * 1000)
+    expect(capturedOpts[0]?.maxWallClockMs).toBe(30 * 60 * 1000)
+    expect(capturedOpts[0]?.maxResumeAttempts).toBe(1)
+    expect(capturedOpts[0]?.mcpServers).toBeTruthy()
+  })
 })

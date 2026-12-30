@@ -674,4 +674,168 @@ describe('AntigravityService', () => {
       operations: [],
     })
   })
+
+  it('runAgenticChatTurn supervisiona inatividade/teto com --print-timeout 0 e retoma automaticamente via --resume na mesma sessão após timeout', async () => {
+    const service = new AntigravityService()
+    const calls: Array<{
+      args: string[]
+      cwd?: string
+      execOpts?: { inactivityTimeoutMs?: number; maxWallClockMs?: number; inputStdin?: string }
+    }> = []
+    const stepLabels: string[] = []
+
+    vi.spyOn(service as unknown as { runAgy: (...a: unknown[]) => unknown }, 'runAgy').mockImplementation(
+      async (_bin: unknown, args: unknown, _timeoutMs: unknown, cwd: unknown, execOpts?: unknown) => {
+        const optsObj = execOpts as {
+          inactivityTimeoutMs?: number
+          maxWallClockMs?: number
+          inputStdin?: string
+          onStdoutChunk?: (chunk: string) => void
+        }
+        calls.push({ args: args as string[], cwd: cwd as string | undefined, execOpts: optsObj })
+        if (calls.length === 1) {
+          const line1 = `${JSON.stringify({ event: 'init', conversation_id: 'conv-editor-timeout-1' })}\n`
+          const line2 = `${JSON.stringify({
+            event: 'step_update',
+            step_update: {
+              conversation_id: 'conv-editor-timeout-1',
+              tool_info: { name: 'execute_creative_code' },
+            },
+          })}\n`
+          optsObj.onStdoutChunk?.(line1)
+          optsObj.onStdoutChunk?.(line2)
+          return {
+            code: 1,
+            stdout: `${line1}${line2}`,
+            stderr: '',
+            timedOut: true,
+            timedOutReason: 'wall_clock' as const,
+            elapsedMs: 900_000,
+          }
+        }
+        const okOut = [
+          JSON.stringify({ event: 'init', conversation_id: 'conv-editor-timeout-1' }),
+          JSON.stringify({
+            event: 'result',
+            result: {
+              conversation_id: 'conv-editor-timeout-1',
+              status: 'SUCCESS',
+              response: 'Apliquei a abertura na timeline aproveitando os renders já prontos.',
+            },
+          }),
+        ].join('\n')
+        return { code: 0, stdout: okOut, stderr: '', timedOut: false, elapsedMs: 12_000 }
+      },
+    )
+
+    const res = await service.runAgenticChatTurn({
+      prompt: 'faz uma edição de nivel absurdo para a intro desse video',
+      mcpServers: { atlas_editor: { command: 'node', args: ['mcp.mjs'] } },
+      timeoutMs: 30 * 60 * 1000,
+      inactivityTimeoutMs: 12 * 60 * 1000,
+      maxWallClockMs: 30 * 60 * 1000,
+      maxResumeAttempts: 1,
+      onStepLabel: (label) => stepLabels.push(label),
+    })
+
+    expect(calls).toHaveLength(2)
+    expect(calls[0]!.args).toContain('--print-timeout')
+    expect(calls[0]!.args[calls[0]!.args.indexOf('--print-timeout') + 1]).toBe('0')
+    expect(calls[0]!.execOpts?.inactivityTimeoutMs).toBe(12 * 60 * 1000)
+    expect(calls[0]!.execOpts?.maxWallClockMs).toBe(30 * 60 * 1000)
+    expect(calls[1]!.cwd).toBe(calls[0]!.cwd)
+    expect(calls[1]!.args).toContain('--resume')
+    expect(calls[1]!.args).toContain('conv-editor-timeout-1')
+    expect(stepLabels).toContain('Retomando resposta do Antigravity na mesma sessão...')
+    expect(res.conversationId).toBe('conv-editor-timeout-1')
+    expect(res.text).toContain('Apliquei a abertura na timeline')
+  })
+
+  it('runAgenticChatTurn relata erro explícito de timeout (wall_clock e inatividade) em vez de "não retornou resposta textual (código 1)"', async () => {
+    const service = new AntigravityService()
+    vi.spyOn(service as unknown as { runAgy: (...a: unknown[]) => unknown }, 'runAgy').mockResolvedValueOnce({
+      code: 1,
+      stdout: '',
+      stderr: '',
+      timedOut: true,
+      timedOutReason: 'wall_clock' as const,
+      elapsedMs: 900_000,
+    })
+
+    await expect(
+      service.runAgenticChatTurn({
+        prompt: 'edite a intro',
+        timeoutMs: 15 * 60 * 1000,
+        maxResumeAttempts: 0,
+      }),
+    ).rejects.toThrow(/Tempo limite excedido \(15 min\)/)
+
+    vi.spyOn(service as unknown as { runAgy: (...a: unknown[]) => unknown }, 'runAgy').mockResolvedValueOnce({
+      code: 1,
+      stdout: '',
+      stderr: '',
+      timedOut: true,
+      timedOutReason: 'inactivity' as const,
+      elapsedMs: 720_000,
+    })
+
+    await expect(
+      service.runAgenticChatTurn({
+        prompt: 'edite a intro',
+        timeoutMs: 30 * 60 * 1000,
+        inactivityTimeoutMs: 12 * 60 * 1000,
+        maxResumeAttempts: 0,
+      }),
+    ).rejects.toThrow(/Tempo limite de inatividade excedido \(12 min\)/)
+  })
+
+  it('runAgenticChatTurn retoma via --resume quando o turno MCP conclui com código 0 mas sem texto final', async () => {
+    const service = new AntigravityService()
+    const calls: string[][] = []
+
+    vi.spyOn(service as unknown as { runAgy: (...a: unknown[]) => unknown }, 'runAgy').mockImplementation(
+      async (_bin: unknown, args: unknown) => {
+        calls.push(args as string[])
+        if (calls.length === 1) {
+          return {
+            code: 0,
+            stdout: [
+              JSON.stringify({ event: 'init', conversation_id: 'conv-empty-final-1' }),
+              JSON.stringify({
+                event: 'result',
+                result: { conversation_id: 'conv-empty-final-1', status: 'SUCCESS', response: '' },
+              }),
+            ].join('\n'),
+            stderr: '',
+          }
+        }
+        return {
+          code: 0,
+          stdout: [
+            JSON.stringify({ event: 'init', conversation_id: 'conv-empty-final-1' }),
+            JSON.stringify({
+              event: 'result',
+              result: {
+                conversation_id: 'conv-empty-final-1',
+                status: 'SUCCESS',
+                response: 'Resumo final da edição concluída na timeline.',
+              },
+            }),
+          ].join('\n'),
+          stderr: '',
+        }
+      },
+    )
+
+    const res = await service.runAgenticChatTurn({
+      prompt: 'edite a intro',
+      mcpServers: { atlas_editor: { command: 'node', args: ['mcp.mjs'] } },
+      timeoutMs: 60_000,
+    })
+
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toContain('--resume')
+    expect(calls[1]).toContain('conv-empty-final-1')
+    expect(res.text).toBe('Resumo final da edição concluída na timeline.')
+  })
 })

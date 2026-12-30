@@ -131,6 +131,36 @@ export function stripEffortFlag(args: string[]): string[] {
   return out
 }
 
+function extractAgyStreamDeltaText(ev: Record<string, unknown>): string | null {
+  if (typeof ev.text_delta === 'string') return ev.text_delta
+  if (typeof ev.delta === 'string') return ev.delta
+  if (ev.delta && typeof ev.delta === 'object') {
+    const d = ev.delta as Record<string, unknown>
+    if (typeof d.text === 'string') return d.text
+    if (typeof d.text_delta === 'string') return d.text_delta
+  }
+  const nested =
+    (ev.step_update && typeof ev.step_update === 'object' ? (ev.step_update as Record<string, unknown>) : null) ??
+    (ev.message && typeof ev.message === 'object' ? (ev.message as Record<string, unknown>) : null)
+  if (nested) {
+    if (typeof nested.text_delta === 'string') return nested.text_delta
+    if (typeof nested.delta === 'string') return nested.delta
+    if (nested.delta && typeof nested.delta === 'object') {
+      const nd = nested.delta as Record<string, unknown>
+      if (typeof nd.text === 'string') return nd.text
+    }
+  }
+  return null
+}
+
+function formatAntigravityDurationPt(ms: number): string {
+  const safeMs = Math.max(1_000, Math.round(ms))
+  if (safeMs >= 60_000) {
+    return `${Math.round(safeMs / 60_000)} min`
+  }
+  return `${Math.max(1, Math.round(safeMs / 1_000))} s`
+}
+
 export class AntigravityService {
   private status: AntigravityStatus = {
     connected: false,
@@ -1042,6 +1072,9 @@ export class AntigravityService {
     >
     resumeConversationId?: string | null
     timeoutMs?: number
+    inactivityTimeoutMs?: number
+    maxWallClockMs?: number
+    maxResumeAttempts?: number
     model?: string | null
     effort?: string | null
     signal?: AbortSignal
@@ -1080,7 +1113,8 @@ export class AntigravityService {
 
     try {
       let sessionSettingsFile: string | undefined
-      if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
+      const hasMcp = Boolean(opts.mcpServers && Object.keys(opts.mcpServers).length > 0)
+      if (hasMcp && opts.mcpServers) {
         const pluginName = AGY_MCP_PLUGIN_NAME
         const pluginDir = path.join(sessionWorkdir, '.agents', 'plugins', pluginName)
         mkdirSync(pluginDir, { recursive: true, mode: 0o700 })
@@ -1119,123 +1153,271 @@ export class AntigravityService {
         typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
           ? Math.round(opts.timeoutMs)
           : 180_000
-      const buildArgs = (useStreamJson: boolean): string[] => {
+      const inactivityTimeoutMs =
+        typeof opts.inactivityTimeoutMs === 'number' &&
+        Number.isFinite(opts.inactivityTimeoutMs) &&
+        opts.inactivityTimeoutMs > 0
+          ? Math.round(opts.inactivityTimeoutMs)
+          : hasMcp
+            ? Math.min(timeoutMs, 12 * 60 * 1000)
+            : undefined
+      const maxWallClockMs =
+        typeof opts.maxWallClockMs === 'number' &&
+        Number.isFinite(opts.maxWallClockMs) &&
+        opts.maxWallClockMs > 0
+          ? Math.round(opts.maxWallClockMs)
+          : inactivityTimeoutMs
+            ? Math.max(timeoutMs, inactivityTimeoutMs)
+            : undefined
+      const maxResumeAttempts =
+        typeof opts.maxResumeAttempts === 'number' &&
+        Number.isFinite(opts.maxResumeAttempts) &&
+        opts.maxResumeAttempts >= 0
+          ? Math.floor(opts.maxResumeAttempts)
+          : hasMcp
+            ? 1
+            : 0
+
+      const buildArgs = (
+        useStreamJson: boolean,
+        resumeId: string | null,
+        attemptTimeoutMs: number,
+      ): string[] => {
         const args: string[] = [
           '--output-format',
           useStreamJson ? 'stream-json' : 'json',
           '--print-timeout',
-          `${Math.max(15, Math.ceil(timeoutMs / 1000))}s`,
+          // Em stream-json, o SilentProcessManager aplica supervisão determinística (inatividade + teto),
+          // evitando corrida com o timer interno do CLI e preservando o conversation_id para --resume.
+          useStreamJson ? '0' : `${Math.max(15, Math.ceil(attemptTimeoutMs / 1000))}s`,
           '--sandbox',
         ]
         if (sessionSettingsFile) args.push('--settings', sessionSettingsFile)
-        if (opts.resumeConversationId?.trim()) args.push('--resume', opts.resumeConversationId.trim())
+        if (resumeId?.trim()) args.push('--resume', resumeId.trim())
         if (run.model) args.push('--model', run.model)
         if (run.effort) args.push('--effort', run.effort)
         for (const dir of safeAddDirs) args.push('--add-dir', dir)
         return args
       }
 
-      let lineBuffer = ''
-      let lastEmittedStep = ''
-      const onStdoutChunk = (chunk: string) => {
-        lineBuffer += chunk
-        const lines = lineBuffer.split(/\r?\n/)
-        lineBuffer = lines.pop() ?? ''
-        for (const rawLine of lines) {
-          const trimmed = rawLine.trim()
-          if (!trimmed.startsWith('{')) continue
-          try {
-            const ev = JSON.parse(trimmed) as Record<string, unknown>
-            const desc = describeAgyStreamEvent(ev)
-            if (desc.stepLabel && desc.stepLabel !== lastEmittedStep) {
-              lastEmittedStep = desc.stepLabel
-              try { opts.onStepLabel?.(desc.stepLabel) } catch { /* melhor esforço */ }
+      let liveConversationId: string | null = opts.resumeConversationId?.trim() || null
+      let resumeMode: 'interrupted' | 'empty_response' = 'interrupted'
+
+      for (let attempt = 0; attempt <= maxResumeAttempts; attempt += 1) {
+        const isResume = attempt > 0
+        const effectiveResumeId = isResume ? liveConversationId : opts.resumeConversationId?.trim() || null
+        const attemptPrompt = !isResume
+          ? opts.prompt
+          : resumeMode === 'empty_response'
+            ? [
+                'Você concluiu as ferramentas anteriores, mas não entregou uma resposta textual final ao usuário.',
+                'Resuma agora em português o que foi feito na timeline e nos arquivos produzidos, sem repetir ferramentas já concluídas.',
+              ].join(' ')
+            : [
+                'A execução anterior foi interrompida antes de você concluir e responder ao usuário.',
+                'Continue exatamente de onde parou nesta mesma conversa, reaproveitando integralmente as ferramentas e arquivos já produzidos (não repita renderizações ou análises já concluídas).',
+                'Aplique as alterações pendentes na timeline (se ainda não tiver aplicado) e entregue agora a resposta final clara em português.',
+              ].join(' ')
+
+        const attemptTimeoutMs = isResume ? Math.min(timeoutMs, 10 * 60 * 1000) : timeoutMs
+        const attemptInactivityMs = inactivityTimeoutMs
+          ? Math.min(inactivityTimeoutMs, attemptTimeoutMs)
+          : undefined
+        const attemptWallClockMs = maxWallClockMs
+          ? isResume
+            ? Math.min(maxWallClockMs, attemptTimeoutMs)
+            : maxWallClockMs
+          : undefined
+
+        let lineBuffer = ''
+        let lastEmittedStep = ''
+        const onStdoutChunk = (chunk: string) => {
+          lineBuffer += chunk
+          const lines = lineBuffer.split(/\r?\n/)
+          lineBuffer = lines.pop() ?? ''
+          for (const rawLine of lines) {
+            const trimmed = rawLine.trim()
+            if (!trimmed.startsWith('{')) continue
+            try {
+              const ev = JSON.parse(trimmed) as Record<string, unknown>
+              const desc = describeAgyStreamEvent(ev)
+              if (desc.conversationId) {
+                liveConversationId = desc.conversationId
+              }
+              if (desc.stepLabel && desc.stepLabel !== lastEmittedStep) {
+                lastEmittedStep = desc.stepLabel
+                try { opts.onStepLabel?.(desc.stepLabel) } catch { /* melhor esforço */ }
+              }
+              const deltaText = extractAgyStreamDeltaText(ev)
+              if (deltaText) {
+                try { opts.onTextDelta?.(deltaText) } catch { /* melhor esforço */ }
+              }
+            } catch {
+              /* linha parcial ignorada */
             }
-            const deltaText =
-              typeof ev.delta === 'string'
-                ? ev.delta
-                : typeof (ev.delta as { text?: unknown } | undefined)?.text === 'string'
-                  ? String((ev.delta as { text: string }).text)
-                  : null
-            if (deltaText) {
-              try { opts.onTextDelta?.(deltaText) } catch { /* melhor esforço */ }
-            }
-          } catch {
-            /* linha parcial ignorada */
           }
         }
-      }
 
-      let useStreamJson = !this.streamJsonUnsupported
-      let res = await this.runAgyPromptWithEffortFallback(
-        binary,
-        buildArgs(useStreamJson),
-        timeoutMs,
-        sessionWorkdir,
-        {
-          inputStdin: opts.prompt,
+        const execOpts = (streamEnabled: boolean) => ({
+          inputStdin: attemptPrompt,
           signal: opts.signal,
-          onStdoutChunk: useStreamJson ? onStdoutChunk : undefined,
-        },
-      )
-
-      if (
-        useStreamJson &&
-        res.code !== 0 &&
-        /invalid.*output[- ]format|unknown.*stream-json|unsupported.*stream-json/i.test(`${res.stdout}\n${res.stderr}`)
-      ) {
-        this.streamJsonUnsupported = true
-        useStreamJson = false
-        res = await this.runAgyPromptWithEffortFallback(
-          binary,
-          buildArgs(false),
-          timeoutMs,
-          sessionWorkdir,
-          { inputStdin: opts.prompt, signal: opts.signal },
-        )
-      }
-
-      if (opts.signal?.aborted || res.cancelled) {
-        throw new Error('Execução do Antigravity cancelada pelo usuário.')
-      }
-
-      const parsed = parseAgyStreamOrJsonOutput(res.stdout)
-      const envelope = parsed.terminalEnvelope
-      const errorSurface = [envelope?.error ?? '', res.stderr].filter(Boolean).join('\n')
-      if (res.code !== 0 && this.isAuthRequired(errorSurface)) {
-        this.saveSession(false)
-        this.setStatus({
-          authState: 'not_authenticated',
-          runtimePath: binary,
-          version: this.status.version,
-          message: 'Entre com o Google em Configurações para usar o Antigravity.',
+          ...(attemptInactivityMs ? { inactivityTimeoutMs: attemptInactivityMs } : {}),
+          ...(attemptWallClockMs ? { maxWallClockMs: attemptWallClockMs } : {}),
+          ...(streamEnabled ? { onStdoutChunk } : {}),
         })
-        throw new Error('Antigravity precisa do login Google. Abra Configurações e toque em Entrar com o Google.')
-      }
 
-      const text =
-        (typeof envelope?.response === 'string' && envelope.response.trim()) ||
-        parsed.accumulatedText.trim() ||
-        (!parsed.isStreamFormat && res.code === 0 ? res.stdout.trim() : '')
+        let useStreamJson = !this.streamJsonUnsupported
+        let res = await this.runAgyPromptWithEffortFallback(
+          binary,
+          buildArgs(useStreamJson, effectiveResumeId, attemptTimeoutMs),
+          attemptTimeoutMs,
+          sessionWorkdir,
+          execOpts(useStreamJson),
+        )
 
-      if (!text) {
+        if (
+          useStreamJson &&
+          res.code !== 0 &&
+          /invalid.*output[- ]format|unknown.*stream-json|unsupported.*stream-json/i.test(`${res.stdout}\n${res.stderr}`)
+        ) {
+          this.streamJsonUnsupported = true
+          useStreamJson = false
+          res = await this.runAgyPromptWithEffortFallback(
+            binary,
+            buildArgs(false, effectiveResumeId, attemptTimeoutMs),
+            attemptTimeoutMs,
+            sessionWorkdir,
+            execOpts(false),
+          )
+        }
+
+        if (opts.signal?.aborted || res.cancelled) {
+          throw new Error('Execução do Antigravity cancelada pelo usuário.')
+        }
+
+        const parsed = parseAgyStreamOrJsonOutput(res.stdout)
+        const envelope = parsed.terminalEnvelope
+        if (parsed.conversationId) {
+          liveConversationId = parsed.conversationId
+        }
+        const errorSurface = [envelope?.error ?? '', res.stderr].filter(Boolean).join('\n')
+        if (res.code !== 0 && !res.timedOut && this.isAuthRequired(errorSurface)) {
+          this.saveSession(false)
+          this.setStatus({
+            authState: 'not_authenticated',
+            runtimePath: binary,
+            version: this.status.version,
+            message: 'Entre com o Google em Configurações para usar o Antigravity.',
+          })
+          throw new Error('Antigravity precisa do login Google. Abra Configurações e toque em Entrar com o Google.')
+        }
+
+        const streamMissingTerminalResult = parsed.isStreamFormat && !parsed.hasTerminalResult
+        const isPartialOrTimeout =
+          Boolean(res.timedOut) ||
+          isPartialOrInProgressSignature(errorSurface, envelope, {
+            code: res.code,
+            timedOut: res.timedOut,
+            streamMissingTerminalResult,
+          })
+
+        const text =
+          (typeof envelope?.response === 'string' && envelope.response.trim()) ||
+          parsed.accumulatedText.trim() ||
+          (!parsed.isStreamFormat && res.code === 0 ? res.stdout.trim() : '')
+
+        if (
+          text &&
+          !isPartialOrTimeout &&
+          envelope?.status !== 'ERROR' &&
+          !envelope?.error &&
+          (res.code === 0 || envelope?.status === 'SUCCESS')
+        ) {
+          if (envelope?.status === 'SUCCESS' || res.code === 0) {
+            this.saveSession(true)
+          }
+          return {
+            text,
+            conversationId: liveConversationId,
+            modelUsed: run.model || settingsRepository.get().defaultAntigravityModel || 'antigravity',
+            tokenUsage: readProviderTokenUsage('antigravity', envelope?.usage),
+          }
+        }
+
+        const missingResumeTarget =
+          isResume && /conversation\s+["']?[^"'\s]+["']?\s+not found/i.test(errorSurface)
+        const emptyCleanCompletion =
+          !isPartialOrTimeout &&
+          res.code === 0 &&
+          !text &&
+          envelope?.status !== 'ERROR' &&
+          !errorSurface.trim()
+
+        if (
+          !missingResumeTarget &&
+          !opts.signal?.aborted &&
+          attempt < maxResumeAttempts &&
+          liveConversationId &&
+          (isPartialOrTimeout || emptyCleanCompletion)
+        ) {
+          resumeMode = emptyCleanCompletion ? 'empty_response' : 'interrupted'
+          logger.warn('antigravity.agentic_chat.resuming', {
+            attempt: attempt + 1,
+            maxResumeAttempts,
+            resumeMode,
+            conversationId: liveConversationId,
+            code: res.code,
+            timedOut: Boolean(res.timedOut),
+            timedOutReason: res.timedOutReason ?? null,
+            elapsedMs: res.elapsedMs ?? null,
+            streamMissingTerminalResult,
+          })
+          try {
+            opts.onStepLabel?.('Retomando resposta do Antigravity na mesma sessão...')
+          } catch {
+            /* melhor esforço */
+          }
+          continue
+        }
+
+        logger.warn('antigravity.agentic_chat.failed', {
+          attempt,
+          code: res.code,
+          timedOut: Boolean(res.timedOut),
+          timedOutReason: res.timedOutReason ?? null,
+          elapsedMs: res.elapsedMs ?? null,
+          conversationId: liveConversationId,
+          isStreamFormat: parsed.isStreamFormat,
+          hasTerminalResult: parsed.hasTerminalResult,
+          eventCount: parsed.eventCount,
+          envelopeStatus: envelope?.status ?? null,
+          envelopeError: envelope?.error ? String(envelope.error).slice(0, 240) : null,
+          stderrPreview: res.stderr.trim().slice(0, 240),
+        })
+
+        if (res.timedOut) {
+          if (res.timedOutReason === 'inactivity') {
+            throw new Error(
+              `Tempo limite de inatividade excedido (${formatAntigravityDurationPt(attemptInactivityMs ?? attemptTimeoutMs)}) sem resposta do Antigravity.`,
+            )
+          }
+          throw new Error(
+            `Tempo limite excedido (${formatAntigravityDurationPt(attemptWallClockMs ?? attemptTimeoutMs)}) antes de o Antigravity concluir a resposta.`,
+          )
+        }
+        if (this.isCrashExit(res.code)) {
+          throw new Error(`O processo Antigravity encerrou inesperadamente (código ${String(res.code)}).`)
+        }
         throw new Error(
           envelope?.error ||
             res.stderr.trim() ||
-            `Antigravity não retornou resposta textual (código ${String(res.code)}).`,
+            (streamMissingTerminalResult
+              ? `O fluxo de resposta do Antigravity foi encerrado antes da conclusão (código ${String(res.code)}).`
+              : `Antigravity não retornou resposta textual (código ${String(res.code)}).`),
         )
       }
 
-      if (envelope?.status === 'SUCCESS' || res.code === 0) {
-        this.saveSession(true)
-      }
-
-      return {
-        text,
-        conversationId: parsed.conversationId ?? null,
-        modelUsed: run.model || settingsRepository.get().defaultAntigravityModel || 'antigravity',
-        tokenUsage: readProviderTokenUsage('antigravity', envelope?.usage),
-      }
+      throw new Error('Antigravity não retornou resposta textual após tentativa de retomada.')
     } finally {
       if (existsSync(sessionWorkdir)) {
         try {

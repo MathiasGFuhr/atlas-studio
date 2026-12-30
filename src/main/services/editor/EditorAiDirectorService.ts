@@ -1654,7 +1654,10 @@ export class EditorAiDirectorService {
       : null
     mcpProgressPoller?.unref?.()
 
-    const timeoutMs = Math.max(30_000, input.timeoutMs ?? (input.staged ? 25 : 15) * (providerUsed === 'claude' ? 2 : 1) * 60 * 1000)
+    const timeoutMs = Math.max(
+      30_000,
+      input.timeoutMs ?? (input.staged ? 25 : 15) * (providerUsed === 'claude' || providerUsed === 'antigravity' ? 2 : 1) * 60 * 1000,
+    )
 
     let tokenUsage: ProviderTokenUsage | null = null
     let modelUsed: string | null = request.model?.trim() || linkedRunDirectorModel || null
@@ -1742,7 +1745,12 @@ export class EditorAiDirectorService {
             prompt,
             allowedImageDirs: scopedReadableDirs,
             ...(mcpSession?.attached && mcpSession.mcpServers
-              ? { mcpServers: mcpSession.mcpServers }
+              ? {
+                  mcpServers: mcpSession.mcpServers,
+                  inactivityTimeoutMs: Math.min(timeoutMs, 12 * 60 * 1000),
+                  maxWallClockMs: timeoutMs,
+                  maxResumeAttempts: 1,
+                }
               : {}),
             signal: ctx.signal,
             timeoutMs,
@@ -1968,6 +1976,19 @@ export class EditorAiDirectorService {
           /* melhor esforço */
         }
         return { status: 'cancelled', text: streamed.trim() || null, result: { aiUsage: usageFor(toolsInvoked.length) } }
+      }
+      if (emittedLiveProjectChangeCount === 0) {
+        const mutatedBeforeError = rawToolExecs.some(
+          (t) => t.status === 'ok' && MUTATING_MCP_TOOLS.has(t.toolName),
+        )
+        if (mutatedBeforeError) {
+          this.onProjectChangedCallback?.({
+            projectId: project.id,
+            reason: 'progressive-sync',
+            sceneNumber: 0,
+            message: `Atlas AI Director (${providerLabel}) gravou alterações antes da interrupção.`,
+          })
+        }
       }
       const safeError = sanitizeClaudeDiagnosticText(
         error instanceof Error ? error.message : String(error),
