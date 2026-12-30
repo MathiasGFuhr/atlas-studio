@@ -1,6 +1,5 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import util from 'node:util'
 import { flushDatabasePersist, initDatabase } from '../../../db/database'
 import { getDatabasePath, getUserDataPath } from '../../../paths'
 import { AtlasToolsExecutor } from '../AtlasToolsExecutor'
@@ -10,15 +9,7 @@ import {
   startAtlasCentralBroker,
 } from './atlasCentralBroker'
 import { AtlasMcpStdioServer, type JsonRpcRequest } from './atlasMcpStdioServer'
-
-function redirectConsoleToStderr(): void {
-  const writeErr = (...args: unknown[]) => {
-    process.stderr.write(`${util.format(...args)}\n`)
-  }
-  console.log = writeErr
-  console.info = writeErr
-  console.warn = writeErr
-}
+import { attachBrokerStdioProxy, redirectConsoleToStderr } from './stdioProxy'
 
 function createConfiguredMcpServer(auditTransportLabel?: string): AtlasMcpStdioServer {
   const auditPath = process.env.ATLAS_MCP_AUDIT_LOG_PATH?.trim() || ''
@@ -118,61 +109,7 @@ export async function startAtlasMcpProcess(): Promise<() => void> {
 
   // Se houver Broker Central Single-Writer ativo, atua como proxy Stdio puro sem abrir instância duplicada do sql.js!
   if (brokerUrl && brokerToken) {
-    process.stdin.setEncoding('utf8')
-    process.stdin.resume()
-    let buffer = ''
-    let chain = Promise.resolve()
-
-    const onData = (chunk: Buffer | string) => {
-      buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-      let idx = buffer.indexOf('\n')
-      while (idx >= 0) {
-        const line = buffer.slice(0, idx).trim()
-        buffer = buffer.slice(idx + 1)
-        idx = buffer.indexOf('\n')
-        if (!line || line.startsWith('Content-Length:')) continue
-
-        chain = chain.then(async () => {
-          let parsed: JsonRpcRequest
-          try {
-            parsed = JSON.parse(line) as JsonRpcRequest
-          } catch {
-            process.stdout.write(
-              `${JSON.stringify({
-                jsonrpc: '2.0',
-                id: null,
-                error: { code: -32700, message: 'Parse error' },
-              })}\n`,
-            )
-            return
-          }
-          if (parsed.id === undefined) return
-          try {
-            const res = await forwardRpcToCentralBroker({
-              brokerUrl,
-              brokerToken,
-              request: parsed,
-            })
-            process.stdout.write(`${JSON.stringify(res)}\n`)
-          } catch (err) {
-            process.stdout.write(
-              `${JSON.stringify({
-                jsonrpc: '2.0',
-                id: parsed.id ?? null,
-                error: {
-                  code: -32603,
-                  message: err instanceof Error ? err.message : String(err),
-                },
-              })}\n`,
-            )
-          }
-        })
-      }
-    }
-    process.stdin.on('data', onData)
-    return () => {
-      process.stdin.off('data', onData)
-    }
+    return attachBrokerStdioProxy({ brokerUrl, brokerToken })
   }
 
   assertNoUncoordinatedCompetingDbOwner(getDatabasePath())
@@ -286,25 +223,12 @@ async function runStandaloneBrokerDaemon(argv: string[]): Promise<void> {
   process.on('SIGINT', shutdown)
 }
 
-if (process.argv.includes('--broker-daemon')) {
-  void runStandaloneBrokerDaemon(process.argv).catch((err) => {
-    process.stderr.write(
-      `[atlas-broker-fatal] ${err instanceof Error ? err.stack || err.message : String(err)}\n`,
-    )
-    process.exit(1)
-  })
-} else if (process.argv.includes('--stdio')) {
-  void startAtlasMcpProcess().catch((err) => {
-    process.stderr.write(
-      `[atlas-mcp-fatal] ${err instanceof Error ? err.stack || err.message : String(err)}\n`,
-    )
-    process.exit(1)
-  })
-} else if (process.argv.includes('--call') || process.argv.includes('--list-tools')) {
-  void runSingleAtlasToolCliCall(process.argv).catch((err) => {
-    process.stderr.write(
-      `[atlas-mcp-cli-fatal] ${err instanceof Error ? err.stack || err.message : String(err)}\n`,
-    )
-    process.exit(1)
-  })
+export async function runAtlasMcpRuntime(argv: string[] = process.argv): Promise<void> {
+  if (argv.includes('--broker-daemon')) {
+    await runStandaloneBrokerDaemon(argv)
+  } else if (argv.includes('--stdio')) {
+    await startAtlasMcpProcess()
+  } else if (argv.includes('--call') || argv.includes('--list-tools')) {
+    await runSingleAtlasToolCliCall(argv)
+  }
 }

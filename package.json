@@ -121,7 +121,8 @@
     "asarUnpack": [
       "dist-electron/flowpilot-selector-compat-register.mjs",
       "dist-electron/flowpilot-selector-compat-hooks.mjs",
-      "dist-electron/atlas-ai-studio-mcp.mjs"
+      "dist-electron/atlas-ai-studio-mcp.mjs",
+      "dist-electron/atlas-ai-studio-mcp-runtime.mjs"
     ],
     "extraResources": [
       {

@@ -19,6 +19,7 @@ import {
 } from '../../../shared/editor/types'
 import { createEditorId, makeTrack, normalizeTimeline } from '../../../shared/editor/timelineOps'
 import { editorRepository } from '../../repositories/editorRepository'
+import { withSerializedDbMutation } from '../aiStudio/dbMutationSerializer'
 import { sha256FileSync } from './CreativeRuntimeService'
 import { FfmpegCompositionEngine, defaultFfmpegCompositionEngine } from './FfmpegCompositionEngine'
 
@@ -259,143 +260,156 @@ export class UniversalAssetBridgeService {
       detail: `Origem=${req.originKind}, licença=${req.license || 'criação local Atlas'}, proveniência=${req.provenanceId || 'local'}.`,
     })
 
-    // Passo 8 & 9: Registro no projeto e importação automática via assetId (sem caminhos arbitrários na timeline)
-    const project = editorRepository.getProject(req.editorProjectId)
-    if (!project) {
-      steps.push({ stepNumber: 8, step: 'project_registration', status: 'failed', detail: `Projeto do Editor não encontrado: ${req.editorProjectId}` })
+    // Passo 8, 9 & 10: Registro no projeto, importação e posicionamento na timeline serializados
+    // no Single-Writer do SQLite (sem segurar o mutex durante ffprobe/SHA-256 ou renders longos).
+    const dbOutcome = await withSerializedDbMutation(
+      () => {
+        const project = editorRepository.getProject(req.editorProjectId)
+        if (!project) {
+          steps.push({ stepNumber: 8, step: 'project_registration', status: 'failed', detail: `Projeto do Editor não encontrado: ${req.editorProjectId}` })
+          return { missingProject: true as const }
+        }
+
+        const existingAsset = editorRepository.findAssetBySource(project.id, resolvedPath)
+        const asset =
+          existingAsset ??
+          editorRepository.createAsset({
+            projectId: project.id,
+            kind,
+            origin: 'file',
+            name: req.displayName?.trim() || path.basename(resolvedPath),
+            sourcePath: resolvedPath,
+            duration: durationSec,
+            width,
+            height,
+            fps,
+            hasAudio,
+          })
+
+        steps.push({
+          stepNumber: 8,
+          step: 'project_registration',
+          status: 'ok',
+          detail: `Asset registrado no projeto ${project.id} sob assetId=${asset.id}.`,
+        })
+        steps.push({
+          stepNumber: 9,
+          step: 'automatic_import',
+          status: 'ok',
+          detail: existingAsset ? 'Asset existente reutilizado sem duplicação.' : 'Asset importado automaticamente para a biblioteca do Editor.',
+        })
+
+        // Passo 10: Posicionamento não-destrutivo na timeline preservando camadas e editabilidade
+        let placedClipId: string | null = null
+        let placedTrackId: string | null = null
+        let layersCount = project.timeline.tracks.length
+
+        if (req.placeOnTimeline) {
+          const tl: EditorTimeline = normalizeTimeline(structuredClone(project.timeline))
+          const placement = req.placeOnTimeline
+          const targetTrackKind = kind === 'audio' ? 'audio' : 'video'
+          const desiredTrackName =
+            placement.trackName ||
+            (hasAlpha && kind !== 'audio' ? 'Composições Creative Runtime' : kind === 'audio' ? 'Áudio Criativo' : 'Mídias Criativas')
+
+          let track = tl.tracks.find((t) => t.kind === targetTrackKind && t.name === desiredTrackName)
+          if (!track) {
+            track = makeTrack(targetTrackKind, desiredTrackName)
+            // Overlays com transparência ficam no topo das faixas de vídeo para sobrepor corretamente
+            if (targetTrackKind === 'video' && hasAlpha) {
+              tl.tracks.unshift(track)
+            } else {
+              tl.tracks.push(track)
+            }
+          }
+          placedTrackId = track.id
+
+          const inPoint = Math.max(0, placement.inPointSec ?? 0)
+          const desiredDur =
+            placement.durationSec ?? (kind === 'image' ? 4.0 : Math.max(0.1, durationSec - inPoint))
+          const outPoint =
+            kind === 'image' ? inPoint + desiredDur : Math.min(durationSec, inPoint + desiredDur)
+
+          const creativeMeta: EditorClipCreativeMeta = {
+            origin: req.originKind,
+            recipeId: req.recipeId ?? null,
+            sourceProjectDir: req.sourceProjectDir ?? null,
+            parameters: req.parameters ?? null,
+            provenanceId: req.provenanceId ?? null,
+            hasAlpha,
+          }
+
+          if (placement.replaceClipId) {
+            const idx = tl.clips.findIndex((c) => c.id === placement.replaceClipId)
+            if (idx >= 0 && !tl.clips[idx]!.locked) {
+              tl.clips[idx] = {
+                ...tl.clips[idx]!,
+                assetId: asset.id,
+                inPoint,
+                outPoint,
+                sourceDuration: kind === 'image' ? null : durationSec,
+                creativeMeta,
+              }
+              placedClipId = tl.clips[idx]!.id
+            }
+          }
+
+          if (!placedClipId) {
+            const newClip: EditorClip = {
+              id: createEditorId(),
+              assetId: asset.id,
+              trackId: track.id,
+              start: Math.max(0, placement.startSec),
+              inPoint,
+              outPoint,
+              sourceDuration: kind === 'image' ? null : durationSec,
+              volume: kind === 'audio' ? 1 : 0,
+              muted: kind !== 'audio',
+              fit: placement.fit ?? 'cover',
+              scale: 1,
+              opacity: placement.opacity ?? 1,
+              fadeIn: 0,
+              fadeOut: 0,
+              effects: [],
+              colorGrade: null,
+              creativeMeta,
+              animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
+              transitionOut: null,
+              role: 'media',
+              effectId: null,
+              text: null,
+            }
+            tl.clips.push(newClip)
+            placedClipId = newClip.id
+          }
+
+          editorRepository.updateProject(project.id, { timeline: tl })
+          layersCount = tl.tracks.length
+
+          steps.push({
+            stepNumber: 10,
+            step: 'timeline_placement',
+            status: 'ok',
+            detail: `Clipe ${placedClipId} posicionado na faixa "${track.name}" em ${placement.startSec.toFixed(2)}s (${layersCount} camadas preservadas, sem achatar a timeline).`,
+          })
+        } else {
+          steps.push({
+            stepNumber: 10,
+            step: 'timeline_placement',
+            status: 'skipped',
+            detail: 'Importado apenas para a biblioteca de assets do projeto (placeOnTimeline não solicitado).',
+          })
+        }
+
+        return { missingProject: false as const, asset, placedClipId, placedTrackId, layersCount }
+      },
+      { flush: true },
+    )
+
+    if (dbOutcome.missingProject) {
       return fail(`EDITOR_PROJECT_NOT_FOUND: ${req.editorProjectId}`)
     }
-
-    const existingAsset = editorRepository.findAssetBySource(project.id, resolvedPath)
-    const asset =
-      existingAsset ??
-      editorRepository.createAsset({
-        projectId: project.id,
-        kind,
-        origin: 'file',
-        name: req.displayName?.trim() || path.basename(resolvedPath),
-        sourcePath: resolvedPath,
-        duration: durationSec,
-        width,
-        height,
-        fps,
-        hasAudio,
-      })
-
-    steps.push({
-      stepNumber: 8,
-      step: 'project_registration',
-      status: 'ok',
-      detail: `Asset registrado no projeto ${project.id} sob assetId=${asset.id}.`,
-    })
-    steps.push({
-      stepNumber: 9,
-      step: 'automatic_import',
-      status: 'ok',
-      detail: existingAsset ? 'Asset existente reutilizado sem duplicação.' : 'Asset importado automaticamente para a biblioteca do Editor.',
-    })
-
-    // Passo 10: Posicionamento não-destrutivo na timeline preservando camadas e editabilidade
-    let placedClipId: string | null = null
-    let placedTrackId: string | null = null
-    let layersCount = project.timeline.tracks.length
-
-    if (req.placeOnTimeline) {
-      const tl: EditorTimeline = normalizeTimeline(structuredClone(project.timeline))
-      const placement = req.placeOnTimeline
-      const targetTrackKind = kind === 'audio' ? 'audio' : 'video'
-      const desiredTrackName =
-        placement.trackName ||
-        (hasAlpha && kind !== 'audio' ? 'Composições Creative Runtime' : kind === 'audio' ? 'Áudio Criativo' : 'Mídias Criativas')
-
-      let track = tl.tracks.find((t) => t.kind === targetTrackKind && t.name === desiredTrackName)
-      if (!track) {
-        track = makeTrack(targetTrackKind, desiredTrackName)
-        // Overlays com transparência ficam no topo das faixas de vídeo para sobrepor corretamente
-        if (targetTrackKind === 'video' && hasAlpha) {
-          tl.tracks.unshift(track)
-        } else {
-          tl.tracks.push(track)
-        }
-      }
-      placedTrackId = track.id
-
-      const inPoint = Math.max(0, placement.inPointSec ?? 0)
-      const desiredDur =
-        placement.durationSec ?? (kind === 'image' ? 4.0 : Math.max(0.1, durationSec - inPoint))
-      const outPoint =
-        kind === 'image' ? inPoint + desiredDur : Math.min(durationSec, inPoint + desiredDur)
-
-      const creativeMeta: EditorClipCreativeMeta = {
-        origin: req.originKind,
-        recipeId: req.recipeId ?? null,
-        sourceProjectDir: req.sourceProjectDir ?? null,
-        parameters: req.parameters ?? null,
-        provenanceId: req.provenanceId ?? null,
-        hasAlpha,
-      }
-
-      if (placement.replaceClipId) {
-        const idx = tl.clips.findIndex((c) => c.id === placement.replaceClipId)
-        if (idx >= 0 && !tl.clips[idx]!.locked) {
-          tl.clips[idx] = {
-            ...tl.clips[idx]!,
-            assetId: asset.id,
-            inPoint,
-            outPoint,
-            sourceDuration: kind === 'image' ? null : durationSec,
-            creativeMeta,
-          }
-          placedClipId = tl.clips[idx]!.id
-        }
-      }
-
-      if (!placedClipId) {
-        const newClip: EditorClip = {
-          id: createEditorId(),
-          assetId: asset.id,
-          trackId: track.id,
-          start: Math.max(0, placement.startSec),
-          inPoint,
-          outPoint,
-          sourceDuration: kind === 'image' ? null : durationSec,
-          volume: kind === 'audio' ? 1 : 0,
-          muted: kind !== 'audio',
-          fit: placement.fit ?? 'cover',
-          scale: 1,
-          opacity: placement.opacity ?? 1,
-          fadeIn: 0,
-          fadeOut: 0,
-          effects: [],
-          colorGrade: null,
-          creativeMeta,
-          animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
-          transitionOut: null,
-          role: 'media',
-          effectId: null,
-          text: null,
-        }
-        tl.clips.push(newClip)
-        placedClipId = newClip.id
-      }
-
-      editorRepository.updateProject(project.id, { timeline: tl })
-      layersCount = tl.tracks.length
-
-      steps.push({
-        stepNumber: 10,
-        step: 'timeline_placement',
-        status: 'ok',
-        detail: `Clipe ${placedClipId} posicionado na faixa "${track.name}" em ${placement.startSec.toFixed(2)}s (${layersCount} camadas preservadas, sem achatar a timeline).`,
-      })
-    } else {
-      steps.push({
-        stepNumber: 10,
-        step: 'timeline_placement',
-        status: 'skipped',
-        detail: 'Importado apenas para a biblioteca de assets do projeto (placeOnTimeline não solicitado).',
-      })
-    }
+    const { asset, placedClipId, placedTrackId, layersCount } = dbOutcome
 
     return {
       ok: true,
