@@ -6,6 +6,7 @@ import {
   conceptForAiContext,
   isReferenceDependentStale,
   isReferenceOverridden,
+  replaceSupersededReferences,
   supersededReferenceIds,
 } from '../../../shared/atlasPreview/referenceConsistency'
 import { voiceLabel } from '../../../shared/atlasPreview/voices'
@@ -532,11 +533,26 @@ export function buildFullPreviewDirectorPrompt(params: {
         ]
       : []
 
+  const selectedSceneRefs = selectedScene
+    ? replaceSupersededReferences(project.automation, selectedScene.referenceIds, validRefIds)
+        .filter((rid) => !staleRefs.has(rid))
+        .map((rid) => {
+          const ref = project.references.find((r) => r.id === rid)
+          if (!ref) return null
+          const autoJob = autoRefs.find((j) => j.referenceId === rid)
+          return `"${autoJob?.title ?? ref.name}" (id="${ref.id}", role=${ref.role})`
+        })
+        .filter((item): item is string => Boolean(item))
+    : []
+
   const focusBlock = selectedScene
     ? [
         '=== CENA EM FOCO (o usuário clicou nela na timeline) ===',
         `id="${selectedScene.id}" | "${selectedScene.title}" | faixa=${selectedScene.track} (${trackLabel(selectedScene.track)}) | ${formatClock(selectedScene.start)}–${formatClock(selectedScene.end)}${selectedScene.locked ? ' | TRAVADA' : ''}`,
         ...(selectedAngle ? [selectedAngle] : []),
+        selectedSceneRefs.length
+          ? `Referências marcadas nesta cena (${selectedSceneRefs.length}): ${selectedSceneRefs.join(', ')}. Mantenha e use obrigatoriamente essas referências marcadas pelo usuário ao atualizar esta cena (não remova nenhuma delas a menos que o usuário peça).`
+          : 'Referências marcadas nesta cena: (nenhuma ainda — anexe via referenceIds as referências ativas adequadas da lista acima, como Banda, Look, Palco/Cenário, Objetos ou Plateia, para nunca inventar pessoas ou cenário fora do visual do clipe).',
         `imagePrompt completo: ${selectedScene.imagePrompt || '(vazio)'}`,
         `videoPrompt completo: ${selectedScene.videoPrompt || '(vazio)'}`,
         ...(selectedScene.motion.some((m) => m.action.trim())

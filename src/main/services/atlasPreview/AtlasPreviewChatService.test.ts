@@ -1158,4 +1158,59 @@ describe('Atlas Preview Chat IA — a imagem da cena pedida é criada sozinha', 
     )
     expect(res3.project.scenes.find((s) => s.id === sceneId)!.motion[0]!.action).toBe('')
   })
+
+  it('mostra e preserva as referências marcadas pelo usuário na cena ao pedir mudança pela IA (mesmo acima de 3 ou em B-roll)', async () => {
+    let p = await createPreview({ projectId: 'src-1', trackId: 'trk-1', mode: 'manual', importLive: false })
+    for (const [name, role] of [['band', 'band'], ['stage', 'stage'], ['front', 'camera'], ['singer', 'singer']] as const) {
+      const file = path.join(mocks.root, `${name}.png`)
+      fs.writeFileSync(file, name)
+      p = importPreviewReference(p.id, p.revision, file, role)
+    }
+    const [bandRef, stageRef, frontRef, singerRef] = p.references
+    p = await patchPreview(p.id, p.revision, {
+      kind: 'addScene',
+      scene: {
+        track: 'broll',
+        title: 'B-roll',
+        start: 16,
+        end: 20,
+        imagePrompt: 'Studio shot.',
+        videoPrompt: '',
+        engine: 'flow',
+        layoutId: p.layoutId,
+        cameraId: p.layouts[0]!.cameras[0]!.id,
+        referenceIds: [bandRef!.id, stageRef!.id, frontRef!.id, singerRef!.id],
+        motion: [],
+        locked: false,
+      },
+    })
+    const sceneId = p.scenes[0]!.id
+    let promptSeen = ''
+    const res = await sendPreviewChat(
+      { previewId: p.id, revision: p.revision, text: 'mostra o guitarrista da banda mais de perto', provider: 'codex', selectedSceneId: sceneId },
+      {
+        runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: '' }) as never },
+        codexService: {
+          runChatPrompt: async (prompt: string) => {
+            promptSeen = prompt
+            return JSON.stringify({
+              reply: 'Aproximei o guitarrista mantendo as referências marcadas.',
+              actions: [
+                {
+                  kind: 'update_scene',
+                  sceneId,
+                  imagePrompt: 'Medium close-up of the guitarist from the band sheet playing solo.',
+                  referenceIds: [bandRef!.id, stageRef!.id, frontRef!.id, singerRef!.id],
+                  requestGenerate: false,
+                },
+              ],
+            })
+          },
+        },
+      },
+    )
+    expect(promptSeen).toContain('Referências marcadas nesta cena (4):')
+    expect(promptSeen).toContain(bandRef!.id)
+    expect(res.project.scenes[0]!.referenceIds).toEqual([bandRef!.id, stageRef!.id, frontRef!.id, singerRef!.id])
+  })
 })

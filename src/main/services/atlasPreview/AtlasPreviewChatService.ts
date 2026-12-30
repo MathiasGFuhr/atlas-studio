@@ -506,12 +506,13 @@ function resolveReferenceIds(
   roles?: Array<'singer' | 'band' | 'stage' | 'object' | 'camera' | 'audience'>,
   fallbackIds?: string[],
   cameraId?: string,
+  pinnedUserIds?: ReadonlySet<string>,
 ): string[] {
   const validSet = new Set(project.references.map((r) => r.id))
   const story = storyObjectIds(project)
   const staleDeps = staleDependentReferenceIds(project)
   const isForbiddenForNonVocal = (refId: string) => {
-    if (track === 'singer' || story.has(refId)) return false
+    if (track === 'singer' || story.has(refId) || pinnedUserIds?.has(refId)) return false
     const ref = project.references.find((r) => r.id === refId)
     if (!ref) return true
     if (ref.role === 'singer' || ref.role === 'object' || ref.role === 'camera') return true
@@ -526,6 +527,9 @@ function resolveReferenceIds(
     picked = roles
       .flatMap((r) => findReferences(project, r, cameraId).map((ref) => ref.id))
       .filter((id) => !staleDeps.has(id) && !isForbiddenForNonVocal(id))
+    if (pinnedUserIds?.size) {
+      picked = [...picked, ...[...pinnedUserIds].filter((id) => validSet.has(id) && !staleDeps.has(id))]
+    }
   } else if (fallbackIds && fallbackIds.length > 0) {
     picked = replaceSupersededReferences(project.automation, fallbackIds, validSet)
       .filter((id) => validSet.has(id) && !staleDeps.has(id) && !isForbiddenForNonVocal(id))
@@ -546,7 +550,8 @@ function resolveReferenceIds(
   }
 
   const all = replaceSupersededReferences(project.automation, picked, validSet).filter((id) => !staleDeps.has(id))
-  return [...all.filter((id) => !story.has(id)).slice(0, 3), ...all.filter((id) => story.has(id)).slice(0, MAX_SCENE_OBJECTS)]
+  const nonStoryLimit = Math.max(3, pinnedUserIds?.size ?? 0)
+  return [...all.filter((id) => !story.has(id)).slice(0, nonStoryLimit), ...all.filter((id) => story.has(id)).slice(0, MAX_SCENE_OBJECTS)]
 }
 
 const CROWD_SINGING_RULE = 'AUDIENCE SINGING SHOT: the crowd sings along with open mouths; DO NOT depict the lead singer at a vocal microphone and no oversized floating props.'
@@ -921,10 +926,15 @@ export function executePreviewAiActions(params: {
             ? resolveCameraId(nextLayout, nextTrack, action.cameraId, action.cameraName, target.cameraId)
             : target.cameraId
         const validRefIds = new Set(project.references.map((r) => r.id))
+        const staleDeps = staleDependentReferenceIds(project)
+        const currentPinned =
+          target.exactReferences && target.referenceIds.length > 0
+            ? new Set(replaceSupersededReferences(project.automation, target.referenceIds, validRefIds).filter((id) => validRefIds.has(id) && !staleDeps.has(id)))
+            : undefined
         const nextRefIds =
-          action.referenceIds || action.referenceRoles || nextTrack !== target.track
-            ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId)
-            : replaceSupersededReferences(project.automation, target.referenceIds, validRefIds)
+          action.referenceIds || action.referenceRoles || nextTrack !== target.track || target.referenceIds.length === 0
+            ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId, nextTrack === target.track ? currentPinned : undefined)
+            : replaceSupersededReferences(project.automation, target.referenceIds, validRefIds).filter((id) => validRefIds.has(id) && !staleDeps.has(id))
         const wasSinging = crowdSinging(target)
         const singing = nextTrack === 'audience' && (action.singing ?? wasSinging)
         const nextImagePrompt =
@@ -1056,10 +1066,15 @@ export function executePreviewAiActions(params: {
               ? resolveCameraId(nextLayout, nextTrack, action.cameraId, action.cameraName, target.cameraId)
               : target.cameraId
           const validRefIds = new Set(project.references.map((r) => r.id))
+          const staleDeps = staleDependentReferenceIds(project)
+          const currentPinned =
+            target.exactReferences && target.referenceIds.length > 0
+              ? new Set(replaceSupersededReferences(project.automation, target.referenceIds, validRefIds).filter((id) => validRefIds.has(id) && !staleDeps.has(id)))
+              : undefined
           const nextRefIds =
-            action.referenceIds || action.referenceRoles || nextTrack !== target.track
-              ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId)
-              : replaceSupersededReferences(project.automation, target.referenceIds, validRefIds)
+            action.referenceIds || action.referenceRoles || nextTrack !== target.track || target.referenceIds.length === 0
+              ? resolveReferenceIds(project, nextTrack, action.referenceIds, action.referenceRoles, target.referenceIds, nextCameraId, nextTrack === target.track ? currentPinned : undefined)
+              : replaceSupersededReferences(project.automation, target.referenceIds, validRefIds).filter((id) => validRefIds.has(id) && !staleDeps.has(id))
           const rawImgPrompt =
             action.imagePrompt != null
               ? action.imagePrompt

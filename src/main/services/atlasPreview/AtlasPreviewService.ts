@@ -501,15 +501,18 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
       s.layoutId=next.id;s.inputRevision++
     }
   }else if(op.kind==='addScene'){
-    validateScene(p,op.scene);p.scenes.push(makeScene(op.scene))
+    validateScene(p,op.scene)
+    const created=makeScene(op.scene)
+    if(op.scene.referenceIds.length)created.exactReferences=true
+    p.scenes.push(created)
   }else if(op.kind==='updateScene'){
     const s=p.scenes.find(s=>s.id===op.sceneId);if(!s)throw new Error('Cena não encontrada.')
     const draft=toSceneDraft(s)
     const next={...op.scene,engine:resolvePreviewVideoEngine(op.scene)}
     if(s.locked&&!same({...draft,locked:false},next))throw new Error('Destrave a cena antes de editar.')
+    const refsChanged=!same(draft.referenceIds,next.referenceIds)
     if(same(draft.motion,next.motion)&&next.motion.length){
       const promptOrTrackChanged=draft.imagePrompt!==next.imagePrompt||draft.track!==next.track
-      const refsChanged=!same(draft.referenceIds,next.referenceIds)
       if(promptOrTrackChanged){
         const preserveProps=next.track==='broll'&&!next.referenceIds.some(rid=>{const role=p.references.find(r=>r.id===rid)?.role;return role==='singer'||role==='band'})
         next.motion=next.motion.map(m=>next.motion.length===1||draft.track!==next.track?{...m,action:''}:{...m,action:stripWardrobeAndIdentityDescriptions(m.action,{preserveProps}).slice(0,1000)})
@@ -521,7 +524,9 @@ export async function patchPreview(id:string,expected:number,op:PreviewEdit):Pro
     validateScene(p,next,s.id)
     const visual=(d:SceneDraft)=>({track:d.track,stageLights:beatStage(d),imagePrompt:d.imagePrompt,layoutId:d.layoutId,cameraId:d.cameraId,angle:d.angle,referenceIds:d.referenceIds})
     const changed=!same(visual(draft),visual(next))
-    Object.assign(s,next);if(changed)s.inputRevision++
+    Object.assign(s,next)
+    if(refsChanged)s.exactReferences=next.referenceIds.length>0
+    if(changed)s.inputRevision++
   }else if(op.kind==='deleteScene'){
     const s=p.scenes.find(s=>s.id===op.sceneId)
     if(!s||s.locked||s.generation?.status==='running'||s.generation?.status==='queued'||s.generation?.status==='uncertain')throw new Error('Destrave a cena e aguarde a geração terminar.')
@@ -752,8 +757,9 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
       const hasCrowd=p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience')
       const place=far?stageFarPrompt(hasCrowd):hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),hasCrowd,cameraFacesHouse(camera),story,!!angle||closeOnPerformer(layout,camera,s.track),angle):''
-      // Vale também para B-roll do Chat ou escrito à mão; só cede quando alguém anexou a foto do cantor ou da banda.
-      const brollLock=broll&&!far&&!brollMayShowPerformance(p.automation?.config.presentation)&&!p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='singer'||r.role==='band'))
+      const hasBandRef=p.references.some(r=>r.role==='band'&&explicitRefs.has(r.id))
+      // Vale também para B-roll do Chat ou escrito à mão; só cede quando alguém anexou a foto do cantor, da banda ou do palco completo.
+      const brollLock=broll&&!far&&!brollMayShowPerformance(p.automation?.config.presentation)&&!p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='singer'||r.role==='band'||r.role==='camera'))
       const objectNames=(p.automation?.references??[]).filter(j=>isObjectReferenceKey(j.key)&&j.referenceId&&explicitRefs.has(j.referenceId)).map(j=>j.title)
       const shown=stageForScene(layout,s,p.references.filter(r=>explicitRefs.has(r.id)))
       // B-roll automático mostra o lugar, não o palco marcado: a foto do cenário basta, e o guia puxaria de volta o plano aberto.
@@ -767,7 +773,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(hasActiveLook?WARDROBE_LOCK_PROMPT:'')+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand,hasCrowd)+(brollLock?brollLockPrompt(p.automation?.config.presentation):'')+(withBand?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):'')+directorRulesPrompt(fixedRules,{track:s.track,story,wholeStage:far}),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(hasActiveLook?WARDROBE_LOCK_PROMPT:'')+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand,hasCrowd)+(brollLock?brollLockPrompt(p.automation?.config.presentation):'')+(withBand||hasBandRef?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):'')+directorRulesPrompt(fixedRules,{track:s.track,story,wholeStage:far}),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}

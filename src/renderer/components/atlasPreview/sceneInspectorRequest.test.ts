@@ -62,4 +62,40 @@ describe('painel da cena: pedir já cria a imagem', () => {
     expect(html).toContain('Flow desconectado')
     expect(html).toMatch(/<button(?![^>]*disabled)[^>]*>(?:(?!<\/button>).)*Gerar a nova cena/)
   })
+
+  it('mostra o checklist de referências criadas para marcar na cena e libera gerar ao trocar as marcas', () => {
+    const withRefs = {
+      ...project,
+      layoutId: 'l',
+      layouts: [{ id: 'l', name: 'Palco', width: 12, depth: 8, entities: [], cameras: [], backdropRefId: 'ref-stage' }],
+      references: [
+        { id: 'ref-band', name: 'BandSheet', role: 'band', path: 'b.png', url: 'atlas-media://local/?p=b.png' },
+        { id: 'ref-stage', name: 'Estúdio', role: 'stage', path: 's.png', url: 'atlas-media://local/?p=s.png' },
+      ],
+      automation: {
+        config: { formation: 'solo', secondaryChannelId: null, withBand: true, presentation: 'studio', audience: false, brief: '', engine: 'flow' },
+        status: 'review',
+        phase: 'frames',
+        references: [
+          { key: 'band', title: 'Banda', role: 'band', prompt: '', dependencies: [], sourceIds: [], historyReferenceIds: ['ref-band'], referenceId: 'ref-band', status: 'ready' },
+          { key: 'stage', title: 'Palco / cenário vazio', role: 'stage', prompt: '', dependencies: [], sourceIds: [], historyReferenceIds: ['ref-stage'], referenceId: 'ref-stage', status: 'ready' },
+        ],
+        sceneReferences: {},
+      },
+    } as unknown as PreviewProject
+    const none = () => undefined
+    const scene = { ...base, referenceIds: ['ref-stage'] }
+    const changedDraft = { ...toSceneDraft(scene), referenceIds: ['ref-band', 'ref-stage'] }
+    const html = renderToStaticMarkup(createElement(SceneInspector, {
+      project: withRefs, scene, draft: changedDraft, busy: false, generateBusy: false, chatDisabled: false, reconcileBusy: false,
+      chat: { input: '', messages: [], jobs: [], loading: false, error: '', effectiveProvider: 'claude' } as unknown as PreviewAiChatSession,
+      onOpenChat: none, onChange: none, onSave: none, onDiscard: none, onCancel: none, onGenerate: none, onChoose: none, onUnlock: none, onReconcile: none, onRelease: none,
+    }))
+    expect(html).toContain('Referências para a IA')
+    expect(html).toContain('(2/2)')
+    expect(html).toContain('Banda')
+    expect(html).toContain('Palco / cenário vazio')
+    expect(html).toContain('Referências atualizadas.')
+    expect(html).toMatch(/<button(?![^>]*disabled)[^>]*>(?:(?!<\/button>).)*Gerar a nova cena/)
+  })
 })

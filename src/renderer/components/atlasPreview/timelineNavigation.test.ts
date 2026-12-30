@@ -56,7 +56,12 @@ class FakeElement extends EventTarget {
   captured:number|null=null
   ownerDocument!: {defaultView:FakeView;scrollingElement:FakeElement}
   isClip=false
-  closest(selector:string){return selector==='[data-preview-clip-id]'&&!this.isClip?null:this}
+  isGap=false
+  closest(selector:string){
+    if(selector.includes('[data-preview-clip-id]')&&selector.includes('[data-preview-gap-key]'))return this.isClip||this.isGap?this:null
+    if(selector==='[data-preview-clip-id]')return this.isClip?this:null
+    return this
+  }
   getBoundingClientRect(){return {left:20}}
   setPointerCapture(id:number){this.captured=id}
   hasPointerCapture(id:number){return this.captured===id}
@@ -140,7 +145,7 @@ describe('Atlas Preview timeline wheel and drag listeners',()=>{
     expect(sceneClick).toHaveBeenCalledTimes(2)
     f.dispose()
   })
-  it('reserves ordinary clip left-drag for editing but keeps Alt+drag for navigation',()=>{
+  it('reserves ordinary clip and gap left-drag for editing but keeps Alt+drag for navigation',()=>{
     const f=fixture();f.node.isClip=true
     f.pointer(f.node,'pointerdown',300)
     f.pointer(f.view,'pointermove',200)
@@ -149,6 +154,15 @@ describe('Atlas Preview timeline wheel and drag listeners',()=>{
     f.pointer(f.node,'pointerdown',300,200,{altKey:true})
     f.pointer(f.view,'pointermove',200)
     expect(f.node.scrollLeft).toBe(200)
+    f.pointer(f.view,'pointerup',200)
+    f.node.isClip=false;f.node.isGap=true
+    f.pointer(f.node,'pointerdown',300)
+    f.pointer(f.view,'pointermove',200)
+    expect(f.node.scrollLeft).toBe(200)
+    f.pointer(f.view,'pointerup',200)
+    f.pointer(f.node,'pointerdown',300,200,{altKey:true})
+    f.pointer(f.view,'pointermove',200)
+    expect(f.node.scrollLeft).toBe(300)
     f.dispose()
   })
   it('supports mouse middle drag, not native autoscroll, and removes listeners on cleanup',()=>{

@@ -1741,4 +1741,27 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    expect(afterManual.motion[0]!.camera).toBe('Slow dolly')
    expect(afterManual.motion[0]!.action).toBe('')
  })
+
+ it('cena com referências marcadas no checklist (ex.: Banda + Palco em B-roll) envia todas elas e aplica BAND LOCK sem B-ROLL LOCK',async()=>{
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'manual',importLive:false})
+   for(const [name,role] of [['set','stage'],['band','band'],['front','camera']] as const){
+     const file=path.join(mocks.root,name+'.png');fs.writeFileSync(file,'png')
+     p=importPreviewReference(p.id,p.revision,file,role)
+   }
+   const [setRef,bandRef,frontRef]=p.references
+   const layout=structuredClone(p.layouts.at(-1)!)
+   layout.backdropRefId=setRef.id
+   layout.entities.push({id:'mus-1',name:'Lucas (guitarra)',kind:'musician',position:{x:2,y:1,z:0},rotation:0,height:1.8,locked:false,referenceIds:[bandRef.id]})
+   p=await patchPreview(p.id,p.revision,{kind:'layout',layout,applyToUnlocked:true})
+   p=await patchPreview(p.id,p.revision,{
+     kind:'addScene',
+     scene:{title:'Solo guitarra',track:'broll',start:0,end:4,imagePrompt:'Guitarist playing solo in studio.',videoPrompt:'',engine:'flow',layoutId:p.layoutId,cameraId:layout.cameras[0].id,referenceIds:[bandRef.id,setRef.id,frontRef.id],motion:[],locked:false},
+   })
+   expect(p.scenes[0]!.exactReferences).toBe(true)
+   await generatePreviewImages(p.id,p.revision,[p.scenes[0]!.id],true,true)
+   const sent=mocks.addScene.mock.calls.at(-1)![1]
+   expect(sent.refOverrides.includeIds).toEqual(expect.arrayContaining([bandRef.path,setRef.path,frontRef.path]))
+   expect(sent.imagePrompt).toContain('BAND LOCK: the attached band sheet shows the only musicians of this video: Lucas (guitarra)')
+   expect(sent.imagePrompt).not.toContain('B-ROLL LOCK:')
+ })
 })
