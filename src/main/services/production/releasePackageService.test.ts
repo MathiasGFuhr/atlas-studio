@@ -33,7 +33,7 @@ vi.mock('../quickPrompts/sharedPromptService', () => ({ sharedPromptService: { l
 vi.mock('../../repositories/editorRepository', () => ({ editorRepository: { listProjects: () => [] } }))
 vi.mock('./thumbnailFrames', () => ({ montageFrames: () => t.frames, montageVisualReferences: () => t.visualRefs, liveDirectorVisualReferences: () => [], chooseCandidateFrames: async (f: unknown) => f, videoFrames: async () => [] }))
 vi.mock('./thumbnailComposer', () => ({ composeThumbnail: async ({ target }: { target: string }) => { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, 'jpg'); return { file: target, placement: {} } } }))
-vi.mock('./thumbnailDirector', () => ({ thumbWorkDir: (root: string, id: string) => path.join(root, id), thumbFileExists: () => true, directThumbs: t.direct, reviewThumbs: t.review,
+vi.mock('./thumbnailDirector', () => ({ thumbWorkDir: (root: string, id: string) => path.join(root, id), thumbFileExists: () => true, directThumbs: t.direct, reviewThumbs: t.review, rememberThumbFiles: () => {},
   ensureThumbGuide: async () => ({ photography: 'handheld', light: 'l', color: 'c', fonts: ['fine-serif'], principles: [] }),
   layoutThumbs: async (_s: unknown, _g: unknown, photos: Array<{ proposal: string; lettering: string }>) => Object.fromEntries(photos.map(p => [p.proposal, { text: p.lettering }])) }))
 vi.mock('./releaseAi', () => ({ neuralReleaseMemories: async () => ({ block: 'gosta de títulos curtos', count: 1 }), runReleaseAi: m.ai, verifyYoutubeExamples: m.verify }))
@@ -56,8 +56,8 @@ const strategist: Record<string, unknown> = {
   'release-review': { reviews: [1, 2, 3, 4, 5].map(number => ({ number, ...approve })), best: { number: 1, reason: 'mais fiel' } },
   'release-description-review': approve,
 }
-const clipPhoto = (proposal: string, at: number) => ({ proposal, concept: 'c-' + proposal, photo: { source: 'clip', frame: t.frames[at]!.path }, lettering: 'FICO AQUI', letteringReason: 'r' })
-const newPhoto = (proposal: string) => ({ proposal, concept: 'c-' + proposal, photo: { source: 'flow', prompt: 'A portrait', frames: [t.frames[2]!.path] }, lettering: '', letteringReason: 'r' })
+const clipPhoto = (proposal: string, at: number) => ({ proposal, model: 'side-portrait', extras: [], concept: 'c-' + proposal, photo: { source: 'clip', frame: t.frames[at]!.path }, lettering: 'FICO AQUI', letteringReason: 'r' })
+const newPhoto = (proposal: string) => ({ proposal, model: 'side-portrait', extras: [], concept: 'c-' + proposal, photo: { source: 'flow', prompt: 'A portrait', frames: [t.frames[2]!.path] }, lettering: '', letteringReason: 'r' })
 /** O Flow entrega o que estiver na fila. */
 const deliver = (file = 'flow.png') => { const out = path.join(m.root, file); fs.writeFileSync(out, 'img'); for (const s of m.scenes) if (!s.assets.length) { s.status = 'completed'; s.assets = [{ kind: 'generated_image', approvalStatus: 'pending', filePath: out }] } return out }
 /** Passa o tempo da espera pelo Flow e deixa a composição e a revisão terminarem. */
@@ -316,9 +316,9 @@ describe('Pacote de lançamento', () => {
       { key: 'object-1', name: 'Copo de uísque', role: 'object', path: clipProp },
     ]
     t.direct.mockImplementation(async () => [
-      { proposal: 'performance', concept: 'c-perf', photo: { source: 'flow', prompt: 'Live shot', frames: [t.frames[2]!.path], visuals: [clipBand, clipStage] }, lettering: '', letteringReason: 'r' },
-      { proposal: 'cinematic', concept: 'c-cin', photo: { source: 'flow', prompt: 'Story shot', frames: [t.frames[2]!.path], visuals: [clipStage, clipProp] }, lettering: '', letteringReason: 'r' },
-      { proposal: 'editorial', concept: 'c-ed', photo: { source: 'flow', prompt: 'Portrait', frames: [t.frames[2]!.path] }, lettering: '', letteringReason: 'r' },
+      { proposal: 'performance', model: 'side-portrait', extras: [], concept: 'c-perf', photo: { source: 'flow', prompt: 'Live shot', frames: [t.frames[2]!.path], visuals: [clipBand, clipStage] }, lettering: '', letteringReason: 'r' },
+      { proposal: 'cinematic', model: 'side-portrait', extras: [], concept: 'c-cin', photo: { source: 'flow', prompt: 'Story shot', frames: [t.frames[2]!.path], visuals: [clipStage, clipProp] }, lettering: '', letteringReason: 'r' },
+      { proposal: 'editorial', model: 'side-portrait', extras: [], concept: 'c-ed', photo: { source: 'flow', prompt: 'Portrait', frames: [t.frames[2]!.path] }, lettering: '', letteringReason: 'r' },
     ])
     await generateReleaseArt('t3', thumbs, deps)
     expect(t.direct.mock.calls[0]![0]).toMatchObject({ bandSheet: clipBand, characterSheet: clipLook, visualRefs: t.visualRefs })

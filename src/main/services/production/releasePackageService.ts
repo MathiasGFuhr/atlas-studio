@@ -35,6 +35,7 @@ import { findThumbnailLibraryPrompt, findTitleLibraryPrompt } from '../../../sha
 import { contentLanguagePromptBlock, resolveContentLanguage } from '../../../shared/shortsLanguage'
 import type { ProductionArtworkKind } from '../../../shared/productionCenter'
 import type { Project } from '../../../shared/types'
+import { thumbModel } from '../../../shared/thumbnailModels'
 import { isThumbProposal, MAX_THUMB_FLOW_REFS, selectThumbVisualRefs, thumbStateView, type ThumbProposal, type ThumbVisualRef, type ThumbVisualRole } from '../../../shared/thumbnailEngine'
 import { RELEASE_COVER_SCHEMA, RELEASE_ART_SIZE, RELEASE_TRANSLATION_SCHEMA, buildReleaseTranslationPrompt, withTranslations, artistBlock, buildReleaseCoverPrompt, composeReleaseDescription, extractDescriptionEditorialSnippet, isReleaseArtActive,
   matchReleaseTitle, normalizeReleaseCovers, releaseCoverImagePrompt, releaseThumbStyleLabel, selectedReleaseTitle,
@@ -526,7 +527,7 @@ async function dispatch(project: Project, targets: string[]): Promise<void> {
     const thumbRefIds = (art: ReleaseArt) => {
       const frames = (art.thumb?.frames ?? []).filter(isFile).slice(0, 2)
       const proposal = isThumbProposal(art.style) ? art.style : 'editorial'
-      const chosenVisuals = selectThumbVisualRefs(visualRefs, proposal, art.thumb?.visuals, Math.max(1, MAX_THUMB_FLOW_REFS - frames.length))
+      const chosenVisuals = selectThumbVisualRefs(visualRefs, proposal, art.thumb?.visuals, Math.max(1, MAX_THUMB_FLOW_REFS - frames.length), thumbModel(art.thumb?.model).empty)
       return [...new Set([
         ...chosenVisuals.map(ref => register(ref.path, ref.name, flowRefType(ref.role))),
         ...frames.map((file, i) => register(file, `Quadro do clipe ${i + 1}`, 'cenario')),
@@ -594,7 +595,7 @@ async function clipFrames(project: Project, dir: string) {
 async function thumbSubject(project: Project, title: string): Promise<ThumbSubject> {
   const input = await context(project), state = read(project.id), visualRefs = clipVisualRefs(project, state), dir = thumbWorkDir(getUserDataPath(), project.id)
   return {
-    channelId: project.channelId ?? null, songName: input.songName, artistName: input.artistName, title, dir,
+    songKey: project.id, channelId: project.channelId ?? null, songName: input.songName, artistName: input.artistName, title, dir,
     context: artistBlock({ ...input, profile: state.profile ?? null }), genres: input.evidence?.genres ?? [], lyrics: input.lyrics,
     characterSheet: visualRefs.find(r => r.role === 'singer')?.path ?? visualRefs.find(r => r.role === 'manual')?.path ?? null,
     bandSheet: visualRefs.find(r => r.role === 'band')?.path ?? null,

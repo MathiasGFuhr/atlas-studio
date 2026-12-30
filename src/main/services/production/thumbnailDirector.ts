@@ -10,6 +10,7 @@ import {
   thumbDirectionSchema, thumbGuideBlock, thumbHeadline, thumbReviewSchema, THUMB_GUIDE_SCHEMA, THUMB_RESEARCH_SCHEMA,
   type ThumbDirection, type ThumbFrame, type ThumbGuide, type ThumbProposal, type ThumbReference, type ThumbReview, type ThumbVisualRef,
 } from '../../../shared/thumbnailEngine'
+import { dealThumbModels, isThumbModel, type ThumbModelId } from '../../../shared/thumbnailModels'
 import { buildThumbLayoutPrompt, lookOf, readThumbLayout, thumbLayoutSchema, varyLayouts, type ThumbLayout, type ThumbLook } from '../../../shared/thumbnailType'
 import { libraryIdeas, libraryReferences } from '../../../shared/thumbReferenceLibrary'
 import { youtubeVideoId } from '../../../shared/releasePackage'
@@ -23,19 +24,21 @@ const DAY = 86_400_000
 const GUIDE_TTL = 30 * DAY
 /** Sem referências reais o guia é provisório. */
 const UNREFERENCED_TTL = DAY
-/** v2: a manchete é obrigatória e a régua são canais reais. Os guias v1 recomendavam thumb sem texto. */
-const GUIDE_KEY = 'thumbnail_guide:v2:'
+/** v3: o guia descreve o artista e o acabamento, sem fixar enquadramento. Os guias v2 repetiam o mesmo retrato em toda música. */
+const GUIDE_KEY = 'thumbnail_guide:v3:'
 const MIN_REFERENCES = 4
 /** Thumbs da biblioteca que a IA examina para escrever o guia do artista. */
 const LIBRARY_STUDY = 24
 /** Com esta quantidade no gênero, a biblioteca basta e a pesquisa na web é dispensada. */
 const LIBRARY_ENOUGH = 12
 /** Régua das outras etapas: as escolhidas do guia e mais algumas da biblioteca, que mudam a cada música. */
-const NICHE_CELLS = 12
-/** Última fileira da folha: modelos de outros gêneros, para as thumbs não ficarem todas iguais. */
-const IDEA_CELLS = 4
+const NICHE_CELLS = 16
+/** Fim da folha: modelos de outros gêneros, para as thumbs não ficarem todas iguais. */
+const IDEA_CELLS = 6
 
 export type ThumbSubject = {
+  /** Identifica a música entre todos os canais. */
+  songKey: string
   channelId: string | null; songName: string; artistName: string; title: string
   /** Bloco de contexto da música e do artista. */
   context: string
@@ -120,7 +123,7 @@ export async function ensureThumbGuide(subject: ThumbSubject, deps: NeuralChatRu
 
 /** Folha com as thumbnails de canais reais escolhidas no guia: a régua de acabamento de todas as etapas. */
 async function nicheSheet(subject: ThumbSubject, guide: ThumbGuide): Promise<string | null> {
-  const chosen = guide.references.slice(0, IDEA_CELLS), used = chosen.flatMap(r => youtubeVideoId(r.url) ?? [])
+  const chosen = guide.references.slice(0, 4), used = chosen.flatMap(r => youtubeVideoId(r.url) ?? [])
   const own = [...chosen, ...libraryReferences(subject.genres, subject.songName, NICHE_CELLS - IDEA_CELLS - chosen.length, used)]
   const ideas = libraryIdeas(subject.genres, subject.songName, NICHE_CELLS - own.length, used)
   try {
@@ -133,68 +136,108 @@ async function nicheSheet(subject: ThumbSubject, guide: ThumbGuide): Promise<str
 }
 const NICHE_SHEET = 'Thumbnails de canais reais, primeiro as do nicho e por fim modelos de outros gêneros: régua de acabamento e fonte de ideias de composição, sem copiar nenhuma'
 
+const RECIPES_KEY = 'thumbnail_recipes:v1'
+/** Vinte músicas, somando todos os canais: o público de um canal encontra os outros. */
+const RECIPES_KEPT = 60
+/** Thumbs prontas que a direção e a revisão veem para não repetir. */
+const RECENT_CELLS = 9
+/** Três propostas das duas últimas músicas. */
+const LAST_RECIPES = 6
+type Recipe = { song: string; proposal: string; model: ThumbModelId; look?: ThumbLook; file?: string }
+/** Composições oferecidas a pedidos que ainda não responderam, para duas músicas ao mesmo tempo não saírem iguais. */
+const inFlight: ThumbModelId[] = []
+function readRecipes(): Recipe[] {
+  const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(RECIPES_KEY) as { value: string } | undefined
+  try {
+    const list: unknown = JSON.parse(row?.value ?? '[]')
+    return Array.isArray(list) ? list.filter((l): l is Recipe => typeof l?.song === 'string' && isThumbModel(l.model)) : []
+  } catch { return [] }
+}
+const sameSlot = (r: Recipe, song: string, proposal: string) => r.song === song && r.proposal === proposal
+/** Guarda a receita da proposta. Uma direção nova apaga a anterior da mesma proposta; desenho e arquivo completam a atual. */
+function rememberRecipes(song: string, items: ReadonlyArray<Partial<Recipe> & Pick<Recipe, 'proposal'>>): void {
+  let list = readRecipes()
+  for (const item of items) {
+    const old = list.find(r => sameSlot(r, song, item.proposal)), next = { ...(item.look || item.file ? old : {}), ...item, song }
+    if (!isThumbModel(next.model)) continue
+    list = [...list.filter(r => r !== old), next as Recipe]
+  }
+  getDb().prepare('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(RECIPES_KEY, JSON.stringify(list.slice(-RECIPES_KEPT)))
+  if (!requestDatabasePersistSoon()) getDb().persist()
+}
+/** As últimas thumbs dos outros lançamentos, de qualquer canal. */
+async function recentSheet(subject: ThumbSubject): Promise<string | null> {
+  const files = readRecipes().flatMap(r => r.song !== subject.songKey && thumbFileExists(r.file) ? [r.file] : []).slice(-RECENT_CELLS)
+  if (!files.length) return null
+  try { return await contactSheet(files, path.join(subject.dir, 'folhas', 'recentes.jpg'), { cols: 3, width: 400, height: 225 }) }
+  catch (error) { logger.warn('thumbs.recent_sheet_failed', { error: error instanceof Error ? error.message : String(error) }); return null }
+}
+const RECENT_SHEET = 'Últimas thumbs dos outros lançamentos desta gravadora: a nova não pode se parecer com nenhuma'
+
 export async function directThumbs(
   subject: ThumbSubject, guide: ThumbGuide, deps: NeuralChatRuntimeDeps,
-  options: { used: readonly string[]; usedFrames?: readonly string[]; only?: ThumbProposal; others?: readonly string[]; problem?: string; provider?: AtlasAiProviderId | null },
+  options: { used: readonly string[]; usedFrames?: readonly string[]; only?: ThumbProposal; /** Composições que esta música já usou. */ usedModels?: readonly ThumbModelId[]; others?: readonly string[]; problem?: string; provider?: AtlasAiProviderId | null },
 ): Promise<ThumbDirection[]> {
   const sheets = path.join(subject.dir, 'folhas')
   const visualRefs = subject.visualRefs ?? []
   const visualSheet = visualRefs.length
     ? await contactSheet(visualRefs.map(r => r.path), path.join(sheets, 'visual.jpg'), { cols: Math.min(3, visualRefs.length), width: 320, height: 180, firstNumber: 1 })
     : null
-  const niche = await nicheSheet(subject, guide)
-  const attachments = attach([
-    ...(await frameSheets(subject.frames, sheets)).map((file, i) => ({ name: `Quadros do videoclipe, folha ${i + 1}`, file })),
-    visualSheet ? { name: 'Referências do Visual deste clipe (numeradas)', file: visualSheet } : null,
-    subject.characterSheet ? { name: 'Look do artista neste clipe: rosto e figurino obrigatórios', file: subject.characterSheet } : null,
-    subject.bandSheet ? { name: 'BandSheet deste clipe: músicos e instrumentos certos', file: subject.bandSheet } : null,
-    niche ? { name: NICHE_SHEET, file: niche } : null,
-  ])
-  const prompt = buildThumbDirectionPrompt({ context: subject.context, guide, title: subject.title, headline: thumbHeadline(subject), frames: subject.frames, visualRefs, images: attachments.map(a => a.name), ...options })
-  const { data } = await runReleaseAi(deps, { name: 'thumb-direction', schema: thumbDirectionSchema(options.only), images: attachments.map(a => a.file), prompt, ...(options.provider ? { provider: options.provider } : {}) })
-  return readThumbDirections(data, { frames: subject.frames, visualRefs, title: subject.title, songName: subject.songName, artistName: subject.artistName, lyrics: subject.lyrics, only: options.only, usedFrames: options.usedFrames })
-}
-
-const LOOKS_KEY = 'thumbnail_looks:v1:'
-/** Três propostas de quatro músicas: o que o público do canal ainda tem na tela. */
-const LOOKS_KEPT = 12
-type SavedLook = { song: string; proposal: string; look: ThumbLook }
-function readLooks(channelId: string | null): SavedLook[] {
-  if (!channelId) return []
-  const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(LOOKS_KEY + channelId) as { value: string } | undefined
+  const niche = await nicheSheet(subject, guide), recent = await recentSheet(subject)
+  const past = readRecipes().filter(x => x.song !== subject.songKey).map(x => x.model)
+  const deal = dealThumbModels({
+    // Antes do repertório, toda thumb era este retrato: ele entra como já usado. As duas últimas músicas pesam mais que
+    // as composições só oferecidas a outro pedido em andamento, que talvez nem sejam escolhidas.
+    recent: ['side-portrait', ...past.slice(0, -LAST_RECIPES), ...inFlight, ...past.slice(-LAST_RECIPES)], seed: subject.songKey, frames: subject.frames.length, hasBand: Boolean(subject.bandSheet) || visualRefs.some(v => v.role === 'band'),
+    only: options.only,
+    // Uma correção nunca volta ao retrato de sempre.
+    except: options.problem ? [...(options.usedModels ?? []), 'side-portrait'] : options.usedModels,
+  })
+  // Reserva antes de qualquer espera: outra música pedida agora já vê estas como ocupadas.
+  const offered = Object.values(deal).flatMap(models => models.map(m => m.id as ThumbModelId))
+  inFlight.push(...offered)
   try {
-    const list: unknown = JSON.parse(row?.value ?? '[]')
-    return Array.isArray(list) ? list.filter((l): l is SavedLook => Boolean(l?.look?.font) && typeof l.song === 'string') : []
-  } catch { return [] }
-}
-function saveLooks(channelId: string | null, looks: readonly SavedLook[]): void {
-  if (!channelId) return
-  getDb().prepare('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(LOOKS_KEY + channelId, JSON.stringify(looks.slice(-LOOKS_KEPT)))
-  if (!requestDatabasePersistSoon()) getDb().persist()
+    const attachments = attach([
+      ...(await frameSheets(subject.frames, sheets)).map((file, i) => ({ name: `Quadros do videoclipe, folha ${i + 1}`, file })),
+      visualSheet ? { name: 'Referências do Visual deste clipe (numeradas)', file: visualSheet } : null,
+      subject.characterSheet ? { name: 'Look do artista neste clipe: rosto e figurino obrigatórios', file: subject.characterSheet } : null,
+      subject.bandSheet ? { name: 'BandSheet deste clipe: músicos e instrumentos certos', file: subject.bandSheet } : null,
+      recent ? { name: RECENT_SHEET, file: recent } : null,
+      niche ? { name: NICHE_SHEET, file: niche } : null,
+    ])
+    const prompt = buildThumbDirectionPrompt({ context: subject.context, guide, deal, title: subject.title, headline: thumbHeadline(subject), frames: subject.frames, visualRefs, images: attachments.map(a => a.name), ...options })
+    const { data } = await runReleaseAi(deps, { name: 'thumb-direction', schema: thumbDirectionSchema(deal), images: attachments.map(a => a.file), prompt, ...(options.provider ? { provider: options.provider } : {}) })
+    const directions = readThumbDirections(data, { frames: subject.frames, visualRefs, title: subject.title, songName: subject.songName, artistName: subject.artistName, lyrics: subject.lyrics, deal, usedFrames: options.usedFrames })
+    rememberRecipes(subject.songKey, directions.map(d => ({ proposal: d.proposal, model: d.model })))
+    return directions
+  } finally { for (const id of offered) inFlight.splice(inFlight.indexOf(id), 1) }
 }
 
-export type ThumbPhotoReady = { proposal: ThumbProposal; concept: string; lettering: string; photo: string; problem?: string }
+export type ThumbPhotoReady = { proposal: ThumbProposal; model?: ThumbModelId; extras?: readonly string[]; concept: string; lettering: string; photo: string; problem?: string }
 export async function layoutThumbs(subject: ThumbSubject, guide: ThumbGuide, photos: readonly ThumbPhotoReady[], deps: NeuralChatRuntimeDeps, provider?: AtlasAiProviderId | null): Promise<Record<string, ThumbLayout>> {
-  const niche = await nicheSheet(subject, guide), saved = readLooks(subject.channelId), now = new Set<string>(photos.map(p => p.proposal))
-  const recent = saved.filter(l => l.song !== subject.songName).map(l => l.look)
+  const niche = await nicheSheet(subject, guide), saved = readRecipes(), now = new Set<string>(photos.map(p => p.proposal))
+  const recent = saved.flatMap(l => l.song !== subject.songKey && l.look ? [l.look] : [])
   const { data } = await runReleaseAi(deps, {
-    name: 'thumb-layout', schema: thumbLayoutSchema(photos.map(p => p.proposal)), images: [...photos.map(p => p.photo), ...(niche ? [niche] : [])],
-    prompt: buildThumbLayoutPrompt({ guide: thumbGuideBlock(guide), photos: photos.map(p => ({ id: p.proposal, concept: p.concept, lettering: p.lettering, problem: p.problem })), hasNiche: Boolean(niche), recent }),
+    name: 'thumb-layout', schema: thumbLayoutSchema(photos.map(p => ({ id: p.proposal, model: p.model }))), images: [...photos.flatMap(p => [p.photo, ...(p.extras ?? [])]), ...(niche ? [niche] : [])],
+    prompt: buildThumbLayoutPrompt({ guide: thumbGuideBlock(guide), photos: photos.map(p => ({ id: p.proposal, model: p.model, extras: p.extras?.length ?? 0, concept: p.concept, lettering: p.lettering, problem: p.problem })), hasNiche: Boolean(niche), recent: recent.slice(-RECENT_CELLS) }),
     ...(provider ? { provider } : {}),
   })
-  const layouts = photos.map((p, i) => [p.proposal, readThumbLayout(data[p.proposal], { lettering: p.lettering, kicker: subject.artistName }, guide.fonts[i % guide.fonts.length]!)] as const)
-  const others = saved.filter(l => l.song === subject.songName && !now.has(l.proposal))
-  const varied = varyLayouts(layouts, guide.fonts, recent, others.map(l => l.look))
-  saveLooks(subject.channelId, [...saved.filter(l => l.song !== subject.songName), ...others, ...Object.entries(varied).map(([proposal, layout]) => ({ song: subject.songName, proposal, look: lookOf(layout) }))])
+  const layouts = photos.map((p, i) => [p.proposal, readThumbLayout(data[p.proposal], { lettering: p.lettering, kicker: subject.artistName, model: p.model, extras: p.extras?.length ?? 0 }, guide.fonts[i % guide.fonts.length]!)] as const)
+  const siblings = saved.flatMap(l => l.song === subject.songKey && !now.has(l.proposal) && l.look ? [l.look] : [])
+  const varied = varyLayouts(layouts, guide.fonts, recent, siblings)
+  rememberRecipes(subject.songKey, Object.entries(varied).map(([proposal, layout]) => ({ proposal, model: layout.model, look: lookOf(layout) })))
   return varied
 }
+/** Liga a thumb pronta à receita dela, para as próximas músicas compararem com a imagem de verdade. */
+export const rememberThumbFiles = (subject: ThumbSubject, thumbs: readonly ThumbRendered[]): void =>
+  rememberRecipes(subject.songKey, thumbs.map(t => ({ proposal: t.proposal, file: t.file })))
 
-export type ThumbRendered = { proposal: ThumbProposal; file: string; lettering: string }
+export type ThumbRendered = { proposal: ThumbProposal; model?: ThumbModelId; file: string; lettering: string; /** A foto é um quadro do próprio clipe. */ fromClip?: boolean }
 /** Examina os arquivos finais, inteiros e no tamanho em que aparecem no celular. */
 export async function reviewThumbs(subject: ThumbSubject, guide: ThumbGuide, thumbs: readonly ThumbRendered[], others: ReadonlyArray<{ concept: string; file: string }>, deps: NeuralChatRuntimeDeps, chosenProvider?: AtlasAiProviderId | null): Promise<Partial<Record<ThumbProposal, ThumbReview>>> {
   const sheets = path.join(subject.dir, 'folhas'), clip = subject.frames.slice(0, 9)
   const stageRef = !clip.length ? subject.visualRefs?.find(r => r.role === 'stage' || r.role === 'camera') : undefined
-  const niche = await nicheSheet(subject, guide)
+  const niche = await nicheSheet(subject, guide), recent = await recentSheet(subject)
   const small = await contactSheet(thumbs.map(t => t.file), path.join(sheets, 'celular.jpg'), { cols: thumbs.length, width: 168, height: 94 })
   const attachments = attach([
     ...thumbs.map(t => ({ name: `THUMB ${t.proposal}`, file: t.file })),
@@ -203,6 +246,7 @@ export async function reviewThumbs(subject: ThumbSubject, guide: ThumbGuide, thu
     subject.bandSheet ? { name: 'BandSheet deste clipe: músicos e instrumentos certos', file: subject.bandSheet } : null,
     clip.length ? { name: 'Quadros do videoclipe', file: await contactSheet(clip.map(f => f.path), path.join(sheets, 'clipe.jpg'), { cols: 3, width: 320, height: 180 }) }
       : stageRef ? { name: 'Cenário do Visual deste clipe', file: stageRef.path } : null,
+    recent ? { name: RECENT_SHEET, file: recent } : null,
     niche ? { name: NICHE_SHEET, file: niche } : null,
     { name: `As mesmas thumbs no tamanho do celular: ${thumbs.map(t => t.proposal).join(', ')}`, file: small },
   ])

@@ -2,16 +2,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { THUMB_CHECKS, type ThumbDirection, type ThumbProposal, type ThumbReview } from '../../../shared/thumbnailEngine'
 import type { ReleaseArt } from '../../../shared/releasePackage'
 
-const m = vi.hoisted(() => ({ direct: vi.fn(), layout: vi.fn(), review: vi.fn(), compose: vi.fn() }))
+const m = vi.hoisted(() => ({ direct: vi.fn(), layout: vi.fn(), review: vi.fn(), compose: vi.fn(), remember: vi.fn() }))
 vi.mock('./thumbnailDirector', () => ({
   ensureThumbGuide: async () => ({ photography: 'p', light: 'l', color: 'c', fonts: ['fine-serif'], principles: ['x'] }),
-  directThumbs: m.direct, layoutThumbs: m.layout, reviewThumbs: m.review, thumbFileExists: () => true,
+  directThumbs: m.direct, layoutThumbs: m.layout, reviewThumbs: m.review, rememberThumbFiles: m.remember, thumbFileExists: () => true,
 }))
 vi.mock('./thumbnailComposer', () => ({ composeThumbnail: m.compose }))
 import { finishThumbs, startThumbs, type ThumbArt, type ThumbPorts } from './thumbnailRun'
 
-const clip = (proposal: ThumbProposal, frame: string): ThumbDirection => ({ proposal, concept: 'c-' + frame, photo: { source: 'clip', frame }, lettering: 'Fica', letteringReason: '' })
-const flow = (proposal: ThumbProposal): ThumbDirection => ({ proposal, concept: 'novo', photo: { source: 'flow', prompt: 'portrait', frames: ['f1'] }, lettering: '', letteringReason: '' })
+const clip = (proposal: ThumbProposal, frame: string): ThumbDirection => ({ proposal, model: 'photo-wall', extras: ['e1'], concept: 'c-' + frame, photo: { source: 'clip', frame }, lettering: 'Fica', letteringReason: '' })
+const flow = (proposal: ThumbProposal): ThumbDirection => ({ proposal, model: 'side-portrait', extras: [], concept: 'novo', photo: { source: 'flow', prompt: 'portrait', frames: ['f1'] }, lettering: '', letteringReason: '' })
 const ok: ThumbReview = { approved: true, failed: [], note: '', provider: 'Codex', checkedAt: '' }
 const bad = (id: keyof typeof THUMB_CHECKS, note = 'defeito'): ThumbReview => ({ ...ok, approved: false, failed: [id], note })
 let arts: ReleaseArt[], sent: string[][], ports: ThumbPorts
@@ -27,11 +27,11 @@ beforeEach(() => {
     arts: () => arts, insert: list => { arts = [...list, ...arts] }, used: () => [],
     update: (id, patch) => { arts = arts.map(a => a.id === id ? { ...a, ...patch } : a) },
     send: async ids => { sent.push(ids); arts = arts.map(a => ids.includes(a.id) ? { ...a, status: 'queued', flowSceneId: 's' } : a) },
-    subject: async () => ({ channelId: 'c', songName: 'S', artistName: 'A', title: '', context: '', genres: [], lyrics: '', characterSheet: null, bandSheet: null, frames: [], dir: 'd' }),
+    subject: async () => ({ songKey: 'k', channelId: 'c', songName: 'S', artistName: 'A', title: '', context: '', genres: [], lyrics: '', characterSheet: null, bandSheet: null, frames: [], dir: 'd' }),
   }
   m.direct.mockReset().mockImplementation(async (_s, _g, _d, o: { only?: ThumbProposal }) => o.only ? [clip(o.only, 'f9')] : [clip('performance', 'f1'), clip('cinematic', 'f2'), flow('editorial')])
   m.layout.mockReset().mockImplementation(async (_s, _g, photos: Array<{ proposal: string; lettering: string }>) => Object.fromEntries(photos.map(p => [p.proposal, { text: p.lettering }])))
-  m.compose.mockReset().mockImplementation(async ({ target }: { target: string }) => ({ file: target, placement: {} }))
+  m.remember.mockReset(); m.compose.mockReset().mockImplementation(async ({ target }: { target: string }) => ({ file: target, placement: {} }))
   m.review.mockReset(); reviewAll(() => ok)
 })
 
@@ -42,6 +42,10 @@ describe('produção das thumbs', () => {
     expect(arts.map(a => [a.style, a.status, a.thumb!.step, a.thumb!.review!.approved])).toEqual([['performance', 'ready', 'done', true], ['cinematic', 'ready', 'done', true], ['editorial', 'ready', 'done', true]])
     expect(m.review).toHaveBeenCalledTimes(1)
     expect(by('performance').prompt).toBe('')
+    // A composição e os outros quadros acompanham a thumb até a montagem, e a imagem pronta entra na memória.
+    expect(m.layout.mock.calls[0]![2][0]).toMatchObject({ model: 'photo-wall', extras: ['e1'] })
+    expect(m.compose.mock.calls[0]![0]).toMatchObject({ photo: 'f1', extras: ['e1'] })
+    expect(m.remember.mock.calls[0]![1]).toHaveLength(3)
     expect(by('editorial').prompt).toContain('portrait')
   })
   it('defeito de texto refaz só a tipografia sobre a mesma foto', async () => {
@@ -90,7 +94,7 @@ describe('produção das thumbs', () => {
   it('outra versão de uma proposta conhece as que estão em vigor e não repete quadro', async () => {
     await run()
     await startThumbs(ports, {}, { only: 'performance' })
-    expect(m.direct.mock.calls.at(-1)![3]).toMatchObject({ only: 'performance', others: ['c-f2', 'novo'], usedFrames: ['f1', 'f2'] })
+    expect(m.direct.mock.calls.at(-1)![3]).toMatchObject({ only: 'performance', others: ['c-f2', 'novo'], usedFrames: ['f1', 'f2'], usedModels: ['photo-wall', 'photo-wall', 'side-portrait'] })
   })
   it('alinha o prompt e as referências do Visual escolhidas pela direção, travando sempre o Look do clipe', async () => {
     const visualRefs = [
@@ -100,13 +104,13 @@ describe('produção das thumbs', () => {
       { key: 'object-1', name: 'Copo de uísque', role: 'object' as const, path: 'copo.png' },
     ]
     ports.subject = async () => ({
-      channelId: 'c', songName: 'S', artistName: 'A', title: '', context: '', genres: [], lyrics: '',
+      songKey: 'k', channelId: 'c', songName: 'S', artistName: 'A', title: '', context: '', genres: [], lyrics: '',
       characterSheet: 'look-clipe.png', bandSheet: 'band-clipe.png', visualRefs, frames: [], dir: 'd',
     })
     m.direct.mockReset().mockResolvedValue([
-      { proposal: 'performance', concept: 'show', photo: { source: 'flow', prompt: 'stage live', frames: [], visuals: ['band-clipe.png', 'palco-clipe.png'] }, lettering: '', letteringReason: '' },
-      { proposal: 'cinematic', concept: 'cena', photo: { source: 'flow', prompt: 'quiet moment', frames: [], visuals: ['palco-clipe.png', 'copo.png'] }, lettering: '', letteringReason: '' },
-      { proposal: 'editorial', concept: 'retrato', photo: { source: 'flow', prompt: 'portrait', frames: [] }, lettering: '', letteringReason: '' },
+      { proposal: 'performance', model: 'side-portrait', extras: [], concept: 'show', photo: { source: 'flow', prompt: 'stage live', frames: [], visuals: ['band-clipe.png', 'palco-clipe.png'] }, lettering: '', letteringReason: '' },
+      { proposal: 'cinematic', model: 'side-portrait', extras: [], concept: 'cena', photo: { source: 'flow', prompt: 'quiet moment', frames: [], visuals: ['palco-clipe.png', 'copo.png'] }, lettering: '', letteringReason: '' },
+      { proposal: 'editorial', model: 'side-portrait', extras: [], concept: 'retrato', photo: { source: 'flow', prompt: 'portrait', frames: [] }, lettering: '', letteringReason: '' },
     ])
     await startThumbs(ports, {})
     expect(by('performance').thumb.visuals).toEqual(['look-clipe.png', 'band-clipe.png', 'palco-clipe.png'])

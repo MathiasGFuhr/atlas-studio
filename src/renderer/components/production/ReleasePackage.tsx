@@ -139,7 +139,7 @@ export function ReleasePackage({ release, title, onUse, onSnapshot }: { release:
     <Texts release={release} title={pairTitle} onUse={onUse} />
     <section aria-label="Thumbs" className="space-y-4 border-t border-border-soft pt-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div><h3 className="text-sm font-semibold text-text">Thumbs</h3><p className="mt-1 text-xs text-muted">{RELEASE_THUMBS} propostas: Performance, Cinematográfica e Editorial musical. O Atlas usa quadros do próprio clipe quando eles servem, só vai ao Flow quando precisa de outra fotografia, desenha a manchete com o nome da música e compara o acabamento com thumbs de canais reais do gênero antes de mostrar.</p>
+        <div><h3 className="text-sm font-semibold text-text">Thumbs</h3><p className="mt-1 text-xs text-muted">{RELEASE_THUMBS} propostas: Performance, Cinematográfica e Editorial musical. Cada uma recebe uma composição diferente, escolhida pela letra e que não saiu nas últimas músicas de nenhum canal. O Atlas usa quadros do próprio clipe quando eles servem, só vai ao Flow quando precisa de outra fotografia e revisa o resultado antes de mostrar.</p>
           {pairTitle && <p className="mt-1 break-words text-xs text-muted">Título do vídeo: “{pairTitle}”.{titleCut && <span className="text-warning"> No celular pode aparecer só até “{titleCut}…”.</span>}</p>}</div>
         <div className="flex flex-wrap items-center gap-2">
           <AtlasAiSelect
@@ -178,7 +178,7 @@ export function ReleasePackage({ release, title, onUse, onSnapshot }: { release:
           <p className="text-sm text-text">
             {a.style && <span className="font-semibold">{releaseThumbStyleLabel(a.style)}. </span>}{a.concept}
           </p>
-          <p className="text-xs text-muted">{a.lettering ? `Manchete: “${a.lettering}”.` : a.status === 'ready' ? 'Sem manchete.' : ''}{a.thumb && ` ${a.thumb.source === 'clip' ? 'Fotografia tirada do clipe, sem uso do Flow.' : 'Fotografia nova, feita no Flow.'}`}</p>
+          <p className="text-xs text-muted">{a.thumb?.idea ? `Composição: ${a.thumb.idea}. ` : ''}{a.lettering ? `Manchete: “${a.lettering}”.` : a.status === 'ready' ? 'Sem manchete.' : ''}{a.thumb && ` ${a.thumb.source === 'clip' ? 'Fotografia tirada do clipe, sem uso do Flow.' : 'Fotografia nova, feita no Flow.'}`}</p>
           {reviewProblem(a) && <p className="break-words text-xs text-warning">A revisão não aprovou esta thumb: {reviewProblem(a)}</p>}
           {warningsOf(a).map(w => <p key={w} className="break-words text-xs text-warning">{w}</p>)}
           {a.status === 'held' && <p className="text-xs text-muted">Nenhum crédito foi usado nesta thumb.</p>}
