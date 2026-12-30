@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const m = vi.hoisted(() => ({ ai: vi.fn(), verify: vi.fn(), enrich: vi.fn(), thumbs: vi.fn() }))
+const m = vi.hoisted(() => ({ ai: vi.fn(), verify: vi.fn(), enrich: vi.fn(), thumbs: vi.fn(), ytSearch: vi.fn() }))
 vi.mock('./releaseAi', () => ({ runReleaseAi: m.ai, verifyYoutubeExamples: m.verify }))
 vi.mock('./youtubeSignals', () => ({ enrichYoutubeExamples: m.enrich, downloadThumbnails: m.thumbs }))
+vi.mock('./youtubePublicSearch', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./youtubePublicSearch')>()
+  return { ...actual, searchYoutubePublic: m.ytSearch }
+})
 vi.mock('../logging/logger', () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } }))
 import { buildProfile, releaseProfileKey, researchIsFresh, researchReferences, writeDescription, writeTitles, type StrategyInput } from './releaseStrategist'
 import { EMPTY_RELEASE_EVIDENCE, EMPTY_RELEASE_LEARNING, RELEASE_REVIEW_CRITERIA, type ReleaseProfile, type ReleaseSongEvidence } from '../../../shared/releaseStrategy'
@@ -42,7 +46,7 @@ beforeEach(() => {
     if (next instanceof Error) throw next
     return { data: next, provider: 'Codex' }
   })
-  m.verify.mockReset().mockResolvedValue(nordic); m.enrich.mockReset().mockImplementation(async (list: unknown) => list); m.thumbs.mockReset().mockResolvedValue({ files: [], numbers: [] })
+  m.verify.mockReset().mockResolvedValue(nordic); m.enrich.mockReset().mockImplementation(async (list: unknown) => list); m.thumbs.mockReset().mockResolvedValue({ files: [], numbers: [] }); m.ytSearch.mockReset().mockResolvedValue([])
 })
 const profileOf = (input = yrsa) => buildProfile(input, null, deps)
 const researchOf = async (): Promise<{ profile: ReleaseProfile; research: ReleaseResearch }> => { const profile = await profileOf(); return { profile, research: (await researchReferences(yrsa, profile, deps)).research } }
@@ -175,5 +179,37 @@ describe('Motor do lançamento', () => {
   it('não repete título já descartado nem quando nada mais sobra', async () => {
     const { profile, research } = await researchOf()
     await expect(writeTitles(yrsa, profile, research, 'M', five.map(t => t.title), deps, progress)).rejects.toThrow(/Nenhum título passou.*Nada foi alterado/)
+  })
+  it('com modelo gratuito sem webSearch nativo, usa busca pública do YouTube e mantém o filtro estrito de gênero', async () => {
+    const freeDeps = {
+      aiModelsHub: {
+        getSnapshot: () => ({ enabled: true, encryptionAvailable: true, providers: [], catalog: { version: null, syncedAt: null } }),
+        getAutoPoolReadiness: () => ({ ready: true, detail: 'Pronto', availableProviders: ['groq'], totalRemaining: 50, totalLimit: 50 }),
+        getEditorReadiness: () => ({ ready: true, detail: 'Pronto' }),
+        completeChatWithFailover: vi.fn(),
+      },
+    } as never
+    m.ytSearch
+      .mockResolvedValueOnce([{ id: '1111111111x', title: 'Hard Times', channel: 'Paramore', url: 'https://www.youtube.com/watch?v=1111111111x', short: false }])
+      .mockResolvedValueOnce([{ id: '2222222222x', title: 'Helvegen', channel: 'Wardruna', url: 'https://www.youtube.com/watch?v=2222222222x', short: false }])
+    // Mesmo que o modelo gratuito aprove tudo no juiz de gênero, a trava por gênero incompatível rejeita Paramore na 1ª rodada e força a 2ª.
+    m.verify.mockResolvedValueOnce(indie).mockResolvedValueOnce([...indie.slice(0, 1), ...nordic])
+    queue['release-fit'] = [
+      { references: [1, 2, 3, 4, 5].map(number => ({ number, fit: 'same', reason: 'parece bom' })) },
+      { references: [1, 2, 3, 4, 5].map(number => ({ number, fit: 'same', reason: 'parece bom' })) },
+    ]
+    const profile = await buildProfile(yrsa, null, freeDeps, 'free_auto')
+    const { research } = await researchReferences(yrsa, profile, freeDeps, 'free_auto')
+    expect(m.ytSearch).toHaveBeenCalledTimes(2)
+    expect(m.ytSearch.mock.calls[0]![0]).toEqual(expect.arrayContaining(['viking rowing chant', 'nordic folk female vocals', 'Viking Folk official music video']))
+    expect(m.ytSearch.mock.calls[1]![0]).toEqual(expect.arrayContaining(['Nordic Folk Viking Folk music video', 'Wardruna official video']))
+    const researchCalls = calls('release-research')
+    expect(researchCalls).toHaveLength(2)
+    expect(researchCalls.every(c => !c.webSearch)).toBe(true)
+    expect(researchCalls[0]!.prompt).toContain('RESULTADOS REAIS DA BUSCA PÚBLICA NO YOUTUBE')
+    expect(researchCalls[0]!.prompt).toContain('Hard Times')
+    expect(researchCalls[1]!.prompt).toContain('Helvegen')
+    expect(research.examples.map(e => e.channel)).not.toContain('Paramore')
+    expect(research.examples.map(e => e.channel)).toEqual(expect.arrayContaining(['Wardruna', 'Heilung', 'Danheim', 'Viking Chants']))
   })
 })
