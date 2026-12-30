@@ -55,6 +55,7 @@ import { defaultDependencyManagerService, type DependencyManagerService } from '
 import { defaultVisionAndMusicWorkerService, type VisionAndMusicWorkerService } from './VisionAndMusicWorkerService'
 import { defaultNeuralMediaWorkerService, type NeuralMediaWorkerService } from './NeuralMediaWorkerService'
 import { defaultCreativeCodeLabRuntimeService, type CreativeCodeLabRuntimeService } from './CreativeCodeLabRuntimeService'
+import { REMOTION_RENDER_LIMITS } from '../../../shared/creativeRuntime/remotion'
 import { defaultRemotionCompositionEngine, type RemotionCompositionEngine } from './RemotionCompositionEngine'
 import { defaultUniversalAssetBridgeService, type UniversalAssetBridgeService } from './UniversalAssetBridgeService'
 import { defaultTypographyAndResourcesService, type TypographyAndResourcesService } from './TypographyAndResourcesService'
@@ -351,7 +352,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         },
         extraFiles: {
           type: 'object',
-          description: 'Opcional: mapa de arquivos auxiliares dentro de `src/` (ex.: `{ "SceneA.tsx": "..." }`).',
+          description: `Opcional: mapa de até ${REMOTION_RENDER_LIMITS.maxExtraFiles} arquivos auxiliares dentro de \`src/\` (ex.: \`{ "SceneA.tsx": "..." }\`).`,
         },
         inputProps: {
           type: 'object',
@@ -359,7 +360,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         },
         mediaBindings: {
           type: 'array',
-          description: 'Mídias reais do projeto para usar dentro da composição Remotion via `staticFile(props.atlas.media.<alias>)`.',
+          description: `Até ${REMOTION_RENDER_LIMITS.maxMediaBindings} mídias reais do projeto para usar dentro da composição Remotion via \`staticFile(props.atlas.media.<alias>)\`.`,
           items: {
             type: 'object',
             required: ['alias'],
@@ -374,7 +375,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         width: { type: 'number', description: 'Largura em pixels (padrão 1920; para Shorts 9:16 use 1080).' },
         height: { type: 'number', description: 'Altura em pixels (padrão 1080; para Shorts 9:16 use 1920).' },
         fps: { type: 'number', description: 'FPS da composição (padrão 24).' },
-        durationSec: { type: 'number', description: 'Duração em segundos (0.2 a 120s, máximo 3600 frames).' },
+        durationSec: { type: 'number', description: `Duração em segundos (${REMOTION_RENDER_LIMITS.minDurationSec} a ${REMOTION_RENDER_LIMITS.maxDurationSec}s, máximo ${REMOTION_RENDER_LIMITS.maxFrameCount} frames).` },
         transparentBackground: { type: 'boolean', description: 'true para overlays transparentes (títulos, lower thirds, gráficos sobre o vídeo); false para cenas/edições completas opacas.' },
         compositionRole: { type: 'string', enum: ['title_overlay', 'effect_overlay', 'full_frame'] },
         outputFormat: { type: 'string', enum: ['mp4_h264', 'webm_vp9_alpha', 'mov_prores4444'] },

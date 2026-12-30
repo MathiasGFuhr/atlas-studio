@@ -254,6 +254,8 @@ jobs:
             'release/win-unpacked/resources/ai-models/service.mjs',
             'release/win-unpacked/resources/creative-runtime/vision_worker.py',
             'release/win-unpacked/resources/creative-runtime/neural_worker.py',
+            'release/win-unpacked/resources/app.asar.unpacked/dist-electron/atlas-ai-studio-mcp.mjs',
+            'release/win-unpacked/resources/app.asar.unpacked/dist-electron/atlas-ai-studio-mcp-runtime.mjs',
           ];
           for (const rel of requiredBundled) {
             if (!fs.existsSync(rel) || fs.statSync(rel).size <= 0) {
@@ -327,7 +329,7 @@ jobs:
               if (!$draft.isDraft -or $draft.tagName -ne $tag) { throw 'Release não é um rascunho esperado; não modificar.' }
               break
             }
-            gh api --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "name=Atlas Studio 2.0.183" -F draft=true -F prerelease=false -f 'body=Atlas Studio 2.0.183 sobre a base 2.0.182. Novidades no Atlas Preview: (1) Espaço vazio (+ Vazio) arrastável verticalmente para qualquer faixa da timeline (Palco + luzes, B-roll, Plateia canta, Plateia reage, Banda e LipSync), com destaque da faixa de destino, criação direta na faixa escolhida e suporte por teclado; (2) Checklist visual de referências da cena (Referências para a IA) com miniaturas, seleção automática padrão por faixa e atalho Marcar todas; (3) Envio ao Google Flow e Chat IA respeitam todas as referências marcadas pelo usuário, aplicando BAND LOCK sempre que a referência da banda estiver anexada.' --jq '.id'
+            gh api --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "name=Atlas Studio 2.0.183" -F draft=true -F prerelease=false -f 'body=Atlas Studio 2.0.183 sobre a base 2.0.182. Novidades: (1) Atlas Preview: espaço vazio (+ Vazio) arrastável verticalmente entre as 6 faixas da timeline com suporte por teclado e checklist visual de referências da cena (Referências para a IA) respeitado no Flow e no Chat IA com BAND LOCK; (2) Editor IA e Remotion: composições Remotion até 600 s e 24 mídias vinculadas sem teto artificial por turno, botão no painel Remotion para enviar prompt pronto ao Diretor IA e supervisão ampliada do Antigravity (25 min de inatividade / 60 min teto); (3) MCP do Editor e Broker Central: proxy stdio leve (~7 KB, encerramento limpo em EOF), handshakes imediatos sem espera na fila do banco e renders locais longos (Remotion, Code Lab, Blender) na raia não-bloqueante, eliminando erros de context deadline exceeded.' --jq '.id'
             if ($LASTEXITCODE -ne 0) { Start-Sleep -Seconds (5 * ($i + 1)); continue }
             $existing = gh release view $tag --repo $repo --json isDraft,tagName,targetCommitish
             if ($LASTEXITCODE -eq 0) { $draft = $existing | ConvertFrom-Json; break }

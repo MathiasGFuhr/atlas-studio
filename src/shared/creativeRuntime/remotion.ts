@@ -228,12 +228,12 @@ export const REMOTION_RENDER_LIMITS = {
   minFps: 1,
   maxFps: 60,
   minDurationSec: 0.2,
-  maxDurationSec: 120,
-  maxFrameCount: 3600,
-  maxRenderTimeoutMs: 300_000,
-  maxTsxChars: 512_000,
-  maxExtraFiles: 12,
-  maxMediaBindings: 24,
+  maxDurationSec: 900,
+  maxFrameCount: 36_000,
+  maxRenderTimeoutMs: 1_200_000,
+  maxTsxChars: 1_000_000,
+  maxExtraFiles: 40,
+  maxMediaBindings: 120,
 } as const
 
 export function validateRemotionRenderBounds(input: {

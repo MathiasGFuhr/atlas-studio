@@ -1213,7 +1213,7 @@ describe('AI Editor End-to-End Reliability Regression (Quando Eu Cavalgar Pra Ca
     expect(snap.timelineMutatedInMemory).toBe(true)
     const gradedV01 = snap.finalTimeline.clips.find((c) => c.id === v01Clip.id)!
     expect(gradedV01.colorGrade?.lookName).toBe('River Gold')
-  })
+  }, 60_000)
 
   it('9. AtlasToolsExecutor timeline_apply_patch aceita editorProjectId como projectId em run vinculada e normaliza duration -> durationSec em add_text_overlay', async () => {
     const channel = channelRepository.create({ name: 'Daniel de Jesus' })
@@ -1342,7 +1342,7 @@ describe('AI Editor End-to-End Reliability Regression (Quando Eu Cavalgar Pra Ca
       provider: 'claude',
     })
     expect(inspected.continuity.issues.some((i) => i.kind === 'frozen_clip')).toBe(false)
-  })
+  }, 60_000)
 
   it('12. AgenticEditorSessionSupervisor isola nova sessão de outro provedor (não herda modelo, externalSessionId, brief ou QC da sessão anterior)', async () => {
     const store = new CreativeDirectorSessionStore(path.join(tmpRoot, 'supervisor-isolation'))

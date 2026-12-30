@@ -1508,8 +1508,8 @@ export class EditorAiDirectorService {
       typeof input.maxToolCalls === 'number' && input.maxToolCalls > 0
         ? Math.floor(input.maxToolCalls)
         : isConsultationTurn
-          ? (isFreeProvider ? 12 : 16)
-          : (isFreeProvider ? 24 : 40)
+          ? (isFreeProvider ? 20 : 32)
+          : (isFreeProvider ? 60 : 120)
 
     const mcpSession = claudeUsesHttpApi
       ? null
@@ -1656,7 +1656,7 @@ export class EditorAiDirectorService {
 
     const timeoutMs = Math.max(
       30_000,
-      input.timeoutMs ?? (input.staged ? 25 : 15) * (providerUsed === 'claude' || providerUsed === 'antigravity' ? 2 : 1) * 60 * 1000,
+      input.timeoutMs ?? (input.staged ? 40 : 30) * (providerUsed === 'claude' || providerUsed === 'antigravity' ? 2 : 1) * 60 * 1000,
     )
 
     let tokenUsage: ProviderTokenUsage | null = null
@@ -1747,7 +1747,7 @@ export class EditorAiDirectorService {
             ...(mcpSession?.attached && mcpSession.mcpServers
               ? {
                   mcpServers: mcpSession.mcpServers,
-                  inactivityTimeoutMs: Math.min(timeoutMs, 12 * 60 * 1000),
+                  inactivityTimeoutMs: Math.min(timeoutMs, 25 * 60 * 1000),
                   maxWallClockMs: timeoutMs,
                   maxResumeAttempts: 1,
                 }
@@ -2126,7 +2126,7 @@ export class EditorAiDirectorService {
               ...(resolveAgenticContextScopes({ userText: [turn.userText, turn.stage.objective].filter(Boolean).join(' '), mode: 'execute' }).includes('visual_flow') ? ['visual_flow' as const] : []),
               ...(turn.stage.kind !== 'planning' ? ['review' as const] : []),
             ],
-            maxToolCalls: turn.stage.kind === 'planning' ? 24 : 40,
+            maxToolCalls: turn.stage.kind === 'planning' ? 32 : 120,
             staged: { briefing: turn.briefing, label: turn.label, readOnly: turn.readOnly, stage: turn.stage, ...(onCheckpoint ? {neuralAuditTurnId:ctx.turnId}: {}) },
           }),
       },
@@ -3419,7 +3419,7 @@ export class EditorAiDirectorService {
             consultationTurn: conversationMode === 'consult',
             uniqueServerName: providerUsed === 'antigravity',
             requireStdioBundle: !isFreeEditingDirectorProvider(providerUsed),
-            ...(isFreeEditingDirectorProvider(providerUsed) ? { maxToolCalls: 24 } : {}),
+            ...(isFreeEditingDirectorProvider(providerUsed) ? { maxToolCalls: 60 } : {}),
             editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => activeAudiovisualFormat },
           })
 

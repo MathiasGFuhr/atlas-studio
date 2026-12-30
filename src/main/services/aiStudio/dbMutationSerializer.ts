@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import * as dbModule from '../../db/database'
 import { logger } from '../logging/logger'
 
@@ -15,6 +16,7 @@ export interface DbMutationSerializerMetrics {
 }
 
 let mutationTail: Promise<void> = Promise.resolve()
+const insideSerializedMutation = new AsyncLocalStorage<boolean>()
 let serializedMutationsCount = 0
 let currentPendingMutations = 0
 let maxPendingMutationsObserved = 0
@@ -131,14 +133,7 @@ export function withSerializedDbMutation<T>(
   fn: () => T | Promise<T>,
   opts: { flush?: boolean | 'immediate' | 'required'; onFlushFailed?: () => void } = {},
 ): Promise<T> {
-  currentPendingMutations += 1
-  if (currentPendingMutations > maxPendingMutationsObserved) {
-    maxPendingMutationsObserved = currentPendingMutations
-  }
-
-  const run = async (): Promise<T> => {
-    serializedMutationsCount += 1
-    const result = await fn()
+  const applyFlush = () => {
     if (opts.flush === 'required') {
       cancelCoalescedFlush()
       flushesImmediate += 1
@@ -159,6 +154,27 @@ export function withSerializedDbMutation<T>(
     } else if (opts.flush !== false) {
       requestCoalescedFlush()
     }
+  }
+
+  // Reentrância segura na mesma cadeia assíncrona (evita deadlock quando um helper já chamado
+  // dentro de uma mutação serializada também encapsula sua escrita em withSerializedDbMutation).
+  if (insideSerializedMutation.getStore() === true) {
+    return (async () => {
+      const result = await fn()
+      applyFlush()
+      return result
+    })()
+  }
+
+  currentPendingMutations += 1
+  if (currentPendingMutations > maxPendingMutationsObserved) {
+    maxPendingMutationsObserved = currentPendingMutations
+  }
+
+  const run = async (): Promise<T> => {
+    serializedMutationsCount += 1
+    const result = await insideSerializedMutation.run(true, () => fn())
+    applyFlush()
     return result
   }
 

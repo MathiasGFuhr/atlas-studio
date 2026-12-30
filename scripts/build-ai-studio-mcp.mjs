@@ -9,6 +9,7 @@ const rootDir = process.cwd()
 const outDir = path.join(rootDir, 'dist-electron')
 fs.mkdirSync(outDir, { recursive: true })
 const outfile = path.join(outDir, 'atlas-ai-studio-mcp.mjs')
+const runtimeOutfile = path.join(outDir, 'atlas-ai-studio-mcp-runtime.mjs')
 
 const electronStandaloneShimPlugin = {
   name: 'electron-standalone-shim',
@@ -82,12 +83,23 @@ const electronStandaloneShimPlugin = {
 }
 
 await esbuild.build({
-  entryPoints: [path.join(rootDir, 'src/main/services/aiStudio/mcp/cli.ts')],
+  entryPoints: [path.join(rootDir, 'src/main/services/aiStudio/mcp/cliEntry.ts')],
   bundle: true,
   platform: 'node',
   target: 'node20',
   format: 'esm',
   outfile,
+  sourcemap: false,
+  logLevel: 'info',
+})
+
+await esbuild.build({
+  entryPoints: [path.join(rootDir, 'src/main/services/aiStudio/mcp/cli.ts')],
+  bundle: true,
+  platform: 'node',
+  target: 'node20',
+  format: 'esm',
+  outfile: runtimeOutfile,
   plugins: [electronStandaloneShimPlugin],
   external: ['sql.js', 'ffmpeg-static'],
   banner: {
@@ -134,4 +146,4 @@ await esbuild.build({
   logLevel: 'info',
 })
 
-console.log(`Built standalone MCP Stdio server: ${outfile}`)
+console.log(`Built lightweight MCP Stdio entry (${outfile}) + standalone runtime (${runtimeOutfile})`)

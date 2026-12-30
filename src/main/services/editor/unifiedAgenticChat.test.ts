@@ -316,7 +316,7 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(t2.mode).toBe('consult')
     expect(t2.timelineMutated).toBe(false)
     expect(state.mcpSessionOpts.at(-1)?.consultationTurn).toBe(false)
-    expect(state.mcpSessionOpts.at(-1)?.maxToolCalls).toBe(40)
+    expect(state.mcpSessionOpts.at(-1)?.maxToolCalls).toBe(120)
 
     // Turno 3: pedir 3 ideias → consulta natural sem disparar edição.
     const t3 = await service.sendChatMessage({ projectId: 'ed-unified-1', provider: 'claude', userText: 'Me dê três ideias de abertura.' })
@@ -341,7 +341,7 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(t5.timelineMutated).toBe(true)
     expect(t5.intent).toBe('creative_resource')
     expect(state.mcpSessionOpts.at(-1)?.consultationTurn).toBe(false)
-    expect(state.mcpSessionOpts.at(-1)?.maxToolCalls).toBe(40)
+    expect(state.mcpSessionOpts.at(-1)?.maxToolCalls).toBe(120)
     expect(state.mcpSessionOpts.at(-1)?.maxConsecutiveIdenticalCalls).toBe(4)
     expect(t5.toolsInvoked?.map((t) => t.toolName)).toEqual(['execute_creative_code', 'timeline_apply_patch'])
     expect(capturedPrompts.at(-1)).toContain('Gostei da segunda.')
@@ -370,7 +370,7 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(continuation.mode).toBe('consult')
     expect(continuation.timelineMutated).toBe(true)
     expect(service.getConversation('ed-unified-1').messages.at(-1)?.mode).toBe('execute')
-    expect(state.mcpSessionOpts.at(-1)).toMatchObject({ consultationTurn: false, interactiveChat: true, maxToolCalls: 40 })
+    expect(state.mcpSessionOpts.at(-1)).toMatchObject({ consultationTurn: false, interactiveChat: true, maxToolCalls: 120 })
     expect(capturedPrompts.at(-1)).toContain('EDIÇÃO CONVERSACIONAL COM APLICAÇÃO DIRETA')
     expect(capturedPrompts.at(-1)).toContain('timeline_apply_patch')
 
@@ -550,7 +550,7 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(completeChatWithFailover).toHaveBeenCalledTimes(2)
   })
 
-  it('configura supervisão de inatividade, teto de 30 min e retomada automática ao usar Antigravity com MCP no Editor', async () => {
+  it('configura supervisão de inatividade ampliada (25 min), teto de 60 min e retomada automática ao usar Antigravity com MCP no Editor', async () => {
     const project = seedProject()
     const capturedOpts: Array<{
       timeoutMs?: number
@@ -603,9 +603,9 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(res.ok).toBe(true)
     expect(res.providerUsed).toBe('antigravity')
     expect(capturedOpts).toHaveLength(1)
-    expect(capturedOpts[0]?.timeoutMs).toBe(30 * 60 * 1000)
-    expect(capturedOpts[0]?.inactivityTimeoutMs).toBe(12 * 60 * 1000)
-    expect(capturedOpts[0]?.maxWallClockMs).toBe(30 * 60 * 1000)
+    expect(capturedOpts[0]?.timeoutMs).toBe(60 * 60 * 1000)
+    expect(capturedOpts[0]?.inactivityTimeoutMs).toBe(25 * 60 * 1000)
+    expect(capturedOpts[0]?.maxWallClockMs).toBe(60 * 60 * 1000)
     expect(capturedOpts[0]?.maxResumeAttempts).toBe(1)
     expect(capturedOpts[0]?.mcpServers).toBeTruthy()
   })

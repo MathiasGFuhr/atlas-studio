@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Bot,
   CheckCircle2,
   Code2,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react'
 import {
   DEFAULT_REMOTION_STARTER_TSX,
+  REMOTION_RENDER_LIMITS,
   type RemotionCompositionDetail,
   type RemotionCompositionSummary,
 } from '@shared/creativeRuntime/remotion'
@@ -23,13 +25,50 @@ import type { EditorAsset, EditorTimeline } from '@shared/editor/types'
 import { getAtlasApi } from '../../lib/api'
 import { cn } from '../../lib/utils'
 
+export interface RemotionAiPromptDraft {
+  text: string
+  replaceExisting?: boolean
+}
+
+export const DEFAULT_REMOTION_ASK_AI_PROMPT =
+  'Crie uma edição cinematográfica usando Remotion (render_remotion_video) com os clipes reais, a letra e as batidas deste projeto: '
+
+export const REMOTION_QUICK_PROMPTS: ReadonlyArray<{
+  id: string
+  title: string
+  subtitle: string
+  prompt: string
+}> = [
+  {
+    id: 'full_clip',
+    title: 'Clipe completo + Remotion',
+    subtitle: 'Montagem na batida, abertura, refrão cinético e créditos',
+    prompt:
+      'Assuma a direção de arte e edição completa deste projeto combinando timeline nativa + Remotion (render_remotion_video) em nível cinematográfico. Inspecione primeiro a timeline, os clipes disponíveis, a letra/legendas e o mapa de batidas. Melhore cortes, ritmo e cor preservando 100% o áudio master e o LipSync dos trechos cantados; crie abertura transparente autoral, impacto visual no refrão (tipografia cinética reagindo às batidas ou split-screen com clipes reais do projeto via mediaBindings) e encerramento elegante. Renderize em alta qualidade e já posicione tudo na timeline.',
+  },
+  {
+    id: 'high_impact_sequence',
+    title: 'Sequência insana no Remotion',
+    subtitle: 'Split-screen, motion blur e letra cinética com os clipes',
+    prompt:
+      'Crie uma sequência de vídeo de altíssimo impacto no Remotion (render_remotion_video) usando os clipes reais deste projeto (mediaBindings), a letra (props.atlas.captions) e as batidas (props.atlas.beats). Combine cortes rítmicos no BPM, split-screen dinâmico, @remotion/motion-blur, transições fluidas e tipografia cinética integrada à cena sem caixas chapadas. Renderize em alta qualidade, importe na biblioteca e posicione na timeline respeitando o áudio master.',
+  },
+  {
+    id: 'three_concepts',
+    title: 'Propor 3 conceitos visuais',
+    subtitle: 'A IA analisa música e clipes e sugere 3 direções antes de renderizar',
+    prompt:
+      'Analise a música, a letra, as batidas e os clipes deste projeto. Quero uma edição de alto nível usando Remotion (render_remotion_video) junto com a timeline. Antes de renderizar, me proponha 3 conceitos visuais bem diferentes detalhando quais composições Remotion você criaria e em quais momentos da música cada uma entra. Assim que eu escolher, você executa tudo.',
+  },
+]
+
 interface Props {
   projectId: string
   timeline: EditorTimeline
   assets: EditorAsset[]
   onInsertAsset: (asset: EditorAsset) => void
   onRefreshProjectAssets: () => Promise<EditorAsset[]>
-  onOpenAiDirector: () => void
+  onOpenAiDirector: (draft?: RemotionAiPromptDraft) => void
   onToast: (message: string, tone?: 'default' | 'success' | 'error') => void
 }
 
@@ -246,7 +285,7 @@ export function RemotionLibraryPanel({
         width: dims.width,
         height: dims.height,
         fps: timeline.fps || 24,
-        durationSec: Math.max(0.5, Math.min(120, Number(draft.durationSec) || 4)),
+        durationSec: Math.max(0.5, Math.min(REMOTION_RENDER_LIMITS.maxDurationSec, Number(draft.durationSec) || 4)),
         transparentBackground: draft.transparentBackground,
         compositionRole: draft.transparentBackground ? 'title_overlay' : 'full_frame',
         outputFormat: draft.transparentBackground ? 'webm_vp9_alpha' : 'mp4_h264',
@@ -363,7 +402,7 @@ export function RemotionLibraryPanel({
                 <input
                   type="number"
                   min={0.5}
-                  max={120}
+                  max={REMOTION_RENDER_LIMITS.maxDurationSec}
                   step={0.5}
                   value={draft.durationSec}
                   onChange={(e) => setDraft({ ...draft, durationSec: Number(e.target.value) })}
@@ -542,8 +581,14 @@ export function RemotionLibraryPanel({
         <div className="mt-3 grid grid-cols-2 gap-1.5">
           <button
             type="button"
-            onClick={onOpenAiDirector}
-            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-accent px-2.5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover"
+            data-testid="remotion-ask-ai-button"
+            onClick={() =>
+              onOpenAiDirector({
+                text: DEFAULT_REMOTION_ASK_AI_PROMPT,
+                replaceExisting: false,
+              })
+            }
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-accent px-2.5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
           >
             <Bot className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">Pedir à IA</span>
@@ -552,7 +597,7 @@ export function RemotionLibraryPanel({
             type="button"
             disabled={!isRuntimeReady}
             onClick={handleCreateStarter}
-            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-elevated px-2.5 text-xs font-medium text-text transition-colors hover:bg-hover disabled:cursor-default disabled:opacity-45"
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-elevated px-2.5 text-xs font-medium text-text transition-colors hover:bg-hover disabled:cursor-default disabled:opacity-45 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
           >
             <Plus className="h-3.5 w-3.5 shrink-0 text-muted" />
             <span className="truncate">Novo TSX</span>
@@ -568,13 +613,39 @@ export function RemotionLibraryPanel({
             Carregando composições…
           </div>
         ) : compositions.length === 0 ? (
-          <div className="rounded-xl bg-card p-4 text-xs leading-relaxed text-muted">
-            <p className="font-semibold text-text">Nenhuma composição Remotion neste projeto</p>
-            <p className="mt-1.5">
-              Peça no chat da IA para editar trechos, criar aberturas, legendas cinéticas, split-screen ou
-              transições com Remotion usando os clipes e a música deste projeto. Cada versão renderizada fica
-              salva e editável aqui.
-            </p>
+          <div className="space-y-3">
+            <div className="rounded-xl bg-card p-4 text-xs leading-relaxed text-muted">
+              <p className="font-semibold text-text">Nenhuma composição Remotion neste projeto</p>
+              <p className="mt-1.5">
+                Escolha um ponto de partida abaixo ou clique em <strong className="font-medium text-text">Pedir à IA</strong>{' '}
+                para abrir o chat já pronto com os clipes, a letra e as batidas deste projeto. Cada versão renderizada fica
+                salva e editável aqui.
+              </p>
+            </div>
+
+            <div className="space-y-1.5" data-testid="remotion-quick-prompts">
+              <p className="px-0.5 text-xs font-medium text-muted">Começar rápido com a IA</p>
+              {REMOTION_QUICK_PROMPTS.map((starter) => (
+                <button
+                  key={starter.id}
+                  type="button"
+                  data-testid={`remotion-starter-${starter.id}`}
+                  onClick={() =>
+                    onOpenAiDirector({
+                      text: starter.prompt,
+                      replaceExisting: true,
+                    })
+                  }
+                  className="group flex w-full items-start justify-between gap-2 rounded-xl border border-border-soft bg-card px-3 py-2.5 text-left transition-colors hover:border-border hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-text">{starter.title}</p>
+                    <p className="mt-0.5 text-xs leading-snug text-muted">{starter.subtitle}</p>
+                  </div>
+                  <ArrowRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-text" />
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
           <div className="space-y-2.5">

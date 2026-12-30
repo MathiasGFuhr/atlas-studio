@@ -255,6 +255,29 @@ function acquireDbOwnerLockOrThrow(
  *    impedindo falsificação de `ownerUserId` e acesso cruzado entre usuários.
  */
 /**
+ * Ferramentas locais de longa duração (renders headless Remotion/Chromium/Blender, downloads/probes
+ * de mídia e workers Python/GPU) que NÃO devem segurar o mutex global `withSerializedDbMutation`
+ * durante segundos/minutos; suas micro-escritas no SQLite (ex.: UniversalAssetBridgeService) são
+ * serializadas pontualmente.
+ */
+const LONG_NON_BLOCKING_LOCAL_TOOLS = new Set([
+  'render_remotion_video',
+  'execute_creative_code',
+  'render_blender_scene',
+  'stock_acquire_and_import',
+  'expansion_reconcile_and_import',
+  'recommend_and_prepare_typography',
+  'import_external_asset',
+  'atlas_flow_import',
+  'atlas_flow_download',
+  'prepare_dependency',
+  'segment_video',
+  'estimate_depth',
+  'upscale_media',
+  'interpolate_video',
+])
+
+/**
  * Dentro do Electron, o flush síncrono após cada ferramenta de escrita congelava a interface a cada
  * escrita dos agentes: lá usa o group commit assíncrono (o fechamento do broker grava na hora).
  * O broker avulso (CLI) mantém a gravação imediata.
@@ -601,12 +624,14 @@ export async function startAtlasCentralBroker(
           toolCallCountByToken.set(token, currentCalls + 1)
         }
 
-        const isMetaOrReadOnly =
+        const isProtocolMeta =
           rpcReq?.method === 'initialize' ||
           rpcReq?.method === 'ping' ||
-          rpcReq?.method === 'tools/list' ||
-          Boolean(toolDesc?.readOnly)
-        const isLongExternalOperation = Boolean(toolDesc?.paidExternal)
+          rpcReq?.method === 'tools/list'
+        const isMetaOrReadOnly = isProtocolMeta || Boolean(toolDesc?.readOnly)
+        const isLongExternalOperation =
+          Boolean(toolDesc?.paidExternal) ||
+          (Boolean(calledToolName) && LONG_NON_BLOCKING_LOCAL_TOOLS.has(calledToolName))
 
         const scopedMcp = new AtlasMcpStdioServer(executor, {
           authContext,
@@ -652,10 +677,13 @@ export async function startAtlasCentralBroker(
         settleNeuralEffect=observeNeuralBrokerAdmission(neuralLock?.editorProjectId ?? policy?.editorDirectionContext?.editorProjectId??'',grant.authenticatedUserId,token,calledToolName,isLongExternalOperation,policy?.neuralAuditTurnId)
         let rpcRes: JsonRpcResponse | null
         if (isMetaOrReadOnly) {
-          // Leituras e metadados NUNCA aguardam gerações externas de 360s;
-          // apenas respeitam eventuais micro-transações de escrita em voo (< 5ms)
+          // Handshakes de protocolo (`initialize`, `ping`, `tools/list`) não tocam o SQLite e NUNCA
+          // devem aguardar fila de escrita ou flush síncrono (evita `context deadline exceeded` no boot MCP).
+          // Leituras reais (`readOnly`) drenam apenas micro-transações pendentes em voo.
           concurrentReadOperations += 1
-          await drainPendingDbMutations()
+          if (!isProtocolMeta) {
+            await drainPendingDbMutations()
+          }
           rpcRes = await scopedMcp.handleMessage(rpcReq)
           if (
             rpcReq?.method === 'tools/list' &&
@@ -959,6 +987,19 @@ export async function stopElectronInProcessCentralBroker(): Promise<void> {
   await current.close()
 }
 
+const DEFAULT_BROKER_RPC_TIMEOUT_MS = 360_000
+const LONG_RENDER_BROKER_RPC_TIMEOUT_MS = 1_500_000
+
+function resolveBrokerRpcTimeoutMs(request: JsonRpcRequest, explicitTimeoutMs?: number): number {
+  if (typeof explicitTimeoutMs === 'number' && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
+    return explicitTimeoutMs
+  }
+  if (request.method === 'tools/call' && request.params?.name === 'render_remotion_video') {
+    return LONG_RENDER_BROKER_RPC_TIMEOUT_MS
+  }
+  return DEFAULT_BROKER_RPC_TIMEOUT_MS
+}
+
 export async function forwardRpcToCentralBroker(input: {
   brokerUrl: string
   brokerToken: string
@@ -966,6 +1007,7 @@ export async function forwardRpcToCentralBroker(input: {
   timeoutMs?: number
 }): Promise<JsonRpcResponse> {
   const payloadStr = JSON.stringify(input.request)
+  const effectiveTimeoutMs = resolveBrokerRpcTimeoutMs(input.request, input.timeoutMs)
   const isIpc = input.brokerUrl.startsWith('ipc:')
 
   if (isIpc) {
@@ -981,7 +1023,7 @@ export async function forwardRpcToCentralBroker(input: {
             'Content-Length': Buffer.byteLength(payloadStr, 'utf8'),
             Authorization: `Bearer ${input.brokerToken}`,
           },
-          timeout: input.timeoutMs ?? 360_000,
+          timeout: effectiveTimeoutMs,
         },
         (res) => {
           const chunks: Buffer[] = []
@@ -1005,7 +1047,7 @@ export async function forwardRpcToCentralBroker(input: {
   }
 
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 360_000)
+  const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs)
   try {
     const res = await fetch(input.brokerUrl, {
       method: 'POST',

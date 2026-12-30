@@ -254,12 +254,12 @@ describe('Edição do clipe inteiro em etapas', () => {
 
     expect(end.phase).toBe('completed')
     expect(state.sessions.map((s) => [s.consultationTurn, s.maxToolCalls])).toEqual([
-      [true, 24],
-      [false, 40],
-      [false, 40],
-      [false, 40],
-      [false, 40],
-      [false, 40],
+      [true, 32],
+      [false, 120],
+      [false, 120],
+      [false, 120],
+      [false, 120],
+      [false, 120],
     ])
     expect(state.sessions.every(s=>s.neuralAuditTurnId===undefined)).toBe(true)
     expect(state.sessions[0]!.exposedTools).not.toContain('timeline_apply_patch')
