@@ -197,7 +197,7 @@ async function main() {
     // Thumbs e capas têm botões próprios: as capas em geração não travam as thumbs, nem o contrário.
     const setArt=kind=>evaluate(`(()=>{
       const art=n=>({id:'art-'+n,kind:${JSON.stringify(kind)},model:${JSON.stringify(kind)}==='cover'?['portrait','scene','symbol'][n]:undefined,group:'g',concept:'Conceito '+n,lettering:'FICA AQUI',typography:'t',palette:'p',flowSceneId:'s'+n,status:'running',createdAt:'2026-12-28T10:00:00.000Z',previewUrl:null})
-      window.testRelease={projectId:'music-1',songName:'O Céu Não Atrasou',artistName:'Daniel de Jesus',hasLyrics:true,profile:null,genres:['Gospel'],lyricsSource:{origin:'official',source:'letra cadastrada no projeto'},learning:{approved:[],rejected:[],results:[],resultsNote:null},stage:null,stageKind:null,research:null,texts:null,links:[],references:[{path:'D:/a.png',name:'Foto oficial',url:null,source:'artist'}],art:[0,1,2].map(art)};
+      window.testRelease={projectId:'music-1',songName:'O Céu Não Atrasou',artistName:'Daniel de Jesus',hasLyrics:true,profile:null,genres:['Gospel'],lyricsSource:{origin:'official',source:'letra cadastrada no projeto'},learning:{approved:[],rejected:[],results:[],resultsNote:null},stage:null,stageKind:null,research:null,texts:null,links:[],references:[{path:'D:/a.png',name:'Foto oficial',url:null,source:'artist'}],thumbReferences:[{path:'D:/look.png',name:'Look do cantor',url:null,source:'clip',role:'singer'}],art:[0,1,2].map(art)};
       window.testArtRequests=[];return true
     })()`)
     const button=text=>`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(text)})`
@@ -235,7 +235,7 @@ async function main() {
       ]};return true
     })()`)
     await openTab('publication')
-    for(const text of ['Texto: “EU DECLARO PAZ”. Fotografia tirada do clipe, sem uso do Flow.','Sem texto. Fotografia nova, feita no Flow.','A revisão não aprovou esta thumb: O rosto não é o da ficha.','Compondo e revisando','Cinematográfica.'])await waitFor(`document.body.textContent.includes(${JSON.stringify(text)})`)
+    for(const text of ['Manchete: “EU DECLARO PAZ”. Fotografia tirada do clipe, sem uso do Flow.','Sem manchete. Fotografia nova, feita no Flow.','A revisão não aprovou esta thumb: O rosto não é o da ficha.','Compondo e revisando','Cinematográfica.'])await waitFor(`document.body.textContent.includes(${JSON.stringify(text)})`)
     assert.equal(await evaluate(`${button('Usar como principal')}!==undefined&&${button('Usar mesmo assim')}!==undefined`),true)
     if(process.env.ATLAS_HUB_SCREENSHOTS){
       await evaluate(`${button('Usar mesmo assim')}.scrollIntoView({block:'center'});true`)
@@ -255,7 +255,7 @@ async function main() {
           ],
           description:'Descrição',tags:'gospel',provider:'Codex',memoriesUsed:0,generatedAt:'2026-12-29T10:00:00.000Z',
         },
-        links:[],references:[],art:[],
+        links:[],references:[],thumbReferences:[],art:[],
       };
       return true
     })()`)
@@ -293,12 +293,12 @@ async function main() {
           examples:[{title:'Helvegen',channel:'Wardruna',url:'https://www.youtube.com/watch?v=aaaaaaaaaaa',why:'Nome curto e enigmático.',views:51200000,perDay:12000,channelRatio:2.4,likes:900000,publishedAt:'2014-01-01',fit:'same',fitReason:'folk nórdico com percussão ritual.'}],
           rejected:[{title:'Hard Times',channel:'Paramore',url:'https://www.youtube.com/watch?v=bbbbbbbbbbb',reason:'É de indie rock, outro público.'}]},
         texts:{titles:[
-          {strategy:'identity',title:'I Crossed This With a Child on My Back | Yrsa Hald',angle:'Autoridade',reason:'Verso da própria letra.',translation:'Atravessei isto com uma criança nas costas',review},
+          {strategy:'identity',title:'I Crossed This With a Child on My Back | Yrsa Hald',angle:'Autoridade',reason:'Verso da própria letra.',translation:'Atravessei isto com uma criança nas costas',review,appeal:{click:7,takeaway:'Mãe remando com o filho nas costas'}},
           {strategy:'balance',title:'Shut Up and Row! | Yrsa Hald – Viking Rowing Anthem',angle:'Comando',reason:'Ordem clara e gênero.',translation:'Cale a boca e reme!',review}],
           recommended:{title:'Shut Up and Row! | Yrsa Hald – Viking Rowing Anthem',reason:'Une a voz de comando dela ao termo que o público busca.'},
           descriptionTitle:'Shut Up and Row! | Yrsa Hald – Viking Rowing Anthem',descriptionReview:{approved:false,problems:['O segundo parágrafo cita um lugar que não está na letra.']},limitations:['Só 2 de 5 títulos passaram na revisão. Os demais foram reprovados, e não preenchidos com opções fracas.'],
           description:'Descrição',tags:'nordic folk, viking folk',language:'en',provider:'Codex',memoriesUsed:0,generatedAt:'2026-12-29T10:00:00.000Z'},
-        links:[],references:[],art:[],
+        links:[],references:[],thumbReferences:[],art:[],
       };return true
     })()`)
     await openTab('files')
@@ -308,7 +308,7 @@ async function main() {
     const has=text=>evaluate(`document.body.textContent.includes(${JSON.stringify(text)})`)
     // Sem escolha do usuário, já vem marcado o recomendado, não o primeiro da lista.
     assert.equal(await checkedIndex(),1)
-    for(const text of ['Perfil musical: Nordic Folk / Viking Folk (dedução da IA)','Letra recuperada de legendas do Atlas Preview','Recomendado','Identidade artística','Nota editorial 8,4 de 10, sem o nome da faixa','não previsão de cliques','a música continua se chamando “Finish the Song”','O segundo parágrafo cita um lugar','Só 2 de 5 títulos','Recusados por serem de outro público','51,2 mi visualizações','2,4x o ritmo diário típico do canal','YouTube Analytics'])assert.equal(await has(text),true,text)
+    for(const text of ['Perfil musical: Nordic Folk / Viking Folk (dedução da IA)','Letra recuperada de legendas do Atlas Preview','Recomendado','Frase de peso','Quem lê só o título imagina: Mãe remando com o filho nas costas','Nota editorial 8,4 de 10, sem o nome da faixa','não previsão de cliques','a música continua se chamando “Finish the Song”','O segundo parágrafo cita um lugar','Só 2 de 5 títulos','Recusados por serem de outro público','51,2 mi visualizações','2,4x o ritmo diário típico do canal','YouTube Analytics'])assert.equal(await has(text),true,text)
     assert.equal(await has('A descrição foi escrita para'),false)
     await evaluate(`document.querySelectorAll("input[type=radio][name='release-title-music-1']")[0].click(); true`)
     await waitFor('document.body.textContent.includes("A descrição foi escrita para “Shut Up and Row!")')

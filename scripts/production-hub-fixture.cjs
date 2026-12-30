@@ -66,7 +66,7 @@ window.atlas = {
       }
       return structuredClone(snapshot)
     },
-    releaseGet:async(id)=>structuredClone(window.testRelease??{projectId:id,songName:project.name,artistName:'Daniel de Jesus',hasLyrics:Boolean(project.songLyrics.trim()),profile:null,genres:[],lyricsSource:project.songLyrics.trim()?{origin:'official',source:'letra cadastrada no projeto'}:null,learning:{approved:[],rejected:[],results:[],resultsNote:null},stage:null,stageKind:null,research:null,texts:null,links:[],references:[],art:[]}),
+    releaseGet:async(id)=>structuredClone(window.testRelease??{projectId:id,songName:project.name,artistName:'Daniel de Jesus',hasLyrics:Boolean(project.songLyrics.trim()),profile:null,genres:[],lyricsSource:project.songLyrics.trim()?{origin:'official',source:'letra cadastrada no projeto'}:null,learning:{approved:[],rejected:[],results:[],resultsNote:null},stage:null,stageKind:null,research:null,texts:null,links:[],references:[],thumbReferences:[],art:[]}),
     releaseSelectTitle:async(_id,title)=>{
       (window.testSelectedTitles??=[]).push(title)
       if(window.testRelease?.texts)window.testRelease.texts.selectedTitle=title
