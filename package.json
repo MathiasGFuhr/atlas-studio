@@ -163,6 +163,13 @@
         ]
       },
       {
+        "from": "resources/creative-runtime",
+        "to": "creative-runtime",
+        "filter": [
+          "*.py"
+        ]
+      },
+      {
         "from": "extensions/atlas-flow-lipsync/dist",
         "to": "flow-extension"
       }

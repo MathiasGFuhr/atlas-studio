@@ -14,7 +14,7 @@ import { CreativeCodeLabRuntimeService } from './CreativeCodeLabRuntimeService'
 import { UniversalAssetBridgeService } from './UniversalAssetBridgeService'
 import { FfmpegCompositionEngine } from './FfmpegCompositionEngine'
 import { MotionCompositionEngine } from './MotionCompositionEngine'
-import { VisionAndMusicWorkerService } from './VisionAndMusicWorkerService'
+import { VisionAndMusicWorkerService, resolveCreativeWorkerScript } from './VisionAndMusicWorkerService'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix: string): string {
@@ -97,6 +97,32 @@ describe('Fases 8 e 9 — Dynamic MCP Manager, Agent Tools, Creative Code Lab e 
     expect(ext.listDescriptors().length).toBeGreaterThanOrEqual(16)
     const discover = await ext.execute('discover_tools', { capability: 'alpha' })
     expect(discover.status).toBe('ok')
+
+    // get_tool_capabilities também resolve IDs retornados por creative_discover_capabilities
+    for (const toolkitId of [
+      'atlas.timeline.native_editor',
+      'atlas.composition.creative_code_lab',
+      'atlas.music.acoustic_intelligence',
+    ]) {
+      const cap = await ext.execute('get_tool_capabilities', { resourceId: toolkitId })
+      expect(cap.status).toBe('ok')
+      expect((cap.data as { id?: string } | undefined)?.id).toBe(toolkitId)
+    }
+
+    // Garante que resources/creative-runtime (vision_worker.py / neural_worker.py) está no empacotamento extraResources e acessível fora de app.asar
+    const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')) as {
+      build?: { extraResources?: Array<{ from?: string; to?: string }> }
+    }
+    expect(
+      pkg.build?.extraResources?.some(
+        (entry) => entry.from === 'resources/creative-runtime' && entry.to === 'creative-runtime',
+      ),
+    ).toBe(true)
+    for (const scriptName of ['vision_worker.py', 'neural_worker.py']) {
+      const resolved = resolveCreativeWorkerScript(scriptName)
+      expect(resolved.toLowerCase()).not.toContain('app.asar')
+      expect(fs.existsSync(resolved)).toBe(true)
+    }
   })
 
   it('executa composição no Creative Code Lab, salva receita opcional não-obrigatória e importa via Asset Bridge (10 passos) na timeline nativa preservando camadas', async () => {

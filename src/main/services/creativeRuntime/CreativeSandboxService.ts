@@ -86,6 +86,11 @@ export class CreativeSandboxService {
       }
     }
 
+    const packagedCreativeRuntimeDir =
+      typeof process.resourcesPath === 'string' && process.resourcesPath.trim()
+        ? path.join(path.resolve(process.resourcesPath), 'creative-runtime')
+        : null
+
     const allowedReadRoots = [
       workspaceDir,
       paths.envsDir,
@@ -94,6 +99,7 @@ export class CreativeSandboxService {
       paths.cacheDir,
       paths.toolsDir,
       path.join(atlasRepoRoot, 'resources', 'creative-runtime'),
+      ...(packagedCreativeRuntimeDir ? [packagedCreativeRuntimeDir] : []),
       ...(opts.authorizedProjectMediaRoots ?? []).map((r) => path.resolve(r)),
     ]
 

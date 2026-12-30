@@ -29,7 +29,11 @@ import { inspectPublicVimeoReference, searchPublicVimeoReferences } from '../cre
 import { CinematographicResearchService } from '../creativeEngine/CinematographicResearchService'
 import type { StockMediaCandidate, StockSourceId } from '../../../shared/creativeEngine/stockAndResearch'
 import { sanitizeStockSecretFromText } from '../../../shared/creativeEngine/stockMediaConfig'
-import type { CreativeMcpExtensionProvider } from '../creativeEngine/CreativeToolkitService'
+import {
+  defaultCreativeToolkitService,
+  type CreativeMcpExtensionProvider,
+  type CreativeToolkitService,
+} from '../creativeEngine/CreativeToolkitService'
 import {
   defaultCinematicExpansionOrchestrator,
   type CinematicExpansionOrchestrator,
@@ -726,6 +730,7 @@ const HANDLED_NAMES = new Set(CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS.map((d) => d
 
 export function createCreativeRuntimeMcpExtension(deps: {
   runtimeService?: CreativeRuntimeService
+  toolkitService?: CreativeToolkitService
   dependencyManager?: DependencyManagerService
   visionWorker?: VisionAndMusicWorkerService
   neuralWorker?: NeuralMediaWorkerService
@@ -743,6 +748,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
   runtimeHomeOverride?: string | null
 } = {}): CreativeMcpExtensionProvider {
   const runtimeService = deps.runtimeService ?? defaultCreativeRuntimeService
+  const toolkitService = deps.toolkitService ?? defaultCreativeToolkitService
   const dependencyManager = deps.dependencyManager ?? defaultDependencyManagerService
   const visionWorker = deps.visionWorker ?? defaultVisionAndMusicWorkerService
   const neuralWorker = deps.neuralWorker ?? defaultNeuralMediaWorkerService
@@ -839,10 +845,21 @@ export function createCreativeRuntimeMcpExtension(deps: {
               runtimeHomeOverride: homeOverride,
               skipExternalProbes: true,
             })
-            if (!manifest) {
-              return { status: 'fatal_error', requestId, error: { code: 'RESOURCE_NOT_FOUND', message: `Recurso não encontrado: ${id}` } }
+            if (manifest) {
+              return { status: 'ok', requestId, data: manifest }
             }
-            return { status: 'ok', requestId, data: manifest }
+            const toolkitTool = toolkitService.registry.discover().find((tool) => tool.id === id)
+            if (toolkitTool) {
+              return { status: 'ok', requestId, data: toolkitTool }
+            }
+            return {
+              status: 'fatal_error',
+              requestId,
+              error: {
+                code: 'RESOURCE_NOT_FOUND',
+                message: `Recurso não encontrado: ${id}. Use discover_tools ou creative_discover_capabilities para consultar os IDs disponíveis.`,
+              },
+            }
           }
 
           case 'prepare_dependency': {

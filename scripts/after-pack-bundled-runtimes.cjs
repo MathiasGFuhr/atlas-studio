@@ -47,6 +47,8 @@ module.exports = async function afterPackBundledRuntimes(context) {
     path.join(resourcesDir, 'flowpilot', 'dist', 'cli', 'index.js'),
     path.join(resourcesDir, 'flowpilot', 'node_modules', 'playwright-core', 'package.json'),
     path.join(resourcesDir, 'ai-models', 'service.mjs'),
+    path.join(resourcesDir, 'creative-runtime', 'vision_worker.py'),
+    path.join(resourcesDir, 'creative-runtime', 'neural_worker.py'),
     ...(context.electronPlatformName === 'win32'
       ? [
           path.join(resourcesDir, 'ffmpeg.exe'),

@@ -117,16 +117,26 @@ export interface AdvancedMusicAnalysisResult {
 }
 
 export function resolveCreativeWorkerScript(scriptFileName: string): string {
+  const resourcesPath = typeof process.resourcesPath === 'string' ? process.resourcesPath.trim() : ''
+  const appPath = typeof app?.getAppPath === 'function' ? String(app.getAppPath() ?? '').trim() : ''
+  const isAsarAppPath = /app\.asar$/i.test(appPath)
   const candidates = [
-    ...(app?.isPackaged
-      ? [path.join(process.resourcesPath ?? '', 'creative-runtime', scriptFileName)]
+    ...(app?.isPackaged && resourcesPath
+      ? [path.join(resourcesPath, 'creative-runtime', scriptFileName)]
+      : []),
+    ...(isAsarAppPath
+      ? [path.join(path.dirname(appPath), 'creative-runtime', scriptFileName)]
       : []),
     path.join(process.cwd(), 'resources', 'creative-runtime', scriptFileName),
-    ...(typeof app?.getAppPath === 'function'
-      ? [path.join(app.getAppPath(), 'resources', 'creative-runtime', scriptFileName)]
+    ...(appPath && !isAsarAppPath
+      ? [path.join(appPath, 'resources', 'creative-runtime', scriptFileName)]
+      : []),
+    ...(resourcesPath && !app?.isPackaged
+      ? [path.join(resourcesPath, 'creative-runtime', scriptFileName)]
       : []),
   ]
-  return candidates.find((c) => fs.existsSync(c)) ?? candidates[candidates.length - 1]!
+  const unique = Array.from(new Set(candidates))
+  return unique.find((c) => fs.existsSync(c)) ?? unique[0]!
 }
 
 export class VisionAndMusicWorkerService {
