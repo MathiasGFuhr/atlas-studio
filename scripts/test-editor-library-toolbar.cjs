@@ -92,9 +92,9 @@ async function run() {
       for(let n=0;n<100;n++) { if(await evaluate(code)) return; await sleep(50) }
       throw new Error('Timed out: '+code)
     }
-    await waitFor('document.querySelectorAll("[data-testid=editor-library-toolbar] button").length===10')
+    await waitFor('document.querySelectorAll("[data-testid=editor-library-toolbar] button").length===11')
     await evaluate('document.fonts.ready.then(()=>true)')
-    const expected=['Mídia','Editar IA','Áudio','Texto','Efeitos','Transições','Animação','Legendas','Lipsync','Marca']
+    const expected=['Mídia','Editar IA','Remotion','Áudio','Texto','Efeitos','Transições','Animação','Legendas','Lipsync','Marca']
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("[data-testid=editor-library-toolbar] button")).map(el=>el.querySelector("span.whitespace-nowrap").textContent)'),expected)
 
     const checks=[]
