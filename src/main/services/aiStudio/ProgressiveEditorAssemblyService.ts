@@ -37,6 +37,7 @@ import {
   attachDefaultArtistWatermarkIfAbsent,
   ensureArtistSignatureWatermarkAsset,
 } from '../editor/artistWatermarkGenerator'
+import { reserveWatermarkDesign } from '../editor/videoWatermark'
 import {
   attachClosingCreditsOverlayClip,
   buildDefaultFinalMessage,
@@ -1491,9 +1492,11 @@ export class ProgressiveEditorAssemblyService {
       const wmRes = await ensureArtistSignatureWatermarkAsset({
         editorProjectId,
         artistName,
+        subtitle: ctx.projectName?.trim() || null,
+        design: reserveWatermarkDesign(editorProjectId),
         outputDir: wmOutDir,
         corner: 'top-right',
-        scale: 0.165,
+        scale: 0.19,
         opacity: 0.84,
         margin: 0.03,
       })

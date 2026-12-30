@@ -22,7 +22,7 @@ import type {
 } from '../aiModels/ModelServiceManager'
 import type { ScopedEditorMcpSession } from './editorMcpSession'
 
-const DEFAULT_MAX_LLM_STEPS = 25
+const DEFAULT_MAX_LLM_STEPS = 80
 const MAX_COMPLETION_TOKENS = 8192
 const MAX_TOOL_DESCRIPTION_CHARS = 380
 const MAX_PROP_DESCRIPTION_CHARS = 160
@@ -157,7 +157,7 @@ function buildFreeModeSystemPrompt(prompt: string, provider: AiProviderId | 'fre
 export async function runFreeModelsEditorTurn(
   input: FreeModelsEditorTurnInput,
 ): Promise<FreeModelsEditorTurnResult> {
-  const maxSteps = Math.max(1, Math.min(40, Math.floor(input.maxSteps ?? DEFAULT_MAX_LLM_STEPS)))
+  const maxSteps = Math.max(1, Math.min(120, Math.floor(input.maxSteps ?? DEFAULT_MAX_LLM_STEPS)))
   const requestedModel = input.model?.trim() || null
   let activeProvider: AiProviderId | null = input.provider === 'free_auto' ? null : input.provider
   let activeModel =

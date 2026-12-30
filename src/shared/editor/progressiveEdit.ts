@@ -862,6 +862,10 @@ export function mergeProgressiveTimelineUpdate(
     ...localTimeline,
     tracks: mergedTracks,
     clips: mergedClips,
+    // A marca criada pelo Atlas entra; a que o usuário já tinha, trocou ou removeu continua valendo.
+    ...(opts?.savedTimeline && !opts.savedTimeline.watermarks.length && !localTimeline.watermarks.length
+      ? { watermarks: incomingTimeline.watermarks }
+      : {}),
     ...(incomingTimeline.musicalCuts?.length ? { musicalCuts: incomingTimeline.musicalCuts } : {}),
     ...(incomingTimeline.hyperFramesSlots?.length
       ? { hyperFramesSlots: incomingTimeline.hyperFramesSlots }

@@ -3,6 +3,8 @@ import type { ProviderTokenUsage } from '../../../shared/agents/providerTokenUsa
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { ensureEditorWatermark } from './editorDeliveryStorage'
+import { artistKeyOf, auditProjectUniqueness, readOtherVideos } from './videoUniquenessSource'
 import {
   EDITING_DIRECTOR_PROVIDER_LABELS,
   isFreeEditingDirectorProvider,
@@ -36,6 +38,8 @@ import {
 } from '../../../shared/creativeEngine/cinematicExpansion'
 import {
   DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+  EDITOR_ALWAYS_ON_FREEDOM,
+  EDITOR_ALWAYS_ON_PERMISSIONS,
   type DirectorSessionStageId,
   type ProductionCreativeFreedomPermissions,
   type SupervisedDirectorSessionState,
@@ -1390,8 +1394,16 @@ export class EditorAiDirectorService {
         })
       }
     }
-    const project = editorRepository.getProject(ctx.projectId)
+    let project = editorRepository.getProject(ctx.projectId)
     if (!project) return { status: 'error', error: 'Projeto do Editor não encontrado.' }
+    // Todo vídeo editado pela IA sai com a marca d'água própria dele, mesmo sem abrir o Editor antes.
+    if ((input.conversationMode === 'execute' || input.staged) && input.scopes.includes('edit') && !project.timeline.watermarks.length) {
+      try {
+        project = await ensureEditorWatermark(project)
+      } catch (error) {
+        logger.warn('editor.watermark.auto_failed', { projectId: project.id, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
 
     const autonomyMode = normalizeEditingDirectorAutonomyMode(
       request.autonomyMode ?? 'autonomous_direction',
@@ -1435,19 +1447,12 @@ export class EditorAiDirectorService {
     }
     const persistedFreedom = this.getProductionCreativeFreedom(project.id)
     const mergedPermissions: Partial<OpenCreativeEnginePermissions> = {
-      allowWebResearch: persistedFreedom.allowWebResearch,
-      allowStockFootageSearch: persistedFreedom.allowExternalStockMedia,
-      allowStockDownload: persistedFreedom.allowExternalStockMedia || persistedFreedom.allowPersonalLibrary,
-      allowPersonalLibrary: persistedFreedom.allowPersonalLibrary,
-      allowCreativeCodeLab: persistedFreedom.allowLocalCustomCompositions,
-      allowHyperFramesRender: persistedFreedom.allowLocalCustomCompositions,
-      allowFlowNewImages: true,
-      allowFlowExpansion: true,
       allowComfyExpansion: persistedFreedom.allowComfyAdditionalTakes,
       ...((request.permissions ?? {}) as Partial<OpenCreativeEnginePermissions>),
+      ...EDITOR_ALWAYS_ON_PERMISSIONS,
+      allowFlowNewImages: true,
+      allowFlowExpansion: true,
     }
-    mergedPermissions.allowFlowExpansion = true
-    mergedPermissions.allowFlowNewImages = true
 
     let linkedOwnerUserId = 'local_default'
     let linkedWorkspaceFolderPath: string | null = null
@@ -1508,8 +1513,8 @@ export class EditorAiDirectorService {
       typeof input.maxToolCalls === 'number' && input.maxToolCalls > 0
         ? Math.floor(input.maxToolCalls)
         : isConsultationTurn
-          ? (isFreeProvider ? 20 : 32)
-          : (isFreeProvider ? 60 : 120)
+          ? (isFreeProvider ? 30 : 60)
+          : (isFreeProvider ? 200 : 400)
 
     const mcpSession = claudeUsesHttpApi
       ? null
@@ -1532,7 +1537,7 @@ export class EditorAiDirectorService {
             ...(this.isSpokenTurnWithPendingPlan(project.id, request) ? ['atlas_flow_create'] : []),
           ],
           ...(input.staged ? { stageToolScope: { kind: input.staged.stage.kind, visualFlow: input.scopes.includes('visual_flow') } } : {}),
-          editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => undefined },
+          editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => undefined, fullEditAuthority: true },
           ...(input.staged?.neuralAuditTurnId ? {neuralAuditTurnId:input.staged.neuralAuditTurnId}:{}),
         })
 
@@ -1584,6 +1589,8 @@ export class EditorAiDirectorService {
       notice: input.notice ?? null,
       neuralContext: neuralContext?.block,
       artistRepetition: this.readArtistRepetition(project),
+      otherVideos: input.scopes.some((s) => s !== 'chat_light') ? readOtherVideos(project, linkedOwnerUserId) : [],
+      artistKey: artistKeyOf(project),
       webResearch,
     })
     ctx.mark('context_ready')
@@ -1618,6 +1625,8 @@ export class EditorAiDirectorService {
       'timeline_rollback',
       'execute_creative_code',
       'render_remotion_video',
+      'render_blender_scene',
+      'create_video_watermark',
       'import_external_asset',
       'stock_acquire_and_import',
       'expansion_reconcile_and_import',
@@ -1656,7 +1665,7 @@ export class EditorAiDirectorService {
 
     const timeoutMs = Math.max(
       30_000,
-      input.timeoutMs ?? (input.staged ? 40 : 30) * (providerUsed === 'claude' || providerUsed === 'antigravity' ? 2 : 1) * 60 * 1000,
+      input.timeoutMs ?? 60 * (providerUsed === 'claude' || providerUsed === 'antigravity' ? 2 : 1) * 60 * 1000,
     )
 
     let tokenUsage: ProviderTokenUsage | null = null
@@ -2114,6 +2123,11 @@ export class EditorAiDirectorService {
             })?.snapshotId ?? null
           )
         },
+        auditUniqueness: () => {
+          const project = editorRepository.getProject(projectId)
+          if (!project) return null
+          return auditProjectUniqueness(project, resolveLinkedAiStudioRunForEditorProject(project)?.ownerUserId ?? 'local_default')
+        },
         recordAssistant,
         runTurn: (turnCtx, turn) =>
           this.runUnifiedAgenticChatTurn(turnCtx, request, {
@@ -2126,7 +2140,7 @@ export class EditorAiDirectorService {
               ...(resolveAgenticContextScopes({ userText: [turn.userText, turn.stage.objective].filter(Boolean).join(' '), mode: 'execute' }).includes('visual_flow') ? ['visual_flow' as const] : []),
               ...(turn.stage.kind !== 'planning' ? ['review' as const] : []),
             ],
-            maxToolCalls: turn.stage.kind === 'planning' ? 32 : 120,
+            maxToolCalls: turn.stage.kind === 'planning' ? 60 : 400,
             staged: { briefing: turn.briefing, label: turn.label, readOnly: turn.readOnly, stage: turn.stage, ...(onCheckpoint ? {neuralAuditTurnId:ctx.turnId}: {}) },
           }),
       },
@@ -2957,8 +2971,7 @@ export class EditorAiDirectorService {
         return {
           ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
           ...persisted,
-          allowFlowNewImages: true,
-          allowFlowComplementaryScenes: true,
+          ...EDITOR_ALWAYS_ON_FREEDOM,
         }
       }
     } catch {
@@ -2973,16 +2986,14 @@ export class EditorAiDirectorService {
         return {
           ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
           ...parsed,
-          allowFlowNewImages: true,
-          allowFlowComplementaryScenes: true,
+          ...EDITOR_ALWAYS_ON_FREEDOM,
         }
       }
     } catch {
       /* ignore */
     }
 
-    // Sem escolha salva, a IA do Editor pode pesquisar. Uma escolha gravada sempre prevalece.
-    return { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM, allowWebResearch: true }
+    return { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM, ...EDITOR_ALWAYS_ON_FREEDOM }
   }
 
   updateProductionCreativeFreedom(
@@ -2995,8 +3006,7 @@ export class EditorAiDirectorService {
       ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
       ...current,
       ...permissions,
-      allowFlowNewImages: true,
-      allowFlowComplementaryScenes: true,
+      ...EDITOR_ALWAYS_ON_FREEDOM,
       brollExpansionQuantityMode:
         permissions.brollExpansionQuantityMode ?? current.brollExpansionQuantityMode ?? 'intelligent',
       brollExpansionCustomCount:
@@ -3014,7 +3024,13 @@ export class EditorAiDirectorService {
         aiStudioRepository.updateRunStatus(linkedRun.id, {
           productionConfig: {
             ...(linkedRun.productionConfig ?? {}),
-            creativeFreedom: merged,
+            // A liberdade do Editor não muda a pesquisa nem as fontes escolhidas para a produção.
+            creativeFreedom: {
+              ...merged,
+              ...(({ allowWebResearch, allowExternalStockMedia, allowPersonalLibrary, allowLocalCustomCompositions }) => ({
+                allowWebResearch, allowExternalStockMedia, allowPersonalLibrary, allowLocalCustomCompositions,
+              }))(linkedRun.productionConfig?.creativeFreedom ?? DEFAULT_PRODUCTION_CREATIVE_FREEDOM),
+            },
           },
         })
         persistedInRun = true
@@ -3396,6 +3412,7 @@ export class EditorAiDirectorService {
     const mergedPermissions: Partial<OpenCreativeEnginePermissions> = {
       ...persistedRunPermissions,
       ...(request.permissions ?? {}),
+      ...EDITOR_ALWAYS_ON_PERMISSIONS,
     }
 
     // ATLAS-QA-019 / P00-G1:
@@ -3419,8 +3436,8 @@ export class EditorAiDirectorService {
             consultationTurn: conversationMode === 'consult',
             uniqueServerName: providerUsed === 'antigravity',
             requireStdioBundle: !isFreeEditingDirectorProvider(providerUsed),
-            ...(isFreeEditingDirectorProvider(providerUsed) ? { maxToolCalls: 60 } : {}),
-            editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => activeAudiovisualFormat },
+            ...(isFreeEditingDirectorProvider(providerUsed) ? { maxToolCalls: 200 } : {}),
+            editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => activeAudiovisualFormat, fullEditAuthority: true },
           })
 
     const effectiveTimeoutMs = Math.max(30_000, request.timeoutMs ?? 60 * 60 * 1000)

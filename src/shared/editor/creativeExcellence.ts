@@ -2,21 +2,23 @@
  * Direção criativa do Atlas AI Director: originalidade, realismo e acabamento.
  *
  * Texto puro, sem I/O. Vale só dentro do que o usuário pediu: nunca autoriza gasto, mudança de
- * identidade do artista ou alteração fora do escopo.
+ * identidade do artista ou alteração fora do escopo. Autonomia e ferramentas ficam em `creativeArsenal.ts`.
  */
 import type { ArtistRepetitionDiagnosis } from '../creativeEngine/cinematicMemory'
 
 export const CREATIVE_SCORE_AXES = [
   'primeiros 5 segundos', 'ritmo e respiração', 'sincronia com voz e batida', 'emoção',
-  'realismo da imagem', 'continuidade de luz e cor', 'originalidade',
+  'realismo da imagem', 'continuidade de luz e cor', 'clímax', 'encerramento',
+  'títulos e grafismos', 'originalidade', 'diferença para os outros vídeos do Atlas',
 ] as const
 
 /** Nota mínima por critério antes de encerrar o refinamento. */
-export const CREATIVE_TARGET_SCORE = 8
+export const CREATIVE_TARGET_SCORE = 9
 
 const SCOPE_RULE = '- Esta direção vale dentro do que foi pedido. Em um ajuste pontual, faça só o ajuste, com o mesmo cuidado.'
 
 const IDEA_LINES = [
+  '- A meta é um clipe que a pessoa veja até o fim, reveja e mande para alguém. Se a escolha serviria para o vídeo de outro artista, ela ainda está genérica: troque.',
   '- Antes de criar, pense em três caminhos realmente diferentes para esta música. Descarte o primeiro que serviria para qualquer clipe e siga o que só funciona com esta letra, este artista e este lugar.',
   '- Parta de uma ideia central que caiba em uma frase e que evolua até o fim. Cada escolha de plano, corte, cor e título serve a ela.',
   '- Dê ao clipe um momento que ninguém espera e que a letra ou a melodia justifique. Contraste vale mais que excesso: silêncio, plano longo e corte seco também são escolhas.',
@@ -24,6 +26,9 @@ const IDEA_LINES = [
 
 const EDIT_LINES = [
   '- Os primeiros 5 segundos precisam de uma imagem forte ou de uma pergunta visual, não de um logotipo ou de uma vista genérica.',
+  '- Abertura: crie uma solução própria para esta música, com imagem, som e título agindo juntos, e chegue ao canto sem esfriar. Nada de modelo pronto com o nome trocado.',
+  '- A cada 8 a 15 segundos algo muda de verdade: informação, escala, lugar, luz ou forma de cortar. O clímax mostra algo guardado até ali, e o encerramento fecha a imagem que a abertura abriu.',
+  '- Edite também o som: respiro antes do refrão, silêncio, entrada e saída da música. Imagem e música precisam parecer feitas juntas.',
   '- Corte por motivo: respiração, olhar, gesto, palavra ou ataque de instrumento. Não corte em toda batida nem use a mesma duração de plano em sequência.',
   '- Varie tamanho de plano, direção do movimento e distância emocional. Faça o segundo refrão crescer em relação ao primeiro.',
   '- Prefira corte seco, corte por movimento, som que antecipa a imagem e continuidade de gesto. Efeito e transição pronta só com função clara.',

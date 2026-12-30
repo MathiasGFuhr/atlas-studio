@@ -40,10 +40,11 @@ const EXPECTED_LOCAL_FREE: readonly string[] = [
   'execute_creative_code',
   'render_remotion_video',
   'render_blender_scene',
+  'create_video_watermark',
 ]
 
 describe('KNOWN_LOCAL_FREE_OPERATIONS — registro canônico 01.4.1', () => {
-  it('contém exatamente as 20 operações locais comprovadas (nenhuma a mais, nenhuma a menos)', () => {
+  it('contém exatamente as 21 operações locais comprovadas (nenhuma a mais, nenhuma a menos)', () => {
     expect(Object.keys(KNOWN_LOCAL_FREE_OPERATIONS).sort()).toEqual([...EXPECTED_LOCAL_FREE].sort())
   })
 

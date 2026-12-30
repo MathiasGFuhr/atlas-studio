@@ -189,27 +189,15 @@ export function CinematicExpansionPanel({
           </span>
         </div>
 
-        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5 hover:border-border">
+        <div className="flex items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5">
           <span className="text-text">Pesquisar filmagens externas licenciadas</span>
-          <input
-            type="checkbox"
-            data-testid="expansion-perm-stock"
-            checked={permissions.allowExternalStockMedia}
-            onChange={(e) => updatePerm({ allowExternalStockMedia: e.target.checked })}
-            className="h-3.5 w-3.5 accent-accent"
-          />
-        </label>
+          <span data-testid="expansion-perm-stock" className="text-xs font-semibold text-accent">Sempre ativo</span>
+        </div>
 
-        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5 hover:border-border">
+        <div className="flex items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5">
           <span className="text-text">Utilizar mídias do acervo pessoal</span>
-          <input
-            type="checkbox"
-            data-testid="expansion-perm-personal"
-            checked={permissions.allowPersonalLibrary}
-            onChange={(e) => updatePerm({ allowPersonalLibrary: e.target.checked })}
-            className="h-3.5 w-3.5 accent-accent"
-          />
-        </label>
+          <span data-testid="expansion-perm-personal" className="text-xs font-semibold text-accent">Sempre ativo</span>
+        </div>
 
         <label className="flex cursor-pointer items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5 hover:border-border">
           <span className="text-text">Gerar novas performances no ComfyUI</span>
@@ -222,16 +210,10 @@ export function CinematicExpansionPanel({
           />
         </label>
 
-        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5 hover:border-border">
-          <span className="text-text">Criar composições cinematográficas locais</span>
-          <input
-            type="checkbox"
-            data-testid="expansion-perm-local-compositions"
-            checked={permissions.allowLocalCustomCompositions}
-            onChange={(e) => updatePerm({ allowLocalCustomCompositions: e.target.checked })}
-            className="h-3.5 w-3.5 accent-accent"
-          />
-        </label>
+        <div className="flex items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5">
+          <span className="text-text">Criar com Remotion, HyperFrames, Three.js e Blender</span>
+          <span data-testid="expansion-perm-local-compositions" className="text-xs font-semibold text-accent">Sempre ativo</span>
+        </div>
       </div>
 
       {/* Controle de quantidade de novos B-rolls (Seção 5) */}

@@ -56,6 +56,8 @@ export interface StagedEditJob {
   stages: StagedEditStage[]
   /** Recibos reais da prévia, reutilizados ao retomar a revisão da mesma timeline. */
   previewReceipts?: DirectorToolExecutionRecord[]
+  /** Última comparação com os outros vídeos do Atlas. */
+  uniqueness?: { comparedVideos: number; repeats: string[] } | null
   /** Snapshot da timeline anterior à edição, para desfazer tudo de uma vez. */
   initialSnapshotId: string | null
   /** Último turno de chat que trabalhou nesta edição. */
@@ -270,11 +272,12 @@ function stageRange(stage: Pick<StagedEditStage, 'startSec' | 'endSec'>): string
 export function buildStagedPlanningBriefing(durationSec: number): string {
   return [
     'PLANEJAMENTO DA EDIÇÃO EM ETAPAS (somente leitura; nada é alterado agora):',
-    `O usuário pediu a edição do clipe inteiro (${durationSec.toFixed(1)} s). O Atlas vai executar o pedido em etapas consecutivas. Cada etapa será uma sessão nova sua, com ferramentas de edição e cerca de 40 chamadas próprias.`,
+    `O usuário pediu a edição do clipe inteiro (${durationSec.toFixed(1)} s). O Atlas vai executar o pedido em etapas consecutivas. Cada etapa será uma sessão nova sua, com todas as ferramentas de edição e orçamento folgado de chamadas próprias.`,
     '- Consulte a letra com tempos, a estrutura musical e a timeline o suficiente para decidir. Guarde a inspeção visual detalhada para as etapas.',
     `- Divida pela estrutura da música em trechos de ${STAGED_EDIT_MIN_STAGE_SEC} a ${STAGED_EDIT_MAX_STAGE_SEC} s; prefira 40–60 s e agrupe seções curtas adjacentes sem perder seus timecodes/objetivos. Não crie uma sessão por cena.`,
     '- Comece `direction` pela ideia central em uma frase, seguida do momento inesperado do clipe e de como o visual evolui do início ao fim.',
     '- Defina uma direção artística única (ritmo, cor, tipografia, transições e o que evitar) para que as etapas formem um só clipe.',
+    '- Diga em `direction` o que torna este clipe diferente dos outros vídeos do Atlas e qual peça sob medida entra na abertura, no clímax e no encerramento, com a ferramenta de cada uma (Remotion, HyperFrames, GSAP, Three.js, Blender ou timeline).',
     '- Em cada etapa, descreva o que fazer naquele trecho. "Preservar como está" é uma decisão válida.',
     'Responda SOMENTE com um bloco JSON neste formato:',
     '```json',
@@ -288,6 +291,7 @@ export function buildStageBriefing(
   stage: StagedEditStage,
   continuation: boolean,
   uncoveredRanges?: DirectorTemporalReview['uncoveredRanges'],
+  repeatedFromOtherVideos: readonly string[] = [],
 ): string {
   const lines = [
     `EDIÇÃO DO CLIPE INTEIRO EM ETAPAS — ${stageLabel(job, stage).toUpperCase()}: "${stage.title}" (${stageRange(stage)}, de ${stage.startSec.toFixed(1)} s a ${stage.endSec.toFixed(1)} s)`,
@@ -322,6 +326,11 @@ export function buildStageBriefing(
       `- Dê nota de 0 a 10 para: ${CREATIVE_SCORE_AXES.join('; ')}. Baseie cada nota no que viu e cite o tempo. O que não pôde ser verificado fica "sem prova", nunca com nota alta.`,
       `- Reforce os momentos com nota abaixo de ${CREATIVE_TARGET_SCORE}, começando pelos três mais fracos. Troque tomada, duração, ordem, cor ou grafismo conforme a causa; não esconda problema de imagem com efeito.`,
       '- Renderize de novo o que mudou e compare. Se piorou, volte à versão anterior com `timeline_rollback`.',
+      '- Compare com os outros vídeos usando `audit_timeline_originality` e refaça o que ela apontar com uma solução própria desta música. Mantenha só o que o usuário pediu ou o que é identidade do artista.',
+      ...(repeatedFromOtherVideos.length ? [
+        'O ATLAS ENCONTROU REPETIÇÕES DE OUTROS VÍDEOS NA MONTAGEM ATUAL (dados). Refaça cada uma agora:',
+        ...repeatedFromOtherVideos.slice(0, 12).map((item) => `- ${item}`),
+      ] : []),
       '- Respeite o pedido do usuário e preserve o que já está forte. Se faltar material melhor, diga qual cena resolveria.',
       '- Termine com um resumo curto do que mudou e, na última linha, a menor nota verificada depois das mudanças, neste formato: MENOR_NOTA: 7,5',
     )
@@ -386,6 +395,12 @@ export function describeStagedEditOutcome(job: StagedEditJob): string {
       return `${s.index + 1}. ${s.title} (${stageRange(s)}): ${state}`
     }),
   ]
+  const u = job.uniqueness
+  if (finished && u && u.comparedVideos > 0) {
+    lines.push('', u.repeats.length === 0
+      ? `Comparei com ${u.comparedVideos} outros vídeos do Atlas: nenhuma repetição encontrada.`
+      : `Comparei com ${u.comparedVideos} outros vídeos do Atlas. Ainda há semelhanças: ${u.repeats.slice(0, 5).join(' ')}`)
+  }
   if (!finished) lines.push('', 'Para seguir de onde parou, escreva "continue a edição".')
   if (job.initialSnapshotId) {
     lines.push('', `Para desfazer tudo, peça para voltar ao ponto "${STAGED_EDIT_INITIAL_SNAPSHOT_LABEL}" (${job.initialSnapshotId}).`)

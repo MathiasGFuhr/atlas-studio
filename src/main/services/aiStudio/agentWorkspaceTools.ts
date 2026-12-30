@@ -9,6 +9,7 @@
  *   `extract_frames`, `create_contact_sheet`, `render_timeline_proxy`, `inspect_render`.
  */
 
+import { auditProjectUniqueness } from '../editor/videoUniquenessSource'
 import { getCinematicAttributions } from '../editor/cinematicDelivery'
 import { bookendMasterDuration, resolveArtisticMetadata } from '../../../shared/creativeEngine/cinematicBookends'
 import crypto from 'node:crypto'
@@ -382,6 +383,8 @@ function resolveMediaSourceForVision(
 export interface EditorDirectionContext {
   editorProjectId: string
   getAudiovisualFormat: () => AudiovisualFormatContext | undefined
+  /** Sessão da IA do Editor com autonomia total: vale somente para a timeline de `editorProjectId`. */
+  fullEditAuthority?: boolean
 }
 
 export function handleGetProductionContextManifest(
@@ -1524,10 +1527,13 @@ export function handleAuditTimelineOriginality(
   const report = auditEditorialOriginality(extractTimelineStructuralSignature({
     projectId: project.id, projectName: project.name, timeline: project.timeline,
   }), history.map((entry) => entry.signature))
+  const uniqueness = auditProjectUniqueness(project, ownerUserId)
   return { status: 'ok', requestId, data: {
     ...report,
+    allVideos: uniqueness,
+    ...(uniqueness.unique ? {} : { suggestion: 'Refaça os itens de allVideos.collisions com uma solução própria desta música e audite de novo. Só mantenha o que o usuário pediu ou o que é identidade do artista.' }),
     revision: project.timelineVersion ?? null,
-    scope: 'sequência de planos e grafismos das bordas da timeline',
+    scope: 'bordas da timeline comparadas com o artista; abertura, encerramento, títulos, fontes, cor, composições e combinações comparadas com todos os vídeos',
     limitation: 'A comparação estrutural aponta semelhanças. A avaliação semântica e perceptual exige observação editorial.',
   } }
 }

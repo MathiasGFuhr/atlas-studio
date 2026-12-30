@@ -216,6 +216,19 @@ describe('autoVideoUpgrade — troca automática imagem provisória → vídeo r
     expect(res.timeline).toBe(timeline)
   })
 
+  it('a marca criada em segundo plano entra sem apagar a edição local; a removida pelo usuário não volta', () => {
+    const mark: EditorTimeline['watermarks'][number] = { id: 'wm', assetId: 'logo', corner: 'top-right', scale: 0.19, opacity: 0.88, margin: 0.03, animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION } }
+    const base = (watermarks: EditorTimeline['watermarks'], start = 0): EditorTimeline => ({
+      aspect: '16:9', fps: 30, watermarks,
+      tracks: [{ id: 't', kind: 'video', name: 'V', muted: false, locked: false, hidden: false }],
+      clips: [makeClip({ id: 'c', trackId: 't', assetId: 'v', start })],
+    })
+    const merged = mergeProgressiveTimelineUpdate(base([], 3), base([mark]), { savedTimeline: base([]) })
+    expect(merged.watermarks).toEqual([mark])
+    expect(merged.clips[0]!.start).toBe(3)
+    expect(mergeProgressiveTimelineUpdate(base([]), base([mark]), { savedTimeline: base([mark]) }).watermarks).toEqual([])
+  })
+
   it('mergeProgressiveTimelineUpdate promove imagem provisória editada localmente quando vídeo real chega do servidor', () => {
     const local: EditorTimeline = {
       aspect: '16:9',

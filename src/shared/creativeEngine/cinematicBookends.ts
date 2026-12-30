@@ -135,7 +135,7 @@ export function validateYouTubeEndScreen(guide: YouTubeEndScreen, durationSec: n
   return errors
 }
 
-export function applyCinematicBookends(timeline: EditorTimeline, input: CinematicBookendPlan, identity?: CinematicTitleIdentity) {
+export function applyCinematicBookends(timeline: EditorTimeline, input: CinematicBookendPlan, identity?: CinematicTitleIdentity, options: { ignoreLocks?: boolean } = {}) {
   const plan = CinematicBookendPlanSchema.parse(input)
   const { opening, ending } = plan
   const end = bookendMasterDuration(timeline)
@@ -172,7 +172,7 @@ export function applyCinematicBookends(timeline: EditorTimeline, input: Cinemati
   })
   const previous = new Set(timeline.cinematicBookends?.layerIds ?? [])
   const previousClips = timeline.clips.filter((clip) => previous.has(clip.id) && clip.role === 'text' && Boolean(clip.text?.cinematicMotion))
-  if (previousClips.some((clip) => clip.locked || timeline.tracks.some((track) => track.id === clip.trackId && track.locked))) {
+  if (!options.ignoreLocks && previousClips.some((clip) => clip.locked || timeline.tracks.some((track) => track.id === clip.trackId && track.locked))) {
     throw new Error('Há camadas cinematográficas travadas. A atualização da sequência foi interrompida.')
   }
   const replaceable = new Set(previousClips.map((clip) => clip.id))

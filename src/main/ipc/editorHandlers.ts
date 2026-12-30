@@ -5,7 +5,8 @@ import { fitShortCaptions } from '../../shared/shortCaptions'
 import { getUserDataPath } from '../paths'
 import { ensureShortNameWatermarkAsset } from '../services/shorts/shortNameWatermark'
 import { makeWatermark } from '../../shared/editor/timelineOps'
-import { editorDeliveryChannel, watermarkFolderForChannel, setWatermarkFolderForChannel, randomWatermarkForChannel, ensureEditorWatermark, recordEditorWatermarkChoice, resolveEditorDeliveryFolder, resolveEditorExportFolder, reserveDeliveryPath } from '../services/editor/editorDeliveryStorage'
+import { editorDeliveryChannel, watermarkFolderForChannel, setWatermarkFolderForChannel, randomWatermarkForChannel, ensureEditorWatermark, needsDesignedWatermark, recordEditorWatermarkChoice, resolveEditorDeliveryFolder, resolveEditorExportFolder, reserveDeliveryPath } from '../services/editor/editorDeliveryStorage'
+import { keepFreshAutomaticWatermark } from '../services/editor/videoWatermark'
 import { cinematicDeliveryTimeline, getCinematicAttributions, writeCinematicCompanion } from '../services/editor/cinematicDelivery'
 import { editorExportFileName, holdDeliveryFolder } from '../services/storage/editorExportStorage'
 import fs from 'node:fs'
@@ -273,6 +274,7 @@ function requireProject(projectId: string): EditorProject {
 }
 
 let editorHandlersRegistered = false
+const designingWatermarks = new Set<string>()
 let activeAiDirectorService: EditorAiDirectorService | null = null
 
 export function checkpointEditorDirectorSessionsOnShutdown(): number {
@@ -318,6 +320,20 @@ export function registerEditorHandlers(
     if (win && !win.isDestroyed()) win.webContents.send(IPC.editor.projectChanged, event)
   }
 
+  /** O vídeo chegou: a marca d'água própria dele é desenhada sem o usuário pedir e sem travar a tela. */
+  function designWatermarkInBackground(project: EditorProject) {
+    if (designingWatermarks.has(project.id)) return
+    designingWatermarks.add(project.id)
+    void ensureEditorWatermark(project)
+      .then((updated) => {
+        if (updated.timeline.watermarks.length) emitProjectChanged({
+          projectId: project.id, reason: 'progressive-sync', sceneNumber: 0, message: 'Marca d’água profissional criada para este vídeo.',
+        })
+      })
+      .catch((error) => logger.warn('editor.watermark.auto_failed', { projectId: project.id, error: String(error) }))
+      .finally(() => designingWatermarks.delete(project.id))
+  }
+
   defaultCinematicExpansionOrchestrator.setProjectChangedListener(emitProjectChanged)
 
   setComfyEditorIngestHook(async ({ batch, job, outputPath }) => {
@@ -356,7 +372,10 @@ export function registerEditorHandlers(
     if (upgraded && upgraded.upgradedCount > 0) {
       project = editorRepository.getProject(project.id) ?? { ...project, timeline: upgraded.timeline }
     }
-    try { project = await ensureEditorWatermark(project) } catch (error) { logger.warn('editor.watermark.auto_failed', { projectId: project.id, error: String(error) }) }
+    try {
+      if (needsDesignedWatermark(project)) designWatermarkInBackground(project)
+      else project = await ensureEditorWatermark(project)
+    } catch (error) { logger.warn('editor.watermark.auto_failed', { projectId: project.id, error: String(error) }) }
     return {
       project: await presentProjectWithSharpCover(project),
       assets: editorRepository.listAssets(project.id).map(presentEditorAsset),
@@ -390,8 +409,9 @@ export function registerEditorHandlers(
   ipcMain.handle(IPC.editor.update, async (_e, id: string, patch: EditorProjectPatch) => {
     const projectId=String(id ?? '')
     const observation=patch?.timeline && patch.neuralManualBaseHash ? await beginManualObservation(projectId,patch.neuralManualBaseHash) : null
-    const updated = editorRepository.updateProject(projectId, patch ?? {})
+    const updated = editorRepository.updateProject(projectId, patch?.timeline ? { ...patch, timeline: keepFreshAutomaticWatermark(projectId, patch.timeline) } : patch ?? {})
     if(observation) observeCommittedManualEdit(observation,updated)
+    if(updated && patch?.timeline) try { if(needsDesignedWatermark(updated)) designWatermarkInBackground(updated) } catch { /* a edição já foi salva */ }
     return updated ? presentProject(updated) : null
   })
 

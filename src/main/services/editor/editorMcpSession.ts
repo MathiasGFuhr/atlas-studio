@@ -152,12 +152,17 @@ const EDITOR_EDITORIAL_MUTATION_TOOLS = [
   'update_editorial_reservation_status',
   'import_external_asset',
   'recommend_and_prepare_typography',
+  'create_video_watermark',
   'expansion_reconcile_and_import',
   'get_creative_job_status',
 ] as const
 
 const EDITOR_CODE_LAB_TOOLS = ['execute_creative_code', 'render_remotion_video', 'render_blender_scene'] as const
 
+/** Processamento local e gratuito de mídia (sandbox do Creative Runtime), com o que já está instalado. */
+const EDITOR_LOCAL_MEDIA_TOOLS = ['segment_video', 'estimate_depth', 'upscale_media', 'interpolate_video'] as const
+
+/** Gasto externo, instalação de programas e registros de produção que não são edição de vídeo. */
 const EDITOR_ALWAYS_DENIED_INFRA_AND_PAID_TOOLS = [
   'runpod_start',
   'comfy_generate_lipsync',
@@ -180,13 +185,9 @@ const EDITOR_ALWAYS_DENIED_INFRA_AND_PAID_TOOLS = [
   'init_visual_dependency_graph',
   'reconcile_external_job',
   'reanalyze_music_segment',
-  'segment_video',
-  'estimate_depth',
-  'upscale_media',
-  'interpolate_video',
 ] as const
 
-export const DEFAULT_EDITOR_MCP_TOKEN_TTL_MS = 2 * 60 * 60 * 1000
+export const DEFAULT_EDITOR_MCP_TOKEN_TTL_MS = 3 * 60 * 60 * 1000
 
 /**
  * Cria uma sessão MCP efêmera e isolada apontando para o Broker Central Single-Writer
@@ -257,7 +258,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     denied.add('stock_acquire_and_import')
   }
 
-  for (const tool of EDITOR_EDITORIAL_MUTATION_TOOLS) {
+  for (const tool of [...EDITOR_EDITORIAL_MUTATION_TOOLS, ...EDITOR_LOCAL_MEDIA_TOOLS]) {
     if (allowEditorialMutations) allowed.add(tool)
     else denied.add(tool)
   }
@@ -308,6 +309,9 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     'timeline_validate', 'preview_cut_plan', 'create_contact_sheet', 'extract_frames',
     'atlas_flow_context', 'atlas_flow_status', 'atlas_flow_preview',
     'list_remotion_compositions', 'get_remotion_composition',
+    // A direção é decidida aqui: precisa conhecer o arsenal, pesquisar e saber o que outros vídeos já usaram.
+    'audit_timeline_originality', 'creative_discover_capabilities', 'discover_tools', 'get_tool_capabilities',
+    'search_cinematographic_references', 'inspect_public_vimeo_reference', 'stock_search_media', 'stock_contact_sheet',
   ])
   const reviewTools = new Set([
     'get_project', 'get_timeline', 'get_full_lyrics_and_captions', 'get_music_intelligence_study',
@@ -316,13 +320,13 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     'inspect_video', 'detect_scenes', 'audit_timeline_originality', 'get_storyboard_and_assets',
     'update_editorial_reservation_status', 'get_editorial_reservations',
     'list_remotion_compositions', 'get_remotion_composition',
+    // Um defeito em título ou abertura precisa ser corrigido na origem, não só relatado.
+    ...EDITOR_CODE_LAB_TOOLS, 'import_external_asset', 'recommend_and_prepare_typography', 'create_video_watermark',
   ])
   const unrelatedSegmentTools = new Set([
-    'list_artists', 'get_artist_history', 'list_memory_items', 'align_lyrics', 'validate_scene_prompts',
-    'creative_discover_capabilities', 'creative_validate_adapter', 'discover_tools',
-    'get_tool_capabilities', 'list_mcp_servers', 'expansion_get_session_status',
+    'list_artists', 'get_artist_history', 'list_memory_items', 'validate_scene_prompts',
+    'creative_validate_adapter', 'list_mcp_servers', 'expansion_get_session_status',
     'expansion_reconcile_and_import', 'expansion_plan_cinematic_brolls',
-    'atlas_flow_context', 'atlas_flow_status', 'atlas_flow_preview', ...atlasFlowMutationTools,
   ])
   const finalAllowed: string[] = []
   for (const tool of allowed) {
@@ -398,7 +402,7 @@ export function createScopedEditorMcpSession(opts: {
   uniqueServerName?: boolean
   editorDirectionContext?: BrokerSessionToolPolicy['editorDirectionContext']
   neuralAuditTurnId?: string
-  /** TTL finito do token de sessão no broker (padrão: 2h). */
+  /** TTL finito do token de sessão no broker (padrão: 3h). */
   ttlMs?: number
   /** Limite de chamadas MCP por sessão/turno (proteção contra loop infinito). */
   maxToolCalls?: number

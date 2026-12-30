@@ -68,6 +68,25 @@ export const DEFAULT_PRODUCTION_CREATIVE_FREEDOM: ProductionCreativeFreedomPermi
   brollExpansionCustomCount: null,
 }
 
+/** A IA do Editor edita com tudo o que é local ou gratuito. Só o que gasta dinheiro continua sendo escolha do usuário. */
+export const EDITOR_ALWAYS_ON_FREEDOM = {
+  allowWebResearch: true,
+  allowExternalStockMedia: true,
+  allowPersonalLibrary: true,
+  allowFlowNewImages: true,
+  allowFlowComplementaryScenes: true,
+  allowLocalCustomCompositions: true,
+} as const satisfies Partial<ProductionCreativeFreedomPermissions>
+
+export const EDITOR_ALWAYS_ON_PERMISSIONS = {
+  allowWebResearch: true,
+  allowStockFootageSearch: true,
+  allowStockDownload: true,
+  allowPersonalLibrary: true,
+  allowCreativeCodeLab: true,
+  allowHyperFramesRender: true,
+} as const satisfies Partial<OpenCreativeEnginePermissions>
+
 export interface OpenCreativeEnginePermissions {
   allowWebResearch: boolean
   allowStockFootageSearch: boolean

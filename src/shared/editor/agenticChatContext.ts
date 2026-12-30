@@ -17,6 +17,8 @@ import type { ArtistRepetitionDiagnosis } from '../creativeEngine/cinematicMemor
 import { REMOTION_RENDER_LIMITS } from '../creativeRuntime/remotion'
 import type { ChatToolIntent } from './chatIntent'
 import { buildTransitionVocabularyLines } from './transitionVocabulary'
+import { buildArsenalLines, buildNativeVocabularyLines, FULL_AUTONOMY_LINES } from './creativeArsenal'
+import { buildUniquenessLines, type VideoFingerprint } from './videoUniqueness'
 import { buildCreativeExcellenceLines, buildNoveltyLines, WEB_RESEARCH_LINES } from './creativeExcellence'
 import {
   buildConversationContextBlock,
@@ -476,6 +478,9 @@ export interface AgenticChatPromptInput {
   neuralContext?: string
   /** Padrões já repetidos nos clipes anteriores do artista. */
   artistRepetition?: ArtistRepetitionDiagnosis | null
+  /** Outros vídeos já montados no Atlas, de qualquer artista: o repertório que este vídeo não repete. */
+  otherVideos?: readonly VideoFingerprint[]
+  artistKey?: string | null
   /** Pesquisa nativa do provedor liberada neste turno. */
   webResearch?: boolean
   stageContext?: EditorStageContext
@@ -559,7 +564,7 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
   } else if (input.stageContext) {
     lines.push(
       'EDIÇÃO POR ETAPA — direção artística + execução nativa:',
-      '- Execute somente a etapa atual. Para cortes, transições, cor, fades, textos e sincronismo, reúna operações compatíveis em UM timeline_apply_patch transacional (expectedVersion atual e requestId único). Não chame uma ferramenta por clipe; preserve áudio master, LipSync, locks, mídias originais e custo externo zero.',
+      '- Execute somente a etapa atual. Para cortes, transições, cor, fades, textos e sincronismo, reúna operações compatíveis em UM timeline_apply_patch transacional (expectedVersion atual e requestId único). Não chame uma ferramenta por clipe.',
       '- Leia get_timeline com detail="compact", rangeStartSec/rangeEndSec da etapa e limit=80. Obtenha detalhes completos somente quando necessários. Em conflito de revisão, releia o intervalo e tente uma vez.',
       `- Recursos originais quando necessários: use \`render_remotion_video\` (React/TSX com \`remotion\`, \`@remotion/transitions\`, \`@remotion/shapes\`, \`@remotion/paths\`, \`@remotion/noise\`, \`@remotion/motion-blur\`, \`@remotion/captions\`, \`@remotion/media-utils\`, podendo combinar até ${REMOTION_RENDER_LIMITS.maxMediaBindings} mídias reais do projeto via \`mediaBindings\` + \`staticFile(props.atlas.media.<alias>)\` e legendas/batidas de \`props.atlas\`) OU \`execute_creative_code\` (HTML/CSS/SVG/GSAP/Three.js com \`window.__ATLAS_SEEK__(frame,timeSec,progress)\`). Renderize em 1920×1080 (ou proporção do projeto, ex.: 1080×1920 em 9:16), 24 ou 30 fps, com liberdade criativa para escolher a duração (até ${REMOTION_RENDER_LIMITS.maxDurationSec} s no Remotion) e quantas composições enriquecerem a etapa. Para título sobre o vídeo: title_overlay, transparentBackground=true, webm_vp9_alpha, sem manchas/placas atrás das letras; corrija a origem se o controle alfa reprovar. Use texto nativo quando suficiente.`,
       '- Não refaça trabalho já concluído. Use ferramentas de leitura e revisão só quando necessário; preserve evidências e a etapa final obrigatória. Resuma o resultado em até 3 frases.',
@@ -572,14 +577,16 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
       '- Perguntas, pedidos exclusivos de opinião ou planejamento, saudações e comentários sem solicitação de mudança recebem resposta natural, sem alterar a timeline. Não confunda uma instrução formulada como pergunta ("Você pode colocar um título?") com simples consulta.',
       '- Respeite rigorosamente o escopo pedido: se o usuário pedir "altere somente a tipografia", altere SOMENTE a tipografia sem mexer em outros clipes; se pedir "desfaça essa última alteração", use `timeline_list_snapshots` + `timeline_rollback` para restaurar a revisão anterior.',
       '- Para referências ao histórico ("Pode executar", "Faça isso", "a segunda ideia"), execute especificamente o item combinado na conversa anterior.',
-      `- Para criar vídeos programáveis, edições multi-clipe, split-screen, picture-in-picture, legendas cinéticas sincronizadas à música, gráficos reativos ao áudio, aberturas, transições, créditos ou sequências/clipes completos em React/TSX: use \`render_remotion_video\` (Remotion 4 com \`remotion\`, \`@remotion/transitions\`, \`@remotion/shapes\`, \`@remotion/paths\`, \`@remotion/noise\`, \`@remotion/motion-blur\`, \`@remotion/captions\`, \`@remotion/media-utils\`, \`@remotion/layout-utils\`). Você pode referenciar até ${REMOTION_RENDER_LIMITS.maxMediaBindings} vídeos, imagens e áudios reais do projeto via \`mediaBindings: [{ alias: "clipA", assetId: "..." }]\` e usá-los com \`<OffthreadVideo src={staticFile(props.atlas.media.clipA)} />\`, \`<Img />\` e \`<Audio />\`, além de ler legendas/seções em \`props.atlas.captions\` e \`props.atlas.beats\` e fontes offline em \`props.atlas.fonts\`. Escreva componentes determinísticos orientados exclusivamente por \`useCurrentFrame()\`, \`useVideoConfig()\`, \`interpolate()\` e \`spring()\` (nunca \`Math.random()\`, \`setTimeout\` ou CSS \`transition\`). Use \`list_remotion_compositions\` e \`get_remotion_composition\` para inspecionar e gerar novas versões (\`v2\`, \`v3\`…) de composições já criadas. Para animações HTML/SVG/GSAP/Three.js puras também existe \`execute_creative_code\` (com \`window.__ATLAS_SEEK__ = (frame, timeSec, progress) => { ... }\`). Qualidade vem antes da velocidade do render: renderize em 1920×1080 (ou na proporção do projeto, ex.: 1080×1920 em 9:16) a 24 ou 30 fps, use \`outputFormat: "mp4_h264"\` (\`transparentBackground: false\`) em cenas opacas e \`outputFormat: "webm_vp9_alpha"\` (\`transparentBackground: true\`) apenas em overlays transparentes, com liberdade total de duração (até ${REMOTION_RENDER_LIMITS.maxDurationSec} s / ${REMOTION_RENDER_LIMITS.maxFrameCount} frames por composição no Remotion) e sem limite artificial de composições por turno — crie quantas enriquecerem o vídeo. Combine com \`timeline_apply_patch\` (\`split_clip\`, \`trim_clip\`, \`set_transition\`, \`add_text_overlay\`, \`update_text_clip\`, \`set_clip_effects\`, \`insert_clip\`, \`replace_clip_asset\`) no mesmo turno.`,
-      '- Títulos, lettering, identificação do artista e créditos SOBRE O VÍDEO: use `compositionRole: "title_overlay"`, `transparentBackground: true`, `outputFormat: "webm_vp9_alpha"`. Não crie manchas, blobs, círculos preenchidos, placas grandes, gradientes de contraste, véus ou fundos atrás da tipografia; sombra e brilho devem ficar restritos às letras. Use `full_frame` somente se o usuário escolher uma cartela de fundo; `effect_overlay` é para efeitos separados. Se `TITLE_ALPHA_QUALITY_FAILED` ou `TITLE_ALPHA_REQUIRED`, corrija a composição na origem, renderize nova versão com o mesmo compositionId e só importe/aplique quando a qualidade alfa for aprovada. Nunca contorne o controle importando o arquivo reprovado. Se o pedido for retirar uma mancha de um título já inserido, preserve lettering, posição, duração, desvanecimento e os demais clipes: recrie apenas a versão limpa e use `replace_clip_asset` no clipe correspondente, ou `update_text_clip` se nativo.',
+      `- Para criar vídeos programáveis, edições multi-clipe, split-screen, picture-in-picture, legendas cinéticas sincronizadas à música, gráficos reativos ao áudio, aberturas, transições, créditos ou sequências/clipes completos em React/TSX: use \`render_remotion_video\` (Remotion 4 com \`remotion\`, \`@remotion/transitions\`, \`@remotion/shapes\`, \`@remotion/paths\`, \`@remotion/noise\`, \`@remotion/motion-blur\`, \`@remotion/captions\`, \`@remotion/media-utils\`, \`@remotion/layout-utils\`). Você pode referenciar até ${REMOTION_RENDER_LIMITS.maxMediaBindings} vídeos, imagens e áudios reais do projeto via \`mediaBindings: [{ alias: "clipA", assetId: "..." }]\` e usá-los com \`<OffthreadVideo src={staticFile(props.atlas.media.clipA)} />\`, \`<Img />\` e \`<Audio />\`, além de ler legendas/seções em \`props.atlas.captions\` e \`props.atlas.beats\` e fontes offline em \`props.atlas.fonts\`. Escreva componentes determinísticos orientados exclusivamente por \`useCurrentFrame()\`, \`useVideoConfig()\`, \`interpolate()\` e \`spring()\` (nunca \`Math.random()\`, \`setTimeout\` ou CSS \`transition\`). Use \`list_remotion_compositions\` e \`get_remotion_composition\` para inspecionar e gerar novas versões (\`v2\`, \`v3\`…) de composições já criadas. Para animações HTML/SVG/GSAP/Three.js puras também existe \`execute_creative_code\` (com \`window.__ATLAS_SEEK__ = (frame, timeSec, progress) => { ... }\`). Qualidade vem antes da velocidade do render: renderize em 1920×1080 (ou na proporção do projeto, ex.: 1080×1920 em 9:16) a 24 ou 30 fps, use \`outputFormat: "mp4_h264"\` (\`transparentBackground: false\`) em cenas opacas e \`outputFormat: "webm_vp9_alpha"\` (\`transparentBackground: true\`) apenas em overlays transparentes, com liberdade total de duração (até ${REMOTION_RENDER_LIMITS.maxDurationSec} s / ${REMOTION_RENDER_LIMITS.maxFrameCount} frames por composição no Remotion) e sem limite artificial de composições por turno — crie quantas enriquecerem o vídeo. Combine com \`timeline_apply_patch\` (\`split_clip\`, \`trim_clip\`, \`set_transition\`, \`add_text_overlay\`, \`update_text_clip\`, \`set_clip_effects\`, \`set_clip_animation\`, \`insert_effect\`, \`set_clip_audio\`, \`duplicate_clip\`, \`insert_clip\`, \`replace_clip_asset\`) no mesmo turno.`,
+      '- Títulos, lettering, identificação do artista e créditos SOBRE O VÍDEO: use `compositionRole: "title_overlay"`, `transparentBackground: true`, `outputFormat: "webm_vp9_alpha"`. Não crie manchas, blobs, círculos preenchidos, placas grandes, gradientes de contraste, véus ou fundos atrás da tipografia; sombra e brilho devem ficar restritos às letras. Use `full_frame` para uma abertura, cartela ou encerramento que ocupa a tela inteira; `effect_overlay` é para efeitos separados. Se `TITLE_ALPHA_QUALITY_FAILED` ou `TITLE_ALPHA_REQUIRED`, corrija a composição na origem, renderize nova versão com o mesmo compositionId e só importe/aplique quando a qualidade alfa for aprovada. Nunca contorne o controle importando o arquivo reprovado. Se o pedido for retirar uma mancha de um título já inserido, preserve lettering, posição, duração, desvanecimento e os demais clipes: recrie apenas a versão limpa e use `replace_clip_asset` no clipe correspondente, ou `update_text_clip` se nativo.',
       '- Para textos nativos da timeline, `timeline_apply_patch` aceita `add_text_overlay` e `update_text_clip` (com `fontFamily`, `fontWeight`, `fontSizePercent`, `letterSpacing`, `textTransform`, `colorHex`, `templateId`, `motionId`).',
       '- Para alterar a tipografia de uma abertura criada via `execute_creative_code`, gere a nova versão (v2) com o mesmo `compositionId` alterando somente a tipografia e trocar o ativo do clipe com `replace_clip_asset`, OU alterar o clipe de texto com `update_text_clip` — escolha conforme o que existir na timeline.',
       '- Sempre informe `projectId`, `editorProjectId`, `expectedVersion` atual e um `requestId` único nas chamadas de escrita. Em `TIMELINE_VERSION_CONFLICT`, consulte `get_timeline` para obter a nova `currentVersion` e tente uma única vez.',
-      '- SEGURANÇA INEGOCIÁVEL: preserve áudio master, sincronismo LipSync (`syncOffsetSec`), clipes travados (`locked`), mídias originais e política de custo R$ 0,00 (nunca tente operações externas pagas).',
     )
   }
+
+  const canEdit = !input.readOnlyStage && !input.flowGeneration?.planningOnly && input.exposedTools.includes('timeline_apply_patch')
+  if (canEdit) lines.push('', ...FULL_AUTONOMY_LINES)
 
   if (isLightOnly) {
     lines.push(
@@ -593,8 +600,13 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
       stage: input.stageContext?.kind,
       writesPrompts: Boolean(input.flowGeneration) || (input.scopes.includes('visual_flow') && input.stageContext?.kind !== 'final_review'),
     }))
-    if (input.scopes.includes('edit') && input.stageContext?.kind !== 'final_review') lines.push('', ...buildTransitionVocabularyLines())
-    if (input.stageContext?.kind !== 'final_review') lines.push(...buildNoveltyLines(input.artistRepetition))
+    if (input.stageContext?.kind !== 'final_review') lines.push(...buildArsenalLines(input.exposedTools))
+    if (input.scopes.includes('edit') && input.stageContext?.kind !== 'final_review') {
+      lines.push('', ...buildTransitionVocabularyLines(), ...(canEdit ? buildNativeVocabularyLines() : []))
+    }
+    if (input.stageContext?.kind !== 'final_review') {
+      lines.push(...buildNoveltyLines(input.artistRepetition), ...buildUniquenessLines(input.otherVideos ?? [], input.artistKey))
+    }
   }
   if (input.webResearch) lines.push(...WEB_RESEARCH_LINES)
 
@@ -754,6 +766,11 @@ const TOOL_ACTIVITY_LABELS: Record<string, string> = {
   list_remotion_compositions: 'Listando composições Remotion do projeto…',
   get_remotion_composition: 'Lendo código e versão da composição Remotion…',
   render_blender_scene: 'Renderizando cena 3D isolada…',
+  create_video_watermark: 'Desenhando a marca d’água do vídeo…',
+  segment_video: 'Recortando a pessoa do fundo…',
+  estimate_depth: 'Calculando profundidade da imagem…',
+  upscale_media: 'Melhorando a nitidez da mídia…',
+  interpolate_video: 'Criando câmera lenta fluida…',
   import_external_asset: 'Importando ativo para a biblioteca…',
   recommend_and_prepare_typography: 'Preparando recomendação tipográfica…',
   render_timeline_proxy: 'Renderizando prévia da timeline…',

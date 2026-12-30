@@ -275,6 +275,7 @@ const LONG_NON_BLOCKING_LOCAL_TOOLS = new Set([
   'estimate_depth',
   'upscale_media',
   'interpolate_video',
+  'create_video_watermark',
 ])
 
 /**

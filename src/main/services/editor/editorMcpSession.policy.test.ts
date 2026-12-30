@@ -35,10 +35,6 @@ const ALWAYS_DENIED_PAID_TOOLS = [
   'init_visual_dependency_graph',
   'reconcile_external_job',
   'reanalyze_music_segment',
-  'segment_video',
-  'estimate_depth',
-  'upscale_media',
-  'interpolate_video',
 ] as const
 
 type Policy = ReturnType<typeof buildEditorMcpSessionToolPolicy>
@@ -178,6 +174,32 @@ describe('editorMcpSession — denylist de custo permanente (Fase 00, ZC)', () =
     expect(withWeb.allowedTools).toContain('inspect_public_vimeo_reference')
   })
 })
+describe('editorMcpSession — arsenal criativo da IA do Editor', () => {
+  const FREE_ARSENAL = ['execute_creative_code', 'render_remotion_video', 'render_blender_scene', 'segment_video',
+    'estimate_depth', 'upscale_media', 'interpolate_video', 'create_video_watermark', 'timeline_apply_patch', 'atlas_flow_create']
+
+  it('libera todas as ferramentas criativas locais nos trechos e no refinamento', () => {
+    for (const kind of ['segment', 'refinement'] as const) {
+      const policy = buildEditorMcpSessionToolPolicy({
+        autonomyMode: 'autonomous_direction', interactiveChat: true, permissions: { allowFlowExpansion: true },
+        stageToolScope: { kind, visualFlow: false },
+      })
+      for (const tool of FREE_ARSENAL) expect(policy.allowedTools, tool).toContain(tool)
+      expect(policy.allowPaidExternal).toBe(false)
+    }
+  })
+
+  it('a consulta e o planejamento continuam sem nada que altere mídia ou timeline', () => {
+    for (const stageToolScope of [undefined, { kind: 'planning', visualFlow: false } as const]) {
+      const policy = buildEditorMcpSessionToolPolicy({
+        autonomyMode: 'autonomous_direction', interactiveChat: true, consultationTurn: true, permissions: { allowFlowExpansion: true },
+        ...(stageToolScope ? { stageToolScope } : {}),
+      })
+      for (const tool of FREE_ARSENAL) expect(policy.allowedTools, tool).not.toContain(tool)
+    }
+  })
+})
+
 describe('escopos econômicos da edição em etapas', () => {
   it('limita planejamento e revisão sem ampliar permissões nem bloquear a edição do trecho', () => {
     const base = { autonomyMode: 'autonomous_direction', interactiveChat: true } as const

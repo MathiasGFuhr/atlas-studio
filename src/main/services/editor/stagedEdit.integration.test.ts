@@ -162,7 +162,7 @@ function createService(script: Reply[]) {
   return { service, prompts, events, send, messages: () => conversations.getConversation(PROJECT_ID).messages }
 }
 
-const REFINED = 'Nada a reforçar.\nMENOR_NOTA: 8,5'
+const REFINED = 'Nada a reforçar.\nMENOR_NOTA: 9,2'
 
 const editStage = (summary: string): Reply => () => {
   applyPatch()
@@ -254,12 +254,12 @@ describe('Edição do clipe inteiro em etapas', () => {
 
     expect(end.phase).toBe('completed')
     expect(state.sessions.map((s) => [s.consultationTurn, s.maxToolCalls])).toEqual([
-      [true, 32],
-      [false, 120],
-      [false, 120],
-      [false, 120],
-      [false, 120],
-      [false, 120],
+      [true, 60],
+      [false, 400],
+      [false, 400],
+      [false, 400],
+      [false, 400],
+      [false, 400],
     ])
     expect(state.sessions.every(s=>s.neuralAuditTurnId===undefined)).toBe(true)
     expect(state.sessions[0]!.exposedTools).not.toContain('timeline_apply_patch')
@@ -338,12 +338,12 @@ describe('Edição do clipe inteiro em etapas', () => {
     expect(state.snapshots).toHaveLength(1)
   })
 
-  it('refinamento abaixo da meta ganha uma segunda passagem, e só uma', async () => {
+  it('refinamento abaixo da meta ganha até três passagens', async () => {
     const weak = 'Refrão ainda fraco.\nMENOR_NOTA: 6'
-    const t = createService([PLAN, 'ok', 'ok', 'ok', weak, weak, inspectPreview()])
+    const t = createService([PLAN, 'ok', 'ok', 'ok', weak, weak, weak, inspectPreview()])
     const end = await t.send(REQUEST)
     expect(end.phase).toBe('completed')
-    expect(jobs().get(PROJECT_ID)!.stages.find((s) => s.kind === 'refinement')).toMatchObject({ passes: 2, status: 'done' })
+    expect(jobs().get(PROJECT_ID)!.stages.find((s) => s.kind === 'refinement')).toMatchObject({ passes: 3, status: 'done' })
   })
 
   it('cancelar impede as próximas etapas e permite continuar', async () => {

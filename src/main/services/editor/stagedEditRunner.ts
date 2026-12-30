@@ -23,9 +23,12 @@ import { CREATIVE_TARGET_SCORE } from '../../../shared/editor/creativeExcellence
 import type { ChatTurnExecutionContext, ChatTurnOutcome } from './EditorChatTurnManager'
 import type { EditorStageContext } from '../../../shared/editor/agenticChatContext'
 import type { StagedEditJobStore } from './StagedEditJobStore'
+import type { VideoUniquenessAudit } from '../../../shared/editor/videoUniqueness'
 
 /** Sessão inicial e uma continuação por trecho ou por revisão ainda incompleta. */
 const MAX_PASSES_PER_RUN = 2
+/** O refinamento insiste mais: nota abaixo da meta ou repetição de outro vídeo pedem nova passagem. */
+const MAX_REFINEMENT_PASSES = 3
 /** Mensagem do broker para `SESSION_TOOL_CALL_LIMIT_EXCEEDED` (chega resumida na telemetria). */
 const TOOL_LIMIT_RE = /Limite de execução desta sessão atingido/i
 
@@ -37,6 +40,8 @@ export interface StagedEditRunnerDeps {
   getPreviewTarget: () => { revision: number; durationSec: number; fps: number; requireAudio: boolean } | null
   /** Salva a timeline atual antes da primeira alteração e devolve o id do snapshot. */
   saveInitialSnapshot: (jobId: string) => string | null
+  /** Compara a montagem atual com os outros vídeos do Atlas. */
+  auditUniqueness?: () => VideoUniquenessAudit | null
   recordAssistant: (message: { turnId: string; text: string; error?: string | null; cancelled?: boolean; aiUsage?: EditorAiUsage }) => void
   /** Um turno do motor agêntico. `label` nulo = não gravar a resposta no histórico. */
   runTurn: (
@@ -166,6 +171,16 @@ export async function runStagedEdit(
     }) : null
   }
 
+  const checkUniqueness = (): string[] => {
+    try {
+      const audit = deps.auditUniqueness?.()
+      job.uniqueness = audit ? { comparedVideos: audit.comparedVideos, repeats: audit.collisions.map((c) => c.message) } : null
+    } catch {
+      job.uniqueness = null
+    }
+    return job.uniqueness?.repeats ?? []
+  }
+
   for (let stage = nextStagedEditStage(job); stage && !interrupted; stage = nextStagedEditStage(job)) {
     const label = stageLabel(job, stage)
     ctx.delta(`\n\n${label} · ${stage.title}\n`)
@@ -176,7 +191,8 @@ export async function runStagedEdit(
     const isFinalReview = stage.kind === 'final_review'
     let previewReview = isFinalReview && job.previewReceipts?.length ? auditPreview() : null
 
-    for (let pass = 1; pass <= MAX_PASSES_PER_RUN; pass += 1) {
+    const maxPasses = stage.kind === 'refinement' ? MAX_REFINEMENT_PASSES : MAX_PASSES_PER_RUN
+    for (let pass = 1; pass <= maxPasses; pass += 1) {
       if (ctx.signal.aborted) {
         interrupted = true
         break
@@ -186,7 +202,8 @@ export async function runStagedEdit(
       persist()
 
       const outcome = await runTurn(childContext(ctx, `etapa-${stage.index + 1}-${stage.passes}`, label, ctx.delta), {
-        briefing: buildStageBriefing(job, stage, continuation, previewReview?.uncoveredRanges),
+        briefing: buildStageBriefing(job, stage, continuation, previewReview?.uncoveredRanges,
+          stage.kind === 'refinement' ? checkUniqueness() : []),
         userText: job.request,
         readOnly: Boolean(continuation && previewReview && !previewReview.complete),
         label,
@@ -230,8 +247,8 @@ export async function runStagedEdit(
       if (isFinalReview) {
         previewReview = auditPreview()
         if (previewReview?.complete) break
-      } else if (!stage.hitToolLimit && (lowestScore === null || lowestScore >= CREATIVE_TARGET_SCORE)) {
-        // Refinamento abaixo da meta ganha uma segunda e última passagem.
+      } else if (!stage.hitToolLimit && (lowestScore === null || lowestScore >= CREATIVE_TARGET_SCORE) &&
+        (stage.kind !== 'refinement' || checkUniqueness().length === 0)) {
         break
       }
     }
@@ -248,6 +265,7 @@ export async function runStagedEdit(
   }
 
   job.status = nextStagedEditStage(job) ? 'paused' : 'completed'
+  if (job.status === 'completed') checkUniqueness()
   persist('terminal')
 
   const text = describeStagedEditOutcome(job)

@@ -1,5 +1,6 @@
 import { logger } from '../logging/logger'
 import { ensureArtistSignatureWatermarkAsset } from '../editor/artistWatermarkGenerator'
+import { reserveWatermarkDesign } from '../editor/videoWatermark'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -446,7 +447,7 @@ export class AtlasToolsExecutor {
             String(safeInput.ownerUserId ?? 'local_default'),
           )
         case 'timeline_apply_patch':
-          return this.handleTimelineApplyPatch(safeInput)
+          return this.handleTimelineApplyPatch(safeInput, authContext?.authVerified ? authContext.editorDirectionContext : undefined)
         case 'timeline_validate':
           return this.handleTimelineValidate(requestId, safeInput)
         case 'init_visual_dependency_graph':
@@ -2318,6 +2319,8 @@ export class AtlasToolsExecutor {
       const wmBuilt = await ensureArtistSignatureWatermarkAsset({
         editorProjectId: editorProject.id,
         artistName: input.watermarkLabel,
+        subtitle: project.name?.trim() || null,
+        design: reserveWatermarkDesign(editorProject.id),
         outputDir: path.join(rootDir, '08_Editor', 'watermarks'),
         corner: 'top-right',
         scale: 0.165,
@@ -2757,7 +2760,7 @@ export class AtlasToolsExecutor {
     return response
   }
 
-  private handleTimelineApplyPatch(rawInput: unknown): ToolResultEnvelope {
+  private handleTimelineApplyPatch(rawInput: unknown, direction?: ExecutionAuthContext['editorDirectionContext']): ToolResultEnvelope {
     const normalizedRaw =
       rawInput && typeof rawInput === 'object' && Array.isArray((rawInput as Record<string, unknown>).operations)
         ? {
@@ -2857,6 +2860,7 @@ export class AtlasToolsExecutor {
       timeline: versioned.timeline,
       assetsById,
       operations: input.operations,
+      authority: direction?.fullEditAuthority && direction.editorProjectId === input.editorProjectId ? 'full' : 'protected',
       titleIdentity: {
         song: editorProject?.musicName,
         artist: editorProject?.channelName,

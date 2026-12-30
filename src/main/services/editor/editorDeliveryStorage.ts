@@ -1,13 +1,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomInt } from 'node:crypto'
-import { getDb, requestDatabasePersistSoon } from '../../db/database'
 import { projectRepository } from '../../repositories/projectRepository'
 import { channelRepository } from '../../repositories/channelRepository'
 import { editorRepository } from '../../repositories/editorRepository'
 import type { EditorProject } from '../../../shared/editor/types'
 import { makeWatermark, upsertWatermark } from '../../../shared/editor/timelineOps'
 import { importEditorMedia } from './editorMedia'
+import { readEditorSetting as setting, saveEditorSetting as save } from './editorAppSettings'
+import { buildVideoWatermark, hasVideoOnTimeline, saveAutomaticWatermark } from './videoWatermark'
 import { previewMusicProjectIdForEditor } from '../atlasPreview/previewEditorLink'
 import { createProjectFolder, folderExists } from '../storage/projectFolders'
 import { EDITOR_EXPORT_FOLDER_NAME, ensureEditorExportDirectory } from '../storage/editorExportStorage'
@@ -17,13 +18,6 @@ const FOLDER_PREFIX='editor_watermark_folder:v1:'
 const USED_PREFIX='editor_watermark_applied:v1:'
 const EXPORT_PREFIX='editor_delivery_folder:v1:'
 const rootKey=(channelId:string)=>FOLDER_PREFIX+channelId
-function setting(key:string):string|null {
-  return (getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as {value:string}|undefined)?.value??null
-}
-function save(key:string,value:string){
-  getDb().prepare('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,value)
-  if(!requestDatabasePersistSoon())getDb().persist()
-}
 export function editorDeliveryChannel(project:EditorProject):string|null {
   const music=project.musicProjectId?projectRepository.get(project.musicProjectId):null
   if(music?.channelId&&project.channelId&&music.channelId!==project.channelId) throw new Error('O cantor da montagem é diferente do cantor do projeto musical. Corrija o vínculo.')
@@ -56,15 +50,29 @@ export function randomWatermarkForChannel(channelId:string|null,exclude?:string|
 }
 export function recordEditorWatermarkChoice(projectId:string){save(USED_PREFIX+projectId,'1')}
 const inFlight=new Map<string,Promise<EditorProject>>()
+/** A marca ainda vai ser desenhada para este vídeo (alguns segundos): quem abre o projeto não precisa esperar. */
+export function needsDesignedWatermark(project:EditorProject):boolean{
+  return project.timeline.watermarks.length===0&&hasVideoOnTimeline(project.timeline)&&!setting(USED_PREFIX+project.id)
+    &&!watermarkFolderForChannel(editorDeliveryChannel(project)).count
+}
+/** Todo vídeo recebe marca d’água sozinho: a da pasta do cantor, se houver, ou uma desenhada para ele. Uma marca removida à mão não volta. */
 export async function ensureEditorWatermark(project:EditorProject):Promise<EditorProject> {
   const pending=inFlight.get(project.id)
   if(pending)return pending
   const channelId=editorDeliveryChannel(project)
-  if(!channelId||setting(USED_PREFIX+project.id))return project
+  if(setting(USED_PREFIX+project.id))return project
   if(project.timeline.watermarks.length){recordEditorWatermarkChoice(project.id);return project}
   const chosen=randomWatermarkForChannel(channelId)
-  if(!chosen)return project
+  if(!chosen&&!hasVideoOnTimeline(project.timeline))return project
   const operation=(async()=>{
+    if(!chosen){
+      const {watermark}=await buildVideoWatermark(project)
+      if(setting(USED_PREFIX+project.id))return editorRepository.getProject(project.id)??project
+      const saved=saveAutomaticWatermark(project.id,watermark)
+      if(!saved)throw new Error('Projeto não encontrado.')
+      recordEditorWatermarkChoice(project.id)
+      return saved
+    }
     const imported=await importEditorMedia({projectId:project.id,paths:[chosen],origin:'file'})
     const image=imported.assets.find(a=>a.kind==='image')
     const latest=editorRepository.getProject(project.id)

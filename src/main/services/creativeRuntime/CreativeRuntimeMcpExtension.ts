@@ -8,6 +8,10 @@
 import crypto from 'node:crypto'
 import { resolveCompositionRole } from './titleOverlayQuality'
 import fs from 'node:fs'
+import { resolveProductionCreativeWorkspace } from './runtimePaths'
+import { applyDesignedWatermark } from '../editor/videoWatermark'
+import { WATERMARK_LAYOUTS, WATERMARK_TYPEFACE_IDS } from '../../../shared/editor/watermarkDesign'
+import { EDITOR_WATERMARK_CORNERS } from '../../../shared/editor/types'
 import os from 'node:os'
 import path from 'node:path'
 import { getUserDataPath } from '../../paths'
@@ -448,6 +452,28 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
     },
   },
   {
+    name: 'create_video_watermark',
+    description:
+      "Desenha e aplica a marca d'água profissional deste vídeo (artista + nome da música, PNG transparente). O Atlas já cria uma sozinho quando o vídeo chega; use para alinhar o desenho à direção do clipe. Sem escolher, sai um desenho ainda não usado em outro vídeo. Substitui a marca atual e guarda um ponto de retorno.",
+    readOnly: false,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['editorProjectId'],
+      properties: {
+        editorProjectId: { type: 'string' },
+        layout: { type: 'string', enum: [...WATERMARK_LAYOUTS] },
+        typeface: { type: 'string', enum: [...WATERMARK_TYPEFACE_IDS] },
+        accent: { type: 'string', description: 'Cor de detalhe em #RRGGBB, tirada da paleta do clipe.' },
+        artistName: { type: 'string', description: 'Só se o nome do cantor cadastrado não servir.' },
+        songTitle: { type: 'string', description: 'Padrão: nome da música. Texto vazio deixa só o artista.' },
+        corner: { type: 'string', enum: [...EDITOR_WATERMARK_CORNERS] },
+        scale: { type: 'number', description: 'Fração da largura do quadro, de 0.05 a 0.45.' },
+        opacity: { type: 'number', description: 'De 0.2 a 1.' },
+      },
+    },
+  },
+  {
     name: 'recommend_and_prepare_typography',
     description: 'Recomenda fontes cinematográficas sem repetição e prepara fontes Google Fonts (SIL OFL) isoladamente sem alterar o Windows.',
     readOnly: false,
@@ -766,6 +792,24 @@ export function createCreativeRuntimeMcpExtension(deps: {
   const expansionOrchestrator = deps.expansionOrchestrator ?? defaultCinematicExpansionOrchestrator
   const homeOverride = deps.runtimeHomeOverride ?? null
 
+  /**
+   * Destino de mídia processada: só o nome (ou caminho relativo) vai para a pasta criativa da produção.
+   * Nunca sobrescreve um arquivo existente, porque estas ferramentas também são usadas pela IA do Editor.
+   */
+  const newMediaOutputPath = (requested: unknown, projectId: unknown): string => {
+    const raw = String(requested ?? '').trim()
+    if (!raw) return raw
+    const target = path.isAbsolute(raw)
+      ? raw
+      : path.join(
+          resolveProductionCreativeWorkspace(runtimeService.ensureLayout(homeOverride), String(projectId ?? 'default'), 'media'),
+          path.basename(raw.replace(/\\/g, '/')),
+        )
+    if (!fs.existsSync(target)) return target
+    const parsed = path.parse(target)
+    return path.join(parsed.dir, `${parsed.name}-${crypto.randomUUID().slice(0, 8)}${parsed.ext}`)
+  }
+
   const collectAuthorizedRoots = (
     includePersonalLibraries = false,
     projectId?: string,
@@ -970,10 +1014,10 @@ export function createCreativeRuntimeMcpExtension(deps: {
           case 'segment_video': {
             const res = await neuralWorker.segmentVideo({
               videoPath: String(input.videoPath ?? ''),
-              outputMaskPath: String(input.outputMaskPath ?? ''),
+              outputMaskPath: newMediaOutputPath(input.outputMaskPath, input.projectId),
               projectId: String(input.projectId ?? 'default'),
               maxFrames: typeof input.maxFrames === 'number' ? input.maxFrames : 90,
-              authorizedReadRoots: collectAuthorizedRoots(true),
+              authorizedReadRoots: collectAuthorizedRoots(true, String(input.projectId ?? 'default')),
               authorizedOutputRoots: collectAuthorizedRoots(false),
               runtimeHomeOverride: homeOverride,
             })
@@ -983,11 +1027,11 @@ export function createCreativeRuntimeMcpExtension(deps: {
           case 'estimate_depth': {
             const res = await neuralWorker.estimateDepthAndParallax({
               inputPath: String(input.inputPath ?? ''),
-              outputDepthPath: String(input.outputDepthPath ?? ''),
+              outputDepthPath: newMediaOutputPath(input.outputDepthPath, input.projectId),
               outputParallaxVideoPath:
-                typeof input.outputParallaxVideoPath === 'string' ? input.outputParallaxVideoPath : null,
+                typeof input.outputParallaxVideoPath === 'string' ? newMediaOutputPath(input.outputParallaxVideoPath, input.projectId) : null,
               projectId: String(input.projectId ?? 'default'),
-              authorizedReadRoots: collectAuthorizedRoots(true),
+              authorizedReadRoots: collectAuthorizedRoots(true, String(input.projectId ?? 'default')),
               authorizedOutputRoots: collectAuthorizedRoots(false),
               runtimeHomeOverride: homeOverride,
             })
@@ -997,10 +1041,10 @@ export function createCreativeRuntimeMcpExtension(deps: {
           case 'upscale_media': {
             const res = await neuralWorker.upscaleAndRestore({
               inputPath: String(input.inputPath ?? ''),
-              outputPath: String(input.outputPath ?? ''),
+              outputPath: newMediaOutputPath(input.outputPath, input.projectId),
               scale: input.scale === 4 ? 4 : 2,
               projectId: String(input.projectId ?? 'default'),
-              authorizedReadRoots: collectAuthorizedRoots(true),
+              authorizedReadRoots: collectAuthorizedRoots(true, String(input.projectId ?? 'default')),
               authorizedOutputRoots: collectAuthorizedRoots(false),
               runtimeHomeOverride: homeOverride,
             })
@@ -1010,12 +1054,12 @@ export function createCreativeRuntimeMcpExtension(deps: {
           case 'interpolate_video': {
             const res = await neuralWorker.interpolateVideo({
               videoPath: String(input.videoPath ?? ''),
-              outputPath: String(input.outputPath ?? ''),
+              outputPath: newMediaOutputPath(input.outputPath, input.projectId),
               multiplier: input.multiplier === 4 ? 4 : input.multiplier === 3 ? 3 : 2,
               isVocalPerformance: Boolean(input.isVocalPerformance),
               lipSyncValidated: Boolean(input.lipSyncValidated),
               projectId: String(input.projectId ?? 'default'),
-              authorizedReadRoots: collectAuthorizedRoots(true),
+              authorizedReadRoots: collectAuthorizedRoots(true, String(input.projectId ?? 'default')),
               authorizedOutputRoots: collectAuthorizedRoots(false),
               runtimeHomeOverride: homeOverride,
             })
@@ -1432,7 +1476,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
 
           case 'import_external_asset': {
             const rawFilePath = String(input.filePath ?? '').trim()
-            const allowedImportRoots = collectAuthorizedRoots(true)
+            const allowedImportRoots = collectAuthorizedRoots(true, String(input.projectId ?? input.editorProjectId ?? 'default'))
             const pathCheck = validateContainedPath(rawFilePath, allowedImportRoots)
             if (!pathCheck.allowed) {
               return {
@@ -1461,6 +1505,34 @@ export function createCreativeRuntimeMcpExtension(deps: {
               data: res,
               ...(res.ok ? {} : { error: { code: 'ASSET_BRIDGE_FAILED', message: res.error || 'Falha na importação.' } }),
             }
+          }
+
+          case 'create_video_watermark': {
+            const editorProjectId = String(input.editorProjectId ?? '').trim()
+            const scoped = authContext?.editorDirectionContext?.editorProjectId
+            if (scoped && scoped !== editorProjectId) {
+              return { status: 'fatal_error', requestId, error: { code: 'EDITOR_PROJECT_OUT_OF_SCOPE', message: 'Esta sessão só edita o projeto aberto no Editor.' } }
+            }
+            const oneOf = <T extends string>(value: unknown, options: readonly T[]) => options.find((item) => item === value)
+            const within = (value: unknown, min: number, max: number) =>
+              typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : undefined
+            const applied = await applyDesignedWatermark(editorProjectId, {
+              requestId,
+              choice: {
+                layout: oneOf(input.layout, WATERMARK_LAYOUTS),
+                typeface: oneOf(input.typeface, WATERMARK_TYPEFACE_IDS),
+                accent: typeof input.accent === 'string' ? input.accent : undefined,
+              },
+              artistName: typeof input.artistName === 'string' ? input.artistName : undefined,
+              songTitle: typeof input.songTitle === 'string' ? input.songTitle.trim() || null : undefined,
+              corner: oneOf(input.corner, EDITOR_WATERMARK_CORNERS),
+              scale: within(input.scale, 0.05, 0.45),
+              opacity: within(input.opacity, 0.2, 1),
+            })
+            return { status: 'ok', requestId, data: {
+              watermarkId: applied.watermark.id, assetId: applied.asset.id, design: applied.design,
+              corner: applied.watermark.corner, currentVersion: applied.timelineVersion,
+            } }
           }
 
           case 'recommend_and_prepare_typography': {

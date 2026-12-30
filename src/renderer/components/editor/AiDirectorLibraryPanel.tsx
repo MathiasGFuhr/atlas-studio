@@ -2742,17 +2742,10 @@ export function AiDirectorLibraryPanel({
                 onReconcileSession={(sid) => void handleControlExpansion(sid, 'reconcile')}
               />
 
-              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-border-soft bg-input px-3 py-2 text-xs text-text">
-                <span>Pesquisa cinematográfica web (somente leitura)</span>
-                <input
-                  type="checkbox"
-                  checked={creativeFreedom.allowWebResearch}
-                  onChange={(e) =>
-                    handleChangeCreativeFreedom({ ...creativeFreedom, allowWebResearch: e.target.checked })
-                  }
-                  className="h-4 w-4 accent-accent"
-                />
-              </label>
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-border-soft bg-input px-3 py-2 text-xs text-text">
+                <span>Pesquisar referências na internet</span>
+                <span data-testid="editor-perm-web-research" className="text-xs font-semibold text-accent">Sempre ativo</span>
+              </div>
 
               {stockSnapshot ? (
                 <div

@@ -13,6 +13,7 @@ import {
   type EditorWatermarkCorner,
 } from '../../../shared/editor/types'
 import { createEditorId } from '../../../shared/editor/timelineOps'
+import { buildVideoWatermarkHtml, watermarkDesignKey, type WatermarkDesign } from '../../../shared/editor/watermarkDesign'
 
 export const ARTIST_WATERMARK_WIDTH = 1200
 export const ARTIST_WATERMARK_HEIGHT = 280
@@ -21,6 +22,9 @@ export const ARTIST_WATERMARK_STYLE_VERSION = 'v1'
 export interface GenerateArtistWatermarkOptions {
   artistName: string
   subtitle?: string | null
+  /** Desenho próprio do vídeo; `subtitle` passa a ser o nome da música. Sem ele, usa a assinatura clássica. */
+  design?: WatermarkDesign
+  corner?: EditorWatermarkCorner
   outputDir: string
   /** Em testes Vitest usa fallback leve sem abrir Chromium, exceto quando explicitamente solicitado. */
   preferChromiumInTests?: boolean
@@ -316,13 +320,18 @@ export async function generateArtistSignatureWatermarkPng(
 ): Promise<GeneratedArtistWatermarkResult> {
   const artistName = options.artistName.trim().replace(/\s+/g, ' ') || 'Atlas Studio'
   const subtitle = options.subtitle === undefined ? 'OFICIAL' : options.subtitle
-  const { html, artistLabel, initials } = buildArtistWatermarkHtml({ artistName, subtitle })
+  const classic = buildArtistWatermarkHtml({ artistName, subtitle })
+  const { artistLabel, initials } = classic
+  const corner = options.corner ?? 'top-right'
+  const html = options.design
+    ? buildVideoWatermarkHtml({ artistName: artistLabel, initials, songTitle: subtitle, design: options.design, corner })
+    : classic.html
 
   fs.mkdirSync(options.outputDir, { recursive: true })
   const slug = slugifyArtist(artistLabel)
   const hashSuffix = crypto
     .createHash('sha256')
-    .update(`${ARTIST_WATERMARK_STYLE_VERSION}|${artistLabel}|${subtitle ?? ''}`)
+    .update(`${ARTIST_WATERMARK_STYLE_VERSION}|${artistLabel}|${subtitle ?? ''}${options.design ? `|${watermarkDesignKey(options.design)}|${corner}` : ''}`)
     .digest('hex')
     .slice(0, 10)
   const destPath = path.resolve(
@@ -423,6 +432,7 @@ export async function ensureArtistSignatureWatermarkAsset(input: {
   editorProjectId: string
   artistName: string
   subtitle?: string | null
+  design?: WatermarkDesign
   outputDir: string
   corner?: EditorWatermarkCorner
   scale?: number
@@ -434,6 +444,8 @@ export async function ensureArtistSignatureWatermarkAsset(input: {
   const generated = await generateArtistSignatureWatermarkPng({
     artistName: input.artistName,
     subtitle: input.subtitle,
+    design: input.design,
+    corner: input.corner,
     outputDir: input.outputDir,
     preferChromiumInTests: input.preferChromiumInTests,
     runtimeHomeOverride: input.runtimeHomeOverride,
