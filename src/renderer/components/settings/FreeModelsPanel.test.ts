@@ -19,7 +19,7 @@ const button = (html: string, name: string) => new RegExp(`<button[^>]*aria-labe
 describe('cartão dos modelos gratuitos', () => {
   it('diz onde os modelos atuam, o que pode sair e que não há registro', () => {
     const html = render()
-    for (const text of ['Provedores sem custo para o Editor (um pedido por vez, com todas as ferramentas).', 'Trocar automaticamente ao acabar a cota', 'Pode receber: conteúdo público e interno', 'Nenhuma chamada ainda.', 'Chave termina em 7f3a', '2 de 50 pedidos hoje', 'Conectado', 'Sem chave']) expect(html).toContain(text)
+    for (const text of ['Provedores sem custo para qualquer operação do Atlas (títulos, thumbs, capas, Shorts, chat, Editor e mais).', 'Trocar automaticamente ao acabar a cota', 'Pode receber: conteúdo público e interno', 'Nenhuma chamada ainda.', 'Chave termina em 7f3a', '2 de 50 pedidos hoje', 'Conectado', 'Sem chave']) expect(html).toContain(text)
   })
 
   it('deixa testar desligado, mas não sem chave nem durante outra ação', () => {
