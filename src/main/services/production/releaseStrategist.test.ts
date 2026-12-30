@@ -35,14 +35,18 @@ const calls = (name: string) => m.ai.mock.calls.filter(c => c[1].name === name).
 const deps = {} as never
 const progress = vi.fn()
 const count = (prompt: string) => prompt.match(/^\d+\. "/gm)?.length ?? 0
+/** A votação lista só o título, sem aspas. `click` recebe o texto que o público viu. */
+const ballot = (prompt: string, click: (title: string) => number, generic: (title: string) => boolean = () => false) => ({
+  votes: [...prompt.matchAll(/^(\d+)\. (.+)$/gm)].map(([, number, title]) => ({ number: Number(number), click: click(title!), generic: generic(title!), takeaway: 'remar cansado' })),
+})
 const judge = (prompt: string) => ({ references: Array.from({ length: count(prompt) }, (_, i) => ({ number: i + 1, fit: /Paramore|Wolf|Alvvays|WetLeg|boygenius/.test(new RegExp(`^${i + 1}\\. .*$`, 'm').exec(prompt)![0]) ? 'incompatible' : 'same', reason: 'avaliado', thumbnail: '' })) })
 beforeEach(() => {
   queue = {}
   m.ai.mockReset().mockImplementation(async (_d: unknown, r: { name: string; prompt: string }) => {
     const next = queue[r.name]?.length ? queue[r.name]!.shift()! : r.name === 'release-profile' ? profileReply : r.name === 'release-fit' ? judge(r.prompt)
       : r.name === 'release-research' ? { examples: [], patterns: ['verbo de comando'], avoid: ['epic'], descriptionPatterns: ['abre na cena'], descriptionAvoid: ['release'] }
-        : r.name === 'release-texts' ? { titles: five } : r.name === 'release-review' ? { reviews: Array.from({ length: count(r.prompt) }, (_, i) => ({ number: i + 1, ...pass })), best: { number: count(r.prompt), reason: 'Une comando e gênero.' } }
-          : r.name === 'release-description' ? goodDescription : pass
+        : r.name === 'release-texts' ? { titles: five } : r.name === 'release-review' ? { reviews: Array.from({ length: count(r.prompt) }, (_, i) => ({ number: i + 1, ...pass })), best: { number: Number(/^(\d+)\. "Shut Up/m.exec(r.prompt)?.[1] ?? 1), reason: 'Une comando e gênero.' } }
+          : r.name === 'release-description' ? goodDescription : r.name === 'release-audience' ? ballot(r.prompt, title => title.startsWith('Shut Up') ? 8.5 : 8) : pass
     if (next instanceof Error) throw next
     return { data: next, provider: 'Codex' }
   })
@@ -81,19 +85,22 @@ describe('Regressão: Yrsa Hald, “Finish the Song”', () => {
   })
   it('entrega cinco estratégias diferentes, com o nome oficial intocado e uma recomendação explicada', async () => {
     const { profile, research } = await researchOf(), result = await writeTitles(yrsa, profile, research, 'MASTER', [], deps, progress)
-    expect(result.titles.map(t => t.strategy)).toEqual(['identity', 'discovery', 'curiosity', 'emotion', 'balance'])
+    expect(new Set(result.titles.map(t => t.strategy))).toEqual(new Set(['identity', 'discovery', 'curiosity', 'emotion', 'balance']))
+    expect(result.titles[0]!.strategy).toBe('balance')
     expect(result.recommended).toEqual({ title: 'Shut Up and Row! | Yrsa Hald – Viking Rowing Anthem', reason: 'Une comando e gênero.' })
     expect(result.limitations).toEqual([])
     const prompt = calls('release-texts')[0]!.prompt
-    expect(prompt).toContain('“Finish the Song” é o nome oficial da faixa e não muda'); expect(prompt).toContain('exatamente 5 títulos')
+    expect(prompt).toContain('“Finish the Song” é o nome oficial da faixa e não muda'); expect(prompt).toContain('exatamente 25 títulos, 5 para cada estratégia')
+    // Quem escreve estuda títulos reais com o resultado de cada um.
+    expect(prompt).toMatch(/FUNCIONOU \(.+x o normal do canal\)/); expect(prompt).toContain('PASSOU BATIDO')
   })
   it('as três variações do pacote antigo não passam: só o que falta é reescrito', async () => {
     const { profile, research } = await researchOf()
     queue['release-texts'] = [{ titles: ['Finish the Song | Yrsa Hald', 'Finish the Song (Official Video) | Yrsa Hald', 'Yrsa Hald – Finish the Song (Music Video)'].map((title, i) => ({ ...five[i]!, title })) }, { titles: five.slice(1) }]
     const result = await writeTitles(yrsa, profile, research, 'MASTER', [], deps, progress)
-    expect(result.titles.map(t => t.title)).toEqual(['Finish the Song | Yrsa Hald', ...five.slice(1).map(t => t.title)])
+    expect(result.titles.map(t => t.title).sort()).toEqual(['Finish the Song | Yrsa Hald', ...five.slice(1).map(t => t.title)].sort())
     const retry = calls('release-texts')[1]!.prompt
-    expect(retry).toContain('REPROVADOS PELO EDITOR'); expect(retry).toContain('só uma variação'); expect(retry).toContain('exatamente 4 títulos')
+    expect(retry).toContain('REPROVADOS (pelas regras, pelo público ou pelo editor'); expect(retry).toContain('só uma variação'); expect(retry).toContain('exatamente 20 títulos')
   })
   it('reprova a descrição sobre compositores e gravações de voz e entrega a fiel à letra', async () => {
     const { profile, research } = await researchOf()
@@ -104,6 +111,51 @@ describe('Regressão: Yrsa Hald, “Finish the Song”', () => {
     expect(result.parts.about).toContain('Bleeding palms'); expect(result.parts.hashtags).toBe('#FinishTheSong #YrsaHald #VikingFolk')
     const [first, second] = calls('release-description')
     expect(first!.prompt).toContain('TÍTULO ESCOLHIDO PARA O VÍDEO: Shut Up and Row!'); expect(second!.prompt).toContain('gravações de voz no celular')
+  })
+})
+
+describe('Votação às cegas dos títulos', () => {
+  const pool = five.flatMap(t => [t, { ...t, title: `${t.title.split(' | ')[0]} ${t.strategy} Morno Mesmo Assim Aqui | Yrsa Hald` }])
+  it('o público vota sem ver letra, artista ou estratégia', async () => {
+    const { profile, research } = await researchOf()
+    await writeTitles(yrsa, profile, research, 'MASTER', [], deps, progress)
+    const { prompt } = calls('release-audience')[0]!, shown = [...prompt.matchAll(/^\d+\. (.+)$/gm)]
+    expect(shown).toHaveLength(five.length)
+    for (const hidden of ['Yrsa Hald', 'pull like you mean it', 'MASTER', 'Virada']) expect(prompt).not.toContain(hidden)
+  })
+  it('entre várias da mesma estratégia, chega à tela a que mais dá vontade de clicar', async () => {
+    const { profile, research } = await researchOf()
+    queue['release-texts'] = [{ titles: pool }]
+    const vote = m.ai.getMockImplementation()!
+    m.ai.mockImplementation(async (d: unknown, r: { name: string; prompt: string }) => r.name === 'release-audience' ? { data: ballot(r.prompt, t => t.includes('Morno') ? 4 : 8), provider: 'Codex' } : vote(d, r))
+    const result = await writeTitles(yrsa, profile, research, 'M', [], deps, progress)
+    expect(result.titles).toHaveLength(5); expect(result.titles.some(t => t.title.includes('Morno'))).toBe(false)
+    expect(result.titles[0]!.appeal).toMatchObject({ click: 8, takeaway: 'remar cansado' }); expect(calls('release-texts')).toHaveLength(1)
+  })
+  it('nota baixa do público não reprova nem gasta reescrita: ela só ordena', async () => {
+    const { profile, research } = await researchOf(), vote = m.ai.getMockImplementation()!
+    m.ai.mockImplementation(async (d: unknown, r: { name: string; prompt: string }) => r.name === 'release-audience' ? { data: ballot(r.prompt, () => 2), provider: 'Codex' } : vote(d, r))
+    expect((await writeTitles(yrsa, profile, research, 'M', [], deps, progress)).titles).toHaveLength(5); expect(calls('release-texts')).toHaveLength(1)
+  })
+  it('o editor recebe o que o desconhecido entendeu, para pegar título que engana', async () => {
+    const { profile, research } = await researchOf()
+    await writeTitles(yrsa, profile, research, 'M', [], deps, progress)
+    expect(calls('release-review')[0]!.prompt).toContain('O que um desconhecido entendeu lendo só o título: remar cansado')
+  })
+  it('genérico perde pontos e trecho inventado da letra é recusado antes da votação', async () => {
+    const { profile, research } = await researchOf()
+    queue['release-texts'] = [{ titles: [{ ...five[0]!, title: 'I Learned to Row From My Father | Yrsa Hald', line: 'my father taught me every river' }, ...five.map((t, i) => ({ ...t, line: ['with a child on my back', 'pull like you mean it', 'Is it far', 'hold the oar', 'finish the song'][i] }))] }]
+    const vote = m.ai.getMockImplementation()!
+    m.ai.mockImplementation(async (d: unknown, r: { name: string; prompt: string }) => r.name === 'release-audience' ? { data: ballot(r.prompt, () => 8, t => t.startsWith('Is It Far')), provider: 'Codex' } : vote(d, r))
+    const result = await writeTitles(yrsa, profile, research, 'M', [], deps, progress)
+    expect(result.titles.map(t => t.title)).not.toContain('I Learned to Row From My Father | Yrsa Hald')
+    expect(result.titles.at(-1)).toMatchObject({ title: 'Is It Far? | Yrsa Hald', appeal: { click: 6.5 } })
+  })
+  it('se a votação falhar, segue só com o editor e avisa', async () => {
+    const { profile, research } = await researchOf()
+    queue['release-audience'] = [new Error('fora do ar')]
+    const result = await writeTitles(yrsa, profile, research, 'M', [], deps, progress)
+    expect(result.titles).toHaveLength(5); expect(result.titles.every(t => !t.appeal)).toBe(true); expect(result.limitations.join(' ')).toContain('leitura às cegas')
   })
 })
 
@@ -159,7 +211,47 @@ describe('Motor do lançamento', () => {
     queue['release-review'] = [{ reviews: [1, 2, 3, 4].map(number => ({ number, ...pass })).concat(failing), best: { number: 1, reason: 'a voz dela' } }]
     queue['release-texts'] = [{ titles: five }, { titles: [five[0]] }, new Error('fora do ar')]
     const result = await writeTitles(yrsa, profile, research, 'M', [], deps, progress)
-    expect(result.titles).toHaveLength(4); expect(result.recommended).toEqual({ title: five[0]!.title, reason: 'a voz dela' }); expect(result.limitations[0]).toContain('Só 4 de 5')
+    expect(result.titles).toHaveLength(4); expect(result.recommended).toEqual({ title: five[4]!.title, reason: 'a voz dela' }); expect(result.limitations[0]).toContain('Só 4 de 5')
+  })
+  it('garante no mínimo 3 títulos mesmo quando a revisão editorial aprova só 1 e rejeita títulos com gênero musical', async () => {
+    const { profile, research } = await researchOf()
+    const withGenre = [
+      { strategy: 'identity', title: 'I Rowed This With a Child on My Back | Yrsa Hald (Nordic Folk)' },
+      { strategy: 'discovery', title: 'Nordic Folk Rowing Song | Yrsa Hald' },
+      { strategy: 'curiosity', title: 'Is It Far? | Yrsa Hald' },
+      { strategy: 'emotion', title: 'Your Palms Are Bleeding, Hold the Oar | Yrsa Hald' },
+      { strategy: 'balance', title: 'Shut Up and Row! | Yrsa Hald' },
+    ].map(t => ({ ...t, angle: 'a', reason: 'letra' }))
+    const strictReview = (prompt: string) => {
+      const total = count(prompt)
+      return {
+        reviews: Array.from({ length: total }, (_, i) => ({
+          number: i + 1,
+          ...(i === 0
+            ? { ...pass, scores: scores(8) }
+            : { verdict: 'reject', scores: { ...scores(7), discovery: 4 }, unsupported: [], problems: ['pouco foco em busca'], why: 'mais poético' }),
+        })),
+        best: { number: 1, reason: 'mais direto' },
+      }
+    }
+    queue['release-texts'] = [
+      { titles: withGenre },
+      { titles: five.slice(0, 2) },
+      { titles: five.slice(0, 2) },
+      { titles: five.slice(0, 2) },
+    ]
+    queue['release-review'] = [strictReview('1. "a"\n2. "b"\n3. "c"'), strictReview('1. "a"\n2. "b"\n3. "c"\n4. "d"\n5. "e"'), strictReview('1. "a"\n2. "b"\n3. "c"\n4. "d"\n5. "e"'), strictReview('1. "a"\n2. "b"\n3. "c"\n4. "d"\n5. "e"')]
+    const result = await writeTitles(yrsa, profile, research, 'M', [], deps, progress)
+    expect(result.titles.length).toBeGreaterThanOrEqual(3)
+    expect(result.titles.every(t => !/nordic folk|viking folk|\bfolk\b/i.test(t.title))).toBe(true)
+    expect(result.recommended.title).toBe('Shut Up and Row! | Yrsa Hald')
+    expect(result.limitations.join(' ')).toMatch(/mínimo de 3/i)
+  })
+  it('recusa entregar menos de 3 títulos válidos quando a IA não consegue produzi-los', async () => {
+    const { profile, research } = await researchOf()
+    const onlyTwo = five.slice(0, 2)
+    queue['release-texts'] = [{ titles: onlyTwo }, { titles: onlyTwo }, { titles: onlyTwo }, { titles: onlyTwo }]
+    await expect(writeTitles(yrsa, profile, research, 'M', [], deps, progress)).rejects.toThrow(/mínimo de 3 títulos/i)
   })
   it('sem revisão disponível, entrega pelas regras fixas e avisa', async () => {
     const { profile, research } = await researchOf()

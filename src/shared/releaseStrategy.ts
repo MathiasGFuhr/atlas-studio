@@ -55,12 +55,13 @@ export type ReleaseProfile = {
 }
 
 export type ReleaseTitleStrategy = 'identity' | 'discovery' | 'curiosity' | 'emotion' | 'balance'
+/** Cada estratégia é um motivo diferente para tocar no vídeo, não um assunto. Os ids ficam: pacotes salvos dependem deles. */
 export const RELEASE_TITLE_STRATEGIES: ReadonlyArray<{ id: ReleaseTitleStrategy; label: string; brief: string }> = [
-  { id: 'identity', label: 'Identidade artística', brief: 'só este artista poderia assinar: a voz, a atitude ou a personagem dele conduzem o título' },
-  { id: 'discovery', label: 'Descoberta e SEO', brief: 'traz o termo de gênero ou de uso que o público realmente busca, encaixado numa frase natural' },
-  { id: 'curiosity', label: 'Curiosidade e clique', brief: 'abre uma pergunta honesta, com uma tensão que a música responde' },
-  { id: 'emotion', label: 'Emoção e narrativa', brief: 'parte da cena ou do sentimento central da letra' },
-  { id: 'balance', label: 'Equilíbrio', brief: 'une identidade, termo de busca e motivo de clique sem parecer lista de palavras-chave' },
+  { id: 'identity', label: 'Frase de peso', brief: 'a frase mais forte da obra, dita como alguém diria em voz alta, com a atitude deste artista: um pedido, uma recusa, uma decisão. Quem lê quer repetir' },
+  { id: 'discovery', label: 'Espelho', brief: 'descreve com precisão a pessoa que precisa ouvir isto, por algo que ela vive e não conta a ninguém. Quem lê pensa “sou eu”. Um estado vago (“para quem está triste”) não serve' },
+  { id: 'curiosity', label: 'Virada', brief: 'a contradição, a decisão inesperada ou a consequência que só esta história tem. Quem lê precisa saber o que aconteceu. Afirmação que deixa algo em aberto, quase nunca uma pergunta' },
+  { id: 'emotion', label: 'Cena', brief: 'um instante que dá para filmar: uma pessoa, um objeto e um gesto da letra. O sentimento aparece pela cena, sem ser nomeado' },
+  { id: 'balance', label: 'Confissão', brief: 'primeira pessoa admitindo o que quase ninguém tem coragem de dizer, no tom do personagem da música' },
 ]
 export const strategyLabel = (id: ReleaseTitleStrategy | undefined): string | null => RELEASE_TITLE_STRATEGIES.find(s => s.id === id)?.label ?? null
 
@@ -200,10 +201,166 @@ function titleIdea(title: string, songName: string, artistName: string): Set<str
 }
 const CLICKBAIT = [/you won ?t believe/, /wait (?:for|until) the end/, /will make you cry/, /gone wrong/, /must watch/, /nao vai acreditar/, /voce vai chorar/, /o final (?:arrepia|surpreende)/, /imperdivel/, /no te lo vas a creer/]
 
+/** Gêneros e subgêneros musicais inequívocos que não devem aparecer no título do vídeo. */
+const EXPLICIT_GENRES: readonly string[] = [
+  'hard rock', 'blues rock', 'classic rock', 'southern rock', 'soft rock', 'indie rock', 'alt rock', 'alternative rock', 'punk rock', 'folk rock', 'country rock',
+  'worship rock', 'christian rock', 'pop rock', 'progressive rock', 'prog rock', 'psychedelic rock', 'garage rock', 'stoner rock', 'glam rock', 'arena rock',
+  'heartland rock', 'rock and roll', 'rock n roll', 'rocknroll', 'rock nacional', 'acoustic rock', 'heavy metal', 'power metal', 'symphonic metal', 'death metal', 'black metal', 'thrash metal',
+  'nu metal', 'metalcore', 'nordic folk', 'viking folk', 'celtic folk', 'indie folk', 'dark folk', 'neofolk', 'folk metal', 'acoustic folk', 'classic country', 'outlaw country',
+  'modern country', 'country pop', 'alt country', 'acoustic country', 'sertanejo gospel', 'sertanejo universitario', 'sertanejo raiz', 'moda de viola', 'louvor e adoracao',
+  'musica gospel', 'worship music', 'christian music', 'christian worship', 'contemporary christian', 'musica cristiana', 'alabanza', 'adoracion',
+  'gospel rock', 'gospel country', 'pop gospel', 'indie pop', 'synth pop', 'synthpop', 'dream pop', 'acoustic pop',
+  'electro pop', 'electropop', 'k pop', 'kpop', 'j pop', 'jpop', 'hip hop', 'hiphop', 'boom bap', 'rap nacional', 'lo fi', 'lofi', 'r b', 'rnb', 'neo soul', 'bossa nova',
+  'deep house', 'tech house', 'drum and bass', 'post punk', 'post rock', 'shoegaze', 'britpop', 'rockabilly', 'bluegrass', 'americana', 'honky tonk', 'zydeco',
+  'tejano', 'regional mexicano', 'corrido tumbado', 'corridos tumbados', 'latin pop', 'afrobeat', 'afrobeats', 'dancehall', 'reggaeton', 'brega funk',
+  'funk carioca', 'forro pe de serra', 'forro eletronico', 'pagode gospel', 'samba rock', 'samba raiz',
+  'sertanejo', 'gospel', 'forro', 'pagode', 'piseiro', 'arrocha', 'mpb', 'brega', 'axe', 'jazz', 'reggae', 'grunge', 'techno', 'dubstep', 'edm', 'flamenco',
+  'cumbia', 'bachata', 'mariachi', 'ranchera', 'schlager', 'chanson', 'ska',
+]
+/** Palavras de gênero que podem existir em letras comuns; bloqueadas quando são do gênero do artista ou aparecem como rótulo musical. */
+const CONTEXTUAL_GENRE_WORDS = new Set(
+  'rock blues folk country pop metal soul punk funk rap trap house indie worship louvor adoracao samba swing disco emo grime drill'.split(' '),
+)
+const GENRE_MODIFIER_WORDS = new Set((
+  'song songs music anthem ballad track sound vibe vibes hits playlist musica cancao som clipe video official oficial live acoustic acustico electric ' +
+  'classic modern hard soft heavy southern northern outlaw indie alt alternative nordic viking celtic worship christian gospel sertanejo dark epic driving old roots progressive psychedelic new'
+).split(' '))
+
+const hasFoldedPhrase = (haystack: string, needle: string): boolean => Boolean(needle) && haystack.includes(` ${needle} `)
+
+function stripNamesFolded(value: string, songName: string, artistName: string): string {
+  let rest = ` ${foldText(value)} `
+  const names = [songName, artistName].map(foldText).filter(Boolean).sort((a, b) => b.length - a.length)
+  for (const name of names) rest = rest.split(` ${name} `).join(' | ')
+  return rest
+}
+
+function splitGenreTerms(genres: readonly string[] | undefined): string[] {
+  const seen = new Set<string>(), out: string[] = []
+  for (const entry of genres ?? []) {
+    for (const part of entry.split(/[,;/|]+/)) {
+      const clean = part.replace(/\s+/g, ' ').trim(), key = foldText(clean)
+      if (clean && key.length >= 2 && !seen.has(key)) { seen.add(key); out.push(clean) }
+    }
+  }
+  return out
+}
+
+/** Detecta se o título inclui o gênero ou subgênero musical fora do nome oficial da música/artista. */
+export function titleGenreViolation(
+  title: string,
+  input: { songName: string; artistName: string; genres?: readonly string[]; lyrics?: string },
+): string | null {
+  const outside = stripNamesFolded(title, input.songName, input.artistName)
+  const songFolded = foldText(input.songName), artistFolded = foldText(input.artistName)
+  const lyricsFolded = input.lyrics ? ` ${foldText(input.lyrics)} ` : ''
+  const declared = splitGenreTerms(input.genres)
+
+  const bracketedChunks: string[] = []
+  for (const match of title.matchAll(/\(([^)]+)\)|\[([^\]]+)\]/g)) {
+    const raw = (match[1] ?? match[2] ?? '').trim(), folded = foldText(raw)
+    if (!folded || (songFolded && mentions(songFolded, folded)) || (artistFolded && mentions(artistFolded, folded))) continue
+    bracketedChunks.push(stripNamesFolded(raw, input.songName, input.artistName))
+  }
+  const delimitedSegments = title.split(/\s*(?:\||—|–| - |: )\s*/).map(seg => {
+    const folded = foldText(seg)
+    if (!folded || (songFolded && mentions(songFolded, folded)) || (artistFolded && mentions(artistFolded, folded))) return ''
+    return stripNamesFolded(seg, input.songName, input.artistName)
+  }).filter(Boolean)
+
+  const isTaggedGenreWord = (word: string): boolean => {
+    if (bracketedChunks.some(chunk => hasFoldedPhrase(chunk, word))) return true
+    for (const seg of delimitedSegments) {
+      if (!hasFoldedPhrase(seg, word)) continue
+      const words = seg.split(/\s+/).filter(w => w && w !== '|')
+      if (words.length > 0 && words.every(w => CONTEXTUAL_GENRE_WORDS.has(w) || GENRE_MODIFIER_WORDS.has(w) || /^\d{4}$/.test(w))) return true
+    }
+    const tokens = outside.split(/\s+/).filter(Boolean)
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i] !== word) continue
+      const prev = tokens[i - 1], next = tokens[i + 1]
+      if ((prev && (GENRE_MODIFIER_WORDS.has(prev) || CONTEXTUAL_GENRE_WORDS.has(prev))) || (next && (GENRE_MODIFIER_WORDS.has(next) || CONTEXTUAL_GENRE_WORDS.has(next)))) {
+        return true
+      }
+    }
+    return false
+  }
+
+  for (const genre of declared) {
+    const folded = foldText(genre)
+    if (!hasFoldedPhrase(outside, folded)) continue
+    if (folded.includes(' ') || !CONTEXTUAL_GENRE_WORDS.has(folded) || !hasFoldedPhrase(lyricsFolded, folded) || isTaggedGenreWord(folded)) {
+      return genre
+    }
+  }
+
+  const ownHeadwords = new Set<string>()
+  for (const genre of declared) {
+    for (const word of foldText(genre).split(' ')) {
+      if (CONTEXTUAL_GENRE_WORDS.has(word)) ownHeadwords.add(word)
+    }
+  }
+  for (const word of ownHeadwords) {
+    if (!hasFoldedPhrase(outside, word)) continue
+    if (!hasFoldedPhrase(lyricsFolded, word) || isTaggedGenreWord(word)) return word
+  }
+
+  for (const genre of EXPLICIT_GENRES) {
+    if (hasFoldedPhrase(outside, genre)) return genre
+  }
+
+  for (const word of CONTEXTUAL_GENRE_WORDS) {
+    if (hasFoldedPhrase(outside, word) && isTaggedGenreWord(word)) return word
+  }
+
+  return null
+}
+
+/** Rótulo de plataforma, ordem de assistir ou pergunta de enquete: ocupa o título e não diz nada sobre a música. */
+const HOLLOW: ReadonlyArray<[RegExp, string]> = [
+  [/^(?:watch|listen to|listen|hear|see|assista|assistam|ouca|oucam|escute|veja|confira|mira|escucha)\b/, 'manda assistir ou ouvir em vez de dar um motivo'],
+  [/\b(?:on screen|start here|out now|now playing|nas telas|comece aqui|para ouvir sem pressa|pra ouvir sem pressa)\b/, 'usa um rótulo vazio'],
+  [/^(?:who|what) comes to mind\b|^(?:qual|que) (?:palavra|frase|parte) (?:fica|ficou|toca)\b|^(?:in a|feeling) \w+ mood\b/, 'faz uma pergunta de enquete'],
+  [/^(?:a |uma? )?(?:beautiful|powerful|emotional|heartfelt|linda|bela|emocionante|poderosa) (?:song|story|message|cancao|musica|historia|mensagem)\b/, 'elogia a própria música'],
+]
+/** O que o título tem de oco, ou null. Confere cada parte, menos o nome da faixa e o do artista, que não se mudam. */
+export function hollowTitle(title: string, songName: string, artistName: string): string | null {
+  const own = new Set([foldText(songName), foldText(artistName)])
+  for (const part of title.split(/\s*(?:\||—|–| - )\s*/)) {
+    const folded = foldText(part)
+    if (!folded || own.has(folded)) continue
+    const found = HOLLOW.find(([rule]) => rule.test(folded))
+    if (found) return found[1]
+  }
+  return null
+}
+/** O trecho citado como apoio existe mesmo na letra? Tolera pontuação e pequenas diferenças da transcrição. */
+export function quotesLyrics(line: string, lyrics: string): boolean {
+  const words = foldText(line).split(' ').filter(Boolean)
+  if (words.length < 2) return false
+  const sung = foldText(lyrics.replace(/\[[^\]]*\]/g, ' ')), padded = ` ${sung} `
+  if (padded.includes(` ${words.join(' ')} `)) return true
+  const pairs = words.slice(1).map((word, i) => ` ${words[i]} ${word} `)
+  return pairs.filter(pair => padded.includes(pair)).length / pairs.length >= 0.6
+}
+
+/** Dois apoios são o mesmo verso quando dividem a maior parte das palavras de conteúdo do menor. */
+export function sameLine(a: string, b: string): boolean {
+  const first = new Set(contentWords(a)), second = new Set(contentWords(b)), smaller = Math.min(first.size, second.size)
+  return smaller > 0 && [...first].filter(word => second.has(word)).length / smaller >= 0.7
+}
+
 /** Problemas que não dependem de opinião. `others`: títulos já aceitos nesta rodada. */
-export function titleProblems(title: string, input: { songName: string; artistName: string; others: readonly string[]; used: readonly string[] }): string[] {
+export function titleProblems(
+  title: string,
+  input: { songName: string; artistName: string; others: readonly string[]; used: readonly string[]; genres?: readonly string[]; lyrics?: string },
+): string[] {
   const problems: string[] = [], folded = foldText(title), idea = titleIdea(title, input.songName, input.artistName)
+  const genreFound = titleGenreViolation(title, { songName: input.songName, artistName: input.artistName, genres: input.genres, lyrics: input.lyrics })
+  if (genreFound) problems.push(`Coloca o gênero musical (“${genreFound}”) no título.`)
   if (CLICKBAIT.some(rule => rule.test(folded))) problems.push('Usa fórmula de clickbait.')
+  const hollow = hollowTitle(title, input.songName, input.artistName)
+  if (hollow) problems.push(`Título oco: ${hollow}.`)
   if (input.used.some(other => foldText(other) === folded)) problems.push('Repete um título já usado ou descartado neste canal.')
   for (const other of input.others) {
     const known = titleIdea(other, input.songName, input.artistName)
@@ -224,6 +381,17 @@ export function normalizeReview(raw: Record<string, unknown> | null | undefined)
   const reported = list(raw?.problems, 240, 6), refused = raw?.verdict !== 'approve' || low.length > 0, rejected = refused || unsupported.length > 0
   // Aprovado com ressalva de fidelidade: só ela bloqueia. As sugestões de estilo não viram problema.
   return { approved: !rejected, scores, score, why: text(raw?.why, 400), problems: refused ? [...new Set([...unsupported, ...reported, ...low])] : unsupported }
+}
+
+export type ReleaseVote = { click: number; generic: boolean; takeaway: string }
+/** Votos por posição na lista. Quem não recebeu voto fica de fora. */
+export function normalizeVotes(raw: Record<string, unknown>, count: number): Map<number, ReleaseVote> {
+  const votes = new Map<number, ReleaseVote>()
+  for (const item of Array.isArray(raw.votes) ? raw.votes as Array<Record<string, unknown> | null> : []) {
+    const index = Number(item?.number) - 1
+    if (Number.isInteger(index) && index >= 0 && index < count && !votes.has(index)) votes.set(index, { click: clampScore(item!.click), generic: item!.generic === true, takeaway: text(item!.takeaway, 160) })
+  }
+  return votes
 }
 
 const EMPTY_PHRASES = [

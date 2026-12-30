@@ -85,6 +85,12 @@ describe('localImageUrl', () => {
     expect(isAllowedImagePath(path.join(userData, 'flow-videos', 'p', 'cena-meta.json'))).toBe(false)
   })
 
+  it('gera miniatura das referências visuais do Atlas Preview e rejeita arquivos não-imagem', () => {
+    const look = writeImage(userData, 'atlas-preview', 'preview-1', 'references', 'look.png')
+    expect(localImageThumbUrl(look, 320)).toMatch(/^atlas-media:\/\/local\/\?p=.*&v=\d+-\d+&w=320$/)
+    expect(isAllowedImagePath(path.join(userData, 'atlas-preview', 'preview-1', 'plan.json'))).toBe(false)
+  })
+
   it('aceita e enquadra larguras de UI nos buckets fechados (360 / 1080), rejeitando valores inválidos ou acima de 1920', () => {
     expect(parseThumbWidth('160')).toBe(360)
     expect(parseThumbWidth('320')).toBe(360)

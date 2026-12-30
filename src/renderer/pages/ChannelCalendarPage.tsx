@@ -19,6 +19,7 @@ import { useToast } from '../components/Toast'
 import { TitleScoreBadge, TitleScorePanel } from '../components/TitleScore'
 import { ShortPublicationRoute } from '../components/shorts/ShortPublicationRoute'
 import { ReleaseTextsBox } from '../components/production/ReleasePackage'
+import { applyReleaseFillToCalendarForm } from '../components/production/releaseAutoFill'
 import { PublicationDatePicker } from '../components/production/PublicationDatePicker'
 import { formatBrazilianDate } from '../components/production/publicationDateCalendar'
 import { applyOptimisticVideoMove, resolveCalendarDropDecision } from '../lib/channelCalendarDrag'
@@ -1098,9 +1099,13 @@ export function ChannelCalendarPage() {
             <ReleaseTextsBox
               key={editing.projectId}
               projectId={editing.projectId}
-              onUse={({ title, description }) => {
-                setForm((f) => ({ ...f, title, description }))
-                push('Título e descrição preenchidos. Confira e salve.', 'success')
+              onUse={(patch) => {
+                setForm((f) => {
+                  const { next, changed } = applyReleaseFillToCalendarForm(f, patch)
+                  return changed ? { ...f, ...next } : f
+                })
+                if (patch.reason === 'all') push('Título e descrição preenchidos. Confira e salve.', 'success')
+                else if (patch.reason === 'description') push('Descrição atualizada. Confira e salve.', 'success')
               }}
             />
           ) : null}

@@ -8,7 +8,7 @@ import { logger } from '../logging/logger'
 import type { NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
 import type { AtlasAiProviderId } from '../../../shared/ai/providers'
 import type { ReleaseArt } from '../../../shared/releasePackage'
-import { isThumbProposal, thumbFixOf, thumbPhotoPrompt, THUMB_MAX_FIXES, type ThumbDirection, type ThumbGuide, type ThumbProposal, type ThumbState } from '../../../shared/thumbnailEngine'
+import { isThumbProposal, MAX_THUMB_FLOW_REFS, selectThumbVisualRefs, thumbFixOf, thumbHeadline, thumbPhotoPrompt, THUMB_MAX_FIXES, type ThumbCheck, type ThumbDirection, type ThumbGuide, type ThumbReview, type ThumbProposal, type ThumbState, type ThumbVisualRef } from '../../../shared/thumbnailEngine'
 import { composeThumbnail } from './thumbnailComposer'
 import { directThumbs, ensureThumbGuide, layoutThumbs, reviewThumbs, thumbFileExists, type ThumbRendered, type ThumbSubject } from './thumbnailDirector'
 
@@ -30,13 +30,33 @@ const POLL_MS = 5000
 const PHOTO_WAIT_MS = 25 * 60_000
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
+function visualPoolOf(subject: ThumbSubject): ThumbVisualRef[] {
+  if (subject.visualRefs?.length) return [...subject.visualRefs]
+  return [
+    ...(subject.characterSheet ? [{ key: 'singer', name: 'Look do artista', role: 'singer' as const, path: subject.characterSheet }] : []),
+    ...(subject.bandSheet ? [{ key: 'band', name: 'BandSheet', role: 'band' as const, path: subject.bandSheet }] : []),
+  ]
+}
+
 function fromDirection(d: ThumbDirection, guide: ThumbGuide, subject: ThumbSubject, fixes: number): Pick<ReleaseArt, 'concept' | 'lettering' | 'prompt' | 'status' | 'flowSceneId'> & { thumb: ThumbState } {
   const clip = d.photo.source === 'clip'
+  const selectedVisuals = d.photo.source === 'flow'
+    ? selectThumbVisualRefs(visualPoolOf(subject), d.proposal, d.photo.visuals, Math.max(1, MAX_THUMB_FLOW_REFS - d.photo.frames.length))
+    : []
   return {
     concept: d.concept, lettering: d.lettering, flowSceneId: null, status: clip ? 'running' : 'failed',
-    prompt: d.photo.source === 'flow' ? thumbPhotoPrompt(d.photo.prompt, guide, { hasBandSheet: Boolean(subject.bandSheet) && d.proposal !== 'cinematic', hasFrames: d.photo.frames.length > 0 }) : '',
+    prompt: d.photo.source === 'flow'
+      ? thumbPhotoPrompt(d.photo.prompt, guide, {
+          hasClipLook: selectedVisuals.some(r => r.role === 'singer'),
+          hasBandSheet: selectedVisuals.some(r => r.role === 'band'),
+          hasStageRef: selectedVisuals.some(r => r.role === 'stage' || r.role === 'camera'),
+          hasObjectRefs: selectedVisuals.some(r => r.role === 'object' || r.role === 'audience'),
+          hasFrames: d.photo.frames.length > 0, textSide: d.photo.textSide,
+        })
+      : '',
     thumb: {
       source: d.photo.source, step: clip ? 'finish' : 'photo', frames: d.photo.source === 'clip' ? [d.photo.frame] : d.photo.frames,
+      ...(selectedVisuals.length ? { visuals: selectedVisuals.map(r => r.path) } : {}),
       ...(d.photo.source === 'clip' ? { photo: d.photo.frame } : {}), lettering: d.lettering, letteringReason: d.letteringReason, fixes,
     },
   }
@@ -63,21 +83,29 @@ export async function startThumbs(ports: ThumbPorts, deps: NeuralChatRuntimeDeps
   if (toFlow.length) await ports.send(toFlow)
 }
 
+/** Sem lugar para a manchete a thumb nunca passa, mesmo que a revisão goste da foto. */
+const withoutHeadline = (review: ThumbReview): ThumbReview => ({
+  ...review, approved: false, failed: [...new Set<ThumbCheck>(['headline', ...review.failed])],
+  note: 'A fotografia não deixa espaço para a manchete sem cobrir um rosto. O artista precisa ficar de um lado, com o outro livre.',
+})
+
 /** Uma passagem: tipografia, composição, revisão e a decisão sobre cada thumb. */
 async function finishRound(ports: ThumbPorts, deps: NeuralChatRuntimeDeps, ready: readonly ThumbArt[], provider?: AtlasAiProviderId | null): Promise<void> {
   const subject = await ports.subject(), guide = await ensureThumbGuide(subject, deps, provider)
-  const layouts = await layoutThumbs(subject, guide, ready.map(a => ({ proposal: a.style, concept: a.concept, lettering: a.thumb.lettering, photo: a.thumb.photo!, problem: a.thumb.problem })), deps, provider)
-  const rendered: Array<ThumbRendered & { art: ThumbArt }> = []
+  // Produções começadas antes da manchete obrigatória chegam aqui sem texto: vale o nome da música.
+  const headlineOf = (art: ThumbArt) => art.thumb.lettering || thumbHeadline(subject)
+  const layouts = await layoutThumbs(subject, guide, ready.map(a => ({ proposal: a.style, concept: a.concept, lettering: headlineOf(a), photo: a.thumb.photo!, problem: a.thumb.problem })), deps, provider)
+  const rendered: Array<ThumbRendered & { art: ThumbArt; fits: boolean }> = []
   for (const art of ready) {
     const layout = layouts[art.style]!, target = path.join(subject.dir, `${art.id}-${art.thumb.fixes}.jpg`)
     const { placement } = await composeThumbnail({ photo: art.thumb.photo!, layout, target })
-    rendered.push({ art, proposal: art.style, file: target, lettering: placement ? layout.text : '' })
+    rendered.push({ art, proposal: art.style, file: target, lettering: layout.text, fits: Boolean(placement) })
   }
   const others = current(ports.arts().filter(isThumbArt), ready.map(a => a.style)).filter(a => thumbFileExists(a.filePath))
   const reviews = await reviewThumbs(subject, guide, rendered, others.map(a => ({ concept: a.concept, file: a.filePath! })), deps, provider)
   const toFlow: string[] = []
-  for (const { art, proposal, file, lettering } of rendered) {
-    const review = reviews[proposal]!, fix = thumbFixOf(review), done: Partial<ReleaseArt> = { status: 'ready', filePath: file, lettering, error: undefined, thumb: { ...art.thumb, step: 'done', review, problem: undefined } }
+  for (const { art, proposal, file, lettering: headline, fits } of rendered) {
+    const lettering = fits ? headline : '', review = fits ? reviews[proposal]! : withoutHeadline(reviews[proposal]!), fix = thumbFixOf(review), done: Partial<ReleaseArt> = { status: 'ready', filePath: file, lettering, error: undefined, thumb: { ...art.thumb, step: 'done', review, problem: undefined } }
     if (!fix || art.thumb.fixes >= THUMB_MAX_FIXES) { ports.update(art.id, done); continue }
     const fixes = art.thumb.fixes + 1
     if (fix === 'type') { ports.update(art.id, { thumb: { ...art.thumb, step: 'finish', fixes, problem: review.note, review } }); continue }

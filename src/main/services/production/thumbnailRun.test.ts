@@ -27,7 +27,7 @@ beforeEach(() => {
     arts: () => arts, insert: list => { arts = [...list, ...arts] }, used: () => [],
     update: (id, patch) => { arts = arts.map(a => a.id === id ? { ...a, ...patch } : a) },
     send: async ids => { sent.push(ids); arts = arts.map(a => ids.includes(a.id) ? { ...a, status: 'queued', flowSceneId: 's' } : a) },
-    subject: async () => ({ channelId: 'c', songName: 'S', artistName: 'A', title: '', context: '', genres: [], lyrics: '', characterSheet: null, bandSheet: null, frames: [], recentThumbs: [], dir: 'd' }),
+    subject: async () => ({ channelId: 'c', songName: 'S', artistName: 'A', title: '', context: '', genres: [], lyrics: '', characterSheet: null, bandSheet: null, frames: [], dir: 'd' }),
   }
   m.direct.mockReset().mockImplementation(async (_s, _g, _d, o: { only?: ThumbProposal }) => o.only ? [clip(o.only, 'f9')] : [clip('performance', 'f1'), clip('cinematic', 'f2'), flow('editorial')])
   m.layout.mockReset().mockImplementation(async (_s, _g, photos: Array<{ proposal: string; lettering: string }>) => Object.fromEntries(photos.map(p => [p.proposal, { text: p.lettering }])))
@@ -51,6 +51,18 @@ describe('produção das thumbs', () => {
     expect(m.direct).toHaveBeenCalledTimes(1)
     expect(m.layout.mock.calls[1]![2]).toEqual([expect.objectContaining({ proposal: 'performance', photo: 'f1', problem: 'texto apagado' })])
     expect(by('performance').thumb).toMatchObject({ step: 'done', fixes: 1, review: { approved: true } })
+  })
+  it('foto sem lugar para a manchete não passa, mesmo aprovada pela revisão, e é trocada', async () => {
+    m.compose.mockImplementation(async ({ photo, target }: { photo: string; target: string }) => ({ file: target, placement: photo === 'f1' ? null : {} }))
+    await run()
+    expect(m.direct.mock.calls[1]![3]).toMatchObject({ only: 'performance', problem: expect.stringContaining('espaço para a manchete') })
+    expect(by('performance')).toMatchObject({ status: 'ready', lettering: 'Fica', thumb: { fixes: 1, photo: 'f9', review: { approved: true } } })
+  })
+  it('produção antiga gravada sem texto ganha o nome da música', async () => {
+    m.direct.mockImplementation(async () => [{ ...clip('performance', 'f1'), lettering: '' }])
+    await run()
+    expect(m.layout.mock.calls[0]![2]).toEqual([expect.objectContaining({ lettering: 'S' })])
+    expect(by('performance').lettering).toBe('S')
   })
   it('foto reprovada troca a fotografia uma única vez e para, com o motivo visível', async () => {
     reviewAll(p => p === 'editorial' ? bad('not_ad', 'parece anúncio') : ok)
@@ -79,5 +91,30 @@ describe('produção das thumbs', () => {
     await run()
     await startThumbs(ports, {}, { only: 'performance' })
     expect(m.direct.mock.calls.at(-1)![3]).toMatchObject({ only: 'performance', others: ['c-f2', 'novo'], usedFrames: ['f1', 'f2'] })
+  })
+  it('alinha o prompt e as referências do Visual escolhidas pela direção, travando sempre o Look do clipe', async () => {
+    const visualRefs = [
+      { key: 'singer', name: 'Look · Maggie', role: 'singer' as const, path: 'look-clipe.png' },
+      { key: 'band', name: 'BandSheet · figurino e instrumentos', role: 'band' as const, path: 'band-clipe.png' },
+      { key: 'stage', name: 'Palco / cenário vazio', role: 'stage' as const, path: 'palco-clipe.png' },
+      { key: 'object-1', name: 'Copo de uísque', role: 'object' as const, path: 'copo.png' },
+    ]
+    ports.subject = async () => ({
+      channelId: 'c', songName: 'S', artistName: 'A', title: '', context: '', genres: [], lyrics: '',
+      characterSheet: 'look-clipe.png', bandSheet: 'band-clipe.png', visualRefs, frames: [], dir: 'd',
+    })
+    m.direct.mockReset().mockResolvedValue([
+      { proposal: 'performance', concept: 'show', photo: { source: 'flow', prompt: 'stage live', frames: [], visuals: ['band-clipe.png', 'palco-clipe.png'] }, lettering: '', letteringReason: '' },
+      { proposal: 'cinematic', concept: 'cena', photo: { source: 'flow', prompt: 'quiet moment', frames: [], visuals: ['palco-clipe.png', 'copo.png'] }, lettering: '', letteringReason: '' },
+      { proposal: 'editorial', concept: 'retrato', photo: { source: 'flow', prompt: 'portrait', frames: [] }, lettering: '', letteringReason: '' },
+    ])
+    await startThumbs(ports, {})
+    expect(by('performance').thumb.visuals).toEqual(['look-clipe.png', 'band-clipe.png', 'palco-clipe.png'])
+    expect(by('performance').prompt).toContain('band reference sheet')
+    expect(by('performance').prompt).toContain('physical setting')
+    expect(by('cinematic').thumb.visuals).toEqual(['look-clipe.png', 'palco-clipe.png', 'copo.png'])
+    expect(by('cinematic').prompt).not.toContain('band reference sheet')
+    expect(by('cinematic').prompt).toContain('exact props')
+    expect(by('editorial').thumb.visuals).toEqual(['look-clipe.png', 'band-clipe.png', 'palco-clipe.png'])
   })
 })

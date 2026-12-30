@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { EMPTY_RELEASE_EVIDENCE, EMPTY_RELEASE_LEARNING, RELEASE_REVIEW_CRITERIA, curateReleaseTags, descriptionProblems, incompatibleGenreOf, keepsSongName, learningBlock, lyricsBlock, median, mentions, missingGenreEvidence, normalizeFitVerdicts, normalizeReleaseProfile, normalizeReview, safeSearchQueries, sharesGenre, titleProblems, usefulHashtag, viewsPerDay, type ReleaseSongEvidence } from './releaseStrategy'
+import { EMPTY_RELEASE_EVIDENCE, EMPTY_RELEASE_LEARNING, RELEASE_REVIEW_CRITERIA, curateReleaseTags, descriptionProblems, incompatibleGenreOf, keepsSongName, learningBlock, lyricsBlock, median, mentions, missingGenreEvidence, normalizeVotes, quotesLyrics, sameLine, normalizeFitVerdicts, normalizeReleaseProfile, normalizeReview, safeSearchQueries, sharesGenre, titleProblems, usefulHashtag, viewsPerDay, type ReleaseSongEvidence } from './releaseStrategy'
 
 const viking = { genre: 'Nordic Folk', subgenre: 'Viking Folk', searchTerms: ['viking rowing song', 'nordic chant'], comparableArtists: ['Wardruna', 'Danheim'], incompatibleGenres: ['indie rock', 'indie pop'] }
 const lyrics: ReleaseSongEvidence = { ...EMPTY_RELEASE_EVIDENCE, lyrics: { text: 'Is it far? Row!\nMy back is broken, hold the oar\nThen pull like you mean it, and finish the song', origin: 'transcribed', source: 'legendas do Atlas Preview' } }
@@ -68,6 +68,62 @@ describe('Regras dos títulos', () => {
     expect(titleProblems("You won't believe how this ends | Yrsa Hald", input)[0]).toContain('clickbait')
     expect(titleProblems('SHUT UP and row', { ...input, used: ['Shut Up and Row!'] })[0]).toContain('já usado')
   })
+  it('reprova os títulos ocos que o Atlas já gerou e deixa passar os que dizem algo', () => {
+    const at = (songName: string, artistName: string) => ({ songName, artistName, others: [], used: [] })
+    for (const [title, song, artist] of [
+      ['Watch “The Rest of the Road” | STONEHOUND', 'The Rest of the Road', 'STONEHOUND'], ['The Rest of the Road — On Screen | STONEHOUND', 'The Rest of the Road', 'STONEHOUND'],
+      ['Finish the Song — Start Here | Yrsa Hald', 'Finish the Song', 'Yrsa Hald'], ["Who Comes to Mind? — Say It While They're Here | STONEHOUND", "Say It While They're Here", 'STONEHOUND'],
+      ["In a Good Mood? | Don't Take My Good Mood | STONEHOUND", "Don't Take My Good Mood", 'STONEHOUND'], ['Poeira e Graça para Ouvir sem Pressa | Artur Dornelles', 'Poeira e Graça', 'Artur Dornelles'],
+      ['Qual Palavra Fica com Você em Poeira e Graça? | Artur Dornelles', 'Poeira e Graça', 'Artur Dornelles'], ['Ouça com sua mãe — Joelhos da Minha Mãe | Artur Dornelles', 'Joelhos da Minha Mãe', 'Artur Dornelles'],
+    ] as const) expect(titleProblems(title, at(song, artist)).join(' '), title).toContain('Título oco')
+    for (const title of ['O Banco Vazio na Varanda do Meu Avô | Daniel de Jesus', "There's No Prize for Being Miserable | STONEHOUND", 'I Missed My Exit on Purpose | Maggie Holloway', 'Uma Canção Para Quem Carrega Coisas Que Ninguém Vê | Daniel de Jesus', 'Hear Me, Mama | Maggie Holloway'.replace('Hear Me', 'Forgive Me')])
+      expect(titleProblems(title, at('X', 'Y')), title).toEqual([])
+    // O nome oficial nunca é punido, mesmo quando começa com um verbo de assistir.
+    expect(titleProblems('Watch the River | STONEHOUND', at('Watch the River', 'STONEHOUND'))).toEqual([])
+  })
+  it('confere se o trecho citado existe na letra, sem se enganar com as instruções de arranjo', () => {
+    const sung = '[Intro - slow piano over the crowd]\nMinha casa não vai cair\nPode o vento bater na porta'
+    expect(quotesLyrics('minha casa não vai cair,', sung)).toBe(true); expect(quotesLyrics('Pode o vento bater à porta', sung)).toBe(true)
+    expect(quotesLyrics('slow piano over the crowd', sung)).toBe(false); expect(quotesLyrics('meu pai me ensinou a orar', sung)).toBe(false); expect(quotesLyrics('casa', sung)).toBe(false)
+  })
+  it('percebe dois títulos tirados do mesmo verso', () => {
+    expect(sameLine("There's no medal for a frown", 'no medal for a frown')).toBe(true); expect(sameLine("There's no medal for a frown", "Waiting for the other shoe")).toBe(false); expect(sameLine('sem', '')).toBe(false)
+  })
+  it('lê a votação pela posição, ignora número inventado e prende a nota entre 0 e 10', () => {
+    const votes = normalizeVotes({ votes: [{ number: 2, click: 14, generic: false, takeaway: ' a ' }, { number: 9, click: 5 }, null, { number: 2, click: 1 }] }, 3)
+    expect([...votes]).toEqual([[1, { click: 10, generic: false, takeaway: 'a' }]])
+  })
+  it('reprova título que coloca o gênero ou subgênero musical no título', () => {
+    const rockInput = {
+      songName: 'I Missed My Exit',
+      artistName: 'Maggie Holloway',
+      others: [] as string[],
+      used: [] as string[],
+      genres: ['Hard Rock', 'Blues Rock', 'Southern Rock', 'Classic Rock', 'Worship Rock'],
+      lyrics: 'Sun on the dash, windows down, leave that on the radio',
+    }
+    expect(titleProblems('I Missed My Exit on Purpose — Maggie Holloway (Blues Rock)', rockInput).join(' ')).toMatch(/gênero musical/i)
+    expect(titleProblems('I Missed My Exit — Classic Rock Driving Song | Maggie Holloway', rockInput).join(' ')).toMatch(/gênero musical/i)
+    expect(titleProblems('I Missed My Exit — Maggie Holloway (Rock)', rockInput).join(' ')).toMatch(/gênero musical/i)
+    expect(titleProblems('I Missed My Exit — Maggie Holloway | Sertanejo Gospel', rockInput).join(' ')).toMatch(/gênero musical/i)
+    expect(titleProblems('I Missed My Exit on Purpose — Maggie Holloway', rockInput)).toEqual([])
+    expect(titleProblems('Leave That On The Radio | Maggie Holloway', rockInput)).toEqual([])
+    // Nome oficial da música ou artista que já contém uma palavra de gênero não gera falso positivo.
+    expect(titleProblems('Rock of Ages — Maggie Holloway', { ...rockInput, songName: 'Rock of Ages' })).toEqual([])
+    expect(titleProblems('Rock of Ages — Maggie Holloway (Blues Rock)', { ...rockInput, songName: 'Rock of Ages' }).join(' ')).toMatch(/gênero musical/i)
+    // Palavra comum da letra fora dos gêneros do artista não é confundida com gênero quando não está em rótulo.
+    const gospelInput = {
+      songName: 'Firme',
+      artistName: 'Daniel de Jesus',
+      others: [] as string[],
+      used: [] as string[],
+      genres: ['Sertanejo Gospel'],
+      lyrics: 'You are my rock and my fortress in the father house',
+    }
+    expect(titleProblems('In My Father’s House | Daniel de Jesus', gospelInput)).toEqual([])
+    expect(titleProblems('Firme — Daniel de Jesus (Gospel)', gospelInput).join(' ')).toMatch(/gênero musical/i)
+    expect(titleProblems('Firme — Louvor | Daniel de Jesus', gospelInput).join(' ')).toMatch(/gênero musical/i)
+  })
   it('percebe quando o nome oficial não está no título', () => {
     expect(keepsSongName('Shut Up and Row! | Yrsa Hald', 'Finish the Song')).toBe(false)
     expect(keepsSongName('FINISH THE SONG — Yrsa Hald', 'Finish the Song')).toBe(true)
@@ -117,7 +173,7 @@ describe('Tags e hashtags', () => {
 describe('Aprendizado do canal', () => {
   it('separa o que foi aprovado, descartado e o que rendeu acima do normal', () => {
     const block = learningBlock({ approved: [{ title: 'Aprovado', strategy: 'identity', edited: false }], rejected: ['Descartado'], results: [{ title: 'Estourou', url: 'u', views: 9000, perDay: 90, ratio: 3 }, { title: 'Normal', url: 'u', views: 900, perDay: 30, ratio: 1 }], resultsNote: null })
-    expect(block).toContain('Identidade artística (1)'); expect(block).toContain('Descartado'); expect(block).toContain('Estourou'); expect(block).not.toContain('Normal"')
+    expect(block).toContain('Frase de peso (1)'); expect(block).toContain('Descartado'); expect(block).toContain('Estourou'); expect(block).not.toContain('Normal"')
     expect(block).toContain('nunca como prova de que o título causou')
     expect(learningBlock(EMPTY_RELEASE_LEARNING)).toBe('')
   })

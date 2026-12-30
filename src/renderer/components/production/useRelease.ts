@@ -57,8 +57,8 @@ export function useRelease(projectId: string) {
     const batch = await api.flowVideo.confirmReconciliation({ sceneId, confirmedPaidRun: true })
     if (!batch) throw new Error('O envio desta imagem não existe mais no Atlas.')
   }, message)
-  async function addReferences() {
-    const files = await api.dialog.selectImages({ projectId, title: 'Fotos de referência do artista' })
+  async function addReferences(target: 'thumb' | 'cover' = 'cover') {
+    const files = await api.dialog.selectImages({ projectId, title: target === 'thumb' ? 'Referências para as thumbs' : 'Fotos de referência do artista' })
     if (files.length && view) await run(() => api.projects.releaseReferences(projectId, [...new Set([...view.references.filter(r => r.source === 'manual').map(r => r.path), ...files])].slice(-6)), 'Não foi possível adicionar as referências.')
   }
   const chosen = selectedReleaseTitle(view?.texts)

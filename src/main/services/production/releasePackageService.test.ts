@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const m = vi.hoisted(() => ({
   values: new Map<string, string>(), root: '', scenes: [] as Array<Record<string, any>>, add: vi.fn(), start: vi.fn(), ai: vi.fn(), verify: vi.fn(), register: vi.fn((i: { localPath: string }) => ({ id: 'ref:' + i.localPath })), cast: vi.fn(), options: vi.fn(), download: vi.fn(), approve: vi.fn(), imported: [] as Array<{ kind: string; name: string; sha256: string; data: Buffer }>, selected: vi.fn(), recentDescs: [] as string[], saveGenres: vi.fn(), evidence: {} as Record<string, unknown>,
 }))
-const t = vi.hoisted(() => ({ frames: [] as Array<{ path: string; track: string; title: string }>, direct: vi.fn(), review: vi.fn() }))
+const t = vi.hoisted(() => ({ frames: [] as Array<{ path: string; track: string; title: string }>, visualRefs: [] as Array<{ key: string; name: string; role: string; path: string }>, direct: vi.fn(), review: vi.fn() }))
 vi.mock('../../db/database', () => ({
   getDb: () => ({ prepare: (sql: string) => ({
     get: (k: string) => m.values.has(k) ? { value: m.values.get(k) } : undefined, run: (k: string, v: string) => m.values.set(k, v),
@@ -28,10 +28,10 @@ vi.mock('../../repositories/flowVideoRepository', () => ({ flowVideoRepository: 
 vi.mock('../flow/video/FlowVideoQueueService', () => ({ flowVideoQueueService: { createBatch: () => ({ id: 'b' }), addScene: m.add, startBatch: m.start, getAssetDownloadOptions: m.options, downloadProjectAssets: m.download, approveSceneImage: m.approve } }))
 vi.mock('../atlasPreview/AtlasPreviewService', () => ({ resolveRemoteImageStatus: (scene: { status: string; jobs: unknown[] } | null, saved: boolean, sending: boolean) => !scene ? 'uncertain' : saved ? 'ready' : scene.status === 'failed' || (scene.status === 'draft' && !scene.jobs.length && !sending) ? 'failed' : 'queued' }))
 vi.mock('../liveDirector/LiveDirectorService', () => ({ readArtistCastForChannel: m.cast }))
-vi.mock('../media/localImageUrl', () => ({ localImageThumbUrl: (f: string) => 'atlas-media://' + f }))
+vi.mock('../media/localImageUrl', () => ({ localImageThumbUrl: (f: string) => 'atlas-media://' + f, localImageUrl: (f: string) => 'atlas-media://' + f }))
 vi.mock('../quickPrompts/sharedPromptService', () => ({ sharedPromptService: { listShared: async () => ({ items: [] }) } }))
 vi.mock('../../repositories/editorRepository', () => ({ editorRepository: { listProjects: () => [] } }))
-vi.mock('./thumbnailFrames', () => ({ montageFrames: () => t.frames, chooseCandidateFrames: async (f: unknown) => f, videoFrames: async () => [] }))
+vi.mock('./thumbnailFrames', () => ({ montageFrames: () => t.frames, montageVisualReferences: () => t.visualRefs, liveDirectorVisualReferences: () => [], chooseCandidateFrames: async (f: unknown) => f, videoFrames: async () => [] }))
 vi.mock('./thumbnailComposer', () => ({ composeThumbnail: async ({ target }: { target: string }) => { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, 'jpg'); return { file: target, placement: {} } } }))
 vi.mock('./thumbnailDirector', () => ({ thumbWorkDir: (root: string, id: string) => path.join(root, id), thumbFileExists: () => true, directThumbs: t.direct, reviewThumbs: t.review,
   ensureThumbGuide: async () => ({ photography: 'handheld', light: 'l', color: 'c', fonts: ['fine-serif'], principles: [] }),
@@ -74,12 +74,18 @@ beforeEach(() => {
   m.ai.mockReset().mockImplementation(async (_d: unknown, r: { name: string }) => ({ provider: 'Codex', data: r.name === 'release-research'
     ? { examples: [], patterns: ['curto'], avoid: ['clichê'], descriptionPatterns: ['abertura humana direta'], descriptionAvoid: ['resumo em terceira pessoa'] }
     : r.name === 'release-texts'
-      ? { titles: [{ title: 'Título forte', angle: 'a', reason: 'r' }] }
+      ? { titles: [
+          { strategy: 'identity', title: 'Título forte', angle: 'a', reason: 'r' },
+          { strategy: 'curiosity', title: 'Por Que Eu Fico Aqui', angle: 'b', reason: 'r2' },
+          { strategy: 'emotion', title: 'Caminho Aberto na Estrada', angle: 'c', reason: 'r3' },
+        ] }
       : r.name === 'release-description'
         ? { hook: 'Minha Música, de Daniel de Jesus', about: 'História gospel', invite: 'Fica com a gente no canal', hashtags: ['#fe'], tags: ['fé'] }
         : strategist[r.name] ?? { covers } }))
   const frame = (n: number) => { const file = path.join(m.root, `frame-${n}.jpg`); fs.writeFileSync(file, 'f'); return file }
+  const clipLook = path.join(m.root, 'look-clipe.png'); fs.writeFileSync(clipLook, 'l')
   t.frames = [1, 2, 3].map(n => ({ path: frame(n), track: 'singer', title: '' }))
+  t.visualRefs = [{ key: 'singer', name: 'Look · Daniel de Jesus', role: 'singer', path: clipLook }]
   t.direct.mockReset().mockImplementation(async (_s: unknown, _g: unknown, _d: unknown, o: { only?: string }) => [clipPhoto('performance', 0), clipPhoto('cinematic', 1), newPhoto('editorial')].filter(d => !o.only || d.proposal === o.only))
   t.review.mockReset().mockImplementation(async (_s: unknown, _g: unknown, list: Array<{ proposal: string }>) => Object.fromEntries(list.map(x => [x.proposal, { approved: true, failed: [], note: '', provider: 'Codex', checkedAt: '' }])))
   m.options.mockReset().mockResolvedValue({ items: [{ choices: [{ quality: 'saved', label: '' }] }] }); m.download.mockReset(); m.approve.mockReset()
@@ -92,7 +98,7 @@ describe('Pacote de lançamento', () => {
     m.ai.mockImplementation(async (d: unknown, r: { name: string }) => { stages.push([r.name, getRelease('m').stage]); return reply(d, r) })
     const view = await generateReleaseTexts('m', deps)
     // Uma proposta só: as outras quatro estratégias são pedidas de novo até o limite de reescritas.
-    expect(stages.slice(0, 5)).toEqual([['release-profile', 'profile'], ['release-research', 'research'], ['release-fit', 'research'], ['release-texts', 'texts'], ['release-review', 'review']])
+    expect(stages.slice(0, 6)).toEqual([['release-profile', 'profile'], ['release-research', 'research'], ['release-fit', 'research'], ['release-texts', 'texts'], ['release-audience', 'review'], ['release-review', 'review']])
     expect(stages.slice(-2)).toEqual([['release-description', 'description'], ['release-description-review', 'review']])
     expect(m.ai.mock.calls.filter(c => c[1].webSearch).map(c => c[1].name)).toEqual(['release-research'])
     const promptOf = (name: string) => m.ai.mock.calls.filter(c => c[1].name === name)[0]![1].prompt as string
@@ -103,12 +109,17 @@ describe('Pacote de lançamento', () => {
     expect(descPrompt).not.toContain('https://s.com/')
     expect(view.texts?.description).toBe('Minha Música, de Daniel de Jesus\n\nSOBRE A MÚSICA\nHistória gospel\n\nOUÇA NAS PLATAFORMAS\nSpotify: https://s.com/\n\nLETRA\nEu fico aqui\n\nFica com a gente no canal\n\n#fe')
     expect(view.texts).toMatchObject({ recommended: { title: 'Título forte', reason: 'mais fiel' }, descriptionTitle: 'Título forte', descriptionReview: { approved: true, problems: [] } })
-    expect(view.texts?.limitations?.join(' ')).toContain('Só 1 de 5 títulos')
+    expect(view.texts?.titles).toHaveLength(3)
+    expect(view.texts?.limitations?.join(' ')).toContain('Só 3 de 5 títulos')
     expect(view).toMatchObject({ profile: { genre: 'Gospel', genreOrigin: 'registered' }, lyricsSource: { origin: 'official' }, learning: { resultsNote: 'sem canal' } })
     expect(view.stage).toBeNull()
     // A pesquisa recente com padrões de descrição é reaproveitada; títulos e descrições descartados entram na memória.
     m.ai.mockClear()
-    m.ai.mockImplementation(async (d: unknown, r: { name: string }) => r.name === 'release-texts' ? { provider: 'Codex', data: { titles: [{ title: 'Outra ideia', angle: 'a', reason: 'r' }] } } : reply(d, r))
+    m.ai.mockImplementation(async (d: unknown, r: { name: string }) => r.name === 'release-texts' ? { provider: 'Codex', data: { titles: [
+      { strategy: 'identity', title: 'Outra ideia', angle: 'a', reason: 'r' },
+      { strategy: 'curiosity', title: 'Quem Espera na Porta', angle: 'b', reason: 'r2' },
+      { strategy: 'emotion', title: 'A Casa Continua Aberta', angle: 'c', reason: 'r3' },
+    ] } } : reply(d, r))
     await generateReleaseTexts('m', deps)
     expect(m.ai.mock.calls.map(c => c[1].name)).not.toContain('release-research')
     expect(m.ai.mock.calls.map(c => c[1].name)).not.toContain('release-profile')
@@ -130,7 +141,7 @@ describe('Pacote de lançamento', () => {
     expect(m.ai.mock.calls[2]![1].prompt).toContain('Título escolhido na tela')
     expect(m.ai.mock.calls[2]![1].prompt).toContain('Daniel de Jesus História gospel')
     expect(next.texts).toMatchObject({ descriptionTitle: 'Título escolhido na tela', recommended: { title: 'Título forte' } })
-    expect(next.texts?.titles.map(t => t.title)).toEqual(['Título forte'])
+    expect(next.texts?.titles.map(t => t.title)).toEqual(['Título forte', 'Por Que Eu Fico Aqui', 'Caminho Aberto na Estrada'])
     expect(next.texts?.description).toContain('Nova abertura')
     expect(next.texts?.description).toContain('Novo texto humano')
     // Outra música do mesmo cantor recebe a descrição gerada aqui como memória antirrepetição.
@@ -142,11 +153,18 @@ describe('Pacote de lançamento', () => {
     await expect(generateReleaseTexts('m', deps, { scope: 'translation' })).rejects.toThrow(/títulos/)
     const before = (await generateReleaseTexts('m', deps)).texts!
     expect(before.titles[0]!.translation).toBeUndefined()
-    m.ai.mockClear().mockResolvedValue({ provider: 'Claude', data: { translations: ['Não leve meu bom humor'] } })
+    m.ai.mockClear().mockResolvedValue({ provider: 'Claude', data: { translations: ['Não leve meu bom humor', 'Por que eu fico', 'Eu fico com você'] } })
     const after = (await generateReleaseTexts('m', deps, { scope: 'translation' })).texts!
     expect(m.ai.mock.calls.map(c => [c[1].name, Boolean(c[1].webSearch)])).toEqual([['release-translation', false]])
     expect(m.ai.mock.calls[0]![1].prompt).toContain('Título forte')
-    expect(after).toEqual({ ...before, titles: [{ ...before.titles[0], translation: 'Não leve meu bom humor' }] })
+    expect(after).toEqual({
+      ...before,
+      titles: [
+        { ...before.titles[0], translation: 'Não leve meu bom humor' },
+        { ...before.titles[1], translation: 'Por que eu fico' },
+        { ...before.titles[2], translation: 'Eu fico com você' },
+      ],
+    })
     m.ai.mockResolvedValue({ provider: 'Claude', data: { translations: [] } })
     await expect(generateReleaseTexts('m', deps, { scope: 'translation' })).rejects.toThrow(/tradução/)
     expect(getRelease('m').texts).toEqual(after)
@@ -171,6 +189,7 @@ describe('Pacote de lançamento', () => {
               : [
                   { title: 'Outra Porta Aberta', angle: 'a', reason: 'r1' },
                   { title: 'Manhã Chegando', angle: 'b', reason: 'r2' },
+                  { title: 'Voz na Madrugada', angle: 'c', reason: 'r3' },
                 ],
           },
         }
@@ -211,7 +230,7 @@ describe('Pacote de lançamento', () => {
 
     // Buscar outros títulos limpa a seleção antiga para a nova lista começar limpa.
     const regenerated = await generateReleaseTexts('m', deps)
-    expect(regenerated.texts?.titles.map(t => t.title)).toEqual(['Outra Porta Aberta', 'Manhã Chegando'])
+    expect(regenerated.texts?.titles.map(t => t.title)).toEqual(['Outra Porta Aberta', 'Manhã Chegando', 'Voz na Madrugada'])
     expect(regenerated.texts?.selectedTitle).toBeUndefined()
   })
   it('não escreve títulos quando a pesquisa não traz vídeos reais e preserva o que já existia', async () => {
@@ -241,21 +260,29 @@ describe('Pacote de lançamento', () => {
   it('exige confirmação e referência antes de qualquer envio', async () => {
     await expect(generateReleaseArt('m', { confirmedPaidRun: false, uploadConsent: true }, deps)).rejects.toThrow(/Confirme a geração/)
     await expect(generateReleaseArt('m', { confirmedPaidRun: true, uploadConsent: false }, deps)).rejects.toThrow(/direito de uso/)
+    // Sem referências do Visual do clipe, thumbs recusam mesmo quando o canal tem foto cadastrada; capas continuam usando o canal.
+    t.visualRefs = []
+    expect(getRelease('m').thumbReferences).toEqual([])
+    expect(getRelease('m').references).toHaveLength(1)
+    await expect(generateReleaseArt('m', thumbs, deps)).rejects.toThrow(/Visual/i)
     m.cast.mockReturnValue(null)
-    await expect(generateReleaseArt('m', consent, deps)).rejects.toThrow(/foto de referência/)
+    await expect(generateReleaseArt('m', coversOnly, deps)).rejects.toThrow(/foto de referência/)
     expect(m.ai).not.toHaveBeenCalled(); expect(m.start).not.toHaveBeenCalled()
   })
-  it('thumbs usam quadros do clipe, enviam ao Flow só a fotografia nova e chegam compostas e revisadas', async () => {
+  it('thumbs usam quadros e o Look do Visual do clipe (nunca a foto do canal), enviam ao Flow só a fotografia nova e chegam compostas e revisadas', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] })
     const first = await generateReleaseArt('t1', { ...thumbs, title: 'A Porta' }, deps)
+    expect(first.thumbReferences.map(r => [r.source, r.path])).toEqual([['clip', path.join(m.root, 'look-clipe.png')]])
+    expect(first.references.map(r => [r.source, r.path])).toEqual([['artist', path.join(m.root, 'artist.png')]])
     expect(first.art.map(a => [a.style, a.status, a.thumb!.source])).toEqual([['performance', 'running', 'clip'], ['cinematic', 'running', 'clip'], ['editorial', 'queued', 'flow']])
     expect(m.add).toHaveBeenCalledTimes(1)
     const sent = m.add.mock.calls[0]![1]
     expect(sent.settings).toMatchObject({ aspectRatio: '16:9', imageVariants: 1 })
-    expect(sent.refOverrides.includeIds).toEqual(['ref:' + path.join(m.root, 'artist.png'), 'ref:' + t.frames[2]!.path])
+    expect(sent.refOverrides.includeIds).toEqual(['ref:' + path.join(m.root, 'look-clipe.png'), 'ref:' + t.frames[2]!.path])
+    expect(sent.refOverrides.includeIds).not.toContain('ref:' + path.join(m.root, 'artist.png'))
     expect(sent.imagePrompt).toContain('without lettering'); expect(sent.imagePrompt).not.toMatch(/reading exactly/)
     // O prompt master da biblioteca pede campanha e letreiro dominante; ele vale só para as capas.
-    expect(t.direct.mock.calls[0]![0]).toMatchObject({ title: 'A Porta', genres: ['Gospel'], lyrics: 'Eu fico aqui' })
+    expect(t.direct.mock.calls[0]![0]).toMatchObject({ title: 'A Porta', genres: ['Gospel'], lyrics: 'Eu fico aqui', characterSheet: path.join(m.root, 'look-clipe.png') })
     expect(t.direct.mock.calls[0]![0].context).not.toContain('DIREÇÃO MASTER')
     deliver(); await settle()
     const done = getRelease('t1')
@@ -268,23 +295,44 @@ describe('Pacote de lançamento', () => {
     const both = await generateReleaseArt('t2', coversOnly, deps)
     expect(m.add.mock.calls.slice(1).map(c => c[1].settings.aspectRatio)).toEqual(['1:1', '1:1', '1:1'])
     // A capa de símbolo não mostra pessoas: enviar o rosto faria o Flow colocar o artista nela.
-    expect(m.add.mock.calls.slice(1).map(c => c[1].refOverrides.includeIds.length)).toEqual([1, 1, 0])
+    expect(m.add.mock.calls.slice(1).map(c => c[1].refOverrides.includeIds)).toEqual([['ref:' + path.join(m.root, 'artist.png')], ['ref:' + path.join(m.root, 'artist.png')], []])
     expect(m.ai.mock.calls.at(-1)![1].schema.required).toEqual(['covers'])
     expect(m.ai.mock.calls.at(-1)![1].prompt).toContain('DIREÇÃO MASTER THUMBNAILS')
     expect(both.art.filter(a => a.kind === 'thumbnail').map(a => a.id)).toEqual(first.art.map(a => a.id))
     expect(both.art.filter(a => a.kind === 'cover').map(a => a.model)).toEqual(['portrait', 'scene', 'symbol'])
   })
-  it('para banda, a direção conhece os músicos e só a cinematográfica vai ao Flow sem a ficha da banda', async () => {
-    const artistPhoto = path.join(m.root, 'artist.png'), bandSheet = path.join(m.root, 'band.png'); fs.writeFileSync(bandSheet, 'b')
-    m.cast.mockReturnValue({ stageName: 'Stonehound', primaryPhotoPath: artistPhoto, characterSheetPath: null, bandSheetPath: bandSheet, formationType: 'band',
+  it('para banda, as thumbs usam o Look, BandSheet e cenário do Visual do clipe (nunca as fichas do canal) e respeitam o que cada proposta precisa', async () => {
+    const channelArtist = path.join(m.root, 'artist.png'), channelBand = path.join(m.root, 'band-canal.png'); fs.writeFileSync(channelBand, 'cb')
+    const clipLook = path.join(m.root, 'look-maggie.png'), clipBand = path.join(m.root, 'band-clipe.png'), clipStage = path.join(m.root, 'palco-clipe.png'), clipProp = path.join(m.root, 'copo.png')
+    for (const file of [clipLook, clipBand, clipStage, clipProp]) fs.writeFileSync(file, 'x')
+    m.cast.mockReturnValue({ stageName: 'Stonehound', primaryPhotoPath: channelArtist, characterSheetPath: null, bandSheetPath: channelBand, formationType: 'band',
       bandMembers: [{ name: 'Luke', instrument: 'Guitarra elétrica', appearanceNotes: 'jaqueta jeans' }, { name: 'Sam', instrument: 'Bateria' }],
       bandSheetSummary: 'Guitarrista em pé à esquerda e baterista à direita', musicalStyleNotes: 'Southern rock clássico', officialEquipmentNotes: 'Les Paul sunburst e bateria vintage' })
-    t.direct.mockImplementation(async () => [newPhoto('performance'), newPhoto('cinematic'), newPhoto('editorial')])
+    t.visualRefs = [
+      { key: 'singer', name: 'Look · Stonehound', role: 'singer', path: clipLook },
+      { key: 'band', name: 'BandSheet · figurino e instrumentos', role: 'band', path: clipBand },
+      { key: 'stage', name: 'Palco / cenário vazio', role: 'stage', path: clipStage },
+      { key: 'object-1', name: 'Copo de uísque', role: 'object', path: clipProp },
+    ]
+    t.direct.mockImplementation(async () => [
+      { proposal: 'performance', concept: 'c-perf', photo: { source: 'flow', prompt: 'Live shot', frames: [t.frames[2]!.path], visuals: [clipBand, clipStage] }, lettering: '', letteringReason: 'r' },
+      { proposal: 'cinematic', concept: 'c-cin', photo: { source: 'flow', prompt: 'Story shot', frames: [t.frames[2]!.path], visuals: [clipStage, clipProp] }, lettering: '', letteringReason: 'r' },
+      { proposal: 'editorial', concept: 'c-ed', photo: { source: 'flow', prompt: 'Portrait', frames: [t.frames[2]!.path] }, lettering: '', letteringReason: 'r' },
+    ])
     await generateReleaseArt('t3', thumbs, deps)
-    expect(t.direct.mock.calls[0]![0]).toMatchObject({ bandSheet, characterSheet: artistPhoto })
+    expect(t.direct.mock.calls[0]![0]).toMatchObject({ bandSheet: clipBand, characterSheet: clipLook, visualRefs: t.visualRefs })
     for (const part of ['Luke (Guitarra elétrica — jaqueta jeans)', 'Sam (Bateria)', 'Guitarrista em pé à esquerda', 'Southern rock clássico', 'Les Paul sunburst']) expect(t.direct.mock.calls[0]![0].context).toContain(part)
     const frame = 'ref:' + t.frames[2]!.path
-    expect(m.add.mock.calls.map(c => c[1].refOverrides.includeIds)).toEqual([['ref:' + artistPhoto, 'ref:' + bandSheet, frame], ['ref:' + artistPhoto, frame], ['ref:' + artistPhoto, 'ref:' + bandSheet, frame]])
+    expect(m.add.mock.calls.map(c => c[1].refOverrides.includeIds)).toEqual([
+      ['ref:' + clipLook, 'ref:' + clipBand, 'ref:' + clipStage, frame],
+      ['ref:' + clipLook, 'ref:' + clipStage, 'ref:' + clipProp, frame],
+      ['ref:' + clipLook, 'ref:' + clipBand, 'ref:' + clipStage, frame],
+    ])
+    // Nenhuma imagem do canal pode aparecer nos anexos de thumb.
+    for (const call of m.add.mock.calls) {
+      expect(call[1].refOverrides.includeIds).not.toContain('ref:' + channelArtist)
+      expect(call[1].refOverrides.includeIds).not.toContain('ref:' + channelBand)
+    }
     expect(m.add.mock.calls.map(c => c[1].imagePrompt.includes('band reference sheet'))).toEqual([true, false, true])
   })
   it('outra versão entra ao lado da thumb pronta, na mesma proposta e sem gastar quando o clipe tem a foto', async () => {

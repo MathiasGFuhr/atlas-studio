@@ -4,10 +4,11 @@ const m = vi.hoisted(() => ({ values: new Map<string, string>(), ai: vi.fn(), ve
 vi.mock('../../db/database', () => ({ requestDatabasePersistSoon: () => true, getDb: () => ({ persist: () => {}, prepare: () => ({ get: (k: string) => m.values.has(k) ? { value: m.values.get(k) } : undefined, run: (k: string, v: string) => m.values.set(k, v) }) }) }))
 vi.mock('./releaseAi', () => ({ runReleaseAi: m.ai, verifyYoutubeExamples: m.verify }))
 vi.mock('./thumbnailFrames', () => ({ contactSheet: async (_f: unknown, out: string) => out, frameSheets: async () => ['quadros.jpg'], referenceThumbs: m.thumbs }))
-import { ensureThumbGuide, reviewThumbs, type ThumbSubject } from './thumbnailDirector'
+import { THUMB_LIBRARY } from '../../../shared/thumbReferenceLibrary'
+import { directThumbs, ensureThumbGuide, layoutThumbs, reviewThumbs, type ThumbSubject } from './thumbnailDirector'
 
-const subject: ThumbSubject = { channelId: 'c', songName: 'S', artistName: 'Yrsa', title: 'T', context: 'CTX', genres: ['Nordic Folk'], lyrics: '', characterSheet: 'ficha.png', bandSheet: null, frames: [{ path: 'q.jpg', track: 'singer', title: '' }], recentThumbs: [], dir: 'd' }
-const guide = { genre: 'Nordic folk', subgenre: 'viking', audience: 'a', persona: 'p', identity: 'i', wardrobe: 'w', instruments: 'lira', photography: 'p', light: 'l', color: 'c', framing: 'f', expression: 'e', typography: 't', fonts: ['film-caps'], principles: ['p'], avoid: ['a'] }
+const subject: ThumbSubject = { channelId: 'c', songName: 'S', artistName: 'Yrsa', title: 'T', context: 'CTX', genres: ['Trap'], lyrics: '', characterSheet: 'ficha.png', bandSheet: null, frames: [{ path: 'q.jpg', track: 'singer', title: '' }], dir: 'd' }
+const guide = { genre: 'Nordic folk', subgenre: 'viking', audience: 'a', persona: 'p', identity: 'i', wardrobe: 'w', instruments: 'lira', photography: 'p', light: 'l', color: 'c', framing: 'f', expression: 'e', typography: 't', fonts: ['film-caps'], principles: ['p'], avoid: ['a'], best_references: [1, 2, 3, 4] }
 const url = (n: number) => `https://www.youtube.com/watch?v=aaaaaaaaaa${n}`
 const calls = () => m.ai.mock.calls.map(c => c[1].name)
 beforeEach(() => {
@@ -20,11 +21,25 @@ beforeEach(() => {
 describe('guia visual do artista', () => {
   it('pesquisa referências reais uma vez e reaproveita nas próximas músicas', async () => {
     const first = await ensureThumbGuide(subject, {})
-    expect(first).toMatchObject({ genre: 'Nordic folk', registeredGenres: ['Nordic Folk'] }); expect(first.references).toHaveLength(4)
+    expect(first).toMatchObject({ genre: 'Nordic folk', registeredGenres: ['Trap'] }); expect(first.references).toHaveLength(4)
     expect(m.ai.mock.calls[0]![1]).toMatchObject({ name: 'thumb-research', webSearch: true })
-    expect(m.ai.mock.calls[0]![1].prompt).toContain('Nordic Folk')
+    expect(m.ai.mock.calls[0]![1].prompt).toContain('Trap')
     await ensureThumbGuide({ ...subject, songName: 'Outra' }, {})
     expect(calls()).toEqual(['thumb-research', 'thumb-guide'])
+  })
+  it('com o gênero na biblioteca, estuda as thumbs reais guardadas e dispensa a pesquisa na web', async () => {
+    const made = await ensureThumbGuide({ ...subject, genres: ['Gospel'] }, {})
+    expect(calls()).toEqual(['thumb-guide'])
+    expect(m.thumbs.mock.calls[0]![0]).toHaveLength(24)
+    expect(made.references).toHaveLength(4)
+  })
+  it('a régua da direção traz thumbs do gênero e, no fim, modelos de outros gêneros', async () => {
+    const gospel = { ...subject, genres: ['Gospel'] }, made = await ensureThumbGuide(gospel, {})
+    m.thumbs.mockClear(); m.ai.mockResolvedValueOnce({ provider: 'Codex', data: {} })
+    await directThumbs(gospel, made, {}, { used: [] }).catch(() => [])
+    const ids = (m.thumbs.mock.calls[0]![0] as Array<{ url: string }>).map(r => r.url.slice(-11)), own = new Set(THUMB_LIBRARY.gospel.map(e => e.id))
+    expect(ids).toHaveLength(12); expect(new Set(ids).size).toBe(12)
+    expect(ids.map(id => own.has(id))).toEqual([...Array(8).fill(true), ...Array(4).fill(false)])
   })
   it('refaz o guia quando o dono corrige o gênero e não mistura artistas', async () => {
     await ensureThumbGuide(subject, {})
@@ -38,14 +53,59 @@ describe('guia visual do artista', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 2 * 86_400_000 })
     try { expect((await ensureThumbGuide(subject, {})).references).toHaveLength(4) } finally { vi.useRealTimers() }
   })
+  it('lembra a cor e a letra de cada música e não repete a dupla na seguinte', async () => {
+    const g = { ...guide, fonts: ['wide-bold', 'condensed-black'], references: [], registeredGenres: [], provider: '', createdAt: '' } as never
+    const photo = [{ proposal: 'editorial' as const, concept: 'c', lettering: 'Fica', photo: 'f.jpg' }]
+    m.ai.mockResolvedValue({ provider: 'Codex', data: { editorial: { font: 'wide-bold', accent: '#F5B335' } } })
+    expect((await layoutThumbs(subject, g, photo, {})).editorial!.font).toBe('wide-bold')
+    // Refazer a mesma música não conta contra ela.
+    expect((await layoutThumbs(subject, g, photo, {})).editorial!.font).toBe('wide-bold')
+    expect((await layoutThumbs({ ...subject, songName: 'Outra' }, g, photo, {})).editorial!.font).toBe('condensed-black')
+    expect(m.ai.mock.calls.at(-1)![1].prompt).toContain('Últimas thumbs deste artista')
+    expect((await layoutThumbs({ ...subject, channelId: 'outro', songName: 'Outra' }, g, photo, {})).editorial!.font).toBe('wide-bold')
+  })
   it('a revisão recebe a imagem final, a ficha do artista, o clipe e o tamanho de celular', async () => {
     m.ai.mockResolvedValue({ provider: 'Codex', data: {} })
-    const result = await reviewThumbs(subject, await ensureThumbGuide(subject, {}).catch(() => ({ ...guide, references: [], registeredGenres: [], provider: '', createdAt: '' }) as never), [{ proposal: 'editorial', file: 'final.jpg', lettering: 'Fica' }], [], {})
+    const result = await reviewThumbs(subject, await ensureThumbGuide(subject, {}).catch(() => ({ ...guide, references: [{ title: 't', channel: 'c', url: url(1), why: '' }], registeredGenres: [], provider: '', createdAt: '' }) as never), [{ proposal: 'editorial', file: 'final.jpg', lettering: 'Fica' }], [], {})
     const request = m.ai.mock.calls.at(-1)![1]
     expect(request.images[0]).toBe('final.jpg'); expect(request.images).toContain('ficha.png')
-    expect(request.images.map((f: string) => f.replace(/.*[\\/]/, ''))).toEqual(['final.jpg', 'ficha.png', 'clipe.jpg', 'celular.jpg'])
+    expect(request.images.map((f: string) => f.replace(/.*[\\/]/, ''))).toEqual(['final.jpg', 'ficha.png', 'clipe.jpg', 'nicho.jpg', 'celular.jpg'])
     expect(request.prompt).toContain('exatamente "Fica"')
     // Resposta vazia não aprova nada.
     expect(result.editorial!.approved).toBe(false)
+  })
+  it('a direção anexa o Look do clipe e a folha numerada do Visual para escolher cenário, banda e objetos conforme precisar', async () => {
+    const visualRefs = [
+      { key: 'singer', name: 'Look · Yrsa', role: 'singer' as const, path: 'look-clipe.png' },
+      { key: 'band', name: 'BandSheet · figurino e instrumentos', role: 'band' as const, path: 'band-clipe.png' },
+      { key: 'stage', name: 'Palco / cenário vazio', role: 'stage' as const, path: 'palco-clipe.png' },
+      { key: 'object-1', name: 'Harpa antiga', role: 'object' as const, path: 'harpa.png' },
+    ]
+    const clipSubject: ThumbSubject = { ...subject, characterSheet: 'look-clipe.png', bandSheet: 'band-clipe.png', visualRefs }
+    const g = { ...guide, references: [], registeredGenres: [], provider: 'Codex', createdAt: '' } as never
+    m.ai.mockResolvedValueOnce({
+      provider: 'Codex',
+      data: {
+        editorial: {
+          concept: 'Retrato no palco',
+          source: 'new',
+          frame: 0,
+          reference_frames: [],
+          reference_visuals: [3, 4],
+          photo_prompt: 'Portrait on stage',
+          lettering: '',
+          lettering_reason: 'foto limpa',
+        },
+      },
+    })
+    const [dir] = await directThumbs(clipSubject, g, {}, { used: [], only: 'editorial' })
+    const request = m.ai.mock.calls.at(-1)![1]
+    expect(request.images).toContain('look-clipe.png')
+    expect(request.images.some((f: string) => f.endsWith('visual.jpg'))).toBe(true)
+    expect(request.prompt).toContain('REFERÊNCIAS DO VISUAL DESTE CLIPE')
+    expect(request.prompt).toContain('1: Look · Yrsa')
+    expect(request.prompt).toContain('3: Palco / cenário vazio')
+    expect(dir!.photo).toEqual({ source: 'flow', prompt: 'Portrait on stage', frames: [], visuals: ['palco-clipe.png', 'harpa.png'], textSide: 'left' })
+    expect(dir!.lettering).toBe('S')
   })
 })

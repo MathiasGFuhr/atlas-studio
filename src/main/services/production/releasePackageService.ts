@@ -18,12 +18,12 @@ import { readArtistCastForChannel } from '../liveDirector/LiveDirectorService'
 import { logger } from '../logging/logger'
 import { runFfmpeg } from '../audio/ffmpeg'
 import { extractBinaryImageDimensions } from '../aiStudio/referenceTransportOptimizer'
-import { localImageThumbUrl } from '../media/localImageUrl'
+import { localImageThumbUrl, localImageUrl } from '../media/localImageUrl'
 import { sharedPromptService } from '../quickPrompts/sharedPromptService'
 import { sanitizeWindowsFolderName } from '../storage/projectFolders'
 import { neuralReleaseMemories, runReleaseAi } from './releaseAi'
 import { thumbWorkDir, type ThumbSubject } from './thumbnailDirector'
-import { chooseCandidateFrames, montageFrames, videoFrames } from './thumbnailFrames'
+import { chooseCandidateFrames, liveDirectorVisualReferences, montageFrames, montageVisualReferences, videoFrames } from './thumbnailFrames'
 import { finishThumbs, startThumbs, type ThumbPorts } from './thumbnailRun'
 import { forgetReleaseEvidence, readChannelLearning, readReleaseEvidence, saveArtistGenres } from './releaseEvidence'
 import { buildProfile, researchIsFresh, researchReferences, writeDescription, writeTitles, type StrategyInput } from './releaseStrategist'
@@ -34,7 +34,7 @@ import { findThumbnailLibraryPrompt, findTitleLibraryPrompt } from '../../../sha
 import { contentLanguagePromptBlock, resolveContentLanguage } from '../../../shared/shortsLanguage'
 import type { ProductionArtworkKind } from '../../../shared/productionCenter'
 import type { Project } from '../../../shared/types'
-import { isThumbProposal, thumbStateView, type ThumbProposal } from '../../../shared/thumbnailEngine'
+import { isThumbProposal, MAX_THUMB_FLOW_REFS, selectThumbVisualRefs, thumbStateView, type ThumbProposal, type ThumbVisualRef, type ThumbVisualRole } from '../../../shared/thumbnailEngine'
 import { RELEASE_COVER_SCHEMA, RELEASE_ART_SIZE, RELEASE_TRANSLATION_SCHEMA, buildReleaseTranslationPrompt, withTranslations, artistBlock, buildReleaseCoverPrompt, composeReleaseDescription, extractDescriptionEditorialSnippet, isReleaseArtActive,
   matchReleaseTitle, normalizeReleaseCovers, releaseCoverImagePrompt, releaseThumbStyleLabel, selectedReleaseTitle,
   type ReleaseArt, type ReleaseArtRequest, type ReleaseReference, type ReleaseResearch, type ReleaseStage, type ReleaseTexts, type ReleaseTextsRequest, type ReleaseUseResult, type ReleaseView } from '../../../shared/releasePackage'
@@ -42,10 +42,8 @@ import { EMPTY_RELEASE_LEARNING, type ReleaseLearning, type ReleaseProfile } fro
 
 type State = { texts: ReleaseTexts | null; research: ReleaseResearch | null; rejectedTitles: string[]; rejectedDescriptions?: string[]; art: ReleaseArt[]; references: string[]; flowProjectId: string | null; flowBatchId: string | null; profile?: ReleaseProfile | null; learning?: ReleaseLearning; researchLimitations?: string[]; thumbProvider?: AtlasAiProviderId | null }
 const KEY = 'release_package:v1:'
-/** Nome da referência que traz os músicos; as demais mostram o cantor. */
+/** Nome da referência que traz os músicos nas capas; nas thumbs valem as referências criadas no Visual do clipe. */
 const BAND_SHEET = 'Ficha da banda'
-/** O Flow aceita poucas referências por imagem; a thumb ainda leva a banda e os quadros do clipe. */
-const MAX_THUMB_FACES = 4
 const IMAGE = /\.(png|jpe?g|webp)$/i
 type Busy = { stage: ReleaseStage; kind: ProductionArtworkKind | null }
 const busy = new Map<string, Busy>()
@@ -155,6 +153,9 @@ async function masterPrompt(projectId: string, kind: 'title' | 'thumb'): Promise
   return found.text
 }
 
+const previewUrlOf = (file: string) => localImageThumbUrl(file, 320) ?? localImageUrl(file)
+
+/** Referências do artista (canal + manuais), usadas nas capas SomVibe. */
 function references(project: Project, state: State): ReleaseReference[] {
   const cast = readArtistCastForChannel(project.channelId)
   const artist = [[cast?.characterSheetPath, 'Ficha do artista'], [cast?.primaryPhotoPath, 'Foto oficial'], [cast?.formationType === 'band' ? cast.bandSheetPath : null, BAND_SHEET]] as const
@@ -162,11 +163,89 @@ function references(project: Project, state: State): ReleaseReference[] {
   const add = (file: string | null | undefined, name: string, source: ReleaseReference['source']) => {
     if (!isFile(file) || seen.has(path.resolve(file).toLowerCase())) return
     seen.add(path.resolve(file).toLowerCase())
-    result.push({ path: file, name, source, url: localImageThumbUrl(file, 320) })
+    result.push({ path: file, name, source, url: previewUrlOf(file) })
   }
   for (const [file, name] of artist) add(file, name, 'artist')
   for (const file of state.references) add(file, path.basename(file), 'manual')
   return result
+}
+
+function channelPhotoPaths(project: Project): Set<string> {
+  const cast = readArtistCastForChannel(project.channelId)
+  const files = [cast?.characterSheetPath, cast?.primaryPhotoPath, cast?.bandSheetPath].filter(isFile)
+  return new Set(files.map(file => path.resolve(file).toLowerCase()))
+}
+
+function aiStudioNodeRole(node: { chainKind?: unknown; roleCategory?: unknown; nodeKind?: unknown }): ThumbVisualRole {
+  const chain = String(node.chainKind ?? ''), cat = String(node.roleCategory ?? ''), kind = String(node.nodeKind ?? '')
+  if (chain === 'singer' || /singer|look|vocal|character/.test(`${cat} ${kind}`)) return 'singer'
+  if (chain === 'band' || /band|musician/.test(`${cat} ${kind}`)) return 'band'
+  if (/audience|crowd/.test(`${cat} ${kind}`)) return 'audience'
+  if (chain === 'scenario' || /stage|venue|scenario|location/.test(`${cat} ${kind}`)) return 'stage'
+  return 'object'
+}
+
+/** Referências geradas no Clipe com IA (AI Studio), excluindo identidades permanentes do canal. */
+function aiStudioVisualReferences(projectId: string, excludedPaths: ReadonlySet<string>): ThumbVisualRef[] {
+  try {
+    const row = getDb().prepare(
+      `SELECT g.graph_json FROM ai_studio_reference_graphs g
+       JOIN ai_studio_runs r ON r.id = g.run_id
+       WHERE r.project_id = ? ORDER BY g.updated_at DESC LIMIT 1`,
+    ).get(projectId) as { graph_json?: string } | undefined
+    if (!row?.graph_json) return []
+    const parsed = JSON.parse(row.graph_json) as { nodes?: Record<string, Record<string, unknown>> }
+    const nodes = Object.values(parsed.nodes ?? {})
+    const sorted = nodes.sort((a, b) => Number(Boolean(b.lockedForProduction || b.visuallyApprovedByHuman || b.status === 'approved')) - Number(Boolean(a.lockedForProduction || a.visuallyApprovedByHuman || a.status === 'approved')))
+    const order: Record<ThumbVisualRole, number> = { singer: 0, band: 1, stage: 2, object: 3, audience: 4, camera: 5, manual: 6 }
+    const seen = new Set<string>(), out: ThumbVisualRef[] = []
+    for (const node of sorted) {
+      const kind = String(node.nodeKind ?? ''), status = String(node.status ?? ''), tier = String(node.referenceTier ?? '')
+      if (kind === 'permanent_singer_identity' || kind === 'permanent_band_identity' || status === 'permanent_registered' || tier === 'permanent_existing') continue
+      const file = typeof node.currentLocalPath === 'string' ? node.currentLocalPath : null
+      if (!isFile(file)) continue
+      const key = path.resolve(file).toLowerCase()
+      if (seen.has(key) || excludedPaths.has(key)) continue
+      seen.add(key)
+      out.push({ key: String(node.refId ?? key), name: String(node.label ?? '').trim() || 'Referência do clipe', role: aiStudioNodeRole(node), path: file })
+    }
+    return out.sort((a, b) => order[a.role] - order[b.role])
+  } catch {
+    return []
+  }
+}
+
+/** Referências visuais criadas para este clipe (Atlas Preview → Live Director → Clipe com IA) + manuais. Nunca puxa fotos do canal. */
+function clipVisualRefs(project: Project, state: State): ThumbVisualRef[] {
+  const excluded = channelPhotoPaths(project)
+  const fromPreview = montageVisualReferences(path.join(getUserDataPath(), 'atlas-preview'), project.id, excluded)
+  const fromClip = fromPreview.length
+    ? fromPreview
+    : (() => {
+        const fromLive = liveDirectorVisualReferences(path.join(getUserDataPath(), 'live-director'), project.id, excluded)
+        return fromLive.length ? fromLive : aiStudioVisualReferences(project.id, excluded)
+      })()
+  const seen = new Set(fromClip.map(r => path.resolve(r.path).toLowerCase()))
+  const manuals: ThumbVisualRef[] = []
+  for (const [i, file] of state.references.entries()) {
+    if (!isFile(file)) continue
+    const key = path.resolve(file).toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    manuals.push({ key: `manual-${i + 1}`, name: path.basename(file), role: 'manual', path: file })
+  }
+  return [...fromClip, ...manuals]
+}
+
+/** Referências exibidas e usadas exclusivamente na geração de thumbs. */
+function thumbReferences(project: Project, state: State): ReleaseReference[] {
+  return clipVisualRefs(project, state).map(ref => ({
+    path: ref.path,
+    name: ref.name,
+    role: ref.role,
+    source: ref.role === 'manual' ? 'manual' : 'clip',
+    url: previewUrlOf(ref.path),
+  }))
 }
 
 function sync(id: string): State {
@@ -226,7 +305,7 @@ function view(id: string, now: Busy | null): ReleaseView {
   })() : null
   return {
     projectId: id, stage: now?.stage ?? null, stageKind: now?.kind ?? null, research: state.research, songName, artistName, links, hasLyrics: Boolean(evidence.lyrics),
-    profile: state.profile ?? null, genres: evidence.genres, lyricsSource: evidence.lyrics ? { origin: evidence.lyrics.origin, source: evidence.lyrics.source } : null, learning: state.learning ?? EMPTY_RELEASE_LEARNING, references: references(project, state),
+    profile: state.profile ?? null, genres: evidence.genres, lyricsSource: evidence.lyrics ? { origin: evidence.lyrics.origin, source: evidence.lyrics.source } : null, learning: state.learning ?? EMPTY_RELEASE_LEARNING, references: references(project, state), thumbReferences: thumbReferences(project, state),
     texts: resolvedTexts,
     art: state.art.map(({ filePath, prompt: _prompt, thumb, ...art }) => ({ ...art, ...(thumb ? { thumb: thumbStateView(thumb) } : {}), previewUrl: isFile(filePath) ? localImageThumbUrl(filePath, 640) : null })),
   }
@@ -340,22 +419,28 @@ function ensureBatch(project: Project, state: State): string {
   }
   return state.flowBatchId
 }
+const flowRefType = (role: ThumbVisualRole): 'banda' | 'cantor' | 'cenario' | 'objeto' =>
+  role === 'band' ? 'banda' : role === 'singer' || role === 'manual' ? 'cantor' : role === 'object' ? 'objeto' : 'cenario'
+
 async function dispatch(project: Project, targets: string[]): Promise<void> {
   const id = project.id
   dispatching.add(id)
   try {
-    const state = read(id), batchId = ensureBatch(project, state), refs = references(project, state), { artistName } = names(project), created: string[] = []
-    const register = (localPath: string, name: string, type: 'banda' | 'cantor' | 'cenario') =>
+    const state = read(id), batchId = ensureBatch(project, state), coverRefs = references(project, state), visualRefs = clipVisualRefs(project, state), { artistName } = names(project), created: string[] = []
+    const register = (localPath: string, name: string, type: 'banda' | 'cantor' | 'cenario' | 'objeto') =>
       flowImagesRegistry.registerImage({ projectId: state.flowProjectId!, localPath, name, type, origin: 'project_folder', approvalStatus: 'approved', reusable: true, uploadRightsConsented: true }).id
-    const registeredRefs = refs.map(r => ({ ref: r, id: register(r.path, r.name, r.name === BAND_SHEET ? 'banda' : 'cantor') }))
-    const allRefIds = [...new Set(registeredRefs.map(item => item.id))]
-    const bandId = registeredRefs.find(item => item.ref.name === BAND_SHEET)?.id
-    /** Rosto, banda quando ela pode aparecer e os quadros que definem lugar, figurino e luz. */
-    const thumbRefIds = (art: ReleaseArt) => [...new Set([
-      ...registeredRefs.filter(item => item.id !== bandId).slice(0, MAX_THUMB_FACES).map(item => item.id),
-      ...(bandId && art.style !== 'cinematic' ? [bandId] : []),
-      ...(art.thumb?.frames ?? []).filter(isFile).map((file, i) => register(file, `Quadro do clipe ${i + 1}`, 'cenario')),
-    ])]
+    const registeredCoverRefs = coverRefs.map(r => ({ ref: r, id: register(r.path, r.name, r.name === BAND_SHEET ? 'banda' : 'cantor') }))
+    const allCoverRefIds = [...new Set(registeredCoverRefs.map(item => item.id))]
+    /** Look criado para este clipe + cenário, banda e objetos escolhidos para a proposta + quadros do clipe. Nunca puxa fotos do canal. */
+    const thumbRefIds = (art: ReleaseArt) => {
+      const frames = (art.thumb?.frames ?? []).filter(isFile).slice(0, 2)
+      const proposal = isThumbProposal(art.style) ? art.style : 'editorial'
+      const chosenVisuals = selectThumbVisualRefs(visualRefs, proposal, art.thumb?.visuals, Math.max(1, MAX_THUMB_FLOW_REFS - frames.length))
+      return [...new Set([
+        ...chosenVisuals.map(ref => register(ref.path, ref.name, flowRefType(ref.role))),
+        ...frames.map((file, i) => register(file, `Quadro do clipe ${i + 1}`, 'cenario')),
+      ])]
+    }
     const saveArtState = () => {
       const latest = read(id)
       const byId = new Map(state.art.filter(a => targets.includes(a.id)).map(a => [a.id, a]))
@@ -369,7 +454,7 @@ async function dispatch(project: Project, targets: string[]): Promise<void> {
     try {
       for (const art of state.art.filter(a => targets.includes(a.id))) {
         const before = new Set(flowVideoRepository.getBatch(batchId)?.scenes.map(s => s.id))
-        const includeIds = art.thumb ? thumbRefIds(art) : art.model === 'symbol' ? [] : allRefIds
+        const includeIds = art.thumb ? thumbRefIds(art) : art.model === 'symbol' ? [] : allCoverRefIds
         const scene = flowVideoQueueService.addScene(batchId, { mode: 'image_only', surface: 'images', imagePrompt: art.thumb ? art.prompt : releaseCoverImagePrompt(art, artistName), videoPrompt: '',
           refOverrides: { selectionMode: 'exact', includeIds, excludeIds: [] }, settings: { aspectRatio: art.kind === 'cover' ? '1:1' : '16:9', imageVariants: 1 } })?.scenes.find(s => !before.has(s.id))
         if (!scene) throw new Error('Falha ao reservar a imagem no Flow.')
@@ -416,12 +501,14 @@ async function clipFrames(project: Project, dir: string) {
   return chooseCandidateFrames(await videoFrames(video, path.join(dir, 'quadros')).catch(error => { logger.warn('thumbs.video_frames_failed', { projectId: project.id, error: errorText(error) }); return [] }))
 }
 async function thumbSubject(project: Project, title: string): Promise<ThumbSubject> {
-  const input = await context(project), state = read(project.id), refs = references(project, state), dir = thumbWorkDir(getUserDataPath(), project.id)
+  const input = await context(project), state = read(project.id), visualRefs = clipVisualRefs(project, state), dir = thumbWorkDir(getUserDataPath(), project.id)
   return {
     channelId: project.channelId ?? null, songName: input.songName, artistName: input.artistName, title, dir,
     context: artistBlock({ ...input, profile: state.profile ?? null }), genres: input.evidence?.genres ?? [], lyrics: input.lyrics,
-    characterSheet: refs.find(r => r.name !== BAND_SHEET)?.path ?? null, bandSheet: refs.find(r => r.name === BAND_SHEET)?.path ?? null,
-    frames: await clipFrames(project, dir), recentThumbs: recentThumbs(project),
+    characterSheet: visualRefs.find(r => r.role === 'singer')?.path ?? visualRefs.find(r => r.role === 'manual')?.path ?? null,
+    bandSheet: visualRefs.find(r => r.role === 'band')?.path ?? null,
+    visualRefs,
+    frames: await clipFrames(project, dir),
   }
 }
 function thumbPorts(project: Project, title: string): ThumbPorts {
@@ -483,10 +570,11 @@ export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps:
     if (request?.confirmedPaidRun !== true) throw new Error('Confirme a geração no Google Flow antes de continuar.')
     if (request.uploadConsent !== true) throw new Error('Confirme o direito de uso das referências do artista.')
     const project = requireProject(id), state = sync(id)
-    if (!references(project, state).length) throw new Error('Este cantor não tem ficha nem foto oficial. Adicione uma foto de referência.')
     if (request.retryId) {
       const art = state.art.find(a => a.id === request.retryId)
       if (!art) throw new Error('Arte não encontrada.')
+      if (art.kind === 'thumbnail' && !thumbReferences(project, state).length) throw new Error('Este clipe ainda não tem referências geradas na etapa Visual. Gere o visual do clipe ou adicione uma referência manual.')
+      if (art.kind === 'cover' && !references(project, state).length) throw new Error('Este cantor não tem ficha nem foto oficial. Adicione uma foto de referência.')
       if (isReleaseArtActive(art.status) || art.status === 'uncertain') throw new Error('Esta imagem ainda pode estar em geração no Flow. Confira antes de gerar outra.')
       if (art.kind === 'thumbnail') { await createThumbs(project, deps, request.title, art, provider); return view(id, null) }
       // Uma imagem pronta é mantida; a nova tentativa entra ao lado.
@@ -497,6 +585,8 @@ export function generateReleaseArt(id: string, request: ReleaseArtRequest, deps:
     }
     const scope = request.scope
     if (scope !== 'thumbnail' && scope !== 'cover') throw new Error('Escolha gerar thumbs ou capas.')
+    if (scope === 'thumbnail' && !thumbReferences(project, state).length) throw new Error('Este clipe ainda não tem referências geradas na etapa Visual. Gere o visual do clipe ou adicione uma referência manual.')
+    if (scope === 'cover' && !references(project, state).length) throw new Error('Este cantor não tem ficha nem foto oficial. Adicione uma foto de referência.')
     if (state.art.some(a => a.kind === scope && (isReleaseArtActive(a.status) || a.status === 'uncertain'))) throw new Error(`Há ${scope === 'cover' ? 'capas' : 'thumbs'} ainda em geração. Aguarde ou gere de novo a que ficou sem confirmação.`)
     if (scope === 'thumbnail') { await createThumbs(project, deps, request.title, undefined, provider); return view(id, null) }
     const master = await masterPrompt(id, 'thumb'), input = await context(project), thumbs = recentThumbs(project)

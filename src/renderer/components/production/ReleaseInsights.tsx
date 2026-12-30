@@ -46,7 +46,7 @@ export function LyricsNotice({ view }: { view: ReleaseView }) {
 
 /** Rótulos de um título: estratégia, recomendação e a opinião do editor. */
 export function TitleDetails({ item, texts, songName }: { item: ReleaseTitle; texts: ReleaseTexts; songName: string }) {
-  const recommended = texts.recommended?.title === item.title, label = strategyLabel(item.strategy), review = item.review, named = keepsSongName(item.title, songName)
+  const recommended = texts.recommended?.title === item.title, label = strategyLabel(item.strategy), review = item.review, appeal = item.appeal, named = keepsSongName(item.title, songName)
   return <>
     {(recommended || label) && <span className="mb-1 flex flex-wrap items-center gap-2 text-xs">
       {recommended && <span className="rounded-md bg-accent-subtle px-1.5 py-0.5 font-medium text-gold-hi">Recomendado</span>}
@@ -54,6 +54,7 @@ export function TitleDetails({ item, texts, songName }: { item: ReleaseTitle; te
     </span>}
     <span className="block text-sm font-semibold text-text">{item.title}</span>
     {recommended && <span className="mt-0.5 block text-xs text-text">{texts.recommended!.reason}</span>}
+    {appeal?.takeaway && <span className="mt-0.5 block text-xs text-text">Quem lê só o título imagina: {appeal.takeaway}</span>}
     {(review || !named) && <span className="mt-0.5 block text-xs text-muted" title={review && RELEASE_REVIEW_CRITERIA.map(c => `${c.label}: ${review.scores[c.id]}`).join('\n')}>{[review && `Nota editorial ${review.score.toLocaleString('pt-BR')} de 10`, !named && 'sem o nome da faixa'].filter(Boolean).join(', ')}</span>}
   </>
 }

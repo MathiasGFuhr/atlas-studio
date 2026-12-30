@@ -366,12 +366,12 @@ export const mockApi = {
     productionImportArt:async(_id:string,_kind:ProductionArtworkKind,_paths:string[]):Promise<ProductionCenterSnapshot>=>{throw new Error('Importação de arquivos disponível no aplicativo desktop.')},
     releaseGet:async(id:string):Promise<ReleaseView>=>{
       const project=projects.find(p=>p.id===id)
-      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),profile:null,genres:[],lyricsSource:null,learning:{approved:[],rejected:[],results:[],resultsNote:null},stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
+      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),profile:null,genres:[],lyricsSource:null,learning:{approved:[],rejected:[],results:[],resultsNote:null},stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],thumbReferences:[],art:[]}
     },
     releaseTexts:async(_id:string,_request?:ReleaseTextsRequest):Promise<ReleaseView>=>{throw new Error('Geração de textos disponível no aplicativo desktop.')},
     releaseSelectTitle:async(id:string,_title:string):Promise<ReleaseView>=>{
       const project=projects.find(p=>p.id===id)
-      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),profile:null,genres:[],lyricsSource:null,learning:{approved:[],rejected:[],results:[],resultsNote:null},stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],art:[]}
+      return {projectId:id,songName:project?.name??'',artistName:project?.channelName??'',hasLyrics:Boolean(project?.songLyrics),profile:null,genres:[],lyricsSource:null,learning:{approved:[],rejected:[],results:[],resultsNote:null},stage:null,stageKind:null,research:null,texts:null,links:mockChannelLinks.get(project?.channelId??'')??[],references:[],thumbReferences:[],art:[]}
     },
     releaseReferences:async(_id:string,_paths:string[]):Promise<ReleaseView>=>{throw new Error('Referências disponíveis no aplicativo desktop.')},
     releaseArt:async(_id:string,_request:ReleaseArtRequest):Promise<ReleaseView>=>{throw new Error('Geração de imagens disponível no aplicativo desktop.')},

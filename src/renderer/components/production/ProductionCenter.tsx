@@ -20,6 +20,7 @@ import { cn } from '../../lib/utils'
 import '../../styles/productionCenter.css'
 import { PublicationDatePicker } from './PublicationDatePicker'
 import { ReleasePackage, type ReleaseFill } from './ReleasePackage'
+import { applyReleaseFillToDraft } from './releaseAutoFill'
 import { ReleaseCovers } from './ReleaseCovers'
 import { useRelease, type Release } from './useRelease'
 import { RELEASE_COVER_RULES, coverWarnings } from '@shared/releasePackage'
@@ -50,6 +51,7 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   const mounted = useRef(true)
   const [fill,setFill] = useState<ReleaseFill|null>(null)
   const [draftTitle,setDraftTitle] = useState('')
+  useEffect(() => setFill(null), [project.id])
   const [thumbPromptBusy,setThumbPromptBusy] = useState(false)
   const [thumbPromptCopied,setThumbPromptCopied] = useState(false)
   const thumbPromptTimerRef = useRef<number | null>(null)
@@ -218,7 +220,11 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
       <Button variant="secondary" onClick={()=>navigate(editorGalleryPath(project.channelId,project.id))}>Todas as montagens</Button>
     </Card> : <ReleaseScope key={'release-'+project.id} projectId={project.id}>{release=><div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.65fr)]">
       <div className="min-w-0 space-y-5">
-      <ReleasePackage release={release} title={draftTitle} onSnapshot={applySnapshot} onUse={next=>{setFill({...next});push('Campos preenchidos. Confira e salve a publicação.','success')}}/>
+      <ReleasePackage release={release} title={draftTitle} onSnapshot={applySnapshot} onUse={next=>{
+        setFill({...next})
+        if (next.reason === 'all') push('Campos preenchidos. Confira e salve a publicação.','success')
+        else if (next.reason === 'description') push('Descrição e tags atualizadas nos campos.','success')
+      }}/>
       <PublicationDraft key={project.id} fill={fill} onTitle={setDraftTitle} initial={snapshot.data.publication} project={project} busy={busy} onOpenFolder={()=>void run(()=>api.projects.openFolder(project.id))} onManageFolder={()=>go('files')} onSave={d=>mutate({kind:'save_publication',publication:d},'Rascunho salvo.')} onCopy={copy} onApply={async (d,date)=>{
         const saved=await run(()=>saveProjectPublication(api,project.id,d,date,()=>{notifyVideosChanged();notifyProjectsChanged()}),'Publicação salva no calendário do Atlas.')
         if(saved&&mounted.current)setSnapshot(saved)
@@ -283,11 +289,15 @@ function PublicationDraft({fill,onTitle,initial,project,busy,onOpenFolder,onMana
   const canSchedule=Boolean(project.channelId||project.scheduledVideoId)
   const current=useRef(draft);current.current=draft
   useEffect(()=>onTitle(draft.title),[draft.title,onTitle])
-  const lastFill=useRef(fill)
+  const lastFill=useRef<ReleaseFill|null>(null)
   useEffect(()=>{
     if(!fill||fill===lastFill.current)return
     lastFill.current=fill
-    setDraft(d=>({...d,...fill}));setDirty(true)
+    const { next, changed } = applyReleaseFillToDraft(current.current, fill)
+    if (!changed) return
+    current.current = next
+    setDraft(next)
+    setDirty(true)
   },[fill])
   function change(key:keyof ProductionPublicationDraft,value:string){setDraft(d=>({...d,[key]:value}));setDirty(true)}
   return <Card className="space-y-4"><div className="flex items-center justify-between gap-2"><h2 className={sectionTitle}>Dados da publicação</h2><span className={cn('text-xs',dirty||dateDirty?'text-warning':'text-muted')}>{dirty||dateDirty?'Alterações não salvas':project.scheduledVideoId?'No calendário':'Rascunho local'}</span></div>

@@ -9,15 +9,21 @@ import { providerSupportsNativeWebSearch } from './atlasAiCatalog'
 import { runReleaseAi, verifyYoutubeExamples } from './releaseAi'
 import { downloadThumbnails, enrichYoutubeExamples, type EnrichedExample } from './youtubeSignals'
 import { formatYoutubeSearchCandidatesForPrompt, searchYoutubePublic } from './youtubePublicSearch'
-import { RELEASE_DESCRIPTION_SCHEMA, RELEASE_RESEARCH_SCHEMA, RELEASE_TITLES_SCHEMA, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, buildReleaseTitlesPrompt, contextBlock, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTitles,
+import { RELEASE_DESCRIPTION_SCHEMA, RELEASE_RESEARCH_SCHEMA, RELEASE_TITLES_SCHEMA, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, buildReleaseTitlesPrompt, TITLE_POOL_PER_STRATEGY, contextBlock, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTitles,
   type ReleaseContext, type ReleaseDescriptionReview, type ReleaseRecommendation, type ReleaseRejectedExample, type ReleaseResearch, type ReleaseResearchExample, type ReleaseStage, type ReleaseTexts, type ReleaseTitle } from '../../../shared/releasePackage'
-import { EMPTY_RELEASE_EVIDENCE, RELEASE_TITLE_STRATEGIES, descriptionProblems, incompatibleGenreOf, missingGenreEvidence, normalizeFitVerdicts, normalizeReleaseProfile, normalizeReview, sharesGenre, strategyLabel, titleProblems, type ReleaseProfile, type ReleaseTitleStrategy } from '../../../shared/releaseStrategy'
-import { RELEASE_DESCRIPTION_REVIEW_SCHEMA, RELEASE_FIT_SCHEMA, RELEASE_PROFILE_SCHEMA, RELEASE_REVIEW_SCHEMA, buildReleaseDescriptionReviewPrompt, buildReleaseFitPrompt, buildReleaseProfilePrompt, buildReleaseReviewPrompt } from '../../../shared/releaseStrategyPrompts'
+import { EMPTY_RELEASE_EVIDENCE, RELEASE_TITLE_STRATEGIES, descriptionProblems, foldText, incompatibleGenreOf, missingGenreEvidence, normalizeFitVerdicts, normalizeReleaseProfile, normalizeReview, normalizeVotes, quotesLyrics, sameLine, sharesGenre, strategyLabel, titleProblems, type ReleaseProfile, type ReleaseTitleStrategy } from '../../../shared/releaseStrategy'
+import { titleReferences, titleReferencesBlock, withoutChannel } from '../../../shared/titleReferenceLibrary'
+import { RELEASE_AUDIENCE_SCHEMA, RELEASE_DESCRIPTION_REVIEW_SCHEMA, RELEASE_FIT_SCHEMA, RELEASE_PROFILE_SCHEMA, RELEASE_REVIEW_SCHEMA, buildReleaseAudiencePrompt, buildReleaseDescriptionReviewPrompt, buildReleaseFitPrompt, buildReleaseProfilePrompt, buildReleaseReviewPrompt } from '../../../shared/releaseStrategyPrompts'
 
 /** Mude quando o perfil ou o filtro de gênero mudarem: invalida perfis e pesquisas salvos. */
 const STRATEGY_VERSION = 1
 const RESEARCH_TTL = 3 * 86_400_000
 export const MIN_REFERENCES = 3
+/** Canais reais que ensinam quem escreve. */
+const LIBRARY_CHANNELS = 14, SHORTLIST_PER_STRATEGY = 3, GENERIC_PENALTY = 1.5
+/** Cada rodada traz 25 propostas: uma reescrita basta, e uma terceira só entra se faltar o mínimo. */
+const TITLE_REWRITES = 1
+export const MIN_RELEASE_TITLES = 3
 /** Quantas vezes o que foi reprovado volta para ser reescrito. */
 const REWRITES = 2
 
@@ -126,7 +132,7 @@ export async function researchReferences(input: StrategyInput, profile: ReleaseP
 const referenceLine = (e: ReleaseResearchExample): string => `"${e.title}" (${e.channel})`
 type Reviewed = { titles: ReleaseTitle[]; best: ReleaseRecommendation | null }
 async function reviewTitles(input: StrategyInput, profile: ReleaseProfile, research: ReleaseResearch, titles: ReleaseTitle[], deps: NeuralChatRuntimeDeps, chosenProvider?: AtlasAiProviderId | null): Promise<Reviewed> {
-  const { data } = await runReleaseAi(deps, { name: 'release-review', schema: RELEASE_REVIEW_SCHEMA, prompt: buildReleaseReviewPrompt(facts(input), profile, research.examples.map(referenceLine), titles.map(t => ({ title: t.title, strategy: strategyLabel(t.strategy) ?? t.angle, reason: t.reason })), input.songName), ...(chosenProvider ? { provider: chosenProvider } : {}) })
+  const { data } = await runReleaseAi(deps, { name: 'release-review', schema: RELEASE_REVIEW_SCHEMA, prompt: buildReleaseReviewPrompt(facts(input), profile, research.examples.map(referenceLine), titles.map(t => ({ title: t.title, strategy: strategyLabel(t.strategy) ?? t.angle, reason: t.reason, ...(t.appeal?.takeaway ? { takeaway: t.appeal.takeaway } : {}) })), input.songName), ...(chosenProvider ? { provider: chosenProvider } : {}) })
   const reviews = (Array.isArray(data.reviews) ? data.reviews : []) as Array<Record<string, unknown> | null>
   if (!reviews.length) throw new Error('A revisão voltou vazia.')
   const best = (data.best && typeof data.best === 'object' ? data.best : {}) as Record<string, unknown>, chosen = titles[Number(best.number) - 1]
@@ -136,57 +142,134 @@ async function reviewTitles(input: StrategyInput, profile: ReleaseProfile, resea
     best: chosen && typeof best.reason === 'string' && best.reason.trim() ? { title: chosen.title, reason: best.reason.replace(/\s+/g, ' ').trim().slice(0, 500) } : null,
   }
 }
-/** Garante uma estratégia por título, mesmo quando a IA repete ou esquece a etiqueta. */
+/** Toda proposta fica numa das estratégias pedidas, mesmo quando a IA erra a etiqueta: vai para a que tem menos. */
 function withStrategies(titles: ReleaseTitle[], wanted: readonly ReleaseTitleStrategy[]): ReleaseTitle[] {
-  const free = new Set(wanted)
-  const labelled = titles.map(title => title.strategy && free.delete(title.strategy) ? title : { ...title, strategy: undefined })
-  const rest = [...free]
-  return labelled.flatMap(title => { const strategy = title.strategy ?? rest.shift(); return strategy ? [{ ...title, strategy }] : [] })
+  const count = new Map(wanted.map(id => [id, 0]))
+  const take = (id: ReleaseTitleStrategy) => { count.set(id, count.get(id)! + 1); return id }
+  const known = titles.map(title => title.strategy && count.has(title.strategy) ? { ...title, strategy: take(title.strategy) } : { ...title, strategy: undefined })
+  return known.map(title => title.strategy ? title : { ...title, strategy: take([...count].sort((a, b) => a[1] - b[1])[0]![0]) })
 }
 
-/** Etapa 3: cinco propostas, regras fixas, revisão por outro papel e reescrita só do que foi reprovado. */
+/**
+ * O público lê antes do editor: só os títulos, embaralhados, sem letra nem artista. O que ele entendeu mostra quando um
+ * título engana, e a nota escolhe entre propostas parecidas. Ela não prevê cliques: em 88 pares de vídeos reais do mesmo
+ * canal, a IA acertou o que rendeu mais em cerca de metade. Por isso nenhum título é reprovado só pela nota.
+ */
+async function voteTitles(input: StrategyInput, profile: ReleaseProfile, titles: ReleaseTitle[], deps: NeuralChatRuntimeDeps, chosenProvider?: AtlasAiProviderId | null): Promise<ReleaseTitle[]> {
+  const entries = titles.map((title, own) => ({ shown: withoutChannel(title.title, input.artistName), own }))
+    .map(entry => ({ ...entry, key: createHash('sha1').update(input.songName + entry.shown).digest('hex') })).sort((a, b) => a.key.localeCompare(b.key))
+  const { data } = await runReleaseAi(deps, { name: 'release-audience', schema: RELEASE_AUDIENCE_SCHEMA, prompt: buildReleaseAudiencePrompt(profile, entries.map(e => e.shown)), ...(chosenProvider ? { provider: chosenProvider } : {}) })
+  const votes = normalizeVotes(data, entries.length)
+  if (!votes.size) throw new Error('A votação voltou vazia.')
+  const voted = titles.map(title => ({ ...title }))
+  entries.forEach((entry, index) => {
+    const vote = votes.get(index)
+    // Escolha do usuário: um título que serviria a outra música perde para um que só serve a esta.
+    voted[entry.own]!.appeal = { click: vote ? Math.max(0, Math.round((vote.click - (vote.generic ? GENERIC_PENALTY : 0)) * 10) / 10) : 0, takeaway: vote?.takeaway ?? '' }
+  })
+  return voted
+}
+/** Público e editor pesam igual: são duas opiniões, e nenhuma prevê cliques. Sem votação, fica só o editor. */
+const strength = (title: ReleaseTitle): number => title.appeal ? (title.appeal.click + (title.review?.score ?? 0)) / 2 : title.review?.score ?? 0
+
+/** Etapa 3: muitas propostas, regras fixas, leitura às cegas, revisão de fidelidade e reescrita do que faltar. */
 export async function writeTitles(input: StrategyInput, profile: ReleaseProfile, research: ReleaseResearch, master: string, rejectedTitles: readonly string[], deps: NeuralChatRuntimeDeps, progress: Progress, chosenProvider?: AtlasAiProviderId | null): Promise<{ titles: ReleaseTitle[]; recommended: ReleaseRecommendation; provider: string; limitations: string[] }> {
   const context = { ...input, profile }, limitations: string[] = [], order = RELEASE_TITLE_STRATEGIES.map(s => s.id)
+  const evidence = evidenceOf(input)
+  const genres = [...evidence.genres, profile.genre, profile.subgenre, ...profile.incompatibleGenres].filter(Boolean)
+  const channels = titleReferences([...evidence.genres, profile.genre, profile.subgenre], input.language, `${input.artistName}|${input.songName}`, LIBRARY_CHANNELS), library = titleReferencesBlock(channels)
   // O próprio título anterior desta música também conta: "gerar de novo" pede ideias novas.
   const used = [...input.recentTitles, ...rejectedTitles, ...(input.learning?.rejected ?? [])]
-  let approved: ReleaseTitle[] = [], best: ReleaseRecommendation | null = null, provider = '', reviewed = true
+  const rules = (item: ReleaseTitle, others: readonly ReleaseTitle[]) => {
+    const found = titleProblems(item.title, { songName: input.songName, artistName: input.artistName, others: others.map(t => t.title), used, genres, lyrics: input.lyrics })
+    const twin = input.lyrics && item.line ? others.find(t => t.line && sameLine(t.line, item.line!)) : undefined
+    return twin && !found.length ? [`Sai do mesmo verso de “${twin.title}”. Parta de outro ponto da letra.`] : found
+  }
+  let approved: ReleaseTitle[] = [], spare: ReleaseTitle[] = [], best: ReleaseRecommendation | null = null, provider = '', reviewed = true, voted = true
+  const reviewedFallbacks = new Map<string, ReleaseTitle>()
   let problems: Array<{ title: string; problems: string[] }> = []
-  for (let round = 0; round <= REWRITES && approved.length < order.length; round++) {
+  const complete = () => approved.length >= order.length || (approved.length >= order.length - 1 && approved.length + spare.length >= order.length)
+  for (let round = 0; !complete() && (round <= TITLE_REWRITES || (round <= TITLE_REWRITES + 1 && approved.length + spare.length < MIN_RELEASE_TITLES)); round++) {
     const missing = order.filter(id => !approved.some(t => t.strategy === id))
     progress('texts')
     let written: ReleaseTitle[]
     try {
-      const reply = await runReleaseAi(deps, { name: 'release-texts', schema: RELEASE_TITLES_SCHEMA, prompt: buildReleaseTitlesPrompt(context, master, research, rejectedTitles, { strategies: missing, accepted: approved.map(t => t.title), problems }), ...(chosenProvider ? { provider: chosenProvider } : {}) })
-      provider = reply.provider; written = withStrategies(normalizeReleaseTitles(reply.data), missing)
+      const reply = await runReleaseAi(deps, { name: 'release-texts', schema: RELEASE_TITLES_SCHEMA, prompt: buildReleaseTitlesPrompt(context, master, research, rejectedTitles, { strategies: missing, accepted: approved.map(t => t.title), problems, library }), ...(chosenProvider ? { provider: chosenProvider } : {}) })
+      provider = reply.provider; written = withStrategies(normalizeReleaseTitles(reply.data, missing.length * TITLE_POOL_PER_STRATEGY), missing)
     } catch (error) {
-      // Com propostas já aprovadas, uma falha na reescrita não joga fora o que ficou bom.
-      if (!approved.length) throw error
+      // Com propostas já aprovadas ou suficientes no banco de revisadas, uma falha na reescrita não joga fora o que ficou bom.
+      if (approved.length + spare.length + reviewedFallbacks.size < MIN_RELEASE_TITLES) throw error
       logger.warn('release.title_rewrite_failed', { error: errorText(error) }); break
     }
-    const candidates: ReleaseTitle[] = []
     problems = []
+    let pool: ReleaseTitle[] = []
     for (const title of written) {
-      const found = titleProblems(title.title, { songName: input.songName, artistName: input.artistName, others: [...approved, ...candidates].map(t => t.title), used })
-      if (found.length) problems.push({ title: title.title, problems: found }); else candidates.push(title)
+      const found = rules(title, approved)
+      if (input.lyrics && title.line && !quotesLyrics(title.line, input.lyrics)) found.push(`Cita como apoio um trecho que não está na letra (“${title.line}”).`)
+      if (found.length) problems.push({ title: title.title, problems: found }); else pool.push(title)
     }
-    if (!candidates.length) continue
+    if (!pool.length) continue
     progress('review')
+    try { pool = await voteTitles(input, profile, pool, deps, chosenProvider); voted = true } catch (error) {
+      logger.warn('release.title_vote_failed', { error: errorText(error) }); voted = false
+    }
+    const shortlist: ReleaseTitle[] = []
+    for (const title of [...pool].sort((a, b) => (b.appeal?.click ?? 0) - (a.appeal?.click ?? 0))) {
+      const mates = shortlist.filter(t => t.strategy === title.strategy).length, found = rules(title, [...approved, ...shortlist])
+      if (found.length) problems.push({ title: title.title, problems: found })
+      else if (mates < SHORTLIST_PER_STRATEGY) shortlist.push(title)
+    }
+    if (!shortlist.length) continue
     let result: Reviewed
-    try { result = await reviewTitles(input, profile, research, [...approved, ...candidates], deps, chosenProvider) } catch (error) {
+    try { result = await reviewTitles(input, profile, research, [...approved, ...shortlist], deps, chosenProvider) } catch (error) {
       logger.warn('release.title_review_failed', { error: errorText(error) })
-      reviewed = false; approved = [...approved, ...candidates]; break
+      reviewed = false
+      for (const title of shortlist) if (!approved.some(t => t.strategy === title.strategy)) approved.push(title)
+      if (approved.length >= MIN_RELEASE_TITLES) break
+      continue
     }
     // Quem já foi aprovado não volta a ser julgado: a nota nova só serve para comparar.
     const kept = new Set(approved.map(t => t.title))
-    approved = result.titles.filter(t => kept.has(t.title) || t.review!.approved).map(t => approved.find(a => a.title === t.title) ?? t)
-    problems.push(...result.titles.filter(t => !kept.has(t.title) && !t.review!.approved).map(t => ({ title: t.title, problems: t.review!.problems })))
+    for (const item of result.titles.filter(t => !kept.has(t.title)).sort((a, b) => strength(b) - strength(a))) {
+      if (item.review!.approved) { if (approved.some(t => t.strategy === item.strategy)) spare.push(item); else approved.push(item); continue }
+      const key = foldText(item.title), previous = reviewedFallbacks.get(key)
+      if (!previous || strength(item) > strength(previous)) reviewedFallbacks.set(key, item)
+      problems.push({ title: item.title, problems: item.review!.problems })
+    }
     best = result.best
   }
-  if (!approved.length) throw new Error(`Nenhum título passou na revisão desta vez${problems[0] ? ` (${problems[0].problems[0]})` : ''}. Nada foi alterado. Gere de novo.`)
-  const titles = [...approved].sort((a, b) => order.indexOf(a.strategy!) - order.indexOf(b.strategy!))
+  // Uma segunda opção forte da mesma estratégia vale mais que uma vaga vazia.
+  const selected = [...approved]
+  for (const item of spare.sort((a, b) => strength(b) - strength(a))) if (selected.length < order.length && !rules(item, selected).length) selected.push(item)
+  const approvedCount = selected.length
+  let supplemented = 0
+  if (selected.length < MIN_RELEASE_TITLES && reviewedFallbacks.size > 0) {
+    const hasUnsupported = (item: ReleaseTitle) => Boolean(item.review?.problems.some(p => p.startsWith('Afirma algo que os dados não sustentam')))
+    const ranked = [...reviewedFallbacks.values()].sort((a, b) => Number(hasUnsupported(a)) - Number(hasUnsupported(b)) || strength(b) - strength(a))
+    // Prioriza estratégias ainda não presentes, depois completa pelas maiores notas dentro das regras fixas.
+    for (const preferDistinctStrategy of [true, false]) {
+      for (const candidate of ranked) {
+        if (selected.length >= MIN_RELEASE_TITLES) break
+        if (preferDistinctStrategy && selected.some(t => t.strategy === candidate.strategy)) continue
+        if (rules(candidate, selected).length) continue
+        selected.push(candidate)
+        supplemented++
+      }
+    }
+  }
+  if (!selected.length) {
+    throw new Error(`Nenhum título passou na revisão desta vez${problems[0] ? ` (${problems[0].problems[0]})` : ''}. Nada foi alterado. Gere de novo.`)
+  }
+  if (selected.length < MIN_RELEASE_TITLES) {
+    throw new Error(`Não foi possível montar o mínimo de ${MIN_RELEASE_TITLES} títulos válidos${problems[0] ? ` (${problems[0].problems[0]})` : ''}. Nada foi alterado. Gere de novo.`)
+  }
+  // A ordem na tela é a da força, com a recomendada primeiro.
+  const titles = [...selected].sort((a, b) => strength(b) - strength(a))
   if (!reviewed) limitations.push('A revisão editorial dos títulos não respondeu. Eles passaram só pelas regras fixas; confira com mais atenção.')
+  else if (supplemented > 0) limitations.push(`Só ${approvedCount} de ${order.length} títulos passaram na revisão editorial; completamos para o mínimo de ${MIN_RELEASE_TITLES} opções com as mais bem avaliadas pelas regras fixas.`)
   else if (titles.length < order.length) limitations.push(`Só ${titles.length} de ${order.length} títulos passaram na revisão. Os demais foram reprovados, e não preenchidos com opções fracas.`)
-  const top = titles.find(t => t.title === best?.title) ?? [...titles].sort((a, b) => (b.review?.score ?? 0) - (a.review?.score ?? 0))[0]!
+  if (!voted) limitations.push('A leitura às cegas dos títulos não respondeu. A ordem vale só pela revisão editorial.')
+  const top = titles.find(t => t.review?.approved) ?? titles[0]!
   return { titles, provider, limitations, recommended: { title: top.title, reason: top.title === best?.title ? best.reason : top.review?.why || top.reason } }
 }
 

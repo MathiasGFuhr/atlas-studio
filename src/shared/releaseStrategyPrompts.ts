@@ -80,6 +80,31 @@ export const RELEASE_REVIEW_SCHEMA = object({
 })
 export const RELEASE_DESCRIPTION_REVIEW_SCHEMA = object(review)
 
+export const RELEASE_AUDIENCE_SCHEMA = object({
+  votes: { type: 'array', items: object({
+    number: { type: 'integer', description: 'Número do título na lista' },
+    click: { type: 'number', description: 'Vontade de tocar no vídeo, de 0 a 10' },
+    generic: { type: 'boolean', description: 'true se o título serviria para muitas outras músicas do mesmo gênero' },
+    takeaway: string('O que você acha que vai ouvir ou sentir, em até dez palavras, em português'),
+  }) },
+})
+/** Quem vota não recebe a letra, o artista, as estratégias nem as justificativas: só o que o público vê. */
+export function buildReleaseAudiencePrompt(profile: Pick<ReleaseProfile, 'audience' | 'market'>, titles: readonly string[]): string {
+  return [
+    'Você não é editor nem crítico: é uma pessoa no celular, cansada, rolando o YouTube com o dedo. Você gosta deste tipo de música, mas nunca ouviu falar de nenhum destes artistas.',
+    'Responda somente com o JSON pedido.', '',
+    `QUEM VOCÊ É: ${profile.audience || 'ouvinte deste gênero'}. ${profile.market}`, '',
+    'Todos os vídeos abaixo têm miniaturas igualmente boas. Só o título muda.', '',
+    ...titles.map((title, i) => `${i + 1}. ${title}`), '',
+    'COMO VOTAR:',
+    '- click é a sua reação no primeiro segundo, não a qualidade da frase. 0 a 3: passo direto. 4 a 6: noto e sigo rolando. 7 ou 8: paro. 9 ou 10: toco agora. A maioria dos títulos do mundo fica entre 2 e 5; use a escala inteira e desempate com decimais.',
+    '- Frase bonita, poética ou correta que não mexe com você é 4. Título que você precisa ler duas vezes perde pontos. Título que parece anúncio ou exagero também.',
+    '- Sobe quando você se reconhece, quando vê uma cena, quando alguém diz o que você nunca teve coragem de dizer, ou quando fica faltando saber o que aconteceu.',
+    '- generic: troque o artista e a música. Se o título continuar servindo, é true.',
+    '- Vote em todos, um por um, sem comentar.',
+  ].join('\n')
+}
+
 const JUDGE_RULES = [
   '- As notas são uma opinião editorial sobre o texto. Não prometa cliques, CTR nem visualizações.',
   '- fidelity: tudo o que o texto diz ou sugere existe na letra ou nos fatos. Reprove se ele contar outra história, mesmo que combine com o nome da música.',
@@ -89,15 +114,20 @@ const JUDGE_RULES = [
   '- discovery: alguém que gosta deste gênero e não conhece o artista encontraria e entenderia o vídeo.',
   '- Seja rigoroso: nota 7 é bom, 9 é raro. Reprove o que serviria a qualquer artista.',
 ]
-export function buildReleaseReviewPrompt(context: string, profile: ReleaseProfile, references: readonly string[], titles: ReadonlyArray<{ title: string; strategy: string; reason: string }>, songName: string): string {
+export function buildReleaseReviewPrompt(context: string, profile: ReleaseProfile, references: readonly string[], titles: ReadonlyArray<{ title: string; strategy: string; reason: string; takeaway?: string }>, songName: string): string {
   return [
     'Você é o editor-chefe que aprova ou reprova títulos de lançamento antes de o artista ver. Você não os escreveu e não precisa defendê-los.',
     'Responda somente com o JSON pedido.', '', context, '', profileBlock(profile), '',
     references.length ? 'REFERÊNCIAS COMPATÍVEIS:\n' + references.map(r => '- ' + r).join('\n') : '', '',
-    'TÍTULOS A AVALIAR:', ...titles.map((t, i) => `${i + 1}. "${t.title}" — estratégia: ${t.strategy}. Justificativa de quem escreveu: ${t.reason}`), '',
+    'TÍTULOS A AVALIAR:', ...titles.map((t, i) => `${i + 1}. "${t.title}" — estratégia: ${t.strategy}. Justificativa de quem escreveu: ${t.reason}${t.takeaway ? ` O que um desconhecido entendeu lendo só o título: ${t.takeaway}` : ''}`), '',
     'COMO JULGAR:', ...JUDGE_RULES,
+    '- PROIBIDO gênero musical no título: se algum título citar o nome do gênero ou subgênero musical (ex.: "(Blues Rock)", "— Classic Rock", "| Sertanejo Gospel", "Nordic Folk"), REPROVE esse título e aponte isso em problems.',
+    '- NUNCA reprove nem reduza a nota de musical ou discovery porque o título não cita o nome do gênero: coerência musical e descoberta vêm da atitude, da cena da letra, da ocasião e da identidade do artista, nunca de colar rótulo de gênero no título.',
+    '- Julgue cada título pela estratégia dele (Curiosidade, Emoção e Identidade não precisam parecer busca literal). Não reprove opções fortes só por não seguirem um único molde.',
     `- O título do vídeo pode não trazer o nome oficial da faixa, “${songName}”. Isso é permitido e não é problema; só não pode afirmar que a faixa mudou de nome.`,
-    '- Avalie cada título sozinho e depois compare os cinco em best.',
+    '- Compare o que o desconhecido entendeu com o que a letra conta. Se ele imaginou outra história (outra pessoa, outra situação, outro sentido), o título engana sem querer: reprove e diga em problems o que confundiu. Entender só uma parte não é engano.',
+    '- Ousadia não é defeito: fala direta, frase incompleta, ironia e título sem o nome da faixa são recursos. Defeito é ser morno, vago ou servir a qualquer artista. Não peça para suavizar nem para explicar.',
+    '- Avalie cada título sozinho e depois escolha em best o que mais faria um desconhecido tocar no vídeo sem trair a letra.',
   ].filter(Boolean).join('\n')
 }
 export function buildReleaseDescriptionReviewPrompt(context: string, profile: ReleaseProfile, title: string, description: string): string {

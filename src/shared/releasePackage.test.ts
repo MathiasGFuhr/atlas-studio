@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { RELEASE_COVER_RULES, RELEASE_THUMBS, artistBlock, buildReleaseCoverPrompt, releaseThumbStyleLabel, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, extractDescriptionEditorialSnippet, filledChannelLinks, matchReleaseTitle, mobileTitleCut, normalizeChannelLinks, normalizeReleaseCovers, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTexts, canTranslateTitles, normalizeReleaseTitles, releaseCoverImagePrompt, selectedReleaseTitle, titleTranslation, youtubeVideoId } from './releasePackage'
+import { RELEASE_COVER_RULES, RELEASE_THUMBS, artistBlock, buildReleaseCoverPrompt, releaseThumbStyleLabel, buildReleaseDescriptionPrompt, buildReleaseResearchPrompt, buildReleaseTitlesPrompt, checkReleasePair, composeReleaseDescription, coverWarnings, extractDescriptionEditorialSnippet, filledChannelLinks, matchReleaseTitle, mobileTitleCut, normalizeChannelLinks, normalizeReleaseCovers, normalizeReleaseDescription, normalizeReleaseResearch, normalizeReleaseTexts, canTranslateTitles, normalizeReleaseTitles, releaseCoverImagePrompt, selectedReleaseTitle, titleTranslation, youtubeVideoId } from './releasePackage'
+import { buildReleaseReviewPrompt } from './releaseStrategyPrompts'
+import { RELEASE_TITLE_STRATEGIES } from './releaseStrategy'
 
 describe('Links do cantor', () => {
   it('aceita nomes livres, completa https e ignora linhas vazias', () => {
@@ -102,6 +104,28 @@ describe('Descrição profissional', () => {
     ]) expect(descPrompt).toContain(expected)
     expect(normalizeReleaseTitles({ titles: [{ title: 'Um', angle: 'a', reason: 'r' }] })).toHaveLength(1)
     expect(normalizeReleaseDescription({ hook: 'Linha forte', about: 'Texto real', invite: '', hashtags: ['#Stonehound'], tags: ['stonehound'] })).toMatchObject({ description: 'Linha forte', about: 'Texto real', invite: '', hashtags: '#Stonehound', tags: 'stonehound' })
+  })
+  it('proíbe colocar o gênero musical nos títulos tanto na escrita quanto na revisão', () => {
+    for (const strategy of RELEASE_TITLE_STRATEGIES) expect(strategy.brief).not.toMatch(/termo de gênero|SEO/i)
+
+    const ctx = {
+      songName: 'I Missed My Exit', artistName: 'Maggie Holloway', languageBlock: 'IDIOMA: en',
+      lyrics: 'Sun on the dash', recentTitles: [], artistNotes: '', neuralBlock: '',
+    }
+    const research = {
+      examples: [{ title: 'Roadhouse Blues', channel: 'Band', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', why: 'direto' }],
+      patterns: ['curto'], avoid: ['clichê'], provider: 'Codex', checkedAt: '2026-12-30T00:00:00.000Z',
+    }
+    const titlePrompt = buildReleaseTitlesPrompt(ctx, 'MASTER', research)
+    expect(titlePrompt).toMatch(/PROIBIDO colocar o gênero ou subgênero musical no título/i)
+
+    const reviewPrompt = buildReleaseReviewPrompt('CONTEXTO', {
+      genre: 'Hard Rock', subgenre: 'Blues Rock', genreOrigin: 'registered', genreConfidence: 'high', genreWhy: 'fatos',
+      searchTerms: [], comparableArtists: [], incompatibleGenres: [], audience: '', market: '', persona: '', vocal: '', vocalOrigin: 'inferred',
+      mood: '', narrative: '', keyPhrases: [], imagery: [], misreadings: [], searchQueries: [], instruments: [], lyrics: null, provider: 'Codex', key: 'k',
+    }, [], [{ title: 'I Missed My Exit on Purpose — Maggie Holloway', strategy: 'Identidade', reason: 'gancho' }], 'I Missed My Exit')
+    expect(reviewPrompt).toMatch(/PROIBIDO gênero musical no título/i)
+    expect(reviewPrompt).toMatch(/NUNCA reprove.*não cita o nome do gênero/i)
   })
 })
 describe('Textos e pesquisa', () => {
