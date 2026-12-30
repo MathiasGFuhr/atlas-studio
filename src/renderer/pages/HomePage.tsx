@@ -1,24 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { Activity, ChevronDown, Plus } from 'lucide-react'
-import type { AtlasTask, Channel, ChannelVideo, Project, ProjectType } from '@shared/types'
-import type { MusicTrack } from '@shared/musicAnalysis'
-import { dueDateState, pendingDueTodayCount, pendingTasksForHome } from '@shared/tasks'
-import { buildHomeActivity } from '@shared/homeActivity'
-import { buildHomeModuleStats } from '@shared/homeStats'
-import {
-  AGENDA_UPCOMING_VIDEO_LIMIT,
-  channelCalendarPath,
-  channelVideoPath,
-  todayDateKey,
-} from '@shared/channelVideos'
-import { HomeRecentProjects } from '../components/home/HomeRecentProjects'
-import { HomeUpcoming } from '../components/home/HomeUpcoming'
-import { buildHomeRecentProjects } from '../lib/homeRecentProjects'
+import { Link, useNavigate } from 'react-router-dom'
+import { Plus } from 'lucide-react'
+import type { AtlasTask, Channel, ChannelVideo, ProjectType } from '@shared/types'
+import { dueDateState, pendingDueTodayCount } from '@shared/tasks'
+import { channelVideoPath } from '@shared/channelVideos'
 import { AtlasButton } from '../components/atlas'
-import { HomeCalendarCard } from '../components/home/HomeCalendarCard'
-import { HomeActivityCard } from '../components/home/HomeActivityCard'
-import { HomeTasksCard } from '../components/home/HomeTasksCard'
+import { HomeAgendaCalendar } from '../components/home/HomeAgendaCalendar'
+import { HomeDayPanel } from '../components/home/HomeDayPanel'
 import { LocalEnvironmentBanner } from '../components/home/LocalEnvironmentBanner'
 import {
   EMPTY_PROJECT_FORM,
@@ -26,47 +14,39 @@ import {
   type ProjectFormValues,
 } from '../components/ProjectEditorModal'
 import { getAtlasApi } from '../lib/api'
-import {
-  getCachedChannels,
-  getCachedSettings,
-  getCachedTasks,
-} from '../lib/initialDataCache'
+import { getCachedChannels, getCachedSettings, getCachedTasks } from '../lib/initialDataCache'
 import { ENVIRONMENTS } from '../lib/environments'
-import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
-import { notifyTasksChanged, onTasksChanged } from '../lib/taskEvents'
+import { groupAgendaByDay, longDayLabel, shiftDateKey, shortVideoTitle } from '../lib/homeAgenda'
+import { useTodayKey } from '../lib/useTodayKey'
+import { notifyProjectsChanged } from '../lib/projectEvents'
+import { onTasksChanged } from '../lib/taskEvents'
 import { onChannelsChanged } from '../lib/channelEvents'
 import { onVideosChanged } from '../lib/videoEvents'
 import { onSettingsChanged } from '../lib/settingsEvents'
 import { useToast } from '../components/Toast'
+
+const FOOT_LINK = 'rounded text-text underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent'
 
 function homeHello(now = new Date()): string {
   const hour = now.getHours()
   return hour < 12 ? 'Bom dia' : hour < 18 ? 'Boa tarde' : 'Boa noite'
 }
 
-function homeDateLabel(now = new Date()): string {
-  const formatted = new Intl.DateTimeFormat('pt-BR', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-  }).format(now)
-  return formatted.charAt(0).toUpperCase() + formatted.slice(1)
-}
-
 export function HomePage() {
   const api = getAtlasApi()
   const navigate = useNavigate()
   const { push, pushError } = useToast()
+  const today = useTodayKey()
+  const tomorrow = shiftDateKey(today, 1)
 
-  const [projects, setProjects] = useState<Project[]>([])
   const [homeLoading, setHomeLoading] = useState(true)
   const [loadErrors, setLoadErrors] = useState<string[]>([])
-  const [activityOpen, setActivityOpen] = useState(false)
   const [tasks, setTasks] = useState<AtlasTask[]>([])
   const [channels, setChannels] = useState<Channel[]>([])
-  const [tracks, setTracks] = useState<MusicTrack[]>([])
-  const [upcomingVideos, setUpcomingVideos] = useState<ChannelVideo[]>([])
-  const [publishedCount, setPublishedCount] = useState<number | null>(null)
+  const [nearVideos, setNearVideos] = useState<ChannelVideo[]>([])
+  const [nextVideo, setNextVideo] = useState<ChannelVideo | null>(null)
+  const [lateVideos, setLateVideos] = useState<ChannelVideo[]>([])
+  const [lateOpen, setLateOpen] = useState(false)
   const [accountName, setAccountName] = useState('')
   const [createType, setCreateType] = useState<ProjectType | null>(null)
   const [form, setForm] = useState<ProjectFormValues>(EMPTY_PROJECT_FORM)
@@ -75,40 +55,30 @@ export function HomePage() {
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
-    const [music, taskList, channelList, trackList, videoList, publishedTotal, settings] =
-      await Promise.allSettled([
-        api.projects.list({ projectType: 'music' }),
-        getCachedTasks(api),
-        getCachedChannels(api),
-        api.music.list(),
-        api.videos.list({
-          from: todayDateKey(),
-          limit: AGENDA_UPCOMING_VIDEO_LIMIT,
-          excludeStatus: 'publicado',
-        }),
-        api.videos.count({ status: 'publicado' }),
-        getCachedSettings(api),
-      ])
+    const [near, next, late, taskList, channelList, settings] = await Promise.allSettled([
+      api.videos.list({ from: today, to: tomorrow }),
+      api.videos.list({ from: shiftDateKey(tomorrow, 1), excludeStatus: 'publicado', limit: 1 }),
+      api.videos.list({ to: shiftDateKey(today, -1), excludeStatus: 'publicado' }),
+      getCachedTasks(api),
+      getCachedChannels(api),
+      getCachedSettings(api),
+    ])
     if (seq !== loadSeq.current) return
     const errors: string[] = []
-    if (music.status === 'fulfilled') setProjects(music.value)
-    else errors.push('Música')
+    if (near.status === 'fulfilled') setNearVideos(near.value)
+    else errors.push('Agenda')
+    if (next.status === 'fulfilled') setNextVideo(next.value[0] ?? null)
+    if (late.status === 'fulfilled') setLateVideos(late.value)
     if (taskList.status === 'fulfilled') setTasks(taskList.value)
     else errors.push('Tarefas')
     if (channelList.status === 'fulfilled') setChannels(channelList.value)
     else errors.push('Canais')
-    if (trackList.status === 'fulfilled') setTracks(trackList.value)
-    else errors.push('Faixas')
-    if (videoList.status === 'fulfilled') setUpcomingVideos(videoList.value)
-    else errors.push('Agenda')
-    if (publishedTotal.status === 'fulfilled') setPublishedCount(publishedTotal.value)
-    else errors.push('Publicações')
     if (settings.status === 'fulfilled') {
       setAccountName(settings.value.accountName?.trim() ?? '')
     } else errors.push('Configurações')
     setLoadErrors(errors)
     setHomeLoading(false)
-  }, [api])
+  }, [api, today, tomorrow])
 
   useEffect(() => {
     void load()
@@ -121,7 +91,6 @@ export function HomePage() {
       }, 180)
     }
     const stopTasks = onTasksChanged(refresh)
-    const stopProjects = onProjectsChanged(refresh)
     const stopVideos = onVideosChanged(refresh)
     const stopChannels = onChannelsChanged(refresh)
     const stopSettings = onSettingsChanged(() => {
@@ -139,7 +108,6 @@ export function HomePage() {
       loadSeq.current += 1
       if (refreshTimer) clearTimeout(refreshTimer)
       stopTasks()
-      stopProjects()
       stopVideos()
       stopChannels()
       stopSettings()
@@ -147,25 +115,16 @@ export function HomePage() {
     }
   }, [api, load])
 
-  const pending = tasks.filter((task) => task.status === 'pending')
-  const pendingHome = pendingTasksForHome(tasks, 4)
-  const todayCount = pendingDueTodayCount(tasks)
-  const overdueCount = pending.filter((task) => dueDateState(task.dueDate) === 'overdue').length
-  const recentProjects = useMemo(() => buildHomeRecentProjects(projects), [projects])
-  const moduleStats = useMemo(
-    () => buildHomeModuleStats({ projects, tracks, upcomingVideos }),
-    [projects, tracks, upcomingVideos],
-  )
-  const activity = useMemo(
-    () =>
-      buildHomeActivity({
-        projects,
-        tasks,
-        channels,
-        tracks: moduleStats.tracks,
-      }),
-    [projects, moduleStats.tracks, tasks, channels],
-  )
+  const channelsById = useMemo(() => new Map(channels.map((channel) => [channel.id, channel])), [channels])
+  const nearByDay = useMemo(() => groupAgendaByDay(nearVideos), [nearVideos])
+  const agendaFailed = loadErrors.includes('Agenda')
+
+  const overdueTasks = tasks.filter((task) => task.status === 'pending' && dueDateState(task.dueDate, today) === 'overdue').length
+  const todayTasks = pendingDueTodayCount(tasks)
+  const tasksLine = [
+    overdueTasks ? `${overdueTasks} ${overdueTasks === 1 ? 'tarefa atrasada' : 'tarefas atrasadas'}` : '',
+    todayTasks ? `${todayTasks} ${todayTasks === 1 ? 'tarefa' : 'tarefas'} para hoje` : '',
+  ].filter(Boolean).join(' e ')
 
   function openCreate(type: ProjectType) {
     setCreateType(type)
@@ -197,97 +156,59 @@ export function HomePage() {
     }
   }
 
-  async function completeTask(task: AtlasTask) {
-    try {
-      await api.tasks.setStatus(task.id, 'completed')
-      setTasks((current) =>
-        current.map((item) =>
-          item.id === task.id
-            ? { ...item, status: 'completed', completedAt: new Date().toISOString() }
-            : item,
-        ),
-      )
-      notifyTasksChanged()
-    } catch (error) {
-      pushError(error, 'Falha ao atualizar tarefa')
-    }
-  }
-
   const createChannels = channels.filter((channel) => channel.channelType === createType)
-  const tasksHint =
-    overdueCount > 0
-      ? `${overdueCount} atrasada${overdueCount === 1 ? '' : 's'}`
-      : todayCount > 0
-        ? `${todayCount} para hoje`
-        : pending.length ? `${pending.length} pendente${pending.length === 1 ? '' : 's'}` : 'Em dia'
 
   return (
     <div className="relative h-full overflow-y-auto bg-bg">
       <div className="@container/home mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
-        <header className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-border-soft pb-5">
-          <div className="min-w-0">
-            <h1 className="text-[28px] font-semibold leading-tight tracking-[-0.03em] text-text">
-              {homeHello()}{accountName ? `, ${accountName.split(/\s+/)[0]}` : ''}.
-            </h1>
-            <p className="mt-1 text-sm text-muted">{homeDateLabel()}</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <AtlasButton variant="primary" icon={<Plus aria-hidden className="h-4 w-4" />} onClick={() => openCreate('music')}>Novo projeto musical</AtlasButton>
-          </div>
+        <header className="mb-5 flex flex-wrap items-center justify-between gap-4">
+          <h1 className="min-w-0 text-xl font-semibold tracking-[-0.02em] text-text">
+            {homeHello()}{accountName ? `, ${accountName.split(/\s+/)[0]}` : ''}.
+          </h1>
+          <AtlasButton variant="primary" icon={<Plus aria-hidden className="h-4 w-4" />} onClick={() => openCreate('music')}>Novo projeto musical</AtlasButton>
         </header>
 
         <LocalEnvironmentBanner />
 
-        {loadErrors.some((name) => name !== 'Música') ? (
+        {loadErrors.length ? (
           <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-card px-4 py-3 text-sm text-muted">
-            <span>Algumas informações estão indisponíveis: {loadErrors.filter((name) => name !== 'Música').join(', ')}.</span>
+            <span>Algumas informações estão indisponíveis: {loadErrors.join(', ')}.</span>
             <AtlasButton size="sm" onClick={() => void load()}>Tentar novamente</AtlasButton>
           </div>
         ) : null}
 
-        <div className="grid grid-cols-1 items-start gap-7 @min-[900px]/home:grid-cols-[minmax(0,1fr)_minmax(18rem,20rem)] @min-[1120px]/home:grid-cols-[minmax(0,1fr)_minmax(19rem,22rem)]">
-          <HomeRecentProjects projects={recentProjects} loading={homeLoading} failed={loadErrors.includes('Música')} onRetry={() => void load()} onNewMusic={() => openCreate('music')} />
+        <div id="team-chat-incoming-slot" className="mb-5 empty:hidden" />
 
-          <HomeCalendarCard
-            channels={channels}
-            channelsLoading={homeLoading}
-            onOpenChannel={(channelId) => navigate(channelCalendarPath(channelId))}
-            onOpenVideo={(video) => navigate(channelVideoPath(video.channelId, video.id))}
-          />
-
-          <HomeUpcoming videos={upcomingVideos} publishedCount={publishedCount} loading={homeLoading} failed={loadErrors.includes('Agenda')} />
-
-          <aside aria-label="Tarefas" className="flex min-w-0 flex-col gap-4">
-            <div id="team-chat-incoming-slot" className="contents" />
-            <HomeTasksCard
-              tasks={pendingHome}
-              loading={homeLoading}
-              failed={loadErrors.includes('Tarefas')}
-              hint={homeLoading ? 'Carregando…' : loadErrors.includes('Tarefas') ? 'Tarefas indisponíveis' : tasksHint}
-              onToggle={(task) => void completeTask(task)}
-              onOpenRelated={(path) => navigate(path)}
-              onOpenAll={() => navigate('/tarefas')}
-              onCreate={() => navigate('/tarefas')}
-            />
-          </aside>
-
-          <section>
-            <button
-              type="button"
-              aria-expanded={activityOpen}
-              aria-controls="home-activity"
-              onClick={() => setActivityOpen((open) => !open)}
-              className="flex min-h-12 w-full items-center gap-3 rounded-xl border border-border-soft bg-card px-4 py-3 text-left hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <Activity aria-hidden className="h-4 w-4 text-muted" />
-              <span className="flex-1 text-sm font-medium">Atividade recente</span>
-              <ChevronDown aria-hidden className={`h-4 w-4 text-muted ${activityOpen ? 'rotate-180' : ''}`} />
-            </button>
-            <div id="home-activity" hidden={!activityOpen} className="mt-3">
-              {activityOpen ? <HomeActivityCard items={activity.slice(0, 8)} onOpen={(href) => navigate(href)} /> : null}
-            </div>
-          </section>
+        <div className="mb-8 grid grid-cols-1 gap-5 @min-[900px]/home:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+          <HomeDayPanel day="today" dateKey={today} videos={nearByDay.get(today) ?? []} next={nearByDay.get(tomorrow)?.length ? null : nextVideo} channels={channelsById} loading={homeLoading} failed={agendaFailed} />
+          <HomeDayPanel day="tomorrow" dateKey={tomorrow} videos={nearByDay.get(tomorrow) ?? []} next={nextVideo} channels={channelsById} loading={homeLoading} failed={agendaFailed} />
         </div>
+
+        <HomeAgendaCalendar today={today} channels={channelsById} />
+
+        {tasksLine || lateVideos.length ? (
+          <footer className="mt-5 flex flex-col gap-2 text-[13px] text-muted">
+            {tasksLine ? <p>{tasksLine}. <Link to="/tarefas" className={FOOT_LINK}>Ver tarefas</Link></p> : null}
+            {lateVideos.length ? (
+              <div>
+                <p>
+                  {lateVideos.length === 1 ? '1 vídeo antigo ainda não foi marcado como publicado.' : `${lateVideos.length} vídeos antigos ainda não foram marcados como publicados.`}{' '}
+                  <button type="button" aria-expanded={lateOpen} aria-controls="home-late" onClick={() => setLateOpen((open) => !open)} className={FOOT_LINK}>{lateOpen ? 'Fechar' : 'Resolver'}</button>
+                </p>
+                {lateOpen ? (
+                  <ul id="home-late" className="mt-2 flex flex-col gap-1.5">
+                    {lateVideos.map((video) => (
+                      <li key={video.id}>
+                        <Link to={channelVideoPath(video.channelId, video.id)} className={FOOT_LINK}>{shortVideoTitle(video.title, video.channelName)}</Link>
+                        {' '}{video.channelName || 'Canal'}, {longDayLabel(video.scheduledDate)}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+          </footer>
+        ) : null}
       </div>
 
       <ProjectEditorModal
