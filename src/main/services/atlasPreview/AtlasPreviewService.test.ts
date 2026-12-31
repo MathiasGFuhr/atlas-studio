@@ -1018,6 +1018,24 @@ describe('automatic Atlas Preview (no actual Flow or video calls)',()=>{
    for(const s of early){expect(sent(s).refOverrides.includeIds).toContain(file);expect(sent(s).imagePrompt).toContain('OBJECT LOCK: the attached object reference sheet shows "Carro antigo"')}
    for(const s of late){expect(sent(s).refOverrides.includeIds).not.toContain(file);expect(sent(s).imagePrompt).not.toContain('OBJECT LOCK')}
  })
+ it('no formato livre cada lugar ganha imagem própria e a cena recebe a do lugar dela',async()=>{
+   vi.useFakeTimers();castFixture()
+   const concept={title:'t',story:'s',mood:'',wardrobeSinger:'w',wardrobeSecond:'',wardrobeBand:'b',scenery:'resumo',props:'',lighting:'',palette:'',camera:'',audience:'',moments:[],format:'Vigília',places:[{name:'Penhasco',look:'falésia ao amanhecer'},{name:'Vila da plateia',look:'ruas de pedra'}]}
+   let p=await createPreview({projectId:'source',trackId:'track',mode:'automatic',importLive:false})
+   p=await startAutomaticPreview(p.id,p.revision,{...config,formation:'solo',secondaryChannelId:null,presentation:'free',audience:false,concept},true,true)
+   expect(p.automation!.references.filter(r=>r.role==='stage').map(r=>[r.key,r.title])).toEqual([['stage','Lugar · Penhasco'],['place-2','Lugar · Vila da plateia']])
+   expect(p.automation!.references.some(r=>r.role==='camera'||r.key==='microphone')).toBe(false)
+   expect(p.automation!.references.find(r=>r.key==='place-2')!.prompt).not.toContain('falésia')
+   for(let i=0;i<60&&p.automation?.status!=='review';i++){await vi.advanceTimersByTimeAsync(1800);for(let n=0;n<remoteScenes.length;n++)if(remoteScenes[n].status==='queued')finish(n);p=syncPreview(p.id)}
+   expect(p.automation!.status).toBe('review')
+   const place=p.references.find(r=>r.id===p.automation!.references.find(j=>j.key==='stage')!.referenceId)!.path
+   for(const s of p.scenes){
+     const o=mocks.addScene.mock.calls.map(c=>c[1]).find(o=>o.imagePrompt.startsWith(s.imagePrompt))!
+     expect(o.refOverrides.includeIds).toContain(place)
+     expect(o.imagePrompt).toContain('PLACE LOCK')
+     expect(o.imagePrompt).not.toMatch(/LOCATION LOCK|STORY LOCATION|Spatial layout reference|B-ROLL LOCK/)
+   }
+ })
  it('cenas da banda e do cantor ficam no lugar da foto de cenário e em cima do palco',async()=>{
    vi.useFakeTimers();castFixture()
    const rule='proibido criar cantor fora do palco'

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { PREVIEW_CONCEPT_AI_SCHEMA } from './concept'
 import { type PreviewAutomaticConfig, PreviewAutomaticConfigSchema } from './contracts'
-import { choosePresentation, fitPresentation, PRESENTATION_IDS } from './presentations'
+import { choosePresentation, fitPresentation, PRESENTATION_CARDS, PRESENTATION_IDS } from './presentations'
+import { storyPlaces } from './storyPlaces'
 import { locationPrompt } from './stageGeometry'
 
 const config: PreviewAutomaticConfig = { formation: 'duo', secondaryChannelId: 'c2', withBand: true, presentation: 'show', audience: true, brief: 'x', engine: 'flow' }
@@ -31,6 +32,15 @@ describe('tipos de clipe', () => {
 })
 
 describe('IA escolhe o tipo', () => {
+  it('o formato livre não vira um sétimo cartão', () => {
+    expect(PRESENTATION_CARDS).toHaveLength(6)
+    expect(PRESENTATION_CARDS).not.toContain('free')
+  })
+  it('o primeiro lugar é o cenário principal; fora do formato livre não há lista', () => {
+    const concept = { places: [{ name: 'Penhasco', look: 'a' }, { name: 'Vila', look: 'b' }] } as unknown as PreviewAutomaticConfig['concept']
+    expect(storyPlaces({ presentation: 'free', concept }).map((x) => x.key)).toEqual(['stage', 'place-2'])
+    expect(storyPlaces({ presentation: 'show', concept })).toEqual([])
+  })
   it('escolher um tipo à mão desliga a escolha da IA', () => {
     expect(choosePresentation({ ...config, autoPresentation: true }, 'dvd').autoPresentation).toBeUndefined()
   })

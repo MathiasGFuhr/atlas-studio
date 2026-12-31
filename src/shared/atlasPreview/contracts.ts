@@ -135,15 +135,19 @@ export const PreviewConceptIdeaSchema = z.object({
   moments: z.array(z.object({ start: z.number().finite().min(0), end: z.number().finite().min(0), title: ideaText(80), idea: ideaText(400) }).strict()).max(16),
   /** Objetos que voltam em mais de uma cena; ausente em ideias antigas. */
   objects: z.array(z.object({ name: ideaText(60), english: ideaText(60), look: ideaText(400) }).strict()).max(6).optional(),
+  /** Só no formato livre: o nome do formato que a IA inventou. */
+  format: ideaText(80).optional(),
+  /** Só no formato livre: cada lugar tem imagem própria, e o primeiro é o cenário principal. */
+  places: z.array(z.object({ name: ideaText(60), look: ideaText(500) }).strict()).max(4).optional(),
 }).strict()
 export type PreviewConceptIdea = z.infer<typeof PreviewConceptIdeaSchema>
 export const PreviewAutomaticConfigSchema = z.object({
   formation: z.enum(['solo','duo']),
   secondaryChannelId: id.nullable(),
   withBand: z.boolean(),
-  presentation: z.enum(['show','dvd','studio','clip','solo','acoustic']),
+  presentation: z.enum(['show','dvd','studio','clip','solo','acoustic','free']),
   audience: z.boolean(),
-  /** A IA define o tipo de clipe ao escrever a ideia; `presentation` vale até lá. */
+  /** "IA escolhe": a IA também decide banda e plateia a cada ideia. Sai quando a pessoa escolhe uma delas. */
   autoPresentation: z.boolean().optional(),
   brief: z.string().trim().max(2500),
   engine: PreviewEngineSchema,

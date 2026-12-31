@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { VoiceAudioMetaSchema, type VoiceAudioMeta } from '../voice/voiceInput'
+import { PRESENTATION_IDS } from './presentations'
 import { MAX_STORY_OBJECTS } from './storyObjects'
+import { MAX_STORY_PLACES } from './storyPlaces'
 import { PreviewAutomaticConfigSchema, PreviewConceptIdeaSchema, type PreviewAutomaticConfig, type PreviewConceptIdea } from './contracts'
 
 const previewId = z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/)
@@ -74,10 +76,25 @@ export const PREVIEW_CONCEPT_AI_SCHEMA = {
     idea: { type: 'object', additionalProperties: false, required: Object.keys(ideaProperties), properties: ideaProperties },
     settings: {
       type: 'object', additionalProperties: false, required: ['presentation', 'withBand', 'audience'],
-      properties: { presentation: { type: 'string', enum: ['show', 'dvd', 'studio', 'clip', 'solo', 'acoustic'] }, withBand: { type: 'boolean' }, audience: { type: 'boolean' } },
+      properties: { presentation: { type: 'string', enum: [...PRESENTATION_IDS] }, withBand: { type: 'boolean' }, audience: { type: 'boolean' } },
     },
   },
 }
+
+const freeIdeaProperties = {
+  format: text, ...ideaProperties,
+  places: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'look'], properties: { name: text, look: text } } },
+} as const
+/** No formato livre a IA esboça ideias diferentes antes de escrever a escolhida: por isso `drafts` vem primeiro. */
+const FREE_CONCEPT_AI_SCHEMA = {
+  ...PREVIEW_CONCEPT_AI_SCHEMA, required: ['drafts', ...PREVIEW_CONCEPT_AI_SCHEMA.required],
+  properties: {
+    drafts: { type: 'array', items: text },
+    ...PREVIEW_CONCEPT_AI_SCHEMA.properties,
+    idea: { type: 'object', additionalProperties: false, required: Object.keys(freeIdeaProperties), properties: freeIdeaProperties },
+  },
+}
+export const conceptAiSchema = (free: boolean) => (free ? FREE_CONCEPT_AI_SCHEMA : PREVIEW_CONCEPT_AI_SCHEMA)
 
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' ? (value as Record<string, unknown>) : {})
 
@@ -115,7 +132,7 @@ export function coverDurationWithMoments<T extends { start: number; end: number 
 /** Ajusta tamanhos e tempos da resposta da IA; o essencial em branco mantém o que já existia ou é recusado. */
 export function normalizeConceptIdea(raw: unknown, duration: number, current: PreviewConceptIdea | null): PreviewConceptIdea {
   const source = record(raw)
-  const field = (key: Exclude<keyof PreviewConceptIdea, 'moments' | 'objects'>, max: number, essential = false) => {
+  const field = (key: Exclude<keyof PreviewConceptIdea, 'moments' | 'objects' | 'places'>, max: number, essential = false) => {
     const value = typeof source[key] === 'string' ? (source[key] as string).trim().slice(0, max).trim() : ''
     if (value || !essential) return value
     if (current?.[key]) return current[key]
@@ -142,11 +159,21 @@ export function normalizeConceptIdea(raw: unknown, duration: number, current: Pr
         return [object]
       }).slice(0, MAX_STORY_OBJECTS)
     : current?.objects
+  const placeNames = new Set<string>()
+  const listedPlaces = (Array.isArray(source.places) ? source.places : []).flatMap((item) => {
+    const p = record(item)
+    const place = { name: String(p.name ?? '').trim().slice(0, 60).trim(), look: String(p.look ?? '').trim().slice(0, 500).trim() }
+    if (!place.name || !place.look || placeNames.has(place.name.toLowerCase())) return []
+    placeNames.add(place.name.toLowerCase())
+    return [place]
+  }).slice(0, MAX_STORY_PLACES)
+  const places = listedPlaces.length ? listedPlaces : current?.places
+  const format = field('format', 80) || current?.format
   return PreviewConceptIdeaSchema.parse({
     title: field('title', 120, true), story: field('story', 1500, true), mood: field('mood', 500),
     wardrobeSinger: field('wardrobeSinger', 1000, true), wardrobeSecond: field('wardrobeSecond', 1000), wardrobeBand: field('wardrobeBand', 1800),
     scenery: field('scenery', 900, true), props: field('props', 500), lighting: field('lighting', 500), palette: field('palette', 300),
-    camera: field('camera', 600), audience: field('audience', 500), moments: covered, ...(objects ? { objects } : {}),
+    camera: field('camera', 600), audience: field('audience', 500), moments: covered, ...(objects ? { objects } : {}), ...(places?.length ? { places } : {}), ...(format ? { format } : {}),
   })
 }
 

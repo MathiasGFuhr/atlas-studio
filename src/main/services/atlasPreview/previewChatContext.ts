@@ -643,7 +643,7 @@ export function buildFullPreviewDirectorPrompt(params: {
     '— REFERÊNCIAS, AUTOMAÇÃO, CONFIGURAÇÕES E VÍDEO —',
     '- {"kind":"update_reference_prompt","key":"band|stage|audience|singer|...","prompt":"novo prompt EN completo (opc)","adjustment":"ajuste incremental EN (opc)","includeDependents":true,"requestRegenerate":true}',
     '- {"kind":"select_reference_version","key":"band","referenceId":"opc","versionNumber":1}',
-    '- {"kind":"update_automation_config","brief":"opc","presentation":"show|dvd|studio|clip|solo|acoustic","formation":"solo|duo","withBand":true,"audience":true}',
+    '- {"kind":"update_automation_config","brief":"opc","presentation":"show|dvd|studio|clip|solo|acoustic|free","formation":"solo|duo","withBand":true,"audience":true}',
     '- {"kind":"update_project_settings","name":"opc","mode":"manual|assisted|automatic","imageModel":"Nano Banana 2.1 ou null"}',
     '- {"kind":"set_comfy_settings","workflowPreset":"ltx-2.3-hq-a|ltx-2.3-hq-b|ltx-2.3-hq-c|ltx-2.3","lipsyncRunpodAutomatic":true,"baseUrl":"https://...","runpodAutoStopManualPod":true,"trimToAudio":true,"cropTo1080p":false}',
     '- {"kind":"prepare_video_production"}',

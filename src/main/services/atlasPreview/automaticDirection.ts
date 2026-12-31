@@ -1,6 +1,7 @@
 import { beatLightsPrompt,REALISM_PROMPT,brollMayShowPerformance } from '../../../shared/atlasPreview/sceneRealism'
 import { isOpeningScene } from './previewOpening'
 import { MAX_SCENE_OBJECTS,objectsInText,storyObjects } from '../../../shared/atlasPreview/storyObjects'
+import { storyPlaces, type StoryPlace } from '../../../shared/atlasPreview/storyPlaces'
 import { randomUUID } from 'node:crypto'
 import { resolvePreviewVideoEngine, stageDetailCameraName, type PreviewAutomaticConfig, type PreviewCaption, type PreviewProject, type PreviewReferenceJob, type SceneDraft, type StageLayout } from '../../../shared/atlasPreview/contracts'
 import { captionsInRange, filterHallucinatedPreviewCaptions, isCutActivelySung } from '../../../shared/atlasPreview/captions'
@@ -8,7 +9,7 @@ import { bandMovements, singerShots, type SingerShot } from '../../../shared/atl
 import { detailCamera, SHOT_ANGLES, spreadAngles, type ShotAngle } from '../../../shared/atlasPreview/shotAngles'
 import { visibleSpan } from '../../../shared/atlasPreview/timeline'
 import { splitCutsByCrowd, voiceAt, voiceTakes, type PreviewVoice, type PreviewVoiceTake, type PreviewVoiceTurn } from '../../../shared/atlasPreview/voices'
-import { hasBigStage,PRESENTATIONS,showCameras,tellsStory } from '../../../shared/atlasPreview/presentations'
+import { hasBigStage,isFree,PRESENTATIONS,showCameras,tellsStory } from '../../../shared/atlasPreview/presentations'
 import type { FlowMusicPlan } from '../../../shared/flowMusic'
 import { LIVE_DIRECTOR_CREATIVE_REPERTOIRE,type LiveDirectorCreativeEnergy,pickVariedConcertIdeaForSegment } from '../../../shared/liveDirector/creativeRepertoire'
 import { analyzeMusicalStructure } from '../neural/NeuralCinematographyPlanner'
@@ -17,7 +18,9 @@ import type { LiveDirectorArtistCast } from '../../../shared/liveDirector/contra
 const setting=(c:PreviewAutomaticConfig)=>PRESENTATIONS[c.presentation].setting
 /** A ideia aprovada pelo usuário manda no visual; campos vazios não entram no prompt. */
 const line=(label:string,text:string|undefined)=>text?.trim()?` ${label}: ${text.trim().replace(/[.\s]+$/,'')}.`:''
-const conceptWorld=(c:PreviewAutomaticConfig,withSet=true)=>c.concept?` APPROVED CLIP IDEA, follow it faithfully:${withSet?line('Set and scenery',c.concept.scenery):''}${line('Lighting',c.concept.lighting)}${line('Color palette',c.concept.palette)}${line('Mood',c.concept.mood)}`:''
+/** Com lugares próprios, cada texto leva só o lugar dele: o resumo de todos misturaria um no outro. */
+const placeLine=(place:StoryPlace)=>place.look?line(place.key==='stage'?'Set and scenery':'Place of this shot',`${place.name}. ${place.look}`):''
+const conceptWorld=(c:PreviewAutomaticConfig,withSet=true,place?:StoryPlace)=>c.concept?` APPROVED CLIP IDEA, follow it faithfully:${isFree(c.presentation)?line('Video format',c.concept.format):''}${place?placeLine(place):withSet?line('Set and scenery',c.concept.scenery):''}${line('Lighting',c.concept.lighting)}${line('Color palette',c.concept.palette)}${line('Mood',c.concept.mood)}`:''
 /** A prancha oficial define identidade e estilo do artista; o novo Look veste o figurino aprovado com acabamento de cinema. */
 const newClothes='Do NOT copy the clothing worn in the attached official sheet: use it strictly as an immutable reference for face, hair, age, build, skin texture and distinctive marks (never mirror tattoos), while honoring the artist\'s authentic visual charisma and genre presence. Dress the performer exclusively in this clip\'s approved outfit with cinema wardrobe-department craftsmanship: tactile natural fabric grain, real garment weight, authentic drape and layering, subtle lived-in patina, characterful footwear and accessories, and relaxed confident artist stance — never stiff mannequin posture, cheap catalog clothing or flat plastic-looking solid color blocks.'
 const MAX_CROWD_SINGING=3
@@ -28,8 +31,9 @@ const STAGE_FAR_GAP=12
 export const MAX_SINGER_TAKE=12
 const short = (s:string) => s.trim().slice(0,160).trimEnd() || 'Cena'
 export function referencePlan(c:PreviewAutomaticConfig,l:StageLayout,main:LiveDirectorArtistCast|null,second:LiveDirectorArtistCast|null,identity:{main:string;second?:string;band?:string;stage?:string;microphone?:string}):PreviewReferenceJob[]{
-  const jobs:PreviewReferenceJob[]=[],story=tellsStory(c.presentation)
-  const world = `One original ${setting(c)}.${story?' MAIN LOCATION: when the scenery lists several places, use only the first one here.':''} ${c.audience?'Audience facing the stage, physically beyond the front edge.':'Private performance with NO audience, no concert crowd.'} Creative brief: ${c.brief||main?.musicalStyleNotes||'Choose refined contemporary cinematography matching the artist profile.'}${conceptWorld(c)} Preserve the same world, time of day, set materials, lighting and outfit throughout.`
+  const jobs:PreviewReferenceJob[]=[],story=tellsStory(c.presentation),free=isFree(c.presentation),places=storyPlaces(c)
+  const freeWorld=(place?:StoryPlace)=>`One original ${setting(c)}. Creative brief: ${c.brief||main?.musicalStyleNotes||'Choose cinematography worthy of the biggest screen, matching the artist profile.'}${conceptWorld(c,true,place)}`
+  const world = free?freeWorld(places[0]):`One original ${setting(c)}.${story?' MAIN LOCATION: when the scenery lists several places, use only the first one here.':''} ${c.audience?'Audience facing the stage, physically beyond the front edge.':'Private performance with NO audience, no concert crowd.'} Creative brief: ${c.brief||main?.musicalStyleNotes||'Choose refined contemporary cinematography matching the artist profile.'}${conceptWorld(c)} Preserve the same world, time of day, set materials, lighting and outfit throughout.`
   // Look e BandSheet são fotos de estúdio neutro: nunca misturar cores de refletor ou arquitetura do palco na roupa.
   const lookContext = `Wardrobe reference for one original ${setting(c)}.${c.brief?.trim()?` Creative brief: ${c.brief.trim()}.`:main?.musicalStyleNotes?.trim()?` Artist style: ${main.musicalStyleNotes.trim()}.`:''}${c.concept?.mood?.trim()?line('Mood',c.concept.mood):''}`
   const add=(key:string,title:string,role:PreviewReferenceJob['role'],prompt:string,dependencies:string[]=[],sourceIds:string[]=[],cameraId?:string)=>jobs.push({key,title,role,prompt:(prompt.slice(0,7000)+(role==='stage'||role==='camera'?REALISM_PROMPT:'')).slice(0,8000),dependencies,sourceIds,cameraId,status:'waiting'})
@@ -50,7 +54,12 @@ export function referencePlan(c:PreviewAutomaticConfig,l:StageLayout,main:LiveDi
   const performerOrientation = c.audience
     ? ' PERFORMER ORIENTATION LOCK (MANDATORY): the singer and EVERY band member ALWAYS stand facing FORWARD toward the front of the stage and toward the audience (which is in front of the stage, behind/around the camera) — NEVER place the singer or any band member with their backs turned to the audience. Behind the singer and behind every band member show ONLY the solid rear stage backdrop, backline equipment and concert lights — STRICTLY ZERO audience, crowd, spectators, seats, balconies, bleachers or stadium stands behind their backs.'
     : ''
-  if(story)add('stage','Cenário principal da história','stage',`Wide establishing photograph of the main real location of this story, with nobody in it. ${world}${objects.length?line('Leave these story objects out of this photo, they have their own reference',objects.map(o=>o.board?o.look:o.name).join(', ')):''} It is a lived-in real place, not a performance space: no stage, no concert lighting, no microphone, no monitors. The resulting photo establishes the master look. No sheet, no collage. If a specific existing set reference is attached, preserve its design and geometry.`,[],identity.stage?[identity.stage]:[])
+  // Formato livre: uma foto por lugar, para cada um sair igual em todas as cenas dele.
+  const placePhoto=(place?:StoryPlace)=>`Wide establishing photograph of one real place of this video, with nobody in it. ${freeWorld(place)}${objects.length?line('Leave these story objects out of this photo, they have their own reference',objects.map(o=>o.board?o.look:o.name).join(', ')):''} It is a real place at true scale, photographed at its most impressive, with depth and weather. If the performance happens here, whatever was built for it stands ready and empty. This photo establishes the look of this place in every scene set there. No sheet, no collage.`
+  if(free){
+    add('stage',places[0]?'Lugar · '+places[0].name:'Cenário principal','stage',placePhoto(places[0])+(identity.stage?' If a specific existing set reference is attached, preserve its design and geometry.':''),[],identity.stage?[identity.stage]:[])
+    for(const place of places.slice(1))add(place.key,'Lugar · '+place.name,'stage',placePhoto(place))
+  }else if(story)add('stage','Cenário principal da história','stage',`Wide establishing photograph of the main real location of this story, with nobody in it. ${world}${objects.length?line('Leave these story objects out of this photo, they have their own reference',objects.map(o=>o.board?o.look:o.name).join(', ')):''} It is a lived-in real place, not a performance space: no stage, no concert lighting, no microphone, no monitors. The resulting photo establishes the master look. No sheet, no collage. If a specific existing set reference is attached, preserve its design and geometry.`,[],identity.stage?[identity.stage]:[])
   else add('stage','Palco / cenário vazio','stage',`Wide frontal establishing photograph of the EMPTY physical stage/set. ${world}${stageBackWall}${line('Approved objects and props',c.concept?.props)} No performers, no crowd on or behind the stage. Design the set, architecture, solid rear backdrop, floor, instruments and monitors according to the registered stage positions; place the exact microphone(s) and stands at their assigned locations. The resulting photo establishes the master look. No sheet, no collage. If a specific existing set reference is attached, preserve its design and geometry.${objects.length?' Attached object sheets show story objects: include one only if the scenery places it on this set, exactly as shown.':''}`,['microphone',...objects.map(o=>o.key)],identity.stage?[identity.stage]:[])
   if(c.audience)add('audience','Plateia · vista do palco','stage',`Reverse wide photograph from the stage front looking OUT into the audience of the exact location in the stage reference. ${world}${line('Approved audience direction',c.concept?.audience)} Preserve venue geometry, barrier/aisles, light and surrounding landscape or architecture; audience faces and bodies oriented toward stage and camera, no musicians in view, no backs to the stage. One realistic photographic shot.`,['stage'])
   // A história não usa as vistas do elenco em cima do palco.
@@ -87,9 +96,11 @@ export interface AutomaticSceneSpec {
   trigger?:string|null
   /** Chaves dos objetos com imagem própria que aparecem na cena. */
   objects?:string[]
+  /** Formato livre: chave do lugar em que a cena acontece. */
+  place?:string
 }
 export interface AutomaticScene {draft:SceneDraft;keys:string[];spec:AutomaticSceneSpec}
-export interface WrittenScene {track:SceneDraft['track'];title:string;shot:string;motion:string;musician:string;objects?:string[]}
+export interface WrittenScene {track:SceneDraft['track'];title:string;shot:string;motion:string;musician:string;objects?:string[];place?:string}
 export interface SceneWriterInput {project:PreviewProject;scenes:AutomaticScene[];config:PreviewAutomaticConfig;layout:StageLayout;/** Há IA conectada e a escrita vai começar: as imagens do visual já podem ser enviadas. */onStart?:()=>void;onProgress?:(written:number)=>void}
 export interface SceneWriterResult {scenes:AutomaticScene[];provider:string;written:number;memories:number}
 
@@ -122,17 +133,25 @@ const audienceCue=(singing:boolean,crowdOnly=false)=>crowdOnly
 /** As regras fixas entram por cima de qualquer texto, da IA ou do Atlas. */
 function composeScene(spec:AutomaticSceneSpec,config:PreviewAutomaticConfig,layout:StageLayout):AutomaticScene{
     const {track,title,start,end,shot,motion,section,lyric,singing}=spec
-    const story=tellsStory(config.presentation),living=!!spec.living,far=!!spec.stageLights
+    const story=tellsStory(config.presentation),living=!!spec.living,far=!!spec.stageLights,free=isFree(config.presentation)
+    // A foto do público mostra o lugar principal: a plateia fica sempre nele.
+    const places=storyPlaces(config),place=(track==='audience'?undefined:places.find(p=>p.key===spec.place))??places[0]
     const vocalRule=far
       ? 'STRICT NON-VOCAL SHOT: no readable singing lips. STAGE FROM AFAR: extreme wide view of the whole lit stage, small in the distance; performers are tiny figures without readable faces, no close or medium framing.'
+      : living&&free
+      ? `ACTING SHOT: ${singerNames(layout).join(' and ')}, the exact person from the attached look reference with the same face and outfit, living this moment, absorbed in the action and not looking at the camera. Mouth closed or relaxed: NOT singing, NOT speaking. Anyone else is an anonymous extra, distant, seen from behind or out of focus, except musicians from an attached band sheet.`
       : living
       ? `ACTING SHOT: ${singerNames(layout).join(' and ')}, the exact person from the attached look reference with the same face and outfit, living this moment of the story as its main character, absorbed in the action and not looking at the camera. Mouth closed or relaxed: NOT singing, NOT speaking, no microphone, no instrument, no stage, no crowd. Anyone else is anonymous, distant, seen from behind or out of focus.`
+      : track==='singer'&&free
+      ? 'LipSync framing (waist-up or closer, the singing mouth sharp, unobstructed and clearly readable; never a distant wide shot), singing with real emotion in the place and staging this shot describes.'
       : track==='singer'&&story
       ? 'LipSync framing (waist-up or closer, the singing mouth sharp, unobstructed and clearly readable; never a distant wide shot), singing with real emotion inside the story, with NO microphone, no stage and no concert lighting.'
       : track==='singer'
       ? 'LipSync framing (waist-up or closer, the singing mouth sharp, unobstructed and clearly readable at the microphone; never a distant wide shot).'
       : singing
       ? 'AUDIENCE SINGING SHOT: the crowd sings along with open mouths; DO NOT depict the lead singer at a vocal microphone and no oversized floating props.'
+      : track==='broll'&&free
+      ? 'STRICT NON-VOCAL SHOT: the lead singer and the band are NOT in this frame and nobody sings. Any person is an anonymous extra, distant, seen from behind or out of focus, never the subject.'
       : track==='broll'
       ? 'STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone in this frame; no singing lips and no oversized floating props. EMPTY FRAME: absolutely no people, no musicians, no hands, no silhouettes, no figures seen from behind.'+(brollMayShowPerformance(config.presentation)?'':' No musical instruments, no microphones, no stage equipment.')
       : 'STRICT NON-VOCAL SHOT: DO NOT depict the lead singer singing or speaking at a vocal microphone in this frame; no singing lips and no oversized floating props.'
@@ -140,10 +159,12 @@ function composeScene(spec:AutomaticSceneSpec,config:PreviewAutomaticConfig,layo
     const mid=(start+end)/2
     const moment=config.concept?.moments.find(m=>mid>=m.start&&mid<m.end)
     // O cenário descrito é o do palco: no B-roll ele trazia o palco de volta.
-    const direction=config.concept?`${conceptWorld(config,track!=='broll'||far||brollMayShowPerformance(config.presentation))}${spec.written?'':line('Camera language',config.concept.camera)}${line('Direction for this moment, only where compatible with the framing rule above',moment&&!spec.written?[moment.title,moment.idea].filter(Boolean).join(' - '):'')}`:''
+    const direction=config.concept?`${conceptWorld(config,track!=='broll'||far||brollMayShowPerformance(config.presentation),place)}${spec.written?'':line('Camera language',config.concept.camera)}${line('Direction for this moment, only where compatible with the framing rule above',moment&&!spec.written?[moment.title,moment.idea].filter(Boolean).join(' - '):'')}`:''
     const opening=isOpeningScene(spec)
     const openingLook=opening?' OPENING FRAME OF THE VIDEO: one bold, instantly readable subject with the action already happening, strong contrast and depth; never an empty stage, an empty set or a general view of the place.':''
-    const audienceLine=!config.audience
+    const audienceLine=free&&track!=='audience'
+      ?config.audience?'People watching the performance appear only when this shot names them: performers face them, and nobody watches from behind the performers.':'No concert audience.'
+      :!config.audience
       ?'No audience anywhere.'
       :track==='broll'&&!far
         ?'No audience in frame.'
@@ -152,12 +173,14 @@ function composeScene(spec:AutomaticSceneSpec,config:PreviewAutomaticConfig,layo
           :(track==='singer'||track==='band')&&spec.angle!=='turned'
             ?'Performers face forward toward the audience in front of the stage; the crowd appears ONLY in the lower foreground in front of the stage, NEVER behind the singer or band; behind their backs show ONLY the solid rear stage backdrop and concert lights.'
             :'Audience only where the camera can physically see it; all audience faces orient toward the stage, and performers face toward the audience (never with their backs to the crowd).'
-    const imagePrompt=`Real photographic frame from a filmed music video, ${track==='broll'&&!far&&!brollMayShowPerformance(config.presentation)?'cutaway of the real world around the song, not the performance':setting(config)}. ${shot}. ${vocalRule}${openingLook} Musical section: ${section}. ${lyric&&track==='singer'?'Emotional context of the exact sung lyric: '+lyric.slice(0,260)+'. ':''} ${config.brief}.${direction} ${story&&(track==='singer'||living)?'Match the exact identity and outfit of the attached look reference. The attached set photo is the main location of the story: match it when the shot happens there; otherwise keep the same region and color treatment.':track==='broll'&&!far?'Match the time of day, light, colors and materials of the attached set photo; it is a style reference only: do not repeat its framing, its stage or its equipment.':'Match the attached generated project-specific visual references exactly: identities, wardrobe, equipment, light, set geometry, fixed world positions.'} ${audienceLine} Do not include captions, sheet panels, logos, diagrams or invented musicians.`.slice(0,8000)
+    const imagePrompt=`Real photographic frame from a filmed music video, ${track==='broll'&&!far&&!brollMayShowPerformance(config.presentation)?'cutaway of the real world around the song, not the performance':setting(config)}. ${shot}. ${vocalRule}${openingLook} Musical section: ${section}. ${lyric&&track==='singer'?'Emotional context of the exact sung lyric: '+lyric.slice(0,260)+'. ':''} ${config.brief}.${direction} ${free&&track!=='audience'?`${track==='broll'&&!living?'':'Match the exact identity, outfit and instruments of the attached look references. '}The attached place photo is exactly where this shot happens: same architecture, landscape, hour and light, from this shot\'s own camera position.`:story&&(track==='singer'||living)?'Match the exact identity and outfit of the attached look reference. The attached set photo is the main location of the story: match it when the shot happens there; otherwise keep the same region and color treatment.':track==='broll'&&!far?'Match the time of day, light, colors and materials of the attached set photo; it is a style reference only: do not repeat its framing, its stage or its equipment.':'Match the attached generated project-specific visual references exactly: identities, wardrobe, equipment, light, set geometry, fixed world positions.'} ${audienceLine} Do not include captions, sheet panels, logos, diagrams or invented musicians.`.slice(0,8000)
     const draft:SceneDraft={track,title:short(title),start,end,imagePrompt,videoPrompt:`${motion}.${opening?' The action is already under way in the very first frame: no fade-in and no slow start.':''}${track==='singer'||spec.written?'':line('Camera language',config.concept?.camera)} ${living?'The singer keeps the same face and outfit and acts naturally, without singing or speaking.':far?'The camera stays far from the stage.':track==='broll'?'Nobody enters the frame at any moment. Keep the composition of the frame.':'Preserve the exact position, identity and appearance in the frame.'} ${track==='singer'?'Sing or speak precisely in sync with the original audio; keep mouth clearly visible.'+(solo?` Only ${solo.name} sings; anyone else in the frame keeps the mouth closed.`:''):far?beatLightsPrompt(spec.bpm)+'.':singing?'The crowd sings along naturally with the vocals.':'Pure non-vocal instrumental or reaction cutaway; no singing, no vocal lip movement.'}`,engine:resolvePreviewVideoEngine({track,singing,stageLights:far}),...(far?{stageLights:true}:{}),...(track==='audience'?{singing}:{}),...(track==='singer'&&spec.voice?{voice:spec.voice}:{}),...((track==='singer'||track==='band')&&spec.angle?{angle:spec.angle}:{}),layoutId:layout.id,cameraId:spec.cameraId,referenceIds:[],motion:[{start:0,end:end-start,camera:motion.slice(0,200),action:shot.slice(0,1000)}],locked:false}
     const objects=track==='audience'||far?[]:spec.objects??objectsInText([shot,moment?.title,moment?.idea].join(' '),storyObjects(config))
-    return {draft,keys:[...new Set(spec.keys)].slice(0,3).concat(objects.slice(0,MAX_SCENE_OBJECTS)),spec}
+    const keys=spec.keys.map(k=>k==='stage'&&place&&track!=='audience'?place.key:k)
+    return {draft,keys:[...new Set(keys)].slice(0,3).concat(objects.slice(0,MAX_SCENE_OBJECTS)),spec}
 }
 
+const BAND_IN_SHOT=/\b(the band|bandmates?|musicians?|guitarists?|bassists?|drummers?|violinists?|fiddlers?|keyboardists?|pianists?|accordionists?|percussionists?|cellists?)\b/i
 /** Aceita o nome com ou sem o instrumento que o mapa guarda junto ("Zé · Violão"). */
 export function findMusician(names:readonly string[],wanted:string):string|undefined{
   const key=(v:string)=>v.toLowerCase().split(/[·(—-]/)[0].trim()
@@ -173,6 +196,9 @@ export function directAutomaticScene(scene:AutomaticScene,written:WrittenScene,c
   if(track!=='broll')next.living=next.stageLights=undefined
   const objects=storyObjects(config)
   next.objects=[...new Set([...(written.objects??[]).filter(k=>objects.some(o=>o.key===k)),...objectsInText(`${written.shot} ${written.motion}`,objects)])]
+  if(storyPlaces(config).some(p=>p.key===written.place))next.place=written.place
+  // No formato livre a banda pode aparecer junto do cantor: sem a prancha, o gerador inventaria outros músicos.
+  if(isFree(config.presentation)&&config.withBand&&(track==='singer'||next.living)&&BAND_IN_SHOT.test(written.shot))next.keys=[...base.keys,'band']
   if(track==='singer'&&tellsStory(config.presentation))next.shot+=`. ${solo?.name??singers.join(' and ')} singing, ${solo||singers.length===1?'mouth':'both mouths'} sharp and clearly readable`+(solo?`. Only ${solo.name} sings; ${solo.other} is out of frame or softly out of focus with mouth closed`:'')
   else if(track==='singer'&&solo)next.shot+=`. ${solo.name}, mouth sharp and clearly readable. ${soloCue(solo,base.angle)}`
   else if(track==='singer')next.shot+=`. ${singers.join(' and ')}, ${singers.length>1?'both at their assigned microphones, both mouths':'mouth'} sharp and clearly readable ${atMicrophone(base.angle,'at the exact microphone')}`
@@ -239,7 +265,7 @@ export function automaticScenes(p:PreviewProject,plan:FlowMusicPlan,config:Previ
   const material:Insert={title:'Textura do cenário',shot:'Tight 85mm detail of the scenery material of this set, light grazing its surface and slowly revealing relief and color',motion:'Light slides slowly across the material, camera drifting sideways'}
   const surroundings:Insert={title:'Entorno do cenário',shot:'Quiet detail of the surroundings of this set: architecture, window, foliage or sky, whichever truly belongs to the location in the set photo, in the same light',motion:'Gentle drift with natural movement of air and light'}
   const sky:Insert={title:'Céu do lugar',shot:'Real sky above this place at the same time of day as the set photo, with rooftops, treetops or hills of the region along the lower edge',motion:'Slow crane rise while clouds and leaves move at natural speed'}
-  const inserts:Insert[]={show:[place,surroundings,sky],dvd:[place,surroundings,sky],studio:[surroundings,material,sky],acoustic:[surroundings,material,floor,sky],solo:[surroundings,material,sky],clip:[surroundings,material,sky]}[config.presentation]
+  const inserts:Insert[]={show:[place,surroundings,sky],dvd:[place,surroundings,sky],studio:[surroundings,material,sky],acoustic:[surroundings,material,floor,sky],solo:[surroundings,material,sky],clip:[surroundings,material,sky],free:[surroundings,material,sky]}[config.presentation]
   // Clipe com história: em duas de cada três coberturas o cantor aparece vivendo a letra, sem cantar.
   const story=tellsStory(config.presentation)
   const living:Insert[]=[

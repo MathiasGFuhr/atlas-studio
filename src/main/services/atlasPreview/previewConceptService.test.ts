@@ -59,12 +59,6 @@ describe('ideia do clipe', () => {
     await askPreviewConcept({ previewId: 'p', config: { ...config, presentation: 'clip', audience: false }, idea: null })
     const clipPrompt = m.ai.mock.calls[1][1].prompt as string
     expect(clipPrompt).toContain('o mundo da letra')
-
-    m.ai.mockResolvedValue(answer({}, { presentation: 'studio', withBand: false, audience: false }))
-    await askPreviewConcept({ previewId: 'p', config: { ...config, autoPresentation: true }, idea: null })
-    const autoPrompt = m.ai.mock.calls[2][1].prompt as string
-    expect(autoPrompt).toContain('seguem o tipo escolhido')
-    expect(autoPrompt).toContain('em show, DVD, estúdio, acústico ou solo, mostram o lugar real e a luz')
   })
   it('na dupla, a IA recebe quem canta cada trecho', async () => {
     m.ai.mockResolvedValue(answer())
@@ -295,25 +289,62 @@ describe('ideia do clipe', () => {
   })
 })
 
-describe('IA escolhe o tipo de clipe', () => {
-  const auto: PreviewAutomaticConfig = { ...config, autoPresentation: true }
-  it('pede a escolha e guarda o tipo que a IA devolveu', async () => {
-    m.ai.mockResolvedValue(answer({}, { presentation: 'studio', withBand: false, audience: false }))
+describe('IA escolhe cria um formato livre', () => {
+  const auto: PreviewAutomaticConfig = { ...config, presentation: 'free', autoPresentation: true }
+  const places = [{ name: 'Penhasco', look: 'falésia ao amanhecer' }, { name: 'Vila', look: 'ruas de pedra à noite' }]
+  const freeAnswer = (over: object = {}, settings: object = { presentation: 'free', withBand: true, audience: false }) => answer({ format: 'Vigília no penhasco', places, ...over }, settings)
+  it('não oferece a lista de tipos: pede ideias diferentes, formato próprio e lugares', async () => {
+    m.ai.mockResolvedValue(freeAnswer())
     const snap = await askPreviewConcept({ previewId: 'p', config: auto, idea: null })
-    expect(m.ai.mock.calls[0][1].prompt).toContain('pediu que VOCÊ escolha')
-    expect(snap.config).toMatchObject({ presentation: 'studio', audience: false })
-    expect(snap.config?.autoPresentation).toBeUndefined()
+    const { prompt, schema } = m.ai.mock.calls[0][1]
+    expect(prompt).toContain('FORMATO LIVRE')
+    expect(prompt).toContain('CINEMA SEM LIMITE DE ORÇAMENTO')
+    expect(prompt).not.toContain('sessão de estúdio')
+    expect(prompt).not.toContain('um único cenário')
+    expect(Object.keys(schema.properties)[0]).toBe('drafts')
+    expect(schema.properties.idea.required).toEqual(expect.arrayContaining(['format', 'places']))
+    expect(snap.config).toMatchObject({ presentation: 'free', autoPresentation: true, audience: false })
+    expect(snap.idea).toMatchObject({ format: 'Vigília no penhasco', places })
   })
-  it('com banda cadastrada o tipo escolhido vem com ela; sem cadastro, não', async () => {
-    m.ai.mockResolvedValue(answer({}, { presentation: 'show', withBand: false, audience: true }))
+  it('é livre mesmo se a IA apontar um tipo da tela, também na dupla', async () => {
+    m.ai.mockResolvedValue(freeAnswer({}, { presentation: 'solo', withBand: false, audience: false }))
+    const snap = await askPreviewConcept({ previewId: 'p', config: { ...auto, formation: 'duo', secondaryChannelId: 'c2' }, idea: null })
+    expect(snap.config).toMatchObject({ presentation: 'free', formation: 'duo', secondaryChannelId: 'c2' })
+  })
+  it('escolha salva antes do formato livre também vira livre', async () => {
+    m.ai.mockResolvedValue(freeAnswer())
+    expect((await askPreviewConcept({ previewId: 'p', config: { ...config, autoPresentation: true }, idea: null })).config?.presentation).toBe('free')
+  })
+  it('a IA decide a banda, que só entra se houver cadastro', async () => {
+    m.ai.mockResolvedValue(freeAnswer())
     expect((await askPreviewConcept({ previewId: 'p', config: auto, idea: null })).config?.withBand).toBe(false)
     m.band = [{ name: 'Ana', instrument: 'violino' }]
     expect((await askPreviewConcept({ previewId: 'p', config: auto, idea: null })).config?.withBand).toBe(true)
+    expect(m.ai.mock.calls[1][1].prompt).toContain('Ana (violino)')
   })
-  it('na dupla não aceita Solo', async () => {
-    m.ai.mockResolvedValue(answer({}, { presentation: 'solo', withBand: false, audience: false }))
-    const snap = await askPreviewConcept({ previewId: 'p', config: { ...auto, formation: 'duo', secondaryChannelId: 'c2' }, idea: null })
-    expect(snap.config).toMatchObject({ presentation: 'show', formation: 'duo', secondaryChannelId: 'c2' })
+  it('banda desmarcada à mão não volta em outra ideia', async () => {
+    m.band = [{ name: 'Ana', instrument: 'violino' }]
+    m.ai.mockResolvedValue(freeAnswer())
+    const snap = await askPreviewConcept({ previewId: 'p', config: { ...config, presentation: 'free', withBand: false, audience: false }, idea })
+    expect(m.ai.mock.calls[0][1].prompt).toContain('sem banda')
+    expect(snap.config).toMatchObject({ presentation: 'free', withBand: false, audience: false })
+  })
+  it('na conversa, tirar a banda vira escolha da pessoa; o resto segue com a IA', async () => {
+    m.band = [{ name: 'Ana', instrument: 'violino' }]
+    const now = { ...auto, withBand: true, audience: false }
+    m.ai.mockResolvedValue(freeAnswer({}, { presentation: 'free', withBand: false, audience: false }))
+    expect((await askPreviewConcept({ previewId: 'p', config: now, idea, text: 'tira a banda' })).config?.autoPresentation).toBeUndefined()
+    m.ai.mockResolvedValue(freeAnswer())
+    expect((await askPreviewConcept({ previewId: 'p', config: now, idea, text: 'mais frio' })).config?.autoPresentation).toBe(true)
+  })
+  it('sem lugares na resposta, mantém os que havia ou segue só com o cenário', async () => {
+    m.ai.mockResolvedValue(freeAnswer({ places: [] }))
+    expect((await askPreviewConcept({ previewId: 'p', config: auto, idea: null })).idea?.places).toBeUndefined()
+    expect((await askPreviewConcept({ previewId: 'p', config: auto, idea: { ...idea, places }, text: 'mais frio' })).idea?.places).toEqual(places)
+  })
+  it('guarda no máximo quatro lugares, sem nomes repetidos', async () => {
+    m.ai.mockResolvedValue(freeAnswer({ places: ['A', 'a', 'B', 'C', 'D', 'E'].map((name) => ({ name, look: 'x' })) }))
+    expect((await askPreviewConcept({ previewId: 'p', config: auto, idea: null })).idea?.places?.map((x) => x.name)).toEqual(['A', 'B', 'C', 'D'])
   })
   it('envia o provedor de IA escolhido no projeto ao pedir a ideia', async () => {
     m.project.aiProvider = 'antigravity'

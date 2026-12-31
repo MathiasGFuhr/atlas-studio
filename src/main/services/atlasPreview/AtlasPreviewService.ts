@@ -26,7 +26,8 @@ import { directorRulesPrompt } from '../../../shared/atlasPreview/directorRules'
 import { previewNeuralMemories } from './previewNeuralMemories'
 import { cameraPrompt,sceneAngle,sceneCamera,SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { brollLockPrompt,REALISM_PROMPT,stageFarPrompt,brollMayShowPerformance } from '../../../shared/atlasPreview/sceneRealism'
-import { fitPresentation,tellsStory } from '../../../shared/atlasPreview/presentations'
+import { fitPresentation,isFree,tellsStory } from '../../../shared/atlasPreview/presentations'
+import { FREE_PLACE_PROMPT } from '../../../shared/atlasPreview/storyPlaces'
 import { isOpeningScene } from './previewOpening'
 import { isObjectReferenceKey,MAX_SCENE_OBJECTS,objectPrompt } from '../../../shared/atlasPreview/storyObjects'
 import { automaticScenes,referencePlan,addDetailCameras,type SceneWriterInput,type SceneWriterResult } from './automaticDirection'
@@ -713,7 +714,9 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       if(!camera)throw new Error('Câmera não encontrada.')
       const broll=s.track==='broll',far=beatStage(s)
       // No clipe com história, cantor e B-roll saem do palco: sem banda ao fundo, sem guia do mapa e sem lugar único.
-      const story=tellsStory(p.automation?.config.presentation)&&(broll||s.track==='singer')
+      // No formato livre a banda também sai do mapa do palco: toca no lugar que a cena pede.
+      const free=isFree(p.automation?.config.presentation)&&s.track!=='audience'
+      const story=free||tellsStory(p.automation?.config.presentation)&&(broll||s.track==='singer')
       // B-roll nunca puxa sozinho o cantor, a banda ou a foto da câmera (que mostra os dois): só o que foi escolhido, ou o cenário.
       const validIds=new Set(p.references.map(r=>r.id))
       const rawRefs=s.exactReferences||broll&&s.referenceIds.length?s.referenceIds:broll?[...(layout.backdropRefId?[layout.backdropRefId]:[])]:[...s.referenceIds,...(camera.photoRefId?[camera.photoRefId]:[]),...(layout.backdropRefId?[layout.backdropRefId]:[]),...projectEntities(layout,camera).flatMap(e=>e.entity.referenceIds)]
@@ -737,7 +740,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       // De longe, a foto do palco completo diz quem está em cima dele (somente se estiver em dia com as referências atuais).
       const fullStage=freshJobRef('front')
       if(far&&fullStage)explicitRefs.add(fullStage)
-      if(s.track==='band'&&cameraFacesHouse(camera)&&setRef&&houseRef&&explicitRefs.has(setRef)&&explicitRefs.size<3)explicitRefs.add(houseRef)
+      if(!free&&s.track==='band'&&cameraFacesHouse(camera)&&setRef&&houseRef&&explicitRefs.has(setRef)&&explicitRefs.size<3)explicitRefs.add(houseRef)
       // Com a câmera voltada para o palco, a foto da plateia nunca entra em cenas de cantor ou banda (evita público atrás das costas deles).
       if((s.track==='singer'||s.track==='band')&&!cameraFacesHouse(camera)&&angle!=='crowd'&&angle!=='edge'&&houseRef)explicitRefs.delete(houseRef)
       // A banda aparece atrás do cantor: sem a prancha e a foto do palco completo, o gerador inventa outros músicos.
@@ -756,7 +759,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
       if(s.track==='audience'&&setRef&&houseRef&&explicitRefs.has(houseRef))explicitRefs.delete(setRef)
       const hasSet=!!layout.backdropRefId&&explicitRefs.has(layout.backdropRefId)||p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='stage'||r.role==='camera'))
       const hasCrowd=p.automation?.config.audience??layout.entities.some(e=>e.kind==='audience')
-      const place=far?stageFarPrompt(hasCrowd):hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),hasCrowd,cameraFacesHouse(camera),story,!!angle||closeOnPerformer(layout,camera,s.track),angle):''
+      const place=far?stageFarPrompt(hasCrowd):free?hasSet?FREE_PLACE_PROMPT:'':hasSet?locationPrompt(s.track,!!houseRef&&explicitRefs.has(houseRef),hasCrowd,cameraFacesHouse(camera),story,!!angle||closeOnPerformer(layout,camera,s.track),angle):''
       const hasBandRef=p.references.some(r=>r.role==='band'&&explicitRefs.has(r.id))
       // Vale também para B-roll do Chat ou escrito à mão; só cede quando alguém anexou a foto do cantor, da banda ou do palco completo.
       const brollLock=broll&&!far&&!brollMayShowPerformance(p.automation?.config.presentation)&&!p.references.some(r=>explicitRefs.has(r.id)&&(r.role==='singer'||r.role==='band'||r.role==='camera'))
@@ -773,7 +776,7 @@ export async function generatePreviewImages(id:string,expected:number,sceneIds:s
         if(!ids.includes(ref.id))ids.push(ref.id)
       }
       const before=new Set(flowVideoRepository.getBatch(batch.id)?.scenes.map(x=>x.id))
-      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(hasActiveLook?WARDROBE_LOCK_PROMPT:'')+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand,hasCrowd)+(brollLock?brollLockPrompt(p.automation?.config.presentation):'')+(withBand||hasBandRef?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):'')+directorRulesPrompt(fixedRules,{track:s.track,story,wholeStage:far}),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
+      const after=flowVideoQueueService.addScene(batch.id,{mode:'image_only',surface:'images',imagePrompt:s.imagePrompt+place+(hasActiveLook?WARDROBE_LOCK_PROMPT:'')+(objectNames.length?objectPrompt(objectNames):'')+REALISM_PROMPT+cameraPrompt(s.track,angle,story,withBand,hasCrowd)+(brollLock?brollLockPrompt(p.automation?.config.presentation):'')+(withBand||hasBandRef?bandPrompt(layout):'')+shown.note+(useGuide?'\n'+spatialPrompt(shown.layout,camera):'')+directorRulesPrompt(fixedRules,{track:s.track,story:story&&!(free&&hasCrowd),wholeStage:far}),videoPrompt:s.videoPrompt,refOverrides:{selectionMode:'exact',includeIds:ids,excludeIds:[]},settings:{aspectRatio:'16:9',imageVariants:1,imageModel:p.imageModel??null}})
       const found=after?.scenes.find(x=>!before.has(x.id))
       if(!found)throw new Error('Falha ao reservar a cena no Flow.')
       s.generation={id:randomUUID(),inputRevision:s.inputRevision,flowSceneId:found.id,status:'queued'}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { PreviewAutomation, PreviewProject, PreviewReferenceJob } from './contracts'
+import type { PreviewAutomation, PreviewConceptIdea, PreviewProject, PreviewReferenceJob } from './contracts'
 import { formatPreviewError } from './contracts'
 import {
   applyReferenceRevisionNote,
@@ -15,6 +15,16 @@ import {
   stripWardrobeAndIdentityDescriptions,
   supersededReferenceIds,
 } from './referenceConsistency'
+
+describe('lugares do formato livre', () => {
+  it('trocar a imagem de um lugar tira só o texto dele', () => {
+    const concept = { palette: 'âmbar', places: [{ name: 'Penhasco', look: 'falésia' }, { name: 'Vila', look: 'pedra' }] } as unknown as PreviewConceptIdea
+    clearSupersededConceptFields(concept, 'place-2')
+    expect(concept).toMatchObject({ palette: 'âmbar', places: [{ look: 'falésia' }, { name: 'Vila', look: '' }] })
+    const prompt = 'Shot. APPROVED CLIP IDEA, follow it faithfully: Place of this shot: Vila. pedra. Lighting: dourada. Match the exact identity, outfit.'
+    expect(stripConceptClausesForReferenceChange(prompt, 'place-2')).toBe('Shot. APPROVED CLIP IDEA, follow it faithfully: Lighting: dourada. Match the exact identity, outfit.')
+  })
+})
 
 describe('referenceConsistency — herança zero ao trocar referência no início', () => {
   it('substitui tanto versões antigas (historyReferenceIds) quanto fichas oficiais (sourceIds) pela referência ativa', () => {

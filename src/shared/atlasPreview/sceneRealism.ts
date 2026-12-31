@@ -1,4 +1,4 @@
-import { type PreviewPresentation, tellsStory } from './presentations'
+import { isFree, type PreviewPresentation, tellsStory } from './presentations'
 
 /** Vai no envio de toda imagem, de qualquer faixa, escrita pela IA, pelo Chat ou à mão. */
 export const REALISM_PROMPT = '\nREALISM: this is a real photograph taken on location with a real cinema camera and lens. Real materials with wear and small imperfections, natural skin with pores and texture, correct anatomy and hands, true physical scale, believable weight and gravity. Light comes only from sources that exist in the place, with natural contrast, exposure and color. Nothing that could not physically happen in front of a camera. No CGI, 3D render, illustration, painting, plastic or airbrushed skin, neon glow without a source, floating objects, surreal scale, fantasy elements or glossy stock-photo look.'
@@ -22,6 +22,9 @@ export const mentionsBandGear = (text: string) => BAND_GEAR.test(text)
  * não existe — e o texto pedia objetos soltos ("cadeira", "bota") que não têm nada a ver.
  */
 export function brollRepertoire(presentation: PreviewPresentation | undefined): string {
+  if (isFree(presentation)) {
+    return 'o mundo deste clipe: os lugares da ideia em escala de cinema, a natureza, a arquitetura, os objetos e os acontecimentos que o verso pede'
+  }
   if (tellsStory(presentation)) {
     return 'o mundo da letra, fora da apresentação: lugares, objetos e natureza que o verso cita, ancorados na foto de cenário do lugar principal'
   }

@@ -254,6 +254,39 @@ describe('clipe musical com história', () => {
   })
 })
 
+describe('formato livre', () => {
+  const free: PreviewAutomaticConfig = { ...config, presentation: 'free', withBand: true, audience: false, concept: { title: 't', story: 's', mood: '', wardrobeSinger: 'w', wardrobeSecond: '', wardrobeBand: 'b', scenery: 'resumo de todos os lugares', props: '', lighting: '', palette: '', camera: '', audience: '', moments: [], format: 'Vigília no penhasco', places: [{ name: 'Penhasco', look: 'falésia ao amanhecer' }, { name: 'Vila', look: 'ruas de pedra à noite' }] } }
+  it('cada cena leva a foto e o texto só do lugar dela, e a banda acompanha o cantor quando aparece', async () => {
+    const list = automaticScenes(project, plan, free, layout), sungAt = list.findIndex((s) => s.spec.track === 'singer')
+    answer((r) => ({ provider: 'Codex', data: { scenes: asked(r.prompt).map((i) => ({ ...good(list[i], i), place: 'place-2', ...(i === sungAt ? { shot: `Tight 85mm frame of the singer at the microphone with the band behind, ${unique(i)}` } : {}) })) } }))
+    const out = await writePreviewScenes({ project, scenes: list, config: free, layout })
+    expect(out.written).toBe(list.length)
+    for (const s of out.scenes) {
+      expect(s.keys).toContain('place-2')
+      expect(s.keys).not.toContain('stage')
+      expect(s.draft.imagePrompt).toContain('Place of this shot: Vila. ruas de pedra à noite')
+      expect(s.draft.imagePrompt).not.toMatch(/falésia|resumo de todos|NO microphone|no stage/)
+    }
+    expect(out.scenes[sungAt].keys).toEqual(['singer', 'place-2', 'band'])
+    const prompt = m.ai.mock.calls[0][1].prompt as string
+    expect(prompt).toContain('place-2: Vila. ruas de pedra à noite')
+    expect(prompt).toContain('CINEMA SEM LIMITE DE ORÇAMENTO')
+    expect(prompt).not.toMatch(/sem microfone e sem palco|O lugar é um só|nunca outra locação/)
+  })
+  it('recusa lugar inventado e elenco sem foto; aceita palco, público em volta e figurantes', () => {
+    const list = automaticScenes(project, plan, free, layout), places = { places: ['stage', 'place-2'] }
+    const check = (s: AutomaticScene, shot: string, place = 'stage') => rejectWrittenScene(s, { track: s.spec.track, title: 'x', shot, motion: 'Slow push-in', musician: '', place }, [], ['Marcos'], [], true, places)
+    const singer = list.find((s) => s.spec.track === 'singer')!, living = list.find((s) => s.spec.living)!
+    const cutaway: AutomaticScene = { ...living, spec: { ...living.spec, living: undefined } }
+    expect(check(singer, 'Tight 85mm portrait at the microphone on a stage built over the cliff edge', 'place-9')).toMatch(/place/)
+    expect(check(singer, 'Tight 85mm portrait at the microphone on a stage built over the cliff edge')).toBeNull()
+    expect(check(living, 'Wide 24mm view of the singer crossing the empty stage as hundreds of people wait below')).toBeNull()
+    expect(check(living, 'Medium 50mm shot of the singer singing softly at the edge of the cliff')).toMatch(/sem cantar/)
+    expect(check(cutaway, 'Extreme wide aerial of three hundred distant people carrying lanterns up the cliff path')).toBeNull()
+    expect(check(cutaway, 'Extreme wide aerial of the singer alone on the cliff path at first light')).toMatch(/elenco/)
+  })
+})
+
 describe('palco de longe', () => {
   it('a IA recebe a exceção e só plano bem aberto, sem estrobo, é aceito', async () => {
     const list = skeleton(), far = list.find((s) => s.spec.stageLights)!

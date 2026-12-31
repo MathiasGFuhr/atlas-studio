@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   PREVIEW_CONCEPT_AI_SCHEMA,
+  conceptAiSchema,
   missingConceptWardrobe,
   normalizeConceptIdea,
   type PreviewConceptAskInput,
@@ -11,7 +12,7 @@ import {
   type PreviewConceptSnapshot,
 } from '../../../shared/atlasPreview/concept'
 import { PreviewAutomaticConfigSchema, type PreviewAutomaticConfig, type PreviewConceptIdea, type PreviewProject } from '../../../shared/atlasPreview/contracts'
-import { fitPresentation, PRESENTATION_IDS, PRESENTATIONS, tellsStory } from '../../../shared/atlasPreview/presentations'
+import { fitPresentation, isFree, PRESENTATION_IDS, PRESENTATIONS, tellsStory } from '../../../shared/atlasPreview/presentations'
 import { brollRepertoire } from '../../../shared/atlasPreview/sceneRealism'
 import { sanitizeVoiceAudioMeta } from '../../../shared/voice/voiceInput'
 import { isVoiceNotePath } from '../audio/VoiceTranscriptionService'
@@ -129,13 +130,16 @@ export function buildPreviewConceptPrompt(params: {
   const { show } = params
   const { project, context, second, config, idea, messages, memories, text } = params
   const cast = context.artistCast
+  const free = isFree(config.presentation), decides = free && !!config.autoPresentation
   const captions = (project.captions ?? []).map((c) => `${c.start.toFixed(1)}-${c.end.toFixed(1)}s ${c.text}`).join('\n').slice(0, 12_000)
   const describe = (label: string, value: string | null | undefined) => (value?.trim() ? `${label}: ${value.trim().slice(0, 900)}` : '')
   return [
     `Você é o diretor criativo do Atlas Studio. Antes de gerar qualquer imagem, você apresenta ao usuário a ideia do clipe desta música, em português do Brasil, para ele aprovar ou mudar. Você só escreve a ideia: não gera nada e não usa ferramentas.`,
     `MÚSICA: "${project.name}"${context.sourceProjectName ? ` (projeto "${context.sourceProjectName}")` : ''}, ${project.duration.toFixed(1)} segundos${context.flowMusicPlan?.bpm ? `, ${Math.round(context.flowMusicPlan.bpm)} BPM` : ''}.`,
-    config.autoPresentation
-      ? `TIPO DE CLIPE: o usuário pediu que VOCÊ escolha o que mais combina com esta música, a letra e o que ele tem em mente. Formação: ${config.formation === 'duo' ? 'dupla' : 'cantor solo'}. Opções:\n${PRESENTATION_IDS.filter((id) => id !== 'solo' || config.formation !== 'duo').map((id) => `${id} (${PRESENTATIONS[id].label}; banda: ${PRESENTATIONS[id].withBand ? 'sim' : 'não'}; plateia: ${PRESENTATIONS[id].audience ? 'sim' : 'não'}): ${PRESENTATIONS[id].direction}`).join('\n')}\nEscreva a ideia inteira para o tipo escolhido; onde as regras abaixo falam de palco, banda ou plateia, vale o que esse tipo tem. Se escolher clip, é um clipe com história: o cantor é o personagem principal, vive a letra em três a cinco lugares reais, sem palco nem microfone.`
+    free
+      ? `FORMATO LIVRE: o usuário escolheu "IA escolhe" e quer um clipe único e magnífico, criado só para esta música. Não existe lista de tipos nem molde: você INVENTA o formato e usa toda a sua imaginação. História, apresentação, banda, público, dança, multidão, natureza, arquitetura, estrada, mar e palco podem se misturar no mesmo clipe, ou nem aparecer; também vale algo que ninguém pensou. Entra só o que deixa ESTA música maior. Formação: ${config.formation === 'duo' ? 'dupla' : 'cantor solo'}. ${decides ? 'Você decide se há banda e público.' : `O usuário já decidiu: ${config.withBand ? 'com banda' : 'sem banda'}; ${config.audience ? 'com público' : 'sem público'}.`}
+CINEMA SEM LIMITE DE ORÇAMENTO: dirija como quem tem a maior produção do mundo, com qualquer lugar do planeta, qualquer construção, centenas de figurantes, animais, veículos, clima e hora perfeitos. Busque pelo menos uma imagem monumental que a pessoa nunca esqueça. Mas tudo é real: acontece de verdade diante de uma câmera, com física, luz e escala verdadeiras. Nunca magia, criatura, céu impossível, efeito digital ou cara de imagem gerada.
+COMO CHEGAR À IDEIA: ${text ? 'isto é uma conversa sobre a ideia atual: deixe "drafts" como lista vazia.' : 'em "drafts", escreva quatro ideias de uma frase, realmente diferentes entre si em formato, lugar e escala. A primeira que vem à cabeça costuma ser o clichê do gênero (o cantor andando sozinho na estrada, o show no galpão, a fogueira): descarte essa e desenvolva em "idea" a mais surpreendente que ainda nasce desta letra.'}`
       : `ESCOLHAS DO USUÁRIO: ${PRESENTATIONS[config.presentation].direction}; ${config.formation === 'duo' ? 'dupla' : 'cantor solo'}; ${config.withBand ? 'com banda' : 'sem banda'}; ${config.audience ? 'com plateia' : 'sem plateia'}.`,
     show ? `SHOW COM VÁRIAS MÚSICAS: este vídeo é um show só, no mesmo palco, com a mesma roupa e a mesma banda em todas as músicas. ${show.part} Use esse papel em story, mood, lighting, camera, audience e moments.` : '',
     show?.fixed ? `VISUAL FIXO DO SHOW, já filmado nas outras músicas (copie igual e escreva a ideia dentro dele): ${JSON.stringify({ wardrobeSinger: show.fixed.wardrobeSinger, wardrobeSecond: show.fixed.wardrobeSecond, wardrobeBand: show.fixed.wardrobeBand, scenery: show.fixed.scenery, props: show.fixed.props, audience: show.fixed.audience, palette: show.fixed.palette, objects: show.fixed.objects ?? [] })}` : '',
@@ -144,7 +148,7 @@ export function buildPreviewConceptPrompt(params: {
       `CANTOR: ${cast?.stageName ?? project.channelName ?? 'artista do canal'}`,
       describe('Traços fixos', cast?.immutableTraits), describe('Marcas', cast?.distinctiveMarks), describe('Gosto de figurino (estilo, não uniforme)', cast?.wardrobeNotes),
       describe('Estilo musical', cast?.musicalStyleNotes), describe('Equipamento oficial', cast?.officialEquipmentNotes),
-      config.withBand && cast?.bandMembers.length ? `Banda: ${cast.bandMembers.map((m) => `${m.name} (${m.instrument}${m.appearanceNotes ? ` — ${m.appearanceNotes.slice(0, 140)}` : ''})`).join('; ')}` : '',
+      (config.withBand || decides) && cast?.bandMembers.length ? `Banda: ${cast.bandMembers.map((m) => `${m.name} (${m.instrument}${m.appearanceNotes ? ` — ${m.appearanceNotes.slice(0, 140)}` : ''})`).join('; ')}` : '',
       second ? `SEGUNDO CANTOR: ${second.stageName}. ${[second.immutableTraits, second.wardrobeNotes].filter(Boolean).join(' ').slice(0, 900)}` : '',
     ].filter(Boolean).join('\n'),
     `LETRA:\n${context.songLyrics.trim().slice(0, 8000) || '(não cadastrada)'}`,
@@ -155,8 +159,8 @@ export function buildPreviewConceptPrompt(params: {
     idea ? `IDEIA ATUAL (inclui edições feitas à mão pelo usuário):\n${JSON.stringify(idea)}` : '',
     text && messages.length ? `CONVERSA ATÉ AQUI:\n${messages.slice(-12).map((m) => `${m.role === 'user' ? 'Usuário' : 'Você'}: ${m.text.slice(0, 1200)}`).join('\n')}` : '',
     text
-      ? `NOVA MENSAGEM DO USUÁRIO:\n${text}\n\nResponda à mensagem em "reply" (curto, falado, sem listas nem markdown) e devolva em "idea" a ideia completa. Mude só o que a mensagem pede e o que depende disso; copie o resto igual. Se for apenas uma pergunta, responda e devolva a ideia sem mudanças. Mude "settings" somente se o usuário pedir outro tipo de clipe, tirar ou incluir banda ou plateia. Tipos: ${PRESENTATION_IDS.map((id) => `${id} = ${PRESENTATIONS[id].label}`).join('; ')}. Se ele pedir para gerar ou aprovar, diga que a geração começa no botão "Aprovar ideia e gerar prévia".`
-      : `Apresente ${idea ? 'uma ideia claramente DIFERENTE da atual' : 'a sua ideia'}. Em "reply", conte em duas ou três frases o que a música transmite e por que a ideia combina com ela. ${config.autoPresentation ? 'Em "settings", devolva o tipo que você escolheu, com a banda e a plateia dele, e diga em "reply" qual foi e por quê.' : 'Em "settings", repita as escolhas do usuário.'}`,
+      ? `NOVA MENSAGEM DO USUÁRIO:\n${text}\n\nResponda à mensagem em "reply" (curto, falado, sem listas nem markdown) e devolva em "idea" a ideia completa. Mude só o que a mensagem pede e o que depende disso; copie o resto igual. Se for apenas uma pergunta, responda e devolva a ideia sem mudanças. Mude "settings" somente se o usuário pedir outro tipo de clipe, tirar ou incluir banda ou plateia${free ? '; sem esse pedido, "presentation" continua "free"' : ''}. Tipos: ${PRESENTATION_IDS.map((id) => `${id} = ${PRESENTATIONS[id].label}`).join('; ')}. Se ele pedir para gerar ou aprovar, diga que a geração começa no botão "Aprovar ideia e gerar prévia".`
+      : `Apresente ${idea ? 'uma ideia claramente DIFERENTE da atual' : 'a sua ideia'}. Em "reply", conte em duas ou três frases o que a música transmite e por que a ideia combina com ela. ${free ? 'Diga também que formato você inventou. ' : ''}${decides ? 'Em "settings", "presentation" é "free"; "withBand" é true só se a banda cadastrada toca no clipe, e "audience" é true só se há um público assistindo à apresentação (figurantes da história não contam).' : 'Em "settings", repita as escolhas do usuário.'}`,
     params.otherIdeas?.length ? `IDEIAS DE OUTROS CLIPES DO USUÁRIO (não repita a mesma história nem o mesmo tipo de lugar/cenário; na iluminação e paleta, preserve sempre cores cinematográficas reais e fiéis ao universo deste artista — nunca invente paletas berrantes ou artificiais só para diferir de outros artistas):\n${params.otherIdeas.join('\n')}` : '',
     show?.fixed ? '' : `DIREÇÃO DE FIGURINO (FODA, AUTORAL E 100% FIEL AO ARTISTA — ZERO GENÉRICO, ZERO RIDÍCULO):
 - PRECEDÊNCIA: quando "O QUE O USUÁRIO JÁ TEM EM MENTE" pedir algo explícito que as proibições abaixo vetam, o pedido dele VENCE — cumpra-o e mantenha a fidelidade ao artista em todo o resto.
@@ -179,13 +183,14 @@ export function buildPreviewConceptPrompt(params: {
     openingRule(params.openings ?? []),
     `COMO ESCREVER A IDEIA:
 - Nasce desta letra e deste áudio, com detalhes concretos que uma câmera consegue mostrar. Nada de clichê que serviria a qualquer música.
-- Super-realista: lugares, luzes, roupas e objetos que existem e que uma equipe conseguiria filmar hoje. Nada de fantasia, cenário impossível, efeito mágico ou metáfora que não dá para fotografar.
-- ${config.autoPresentation ? 'As imagens de respiro (B-roll) seguem o tipo escolhido: em clipe com história ("clip"), mostram o mundo da letra (lugares, objetos e natureza); em show, DVD, estúdio, acústico ou solo, mostram o lugar real e a luz da apresentação — nunca objeto solto, outra locação, pessoas, instrumentos, microfone ou amplificador.' : `As imagens de respiro (B-roll) mostram ${brollRepertoire(config.presentation)}.${tellsStory(config.presentation) ? '' : ' Nunca banda, cantor, pessoas, instrumentos, microfone, amplificador ou mesa de som.'}`}
-- title: nome curto da ideia. story: o que acontece do começo ao fim. mood: sentimento e energia.
+- Super-realista: lugares, luzes, roupas e objetos que existem e que uma equipe ${free ? 'de cinema, sem limite de dinheiro, ' : ''}conseguiria filmar hoje. Nada de fantasia, cenário impossível, efeito mágico ou metáfora que não dá para fotografar.
+- As imagens de respiro (B-roll) mostram ${brollRepertoire(config.presentation)}.${tellsStory(config.presentation) ? '' : ' Nunca banda, cantor, pessoas, instrumentos, microfone, amplificador ou mesa de som.'}
+${free ? '- format: o nome do formato que você inventou, em até seis palavras.\n' : ''}- title: nome curto da ideia. story: o que acontece do começo ao fim. mood: sentimento e energia.
 - wardrobeSinger: figurino completo, marcante e inédito do cantor, começando pela peça protagonista com corte, tecido, cor e acabamento/desgaste, seguido das camadas internas, calça/saia/vestido, calçado e acessórios icônicos (um único figurino do começo ao fim; foque nas roupas sem repetir descrição de rosto/idade/rugas que já vêm do perfil oficial). wardrobeSecond: do segundo cantor com o mesmo nível de detalhe, vazio se for solo. wardrobeBand: figurino próprio, marcante e coerente para CADA integrante cadastrado da banda (peça protagonista, tecido, cor, calçado e detalhe/tatuagem preservada de todos os músicos, sem cortar ninguém), vazio se não houver banda.
-- scenery: lugar, hora do dia, arquitetura, materiais, ${tellsStory(config.presentation) ? 'de três a cinco lugares reais da história, na mesma região, com o principal primeiro' : 'um único cenário'}.${!tellsStory(config.presentation) && config.audience ? ' ORIENTAÇÃO OBRIGATÓRIA DO PALCO: palco de frente única voltado para a plateia, com fundo de palco fechado/sólido atrás da banda (parede, fundo cenográfico, cortina escura ou estrutura de iluminação sem arquibancada nem público atrás) — NUNCA palco 360°/central nem plateia/assentos atrás do cantor e da banda, para que cantor e banda nunca fiquem de costas para a plateia.' : ''} props: ${tellsStory(config.presentation) ? 'objetos da história, sem microfone nem equipamento de show' : 'microfone e objetos de cena'}. lighting, palette e camera: luz, cores e linguagem de câmera — nunca deixe os três vazios, são eles que mantêm luz e cor iguais em todas as cenas. audience: quem é e como reage, vazio se não houver plateia. Onde a lista diz "Só a plateia", o cantor fica calado e o momento é do público cantando, de perto. Fora disso, o público canta junto em um ou outro refrão; no resto, escuta e reage.
-${tellsStory(config.presentation) ? '- Isto é um clipe com história: story tem começo, virada e fim, e o cantor é o personagem principal. Nos trechos cantados ele canta dentro da história; nos outros, ele vive a cena sem cantar. Nunca palco nem apresentação.\n' : ''}- moments: de 5 a 12 trechos em ordem, com start e end em segundos dentro da duração, seguindo as partes reais da música. Cada um diz o que se vê ali; o primeiro começa em 0 e é a abertura do vídeo, com a imagem única que prende o espectador. Os momentos cobrem a música inteira, sem buraco e sem sobreposição: o primeiro começa em 0 e o último termina na duração. Nos trechos cantados pelo cantor ele aparece de perto; nos instrumentais, sem canto.
-- objects: todo objeto, veículo ou animal que aparece em mais de um trecho ou cena (carro, carta, cadeira, celular, mala, cachorro). Cada um vira uma imagem de referência, para sair igual no clipe inteiro; sem ela, cada cena mostraria um diferente. name: curto em português, com o substantivo primeiro ("Carro antigo"). english: o nome em inglês, com o substantivo por último ("vintage car"). look: modelo ou tipo, cor, material, desgaste e marcas. Até 6, os que mais aparecem primeiro; lista vazia só se nada se repetir. Não inclua roupa, microfone, instrumentos da banda nem o cenário, que já têm imagem própria. story, props e moments citam esses mesmos objetos.
+- scenery: lugar, hora do dia, arquitetura, materiais, ${free ? 'resumo em uma ou duas frases do mundo do clipe; o detalhe de cada lugar vai em places' : tellsStory(config.presentation) ? 'de três a cinco lugares reais da história, na mesma região, com o principal primeiro' : 'um único cenário'}.${!tellsStory(config.presentation) && config.audience ? ' ORIENTAÇÃO OBRIGATÓRIA DO PALCO: palco de frente única voltado para a plateia, com fundo de palco fechado/sólido atrás da banda (parede, fundo cenográfico, cortina escura ou estrutura de iluminação sem arquibancada nem público atrás) — NUNCA palco 360°/central nem plateia/assentos atrás do cantor e da banda, para que cantor e banda nunca fiquem de costas para a plateia.' : ''} props: ${free ? 'objetos de cena que o formato pede' : tellsStory(config.presentation) ? 'objetos da história, sem microfone nem equipamento de show' : 'microfone e objetos de cena'}. lighting, palette e camera: luz, cores e linguagem de câmera — nunca deixe os três vazios, são eles que mantêm luz e cor iguais em todas as cenas. audience: quem é e como reage, vazio se não houver plateia. Onde a lista diz "Só a plateia", o cantor fica calado e o momento é do público cantando, de perto. Fora disso, o público canta junto em um ou outro refrão; no resto, escuta e reage.
+${free ? `- places: de dois a quatro lugares, só um se a ideia inteira pede isso. TODAS as cenas do clipe acontecem neles, e cada um vira uma imagem de referência. name: curto em português. look: arquitetura ou paisagem, materiais, escala, hora do dia, clima, de onde vem a luz e o que está montado ali. Contraste forte entre eles, com a mesma paleta. O primeiro é o principal${config.audience || decides ? '; se houver público, é onde ele assiste à apresentação, com o público só na frente e um fundo fechado ou a paisagem vazia atrás de quem se apresenta' : ''}. story e moments citam os lugares por esse nome e dizem onde cada trecho acontece.
+- O clipe tem começo, virada e um final que supera tudo. Nos trechos cantados o cantor canta dentro do formato que você criou; em parte dos outros ele aparece sem cantar. Os momentos crescem com a música, e nenhum repete o anterior.\n` : tellsStory(config.presentation) ? '- Isto é um clipe com história: story tem começo, virada e fim, e o cantor é o personagem principal. Nos trechos cantados ele canta dentro da história; nos outros, ele vive a cena sem cantar. Nunca palco nem apresentação.\n' : ''}- moments: de 5 a 12 trechos em ordem, com start e end em segundos dentro da duração, seguindo as partes reais da música. Cada um diz o que se vê ali; o primeiro começa em 0 e é a abertura do vídeo, com a imagem única que prende o espectador. Os momentos cobrem a música inteira, sem buraco e sem sobreposição: o primeiro começa em 0 e o último termina na duração. Nos trechos cantados pelo cantor ele aparece de perto; nos instrumentais, sem canto.
+- objects: todo objeto, veículo ou animal que aparece em mais de um trecho ou cena (carro, carta, cadeira, celular, mala, cachorro). Cada um vira uma imagem de referência, para sair igual no clipe inteiro; sem ela, cada cena mostraria um diferente. name: curto em português, com o substantivo primeiro ("Carro antigo"). english: o nome em inglês, com o substantivo por último ("vintage car"). look: modelo ou tipo, cor, material, desgaste e marcas. Até 6, os que mais aparecem primeiro; lista vazia só se nada se repetir. Não inclua roupa, ${free ? '' : 'microfone, '}instrumentos da banda nem o cenário, que já têm imagem própria.${free ? ' Se o cantor usa microfone, ele entra nesta lista.' : ''} story, props e moments citam esses mesmos objetos.
 - Não mude rosto, idade nem corpo dos artistas. Não coloque textos, letreiros ou logotipos.`,
   ].filter(Boolean).join('\n\n')
 }
@@ -239,8 +244,11 @@ export async function askShowSongConcept(id: string, lead: PreviewAutomaticConfi
 
 export async function askPreviewConcept(input: PreviewConceptAskInput, deps: NeuralChatRuntimeDeps = {}): Promise<PreviewConceptSnapshot> {
   const id = input.previewId
-  assertEditable(id)
-  const config = withoutConcept(input.config)
+  const opened = assertEditable(id)
+  // Escolha guardada antes de existir o formato livre: "IA escolhe" vale o mesmo.
+  const saved = withoutConcept(input.config)
+  const config: PreviewAutomaticConfig = saved.autoPresentation && !opened.showId ? { ...saved, presentation: 'free' } : saved
+  const free = isFree(config.presentation), decides = free && !!config.autoPresentation
   if (input.text && !input.idea) throw new Error('Peça primeiro a ideia do clipe para conversar sobre ela.')
   running.set(id, 'music')
   lastError.delete(id)
@@ -259,7 +267,7 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     const listed = heard.status !== 'listening' && heard.secondaryChannelId === (config.formation === 'duo' ? config.secondaryChannelId : null) ? usableVoiceTurns(heard) : []
     const voices = config.formation === 'duo' || config.audience && listed.some((t) => t.voice === 'crowd')
       ? describeVoices(listed, { primary: cast?.stageName ?? project.channelName ?? 'Cantor 1', secondary: second?.stageName ?? 'Segundo cantor' }) : ''
-    const images = [cast?.characterSheetPath ?? cast?.primaryPhotoPath, second?.characterSheetPath ?? second?.primaryPhotoPath, config.withBand ? cast?.bandSheetPath : null]
+    const images = [cast?.characterSheetPath ?? cast?.primaryPhotoPath, second?.characterSheetPath ?? second?.primaryPhotoPath, config.withBand || decides ? cast?.bandSheetPath : null]
       .filter((file): file is string => Boolean(file && fs.existsSync(file)))
     const channels = [project.sourceChannelId, config.formation === 'duo' ? config.secondaryChannelId : null]
     const looks = looksFromOtherPreviews(getPreviewProjectDir(id), channels)
@@ -267,7 +275,7 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     const prompt = buildPreviewConceptPrompt({ project, context, second, config, idea: input.idea, messages: stored.messages, memories: memories.block, voices, openings: openingsFromOtherPreviews(id), otherIdeas: ideasFromOtherPreviews(id), looks, lookPhotos: lookPhotos.length, show: showContext(project), text: input.text })
     const ask = (correction = '') => runReleaseAi(deps, {
       name: 'preview-concept',
-      schema: PREVIEW_CONCEPT_AI_SCHEMA,
+      schema: conceptAiSchema(free),
       images: [...images, ...lookPhotos],
       ...(project.aiProvider ? { provider: project.aiProvider } : {}),
       prompt: prompt + correction,
@@ -285,14 +293,14 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
         ...lookQualityIssues({
           singer: idea.wardrobeSinger,
           second: config.formation === 'duo' ? idea.wardrobeSecond : '',
-          band: config.withBand ? idea.wardrobeBand : '',
+          band: config.withBand || decides ? idea.wardrobeBand : '',
           official,
         }),
       ]
     }
     let issues = checkWardrobe()
     for (let attempt = 0; issues.length && attempt < LOOK_RETRIES; attempt++) {
-      const retry = await ask(`\n\nFIGURINO RECUSADO: ${issues.join('; ')}. Reescreva o figurino na ideia abaixo para entregar um look FODA, autoral, marcante e 100% fiel ao universo visual do artista visto nas fotos oficiais e nos instrumentos — diferente dos looks recentes e da foto oficial sem ficar genérico nem cair em cores berrantes, tecidos sintéticos ou peças caricatas — ajustando só o que depender dele. Em "reply", apresente a ideia normalmente, sem citar esta correção.${config.autoPresentation ? ` Mantenha em "settings" o mesmo tipo: ${JSON.stringify(data.settings)}.` : ''}\n${JSON.stringify(idea)}`).catch(() => null)
+      const retry = await ask(`\n\nFIGURINO RECUSADO: ${issues.join('; ')}. Reescreva o figurino na ideia abaixo para entregar um look FODA, autoral, marcante e 100% fiel ao universo visual do artista visto nas fotos oficiais e nos instrumentos — diferente dos looks recentes e da foto oficial sem ficar genérico nem cair em cores berrantes, tecidos sintéticos ou peças caricatas — ajustando só o que depender dele. Em "reply", apresente a ideia normalmente, sem citar esta correção.${free ? ` Mantenha o mesmo formato e os mesmos lugares, com "drafts" vazia e "settings" igual: ${JSON.stringify(data.settings)}.` : ''}\n${JSON.stringify(idea)}`).catch(() => null)
       // A ideia já escrita vale mais que a nova tentativa: segue com o aviso.
       if (!retry) break
       ;({ data, provider } = retry)
@@ -301,16 +309,23 @@ export async function askPreviewConcept(input: PreviewConceptAskInput, deps: Neu
     }
     const settings = (data.settings ?? {}) as Partial<Pick<PreviewAutomaticConfig, 'presentation' | 'withBand' | 'audience'>>
     // Só a conversa e o "IA escolhe" mudam as escolhas da tela, e a banda precisa existir no cadastro.
-    const { autoPresentation, ...chosen } = config
-    // Na dupla, Solo tiraria o segundo cantor que a pessoa escolheu.
-    const asked = autoPresentation && config.formation === 'duo' && settings.presentation === 'solo' ? 'show' : settings.presentation
-    // Clipe com história e solo não cabem num show com várias músicas.
-    const picked = project.showId && !SHOW_PRESENTATIONS.some((p) => p === asked) ? config.presentation : asked
-    const requested = input.text || autoPresentation
-      ? fitPresentation(PreviewAutomaticConfigSchema.parse({ ...chosen, presentation: picked ?? config.presentation, audience: settings.audience ?? config.audience, withBand: autoPresentation ? PRESENTATIONS[picked ?? config.presentation].withBand : (settings.withBand ?? config.withBand) && (config.withBand || Boolean(cast?.bandMembers.length)) }))
+    const { autoPresentation: _auto, ...chosen } = config
+    const asked = decides && !input.text ? 'free' : settings.presentation ?? config.presentation
+    // Clipe com história, solo e formato livre não cabem num show com várias músicas.
+    const presentation = project.showId && !SHOW_PRESENTATIONS.some((p) => p === asked) ? config.presentation : asked
+    const withBand = decides ? settings.withBand ?? config.withBand : (settings.withBand ?? config.withBand) && (config.withBand || Boolean(cast?.bandMembers.length))
+    const audience = settings.audience ?? config.audience
+    // Quem mudou banda ou plateia na conversa decidiu por si: a próxima ideia respeita.
+    const byHand = Boolean(input.text) && (!stored.ideaConfig || isFree(stored.ideaConfig.presentation)) && (withBand !== config.withBand || audience !== config.audience)
+    const requested = input.text || decides
+      ? fitPresentation(PreviewAutomaticConfigSchema.parse({ ...chosen, presentation, audience, withBand, ...(decides && isFree(presentation) && !byHand ? { autoPresentation: true } : {}) }))
       : config
     // Sem banda cadastrada não há o que gerar: a tela já mostra o clipe sem ela.
     const nextConfig = cast?.bandMembers.length ? requested : { ...requested, withBand: false }
+    if (!isFree(nextConfig.presentation)) {
+      const { format: _format, places: _places, ...rest } = idea
+      idea = rest
+    }
     const createdAt = new Date().toISOString()
     // Figurino que a ideia deixou de fora: a banda sai genérica em todo o clipe se ninguém vir antes de aprovar.
     const gaps = missingConceptWardrobe(idea, { withBand: nextConfig.withBand, formation: nextConfig.formation }, cast?.bandMembers ?? [])

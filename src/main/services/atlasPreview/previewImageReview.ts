@@ -13,7 +13,7 @@ import { DEFAULT_FIX, FRAME_PROBLEMS, type FrameFlag, type FrameLookalikes, type
 import { displayImage, type PreviewAiProvider, type PreviewProject, type PreviewReference, type PreviewReferenceJob, type PreviewScene } from '../../../shared/atlasPreview/contracts'
 import { angleSurroundings, sceneAngle, sceneCamera, SHOT_ANGLES } from '../../../shared/atlasPreview/shotAngles'
 import { cameraFacesHouse, projectEntities } from '../../../shared/atlasPreview/stageGeometry'
-import { tellsStory } from '../../../shared/atlasPreview/presentations'
+import { isFree, tellsStory } from '../../../shared/atlasPreview/presentations'
 import { isReferenceDependentStale, replaceSupersededReferences } from '../../../shared/atlasPreview/referenceConsistency'
 
 export interface ReviewFrame {
@@ -160,6 +160,7 @@ const TRACK_NAME: Record<PreviewScene['track'], string> = { singer: 'cantor cant
 
 /** Onde cada pessoa aparece no quadro pelo mapa. No clipe com história e fora do palco, o mapa não vale. */
 function framePositions(p: PreviewProject, scene: PreviewScene): string {
+  if (isFree(p.automation?.config.presentation)) return scene.track === 'audience' ? '' : 'formato livre, sem posição marcada: estar fora de um palco é normal'
   if (!['singer', 'band'].includes(scene.track) || tellsStory(p.automation?.config.presentation)) return ''
   const layout = p.layouts.find((l) => l.id === scene.layoutId), camera = layout && sceneCamera(layout, scene)
   if (!layout || !camera) return ''

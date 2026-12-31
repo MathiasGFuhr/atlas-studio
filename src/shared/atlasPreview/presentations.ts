@@ -48,16 +48,25 @@ export const PRESENTATIONS: Record<PreviewPresentation, PresentationInfo> = {
     setting: 'intimate acoustic performance', cover: 'intimate acoustic session',
     direction: 'acústico intimista',
   },
+  free: {
+    label: 'Formato livre', hint: 'Cria um clipe único, sem seguir nenhum modelo', withBand: false, audience: false,
+    setting: 'one-of-a-kind cinematic music video with the scale of an unlimited-budget feature film, every frame physically staged and photographed for real', cover: 'cinematic music video',
+    direction: 'formato livre: um clipe único, inventado só para esta música, sem molde. História, apresentação, banda, público, natureza e palco entram só como a ideia aprovada pede, com escala de cinema sem limite de orçamento e tudo filmado de verdade',
+  },
 }
 export const PRESENTATION_IDS = Object.keys(PRESENTATIONS) as PreviewPresentation[]
+/** O formato livre: a IA inventa o clipe em vez de seguir um tipo. */
+export const isFree = (presentation: PreviewPresentation | undefined) => presentation === 'free'
+/** Os tipos com cartão próprio; o formato livre é o cartão "IA escolhe". */
+export const PRESENTATION_CARDS = PRESENTATION_IDS.filter((id) => !isFree(id))
 
 /** Tipos com palco grande, onde cabe o plano de longe com as luzes na batida. */
 export const hasBigStage = (presentation: PreviewPresentation | undefined) => presentation === 'show' || presentation === 'dvd'
 /** Show ou DVD com plateia: as câmeras do meio do público e da beira do palco existem. */
 export const showCameras = (config: { presentation: PreviewPresentation; audience: boolean } | undefined): boolean => Boolean(config?.audience && hasBigStage(config.presentation))
 
-/** O clipe em que o cantor vive a história: sai do palco, sem microfone, e aparece também sem cantar. */
-export const tellsStory = (presentation: PreviewPresentation | undefined) => presentation === 'clip'
+/** O cantor sai do palco, muda de lugar e aparece também sem cantar. No formato livre, palco, banda e microfone continuam permitidos. */
+export const tellsStory = (presentation: PreviewPresentation | undefined) => presentation === 'clip' || isFree(presentation)
 
 /** Solo é uma pessoa só: banda, plateia e segundo cantor não combinam com ele. */
 export function fitPresentation<T extends PreviewAutomaticConfig>(config: T): T {

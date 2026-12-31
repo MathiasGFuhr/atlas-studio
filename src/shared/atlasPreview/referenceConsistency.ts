@@ -5,6 +5,7 @@ import type {
   PreviewProject,
   PreviewReferenceJob,
 } from './contracts'
+import { isPlaceReferenceKey } from './storyPlaces'
 
 /**
  * Garante que referências substituídas no início da produção (Visual) nunca voltem
@@ -166,6 +167,10 @@ export function clearSupersededConceptFields(
     concept.scenery = ''
     concept.lighting = ''
     concept.palette = ''
+    if (concept.places?.[0]) concept.places[0] = { ...concept.places[0], look: '' }
+  } else if (isPlaceReferenceKey(changedKey)) {
+    const at = Number(changedKey.slice('place-'.length)) - 1
+    if (concept.places?.[at]) concept.places[at] = { ...concept.places[at], look: '' }
   } else if (changedKey === 'audience') {
     concept.audience = ''
   } else if (changedKey === 'microphone') {
@@ -209,6 +214,7 @@ export function conceptForAiContext(project: PreviewProject): Partial<PreviewCon
     delete out.lighting
     delete out.palette
   }
+  if (out.places?.length) out.places = out.places.map((place, i) => (overridden(i ? `place-${i + 1}` : 'stage') ? { ...place, look: '' } : place))
   if (overridden('audience')) delete out.audience
   if (overridden('microphone')) delete out.props
   if (out.objects?.length) {
@@ -220,7 +226,7 @@ export function conceptForAiContext(project: PreviewProject): Partial<PreviewCon
 }
 
 const KNOWN_CLAUSE_BOUNDARY =
-  '(?=\\s+(?:Set and scenery:|Lighting:|Color palette:|Mood:|Preserve the same world|Approved outfit for this performer|Wardrobe notes:|Approved band outfits|Approved objects and props:|Approved audience direction:|Exact description:|Do NOT copy|One clean organized|Clean organized board|Front and side product views|No performers|Wide establishing|Reverse wide|Master wide|Match the attached|Match the time|No audience|Audience only|Camera language:|Direction for this moment|STRICT NON-VOCAL|AUDIENCE SINGING|LipSync framing|ACTING SHOT|OPENING FRAME|REALISM:|LOCATION LOCK|WARDROBE LOCK|\\nDirector revision note:|\\nOVERRIDE PREVIOUS)|$)'
+  '(?=\\s+(?:Set and scenery:|Place of this shot:|Video format:|Leave these story objects|It is a real place|Match the exact|The attached place photo|No concert audience|People watching|Lighting:|Color palette:|Mood:|Preserve the same world|Approved outfit for this performer|Wardrobe notes:|Approved band outfits|Approved objects and props:|Approved audience direction:|Exact description:|Do NOT copy|One clean organized|Clean organized board|Front and side product views|No performers|Wide establishing|Reverse wide|Master wide|Match the attached|Match the time|No audience|Audience only|Camera language:|Direction for this moment|STRICT NON-VOCAL|AUDIENCE SINGING|LipSync framing|ACTING SHOT|OPENING FRAME|REALISM:|LOCATION LOCK|WARDROBE LOCK|\\nDirector revision note:|\\nOVERRIDE PREVIOUS)|$)'
 
 function stripNamedClause(text: string, label: string): string {
   const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -260,6 +266,8 @@ export function stripConceptClausesForReferenceChange(
     out = stripNamedClause(out, 'Set and scenery')
     out = stripNamedClause(out, 'Lighting')
     out = stripNamedClause(out, 'Color palette')
+  } else if (isPlaceReferenceKey(changedKey)) {
+    out = stripNamedClause(out, 'Place of this shot')
   } else if (changedKey === 'audience') {
     out = stripNamedClause(out, 'Approved audience direction')
   } else if (changedKey === 'microphone') {

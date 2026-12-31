@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Loader2, RefreshCw, Send, Trash2, Undo2 } from 'lucide-react'
 import { conceptOutdated } from '../../../shared/atlasPreview/concept'
 import type { PreviewConceptIdea } from '../../../shared/atlasPreview/contracts'
+import { isFree } from '../../../shared/atlasPreview/presentations'
 import { composeVoiceAndText, type VoiceAudioMeta } from '../../../shared/voice/voiceInput'
 import { useVoiceConversation } from '../../hooks/useVoiceConversation'
 import { useVoiceRecorder } from '../../hooks/useVoiceRecorder'
@@ -12,21 +13,24 @@ import { VoiceConversationButton, VoiceConversationPanel } from '../voice/VoiceC
 import { Button } from './controls'
 import { conceptErrorText, type PreviewConceptState } from './usePreviewConcept'
 
-type TextKey = Exclude<keyof PreviewConceptIdea, 'moments' | 'objects'>
+type TextKey = Exclude<keyof PreviewConceptIdea, 'moments' | 'objects' | 'places'>
 const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`
 
 export const conceptStageText = { music: 'Ouvindo e analisando a música…', idea: 'Escrevendo a ideia do clipe…' }
 
-function ideaFields(concept: Pick<PreviewConceptState, 'config'>, singer: string): { key: TextKey; label: string; max: number }[] {
-  const { formation, withBand, audience } = concept.config
+function ideaFields(concept: Pick<PreviewConceptState, 'config'>, singer: string, hasPlaces: boolean): { key: TextKey; label: string; max: number }[] {
+  const { formation, withBand, audience, presentation } = concept.config
+  const free = isFree(presentation)
   return [
     { key: 'story', label: 'O que vai acontecer', max: 1500 },
+    ...(free ? [{ key: 'format' as const, label: 'Formato do clipe', max: 80 }] : []),
     { key: 'mood', label: 'Sentimento e energia', max: 500 },
     { key: 'wardrobeSinger', label: `Roupa · ${singer}`, max: 1000 },
     ...(formation === 'duo' ? [{ key: 'wardrobeSecond' as const, label: 'Roupa · segundo cantor', max: 1000 }] : []),
     ...(withBand ? [{ key: 'wardrobeBand' as const, label: 'Roupa · banda', max: 1800 }] : []),
-    { key: 'scenery', label: 'Cenário', max: 900 },
-    { key: 'props', label: 'Microfone e objetos de cena', max: 500 },
+    // Com lugares próprios, o que vale é o texto de cada um.
+    ...(free && hasPlaces ? [] : [{ key: 'scenery' as const, label: 'Cenário', max: 900 }]),
+    { key: 'props', label: free ? 'Objetos de cena' : 'Microfone e objetos de cena', max: 500 },
     { key: 'lighting', label: 'Luz', max: 500 },
     { key: 'palette', label: 'Cores', max: 300 },
     { key: 'camera', label: 'Jeito de filmar', max: 600 },
@@ -86,6 +90,25 @@ function IdeaMoments({ concept, idea, locked }: { concept: PreviewConceptState; 
   )
 }
 
+function IdeaPlaces({ concept, idea, locked }: { concept: PreviewConceptState; idea: PreviewConceptIdea; locked: boolean }) {
+  const places = idea.places ?? []
+  if (!places.length || !isFree(concept.config.presentation)) return null
+  return (
+    <section className="ap-idea-moments" aria-label="Lugares do clipe">
+      <h3>{places.length > 1 ? 'Lugares do clipe' : 'Lugar do clipe'}</h3>
+      <div className="ap-idea-facts">
+        {places.map((place, i) => (
+          <div key={place.name}>
+            <EditableText short={false} label={place.name} value={place.look} max={500} locked={locked} onChange={(look) => concept.changeIdea({ places: places.map((old, n) => (n === i ? { ...old, look } : old)) })} />
+            {places.length > 1 && <button type="button" className="ap-link" disabled={locked} aria-label={`Remover lugar: ${place.name}`} onClick={() => concept.changeIdea({ places: places.filter((_, n) => n !== i) })}><Trash2 size={13} /> Remover</button>}
+          </div>
+        ))}
+      </div>
+      <p className="ap-hint">Cada lugar ganha uma imagem no Visual, para sair igual em todas as cenas. Para trocar um deles, peça na conversa.</p>
+    </section>
+  )
+}
+
 function IdeaObjects({ concept, idea, locked }: { concept: PreviewConceptState; idea: PreviewConceptIdea; locked: boolean }) {
   const objects = idea.objects ?? []
   if (!objects.length) return null
@@ -105,7 +128,7 @@ function IdeaObjects({ concept, idea, locked }: { concept: PreviewConceptState; 
   )
 }
 
-const MAIN_TEXTS: readonly TextKey[] = ['wardrobeSinger', 'scenery', 'lighting', 'camera']
+const MAIN_TEXTS: readonly TextKey[] = ['format', 'wardrobeSinger', 'scenery', 'lighting', 'camera']
 
 export function ConceptPanel({ concept, singer, disabled, aiPicker }: { concept: PreviewConceptState; singer: string; disabled: boolean; aiPicker?: ReactNode }) {
   const { idea, stage } = concept
@@ -116,9 +139,9 @@ export function ConceptPanel({ concept, singer, disabled, aiPicker }: { concept:
 
   const outdated = conceptOutdated(concept.ideaConfig, concept.config)
   const askSafely = (text?: string) => void concept.ask(text).catch((e) => concept.setError(conceptErrorText(e)))
-  const fields = ideaFields(concept, singer)
+  const fields = ideaFields(concept, singer, Boolean(idea.places?.length))
   const [story, ...others] = fields
-  const text = (f: (typeof fields)[number]) => <EditableText key={f.key} short={!showAll && f.key !== 'story'} label={f.label} value={idea[f.key]} max={f.max} locked={locked} onChange={(value) => concept.changeIdea({ [f.key]: value })} />
+  const text = (f: (typeof fields)[number]) => <EditableText key={f.key} short={!showAll && f.key !== 'story'} label={f.label} value={idea[f.key] ?? ''} max={f.max} locked={locked} onChange={(value) => concept.changeIdea({ [f.key]: value })} />
 
   return (
     <section className="ap-idea" aria-label="Ideia do clipe">
@@ -140,6 +163,7 @@ export function ConceptPanel({ concept, singer, disabled, aiPicker }: { concept:
         <button type="button" className="ap-link" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
           {showAll ? 'Mostrar só o resumo' : `Ler tudo, com ${others.filter((f) => !MAIN_TEXTS.includes(f.key)).map((f) => f.label.replace(/^Roupa · /, 'roupa da ').replace('roupa da segundo', 'roupa do segundo').toLowerCase()).join(', ')}`}
         </button>
+        <IdeaPlaces concept={concept} idea={idea} locked={locked} />
         <IdeaObjects concept={concept} idea={idea} locked={locked} />
         <IdeaMoments concept={concept} idea={idea} locked={locked} />
         {concept.basis.length > 0 && <p className="ap-hint">Base da ideia: {concept.basis.join(', ')}{concept.provider ? ` · ${concept.provider}` : ''}</p>}
@@ -290,7 +314,8 @@ export function ApprovedConcept({
         )}
       </div>
       <dl>
-        {ideaFields({ config }, singer).filter((f) => idea[f.key]).map((f) => <div key={f.key} className={f.key === 'story' ? 'ap-idea-wide' : undefined}><dt>{f.label}</dt><dd>{idea[f.key]}</dd></div>)}
+        {ideaFields({ config }, singer, Boolean(idea.places?.length)).filter((f) => idea[f.key]).map((f) => <div key={f.key} className={f.key === 'story' ? 'ap-idea-wide' : undefined}><dt>{f.label}</dt><dd>{idea[f.key]}</dd></div>)}
+        {isFree(config.presentation) && idea.places?.map((place) => place.look && <div key={place.name}><dt>Lugar · {place.name}</dt><dd>{place.look}</dd></div>)}
         {idea.objects?.map((o) => <div key={o.name}><dt>Objeto · {o.name}</dt><dd>{o.look}</dd></div>)}
         {idea.moments.map((m, i) => <div key={i}><dt>{clock(m.start)} a {clock(m.end)}{m.title ? ` · ${m.title}` : ''}</dt><dd>{m.idea}</dd></div>)}
       </dl>

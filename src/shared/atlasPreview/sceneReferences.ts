@@ -6,6 +6,7 @@ import {
   supersededReferenceIds,
 } from './referenceConsistency'
 import { isObjectReferenceKey } from './storyObjects'
+import { isPlaceReferenceKey } from './storyPlaces'
 
 export interface SelectablePreviewReference {
   id: string
@@ -18,7 +19,7 @@ export interface SelectablePreviewReference {
 }
 
 const isCrowdRef = (ref: Pick<PreviewReference, 'role' | 'name'>, key?: string) =>
-  key === 'audience' || (ref.role === 'stage' && /plateia|audience/i.test(ref.name))
+  key === 'audience' || (ref.role === 'stage' && key !== 'stage' && !isPlaceReferenceKey(key ?? '') && /plateia|audience/i.test(ref.name))
 
 function referenceKindLabel(role: PreviewReference['role'], name: string, key?: string): string {
   if (isCrowdRef({ role, name }, key)) return 'Plateia'
