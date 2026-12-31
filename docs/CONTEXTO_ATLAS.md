@@ -8,6 +8,8 @@
 
 - **Seedance Director removido (26/12/2026, desenvolvimento local):** tela, rota `/seedance`, canais `seedance:*`, serviço e regra de mídia saíram do código. As notas de versão abaixo que o citam são históricas. As produções já gravadas (`<pasta da música>/Seedance/` e `%userData%/seedance-director/`) não são apagadas. O Editor continua sincronizando vídeos feitos no Seedance fora do Atlas.
 
+- **Candidata 2.0.190 (31/12/2026):** construída sobre a base oficial 2.0.189 (`bbb41b12`). No **Atlas Preview**, "IA escolhe" cria um formato livre com até quatro lugares (`storyPlaces.ts`; detalhes em "Tipo de clipe do Atlas Preview"). Publicação condicionada à validação Windows e aos artefatos do atualizador.
+
 - **Candidata 2.0.189 (31/12/2026):** construída sobre a base oficial 2.0.188 (`29f887fc`). Reúne **autonomia total da IA do Editor**, **cada vídeo único** e **marca d’água automática** (detalhes na seção 2). O que gasta dinheiro continua bloqueado. Publicação condicionada à validação Windows e aos artefatos do atualizador.
 
 - **Candidata 2.0.188 (30/12/2026):** construída sobre a base oficial 2.0.187 (`21a94bda`). No **Pacote de lançamento**, thumbs sem molde repetido: repertório de 18 composições (`thumbnailModels.ts`), memória de receitas entre todos os canais, montagens com mais de um quadro, proteção do artista e do objeto, e correção que refaz a letra antes de gastar outra foto (`thumbnailEngine.ts`, `thumbnailType.ts`, `thumbnailDirector.ts`, `thumbnailComposer.ts`, `thumbnailRun.ts`). Detalhes na seção do Pacote de lançamento. Publicação condicionada à validação Windows e aos artefatos do atualizador.
