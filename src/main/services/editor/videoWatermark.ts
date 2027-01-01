@@ -1,4 +1,4 @@
-/** Marca d'água própria de cada vídeo: desenho novo por montagem, com o artista e o nome da música. */
+/** Marca d'água de cada vídeo: o logotipo do artista com o nome da música. */
 import path from 'node:path'
 import { getUserDataPath } from '../../paths'
 import { channelRepository } from '../../repositories/channelRepository'
@@ -6,28 +6,36 @@ import { editorRepository } from '../../repositories/editorRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import type { EditorAsset, EditorProject, EditorTimeline, EditorWatermark, EditorWatermarkCorner } from '../../../shared/editor/types'
 import { isPlaceholderClip } from '../../../shared/editor/timelineOps'
-import { pickWatermarkDesign, watermarkDesignKey, type WatermarkDesign } from '../../../shared/editor/watermarkDesign'
-import { ensureArtistSignatureWatermarkAsset } from './artistWatermarkGenerator'
+import {
+  pickWatermarkDesign, watermarkDesignKey, watermarkScaleFor, watermarkSongTitle, type WatermarkDesign, type WatermarkLayout,
+} from '../../../shared/editor/watermarkDesign'
+import { previewMusicProjectIdForEditor, previewOriginForEditor } from '../atlasPreview/previewEditorLink'
+import { findArtistLogoFolder, usableArtistLogos } from './artistLogoLibrary'
+import { ensureArtistSignatureWatermarkAsset, isLegacyGeneratedWatermark } from './artistWatermarkGenerator'
 import { readEditorSetting, saveEditorSetting } from './editorAppSettings'
 
-const DESIGNS_KEY = 'editor_watermark_designs:v1'
+const DESIGNS_KEY = 'editor_watermark_designs:v2'
 const MAX_REMEMBERED = 300
+export const WATERMARK_FOLDER_PREFIX = 'editor_watermark_folder:v1:'
 
-/** Desenho deste vídeo. Fica registrado para o próximo vídeo não repetir. */
-export function reserveWatermarkDesign(projectId: string, choice: Partial<WatermarkDesign> = {}): WatermarkDesign {
-  let used: Array<{ projectId: string; design: WatermarkDesign }> = []
+interface RememberedDesign { projectId: string; artist: string; design: WatermarkDesign }
+
+/** Desenho deste vídeo. Fica registrado para os próximos do mesmo artista alternarem entre os logotipos dele. */
+function reserveDesign(projectId: string, artist: string, logos: readonly string[], layout?: WatermarkLayout): WatermarkDesign {
+  let used: RememberedDesign[] = []
   try {
-    const parsed = JSON.parse(readEditorSetting(DESIGNS_KEY) ?? '[]') as typeof used
+    const parsed = JSON.parse(readEditorSetting(DESIGNS_KEY) ?? '[]') as RememberedDesign[]
     if (Array.isArray(parsed)) used = parsed.filter((item) => item?.projectId && item.design?.layout)
   } catch {
     /* sem histórico legível: o desenho ainda varia pela semente do vídeo */
   }
-  const mine = used.find((item) => item.projectId === projectId)
-  if (mine && !choice.layout && !choice.typeface && !choice.accent) return mine.design
+  const mine = used.find((item) => item.projectId === projectId && item.artist === artist)?.design
+  const stillValid = mine && (mine.layout === 'logo' ? logos.includes(mine.logo ?? '') : logos.length === 0)
+  if (mine && stillValid && !layout) return mine
   const others = used.filter((item) => item.projectId !== projectId)
-  const design = pickWatermarkDesign(projectId, others.map((item) => watermarkDesignKey(item.design)), choice)
+  const design = pickWatermarkDesign(projectId, others.filter((item) => item.artist === artist).map((item) => watermarkDesignKey(item.design)), logos, { layout })
   try {
-    saveEditorSetting(DESIGNS_KEY, JSON.stringify([...others, { projectId, design }].slice(-MAX_REMEMBERED)))
+    saveEditorSetting(DESIGNS_KEY, JSON.stringify([...others, { projectId, artist, design }].slice(-MAX_REMEMBERED)))
   } catch {
     /* melhor esforço */
   }
@@ -40,44 +48,90 @@ export function hasVideoOnTimeline(timeline: EditorTimeline): boolean {
   return timeline.clips.some((c) => c.role === 'media' && videoTracks.has(c.trackId) && !isPlaceholderClip(c))
 }
 
+const linkedMusic = (project: EditorProject) => {
+  const id = project.musicProjectId ?? previewMusicProjectIdForEditor(project.id)
+  const music = id ? projectRepository.get(id) : null
+  return music && (project.musicProjectId || !project.channelId || !music.channelId || music.channelId === project.channelId) ? music : null
+}
+
 export function watermarkLabels(project: EditorProject): { artistName: string; songTitle: string | null } {
-  const music = project.musicProjectId ? projectRepository.get(project.musicProjectId) : null
+  const music = linkedMusic(project)
   const channelId = music?.channelId ?? project.channelId
   const artist = (channelId ? channelRepository.get(channelId)?.name : null)?.trim() || project.channelName?.trim() || ''
-  const song = (music?.name ?? project.name).trim()
-  if (!artist) return { artistName: song, songTitle: null }
+  const song = watermarkSongTitle(music?.name) ?? watermarkSongTitle(previewOriginForEditor(project.id)?.name) ?? watermarkSongTitle(project.name)
+  if (!artist) return { artistName: song ?? '', songTitle: null }
   return { artistName: artist, songTitle: song && song.toLowerCase() !== artist.toLowerCase() ? song : null }
 }
 
-const scaleFor = (timeline: EditorTimeline) => (timeline.aspect === '9:16' ? 0.42 : timeline.aspect === '1:1' ? 0.3 : 0.19)
+/** Logotipos do artista: os da pasta cadastrada no Editor ou, sem cadastro, os da pasta de marcas dentro da pasta dele. */
+export function artistLogosFor(project: EditorProject) {
+  const channelId = linkedMusic(project)?.channelId ?? project.channelId
+  if (!channelId) return usableArtistLogos(null)
+  return usableArtistLogos(readEditorSetting(WATERMARK_FOLDER_PREFIX + channelId) ?? findArtistLogoFolder(channelRepository.get(channelId)?.folderPath))
+}
 
 export async function buildVideoWatermark(project: EditorProject, input: {
-  choice?: Partial<WatermarkDesign>
+  /** Sem escolha, o logotipo do artista; sem logotipo, uma composição de letra. */
+  layout?: WatermarkLayout
   artistName?: string
   /** `null` deixa só o artista; ausente usa o nome da música. */
   songTitle?: string | null
   corner?: EditorWatermarkCorner
   scale?: number
   opacity?: number
+  outputDir?: string
 } = {}): Promise<{ asset: EditorAsset; watermark: EditorWatermark; design: WatermarkDesign }> {
   const labels = watermarkLabels(project)
-  const design = reserveWatermarkDesign(project.id, input.choice)
+  const artistName = input.artistName?.trim() || labels.artistName
+  const logos = await artistLogosFor(project)
+  const design = reserveDesign(project.id, artistName.toLowerCase(), logos.map(({ file }) => path.basename(file)), input.layout)
   const built = await ensureArtistSignatureWatermarkAsset({
     editorProjectId: project.id,
-    artistName: input.artistName?.trim() || labels.artistName,
-    subtitle: input.songTitle === undefined ? labels.songTitle : input.songTitle,
+    artistName,
+    subtitle: input.songTitle === undefined ? labels.songTitle : watermarkSongTitle(input.songTitle),
     design,
-    outputDir: path.join(getUserDataPath(), 'editor-watermarks', project.id.replace(/[^a-zA-Z0-9_-]/g, '_')),
+    logo: logos.find(({ file }) => path.basename(file) === design.logo) ?? null,
+    outputDir: input.outputDir ?? path.join(getUserDataPath(), 'editor-watermarks', project.id.replace(/[^a-zA-Z0-9_-]/g, '_')),
     corner: input.corner ?? 'top-right',
-    scale: input.scale ?? scaleFor(project.timeline),
-    opacity: input.opacity ?? 0.88,
-    margin: 0.03,
+    opacity: input.opacity ?? 0.9,
+    margin: 0.035,
   })
-  return { asset: built.asset, watermark: built.watermark, design }
+  const scale = input.scale ?? watermarkScaleFor(project.timeline.aspect, built.generated.width / built.generated.height)
+  return { asset: built.asset, watermark: { ...built.watermark, scale }, design }
+}
+
+/** Marca automática antiga (iniciais em caixinha, nome interno do projeto) que ainda está nesta montagem. */
+export function legacyWatermark(project: EditorProject): EditorWatermark | null {
+  if (!project.timeline.watermarks.length) return null
+  const old = new Set(editorRepository.listAssets(project.id).filter((a) => isLegacyGeneratedWatermark(a.sourcePath)).map((a) => a.id))
+  return project.timeline.watermarks.find((w) => old.has(w.assetId)) ?? null
+}
+
+/** Troca a marca antiga pela nova no mesmo lugar, com ponto de retorno e sem marcar a montagem como editada à mão. */
+export async function renewLegacyWatermark(project: EditorProject): Promise<EditorProject> {
+  const old = legacyWatermark(project)
+  if (!old) return project
+  const built = await buildVideoWatermark(project, { corner: old.corner })
+  const latest = editorRepository.getProject(project.id)
+  // Sem o desenho novo (navegador indisponível), a marca de emergência não substitui nada.
+  if (!latest?.timeline.watermarks.some((w) => w.assetId === old.assetId) || isLegacyGeneratedWatermark(built.asset.sourcePath)) return latest ?? project
+  editorRepository.saveTimelineSnapshot({
+    projectId: project.id, version: latest.timelineVersion ?? 1, timeline: latest.timeline,
+    label: 'Antes da nova marca d’água', requestId: `renew-watermark:${old.assetId}`, actor: 'agent',
+  })
+  const { scale, margin } = built.watermark
+  const renew = (timeline: EditorTimeline): EditorTimeline => ({
+    ...timeline, watermarks: timeline.watermarks.map((w) => (w.assetId === old.assetId ? { ...w, assetId: built.asset.id, scale, margin } : w)),
+  })
+  freshMarks.set(project.id, { watermark: { ...old, assetId: built.asset.id, scale, margin }, replaced: old.assetId, at: Date.now() })
+  const original = editorRepository.getAiOriginalTimeline(project.id)
+  if (!original) return editorRepository.updateProject(project.id, { timeline: renew(latest.timeline), expectedVersion: latest.timelineVersion }) ?? latest
+  editorRepository.commitProgressiveTimeline(project.id, renew(latest.timeline), renew(original), { preserveManualEditsFlag: true })
+  return editorRepository.getProject(project.id) ?? latest
 }
 
 const STALE_SAVE_MS = 5_000
-const freshMarks = new Map<string, { watermark: EditorWatermark; at: number }>()
+const freshMarks = new Map<string, { watermark: EditorWatermark; replaced?: string; at: number }>()
 
 /** Um salvamento que já estava a caminho quando a marca nasceu não a conhece; sem isto ele a apagaria de vez. */
 export function keepFreshAutomaticWatermark(projectId: string, timeline: EditorTimeline): EditorTimeline {
@@ -87,7 +141,10 @@ export function keepFreshAutomaticWatermark(projectId: string, timeline: EditorT
     freshMarks.delete(projectId)
     return timeline
   }
-  return timeline.watermarks?.length ? timeline : { ...timeline, watermarks: [fresh.watermark] }
+  if (!timeline.watermarks?.length) return { ...timeline, watermarks: [fresh.watermark] }
+  if (!timeline.watermarks.some((w) => w.assetId === fresh.replaced)) return timeline
+  const { assetId, scale, margin } = fresh.watermark
+  return { ...timeline, watermarks: timeline.watermarks.map((w) => (w.assetId === fresh.replaced ? { ...w, assetId, scale, margin } : w)) }
 }
 
 /** Grava sem marcar a montagem da IA como editada à mão. */

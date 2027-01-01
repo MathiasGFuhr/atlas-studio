@@ -35,9 +35,8 @@ import {
 } from '../../../shared/editor/types'
 import {
   attachDefaultArtistWatermarkIfAbsent,
-  ensureArtistSignatureWatermarkAsset,
 } from '../editor/artistWatermarkGenerator'
-import { reserveWatermarkDesign } from '../editor/videoWatermark'
+import { buildVideoWatermark } from '../editor/videoWatermark'
 import {
   attachClosingCreditsOverlayClip,
   buildDefaultFinalMessage,
@@ -1489,16 +1488,10 @@ export class ProgressiveEditorAssemblyService {
 
     try {
       const wmOutDir = path.join(ctx.rootDir, '08_Editor', 'watermarks')
-      const wmRes = await ensureArtistSignatureWatermarkAsset({
-        editorProjectId,
+      const wmRes = await buildVideoWatermark(edProject, {
         artistName,
-        subtitle: ctx.projectName?.trim() || null,
-        design: reserveWatermarkDesign(editorProjectId),
+        songTitle: ctx.projectName?.trim() || null,
         outputDir: wmOutDir,
-        corner: 'top-right',
-        scale: 0.19,
-        opacity: 0.84,
-        margin: 0.03,
       })
       const fresh = editorRepository.getProject(editorProjectId)
       if (!fresh || fresh.timeline.watermarks.length > 0) return

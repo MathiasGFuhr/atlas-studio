@@ -1,6 +1,5 @@
 import { logger } from '../logging/logger'
-import { ensureArtistSignatureWatermarkAsset } from '../editor/artistWatermarkGenerator'
-import { reserveWatermarkDesign } from '../editor/videoWatermark'
+import { buildVideoWatermark } from '../editor/videoWatermark'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -2316,16 +2315,10 @@ export class AtlasToolsExecutor {
     let watermarkAsset: typeof masterAudioAsset
     let watermarkSpec: EditorWatermark
     try {
-      const wmBuilt = await ensureArtistSignatureWatermarkAsset({
-        editorProjectId: editorProject.id,
+      const wmBuilt = await buildVideoWatermark(editorProject, {
         artistName: input.watermarkLabel,
-        subtitle: project.name?.trim() || null,
-        design: reserveWatermarkDesign(editorProject.id),
+        songTitle: project.name?.trim() || null,
         outputDir: path.join(rootDir, '08_Editor', 'watermarks'),
-        corner: 'top-right',
-        scale: 0.165,
-        opacity: 0.84,
-        margin: 0.03,
       })
       watermarkAsset = wmBuilt.asset
       watermarkSpec = wmBuilt.watermark

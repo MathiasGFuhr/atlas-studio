@@ -42,7 +42,7 @@ const TOOL_USES: ReadonlyArray<{ tools: string[]; text: string }> = [
   { tools: ['interpolate_video', 'upscale_media'], text: 'Câmera lenta fluida e nitidez (`interpolate_video`, `upscale_media`): para planos sem canto. Se faltar um componente local, siga por outro caminho e diga qual faltou.' },
   { tools: ['atlas_flow_create'], text: 'Atlas Flow (`atlas_flow_create`, zero crédito): imagem ou plano que falta para a ideia funcionar.' },
   { tools: ['stock_acquire_and_import'], text: 'Bancos licenciados (`stock_search_media`, `stock_acquire_and_import`): detalhe, lugar ou textura real que o clipe não filmou.' },
-  { tools: ['create_video_watermark'], text: 'Marca d’água (`create_video_watermark`): todo vídeo tem a sua. O Atlas já criou uma quando o vídeo chegou; na edição do clipe inteiro, redesenhe com a cor e a letra da direção, sem perguntar. Se o usuário usa um logotipo próprio, mantenha o dele. Não cubra a marca com títulos.' },
+  { tools: ['create_video_watermark'], text: 'Marca d’água (`create_video_watermark`): o Atlas já criou a deste vídeo, com o logotipo do artista e o nome da música. Mantenha. Só refaça se o usuário pedir outra ou se o canto, o tamanho ou o nome da música estiverem errados. Não cubra a marca com títulos.' },
   { tools: ['timeline_apply_patch'], text: 'Timeline (`timeline_apply_patch`): corte, cor, efeitos, animações, transições, faixas, formato, marca d’água e áudio.' },
 ]
 

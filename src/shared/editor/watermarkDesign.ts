@@ -1,117 +1,132 @@
 /**
- * Desenho da marca d'água de cada vídeo: assinatura do artista com o nome da música.
+ * Desenho da marca d'água de cada vídeo: a marca do artista e, abaixo, o nome da música. Nada mais.
  *
- * Puro e determinístico: a mesma semente devolve o mesmo desenho. Fundo sempre transparente e
- * sombra só nas formas, para ler bem em palco escuro e em céu claro sem placa atrás.
+ * O logotipo do próprio artista tem preferência. Sem logotipo, o nome dele é composto com as fontes
+ * que acompanham o Atlas, em uma cor só: sem caixinha de iniciais, moldura ou cor de enfeite.
  */
-import type { EditorWatermarkCorner } from './types'
 import { pickFromPool } from './transitionVocabulary'
 
-export const VIDEO_WATERMARK_WIDTH = 1200
-export const VIDEO_WATERMARK_HEIGHT = 280
+/** Tela de desenho; o PNG final é recortado rente à marca. */
+export const VIDEO_WATERMARK_WIDTH = 1400
+export const VIDEO_WATERMARK_HEIGHT = 900
+/** Tom único da marca: branco levemente quente, que não estoura sobre palco nem some em céu claro. */
+export const WATERMARK_INK = '#F8F5EF'
 
-export const WATERMARK_LAYOUTS = ['editorial', 'monogram', 'frame', 'vinyl', 'underline', 'stacked', 'ticket'] as const
+/** Composições só de letra, para artista sem logotipo. */
+export const WATERMARK_LETTERINGS = ['cinema', 'serif', 'poster', 'masthead'] as const
+export const WATERMARK_LAYOUTS = ['logo', ...WATERMARK_LETTERINGS] as const
 export type WatermarkLayout = (typeof WATERMARK_LAYOUTS)[number]
-
-/** Famílias presentes no Windows, com alternativa de mesmo desenho. */
-export const WATERMARK_TYPEFACES = {
-  classic: { name: "Georgia, 'Times New Roman', serif", detail: "'Segoe UI', Arial, sans-serif", weight: 400, tracking: 0.12, upper: true },
-  italic: { name: "'Palatino Linotype', 'Book Antiqua', Georgia, serif", detail: "'Palatino Linotype', Georgia, serif", weight: 400, tracking: 0.01, upper: false },
-  modern: { name: "'Segoe UI Light', 'Segoe UI', Arial, sans-serif", detail: "'Segoe UI', Arial, sans-serif", weight: 300, tracking: 0.26, upper: true },
-  poster: { name: "Impact, 'Arial Narrow', sans-serif", detail: "Bahnschrift, 'Segoe UI', sans-serif", weight: 400, tracking: 0.05, upper: true },
-  humanist: { name: "Constantia, Cambria, Georgia, serif", detail: "Candara, 'Segoe UI', sans-serif", weight: 700, tracking: 0.02, upper: false },
-  technical: { name: "Bahnschrift, 'Segoe UI Semibold', sans-serif", detail: "Consolas, 'Courier New', monospace", weight: 600, tracking: 0.1, upper: true },
-} as const
-export type WatermarkTypeface = keyof typeof WATERMARK_TYPEFACES
-export const WATERMARK_TYPEFACE_IDS = Object.keys(WATERMARK_TYPEFACES) as WatermarkTypeface[]
-
-const ACCENTS = ['#E8C88A', '#F2A65A', '#E7705C', '#D98CA4', '#B9A2E0', '#8FB4E8', '#7FC8C2', '#9CC58B', '#D9D2C3', '#F0D35B'] as const
 
 export interface WatermarkDesign {
   layout: WatermarkLayout
-  typeface: WatermarkTypeface
-  /** Cor de detalhe em #RRGGBB. */
-  accent: string
+  /** Nome do arquivo do logotipo na pasta do artista, só em `logo`. */
+  logo?: string
 }
 
-export const watermarkDesignKey = (d: WatermarkDesign) => `${d.layout}-${d.typeface}-${d.accent.replace('#', '').toLowerCase()}`
+export const watermarkDesignKey = (d: WatermarkDesign) => (d.layout === 'logo' ? `logo:${d.logo ?? ''}` : d.layout)
 
-/** Desenho próprio do vídeo: nunca um já usado e, enquanto houver opção, nem o layout dos últimos vídeos. */
-export function pickWatermarkDesign(seed: string, usedKeys: readonly string[] = [], choice: Partial<WatermarkDesign> = {}): WatermarkDesign {
-  const accent = /^#[0-9a-f]{6}$/i.test(choice.accent ?? '') ? choice.accent! : null
-  const all = (choice.layout ? [choice.layout] : WATERMARK_LAYOUTS).flatMap((layout) =>
-    (choice.typeface ? [choice.typeface] : WATERMARK_TYPEFACE_IDS).flatMap((typeface) =>
-      (accent ? [accent] : ACCENTS).map((color) => ({ layout, typeface, accent: color }))))
-  const byKey = new Map(all.map((d) => [watermarkDesignKey(d), d]))
-  const recentLayouts = new Set(usedKeys.slice(-4).map((key) => key.split('-')[0]))
-  const unused = [...byKey.keys()].filter((key) => !usedKeys.includes(key))
-  const fresh = unused.filter((key) => !recentLayouts.has(key.split('-')[0]!))
-  const pool = fresh.length ? fresh : unused.length ? unused : [...byKey.keys()]
-  return byKey.get(pickFromPool(pool, seed, 1)[0]!)!
+/**
+ * Desenho deste vídeo. Com logotipos, usa um deles; senão, uma composição de letra.
+ * `usedKeys` são os desenhos dos outros vídeos do mesmo artista, do mais antigo ao mais novo: os menos usados vêm antes.
+ */
+export function pickWatermarkDesign(
+  seed: string, usedKeys: readonly string[] = [], logos: readonly string[] = [], choice: { layout?: WatermarkLayout } = {},
+): WatermarkDesign {
+  const wantsLogo = logos.length > 0 && (!choice.layout || choice.layout === 'logo')
+  const lettering = choice.layout && choice.layout !== 'logo' ? [choice.layout] : WATERMARK_LETTERINGS
+  const all: WatermarkDesign[] = wantsLogo ? logos.map((logo) => ({ layout: 'logo', logo })) : lettering.map((layout) => ({ layout }))
+  const count = (d: WatermarkDesign) => usedKeys.filter((key) => key === watermarkDesignKey(d)).length
+  const least = Math.min(...all.map(count))
+  const pool = all.filter((d) => count(d) === least)
+  const key = pickFromPool(pool.map(watermarkDesignKey), seed, 1)[0]!
+  return pool.find((d) => watermarkDesignKey(d) === key)!
+}
+
+/**
+ * Só o nome da música. Montagens do Atlas Preview e do AI Studio guardam no nome a origem, um código e a
+ * versão ("Atlas Preview · Look Who Made It · d4cb7827 R53 V1"); nada disso pode aparecer no vídeo.
+ */
+export function watermarkSongTitle(raw: string | null | undefined): string | null {
+  const internal = /^(atlas preview|atlas flow|ai studio|lançamento|montagem progressiva|ai studio revisão|(?=[a-f]*\d)[0-9a-f]{6,8}|(?:[0-9a-f]{6,8}\s+)?r\d+\s*v\d+|v\d+)$/i
+  const parts = (raw ?? '').replace(/\s+/g, ' ').split('·').map((part) => part.trim()).filter((part) => part && !internal.test(part))
+  const unique = parts.filter((part, i) => parts.findIndex((other) => other.toLowerCase() === part.toLowerCase()) === i)
+  return unique.join(' · ').slice(0, 80).trim() || null
+}
+
+/** Mesmo peso visual para assinatura comprida e logotipo mais quadrado, em fração da largura do quadro. */
+export function watermarkScaleFor(frameAspect: string, markAspect: number): number {
+  const base = frameAspect === '9:16' ? 0.235 : frameAspect === '1:1' ? 0.165 : 0.112
+  const limit = frameAspect === '9:16' ? 0.45 : frameAspect === '1:1' ? 0.32 : 0.215
+  return Math.round(Math.min(limit, Math.max(base, base * Math.sqrt(Math.max(0.5, markAspect)))) * 1000) / 1000
 }
 
 const esc = (raw: string) => raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 const tidy = (raw: string, max: number) => raw.replace(/\s+/g, ' ').trim().slice(0, max).trim()
+const CONNECTORS = /^(de|da|do|das|dos|e|of|the|and)$/i
 
+/** Duas linhas que fazem sentido lidas separadas: "Daniel / de Jesus", "Maggie / Holloway". */
+export function splitArtistName(name: string): [string, string | null] {
+  const words = name.split(' ')
+  if (words.length < 2) return [name, null]
+  let cut = 1
+  while (cut < words.length - 1 && words.slice(0, cut).join(' ').length * 2 < name.length && !CONNECTORS.test(words[cut]!)) cut += 1
+  return [words.slice(0, cut).join(' '), words.slice(cut).join(' ')]
+}
+
+/** Usa as famílias "Mark Archivo" e "Mark Instrument", entregues pelo motor de desenho. */
 export function buildVideoWatermarkHtml(input: {
   artistName: string
-  initials: string
   /** Nome da música; vazio deixa só o artista. */
   songTitle?: string | null
   design: WatermarkDesign
-  corner?: EditorWatermarkCorner
+  /** Logotipo já recortado, em `data:`. Sem ele, `logo` vira composição de letra. */
+  logoUrl?: string | null
 }): string {
-  const { design } = input
-  const type = WATERMARK_TYPEFACES[design.typeface]
   const artist = tidy(input.artistName, 48) || 'Atlas Studio'
-  const song = tidy(input.songTitle ?? '', 40)
-  const name = esc(type.upper ? artist.toUpperCase() : artist)
-  const detail = song ? `<div class="song">${esc(song)}</div>` : ''
-  const initials = esc(input.initials.slice(0, 2))
-  const corner = input.corner ?? 'top-right'
-  const side = corner.endsWith('left') ? 'flex-start' : corner === 'center' ? 'center' : 'flex-end'
-  const textAlign = side === 'flex-start' ? 'left' : side === 'center' ? 'center' : 'right'
-  const a = design.accent
+  const song = tidy(input.songTitle ?? '', 80)
+  const layout = input.design.layout === 'logo' && !input.logoUrl ? 'serif' : input.design.layout
+  const [first, rest] = splitArtistName(artist)
 
-  const words = (extra = '') => `<div class="words ${extra}"><div class="name">${name}</div>${detail}</div>`
-  const mark = (inner: string) => `<svg class="mark" viewBox="0 0 120 120" aria-hidden="true">${inner}</svg>`
-  const letters = (size: number, y: number) =>
-    `<text x="60" y="${y}" text-anchor="middle" font-family="${esc(type.name)}" font-size="${size}" font-weight="${type.weight}" fill="#FBF7EF">${initials}</text>`
-
-  const body: Record<WatermarkLayout, string> = {
-    editorial: `<div class="words"><div class="name">${name}</div><div class="rule"></div>${detail}</div>`,
-    monogram: `${mark(`<path d="M60 6 L114 60 L60 114 L6 60 Z" fill="none" stroke="${a}" stroke-width="3"/>${letters(40, 74)}`)}${words('left')}`,
-    frame: `<div class="brackets"><i class="tl"></i><i class="br"></i>${words('center')}</div>`,
-    vinyl: `${mark(`<g fill="none" stroke="#FBF7EF" stroke-width="2.4"><circle cx="60" cy="60" r="53"/><path d="M60 17a43 43 0 0 1 43 43M60 103a43 43 0 0 1-43-43" stroke-opacity=".75"/><path d="M60 28a32 32 0 0 1 32 32M60 92a32 32 0 0 1-32-32" stroke-opacity=".55"/></g><circle cx="60" cy="60" r="15" fill="${a}"/><circle cx="60" cy="60" r="3.5" fill="#1B1714"/>`)}${words('left')}`,
-    underline: `<div class="words"><div class="name">${name}</div><svg class="stroke" viewBox="0 0 600 26" preserveAspectRatio="none" aria-hidden="true"><path d="M4 17C120 4 268 5 372 12S540 21 596 7" fill="none" stroke="${a}" stroke-width="5" stroke-linecap="round"/></svg>${detail}</div>`,
-    stacked: `<div class="initials">${initials}</div><div class="bar"></div>${words('left')}`,
-    ticket: `${words()}${mark(`<rect x="8" y="8" width="104" height="104" rx="4" fill="none" stroke="#FBF7EF" stroke-width="3"/><path d="M8 88H112" stroke="${a}" stroke-width="4"/>${letters(46, 70)}`)}`,
+  // `data-fit`: a linha é ampliada ou reduzida até ocupar essa largura.
+  const mark: Record<WatermarkLayout, string> = {
+    logo: `<img class="logo" src="${esc(input.logoUrl ?? '')}" alt="" />`,
+    cinema: `<div class="line cinema" data-fit="1000" data-max="92">${esc(artist.toUpperCase())}</div>`,
+    serif: `<div class="line serif" data-fit="1000" data-max="190">${esc(artist)}</div>`,
+    poster: `<div class="line poster" data-fit="1000" data-max="210">${esc(artist.toUpperCase())}</div>`,
+    masthead: rest
+      ? `<div class="line caps" data-fit="860" data-max="330">${esc(first.toUpperCase())}</div><div class="flank"><i></i><span>${esc(rest.toUpperCase())}</span><i></i></div>`
+      : `<div class="line caps" data-fit="980" data-max="240">${esc(first.toUpperCase())}</div>`,
   }
 
   return `<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8" /><style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:${VIDEO_WATERMARK_WIDTH}px;height:${VIDEO_WATERMARK_HEIGHT}px;background:transparent!important;overflow:hidden}
-body{display:flex;align-items:center;justify-content:${side};padding:0 20px;-webkit-font-smoothing:antialiased}
-.lockup{display:inline-flex;align-items:center;gap:30px;flex:0 0 auto;transform-origin:${textAlign} center;filter:drop-shadow(0 0 1.5px rgba(0,0,0,.85)) drop-shadow(0 2px 4px rgba(0,0,0,.6)) drop-shadow(0 4px 14px rgba(0,0,0,.35))}
-.words{display:flex;flex-direction:column;gap:12px;align-items:${side};text-align:${textAlign}}
-.words.left{align-items:flex-start;text-align:left}
-.words.center{align-items:center;text-align:center}
-.name{font-family:${type.name};font-size:74px;font-weight:${type.weight};letter-spacing:${type.tracking}em;margin-right:-${type.tracking}em;line-height:1.05;color:#FBF7EF;white-space:nowrap${design.typeface === 'italic' ? ';font-style:italic' : ''}}
-.song{font-family:${type.detail};font-size:34px;font-weight:600;letter-spacing:.04em;line-height:1.2;color:${a};white-space:nowrap}
-.mark{width:148px;height:148px;flex:0 0 148px}
-.rule{width:100%;height:3px;background:${a}}
-.stroke{width:100%;height:24px;margin:-8px 0 -4px}
-.initials{font-family:${type.name};font-size:150px;font-weight:${type.weight};line-height:.9;letter-spacing:-.04em;color:#FBF7EF}
-.bar{width:4px;height:138px;background:${a}}
-.brackets{position:relative;padding:34px 48px}
-.brackets i{position:absolute;width:46px;height:46px;border:4px solid ${a}}
-.brackets .tl{left:0;top:0;border-right:0;border-bottom:0}
-.brackets .br{right:0;bottom:0;border-left:0;border-top:0}
+body{display:flex;align-items:center;justify-content:center;color:${WATERMARK_INK};font-kerning:normal;text-rendering:geometricPrecision;-webkit-font-smoothing:antialiased}
+.lockup{display:flex;flex-direction:column;align-items:center;flex:0 0 auto;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5)) drop-shadow(0 3px 16px rgba(0,0,0,.38))}
+.logo{display:block;max-width:1000px;max-height:520px}
+.line{white-space:nowrap;line-height:1;width:max-content}
+.cinema{font-family:'Mark Archivo',sans-serif;font-weight:600;font-variation-settings:'wdth' 125;letter-spacing:.2em;margin-right:-.2em}
+.serif{font-family:'Mark Instrument',serif;letter-spacing:-.018em;line-height:.95}
+.poster{font-family:'Mark Archivo',sans-serif;font-weight:800;font-variation-settings:'wdth' 72;letter-spacing:-.005em;line-height:.8}
+.caps{font-family:'Mark Instrument',serif;letter-spacing:.015em;line-height:.8}
+.flank{display:flex;align-items:center;gap:30px;width:100%;margin-top:30px}
+.flank i{flex:1 1 0;height:3px;min-width:40px;background:currentColor;opacity:.85}
+.flank span{font-family:'Mark Instrument',serif;font-size:88px;line-height:1;letter-spacing:.3em;margin-right:-.3em;white-space:nowrap}
+.song{font-family:'Mark Archivo',sans-serif;font-weight:560;font-variation-settings:'wdth' 112;font-size:64px;line-height:1.24;letter-spacing:.015em;text-align:center;text-wrap:balance;margin-top:38px}
 </style></head>
-<body><div class="lockup">${body[design.layout]}</div>
+<body><div class="lockup"><div class="lockup-mark" style="display:flex;flex-direction:column;align-items:center">${mark[layout]}</div>${song ? `<div class="song">${esc(song)}</div>` : ''}</div>
 <script>
-(function(){var el=document.querySelector('.lockup');var k=Math.min(1130/el.scrollWidth,250/el.scrollHeight);el.style.transform='scale('+k+')';
-window.__atlasRenderReady=true;window.__atlasSeekTo=function(){};})();
+(function(){
+  function fit(){
+    var lines=document.querySelectorAll('[data-fit]');
+    for(var i=0;i<lines.length;i++){var l=lines[i];l.style.fontSize='100px';var w=l.getBoundingClientRect().width;
+      l.style.fontSize=Math.min(Number(l.dataset.max),100*Number(l.dataset.fit)/w)+'px'}
+    var song=document.querySelector('.song');if(!song)return;
+    song.style.maxWidth=Math.max(860,Math.min(1000,document.querySelector('.lockup-mark').getBoundingClientRect().width))+'px';
+  }
+  window.__ATLAS_SEEK__=fit;fit();
+  Promise.all(Array.from(document.fonts).map(function(f){return f.load()})).then(fit,fit);
+})();
 </script></body></html>`
 }

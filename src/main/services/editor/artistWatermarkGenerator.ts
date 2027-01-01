@@ -13,18 +13,28 @@ import {
   type EditorWatermarkCorner,
 } from '../../../shared/editor/types'
 import { createEditorId } from '../../../shared/editor/timelineOps'
-import { buildVideoWatermarkHtml, watermarkDesignKey, type WatermarkDesign } from '../../../shared/editor/watermarkDesign'
+import {
+  buildVideoWatermarkHtml, VIDEO_WATERMARK_HEIGHT, VIDEO_WATERMARK_WIDTH, watermarkDesignKey, type WatermarkDesign,
+} from '../../../shared/editor/watermarkDesign'
+import { renderLogoDataUrl, type ArtistLogo } from './artistLogoLibrary'
+import { trimTransparentPng, readPngSize, watermarkFonts } from './watermarkRaster'
 
 export const ARTIST_WATERMARK_WIDTH = 1200
 export const ARTIST_WATERMARK_HEIGHT = 280
 export const ARTIST_WATERMARK_STYLE_VERSION = 'v1'
+/** Marca com o logotipo do artista e o nome da música. */
+export const VIDEO_WATERMARK_STYLE_VERSION = 'v2'
+
+/** Desenhos automáticos antigos (iniciais em caixinha, nome interno do projeto): são refeitos sozinhos. */
+export const isLegacyGeneratedWatermark = (sourcePath: string) => /^artist-watermark-.+-v1-[0-9a-f]{10}\.png$/i.test(path.basename(sourcePath))
 
 export interface GenerateArtistWatermarkOptions {
   artistName: string
   subtitle?: string | null
   /** Desenho próprio do vídeo; `subtitle` passa a ser o nome da música. Sem ele, usa a assinatura clássica. */
   design?: WatermarkDesign
-  corner?: EditorWatermarkCorner
+  /** Logotipo do artista quando o desenho é `logo`. */
+  logo?: ArtistLogo | null
   outputDir: string
   /** Em testes Vitest usa fallback leve sem abrir Chromium, exceto quando explicitamente solicitado. */
   preferChromiumInTests?: boolean
@@ -322,29 +332,31 @@ export async function generateArtistSignatureWatermarkPng(
   const subtitle = options.subtitle === undefined ? 'OFICIAL' : options.subtitle
   const classic = buildArtistWatermarkHtml({ artistName, subtitle })
   const { artistLabel, initials } = classic
-  const corner = options.corner ?? 'top-right'
-  const html = options.design
-    ? buildVideoWatermarkHtml({ artistName: artistLabel, initials, songTitle: subtitle, design: options.design, corner })
-    : classic.html
+  const { design, logo } = options
+  const style = design ? VIDEO_WATERMARK_STYLE_VERSION : ARTIST_WATERMARK_STYLE_VERSION
+  const canvas = design
+    ? { width: VIDEO_WATERMARK_WIDTH, height: VIDEO_WATERMARK_HEIGHT }
+    : { width: ARTIST_WATERMARK_WIDTH, height: ARTIST_WATERMARK_HEIGHT }
 
   fs.mkdirSync(options.outputDir, { recursive: true })
   const slug = slugifyArtist(artistLabel)
   const hashSuffix = crypto
     .createHash('sha256')
-    .update(`${ARTIST_WATERMARK_STYLE_VERSION}|${artistLabel}|${subtitle ?? ''}${options.design ? `|${watermarkDesignKey(options.design)}|${corner}` : ''}`)
+    .update(`${style}|${artistLabel}|${subtitle ?? ''}${design ? `|${watermarkDesignKey(design)}` : ''}${logo ? `|${fs.statSync(logo.file).mtimeMs}` : ''}`)
     .digest('hex')
     .slice(0, 10)
   const destPath = path.resolve(
     options.outputDir,
-    `artist-watermark-${slug}-${ARTIST_WATERMARK_STYLE_VERSION}-${hashSuffix}.png`,
+    `artist-watermark-${slug}-${style}-${hashSuffix}.png`,
   )
+
+  const sizeOf = (file: string) => readPngSize(file) ?? { width: ARTIST_WATERMARK_WIDTH, height: ARTIST_WATERMARK_HEIGHT }
 
   if (fs.existsSync(destPath) && fs.statSync(destPath).size > 512) {
     const sha256 = crypto.createHash('sha256').update(fs.readFileSync(destPath)).digest('hex')
     return {
       filePath: destPath,
-      width: ARTIST_WATERMARK_WIDTH,
-      height: ARTIST_WATERMARK_HEIGHT,
+      ...sizeOf(destPath),
       artistName: artistLabel,
       initials,
       renderer: 'cached',
@@ -357,18 +369,24 @@ export async function generateArtistSignatureWatermarkPng(
 
   if (useChromium) {
     try {
+      const html = design
+        ? buildVideoWatermarkHtml({
+            artistName: artistLabel, songTitle: subtitle, design,
+            logoUrl: logo ? await renderLogoDataUrl(logo) : null,
+          })
+        : classic.html
       const artifact = await defaultMotionCompositionEngine.renderComposition(
         {
           compositionId: `wm_${slug}_${hashSuffix}`,
           engine: 'hyperframes_html',
           title: `Marca d'água · ${artistLabel}`,
-          width: ARTIST_WATERMARK_WIDTH,
-          height: ARTIST_WATERMARK_HEIGHT,
+          ...canvas,
           fps: 1,
           durationSec: 1,
           transparentBackground: true,
           outputFormat: 'png_sequence',
           htmlSource: html,
+          ...(design ? { fonts: watermarkFonts(options.runtimeHomeOverride) } : {}),
           parameters: {},
           version: 1,
           projectId: `watermark_${slug}`,
@@ -386,13 +404,13 @@ export async function generateArtistSignatureWatermarkPng(
           : path.join(artifact.outputPath, 'frame_00000.png')
       if (fs.existsSync(sourcePng) && fs.statSync(sourcePng).size > 512) {
         const tmpDest = `${destPath}.${process.pid}.${Date.now()}.tmp`
-        fs.copyFileSync(sourcePng, tmpDest)
+        if (design) await trimTransparentPng(sourcePng, tmpDest)
+        else fs.copyFileSync(sourcePng, tmpDest)
         fs.renameSync(tmpDest, destPath)
         const sha256 = crypto.createHash('sha256').update(fs.readFileSync(destPath)).digest('hex')
         return {
           filePath: destPath,
-          width: ARTIST_WATERMARK_WIDTH,
-          height: ARTIST_WATERMARK_HEIGHT,
+          ...sizeOf(destPath),
           artistName: artistLabel,
           initials,
           renderer: 'chromium_rgba',
@@ -407,16 +425,17 @@ export async function generateArtistSignatureWatermarkPng(
     }
   }
 
+  // Com o nome de versão antigo, a marca de emergência é refeita na próxima vez que o vídeo abrir.
+  const plainPath = destPath.replace(`-${style}-`, `-${ARTIST_WATERMARK_STYLE_VERSION}-`)
   await renderFallbackWatermarkViaFfmpeg({
     artistLabel,
     subtitleLabel: subtitle ?? '',
-    destPath,
+    destPath: plainPath,
   })
-  const sha256 = crypto.createHash('sha256').update(fs.readFileSync(destPath)).digest('hex')
+  const sha256 = crypto.createHash('sha256').update(fs.readFileSync(plainPath)).digest('hex')
   return {
-    filePath: destPath,
-    width: ARTIST_WATERMARK_WIDTH,
-    height: ARTIST_WATERMARK_HEIGHT,
+    filePath: plainPath,
+    ...sizeOf(plainPath),
     artistName: artistLabel,
     initials,
     renderer: 'ffmpeg_rgba',
@@ -433,6 +452,7 @@ export async function ensureArtistSignatureWatermarkAsset(input: {
   artistName: string
   subtitle?: string | null
   design?: WatermarkDesign
+  logo?: ArtistLogo | null
   outputDir: string
   corner?: EditorWatermarkCorner
   scale?: number
@@ -445,7 +465,7 @@ export async function ensureArtistSignatureWatermarkAsset(input: {
     artistName: input.artistName,
     subtitle: input.subtitle,
     design: input.design,
-    corner: input.corner,
+    logo: input.logo,
     outputDir: input.outputDir,
     preferChromiumInTests: input.preferChromiumInTests,
     runtimeHomeOverride: input.runtimeHomeOverride,

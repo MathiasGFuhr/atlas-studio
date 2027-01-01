@@ -8,13 +8,13 @@ import type { EditorProject } from '../../../shared/editor/types'
 import { makeWatermark, upsertWatermark } from '../../../shared/editor/timelineOps'
 import { importEditorMedia } from './editorMedia'
 import { readEditorSetting as setting, saveEditorSetting as save } from './editorAppSettings'
-import { buildVideoWatermark, hasVideoOnTimeline, saveAutomaticWatermark } from './videoWatermark'
+import { artistLogosFor, buildVideoWatermark, hasVideoOnTimeline, legacyWatermark, renewLegacyWatermark, saveAutomaticWatermark, WATERMARK_FOLDER_PREFIX as FOLDER_PREFIX } from './videoWatermark'
+import { logger } from '../logging/logger'
 import { previewMusicProjectIdForEditor } from '../atlasPreview/previewEditorLink'
 import { createProjectFolder, folderExists } from '../storage/projectFolders'
 import { EDITOR_EXPORT_FOLDER_NAME, ensureEditorExportDirectory } from '../storage/editorExportStorage'
 export { reserveDeliveryPath } from '../storage/editorExportStorage'
 
-const FOLDER_PREFIX='editor_watermark_folder:v1:'
 const USED_PREFIX='editor_watermark_applied:v1:'
 const EXPORT_PREFIX='editor_delivery_folder:v1:'
 const rootKey=(channelId:string)=>FOLDER_PREFIX+channelId
@@ -50,21 +50,34 @@ export function randomWatermarkForChannel(channelId:string|null,exclude?:string|
 }
 export function recordEditorWatermarkChoice(projectId:string){save(USED_PREFIX+projectId,'1')}
 const inFlight=new Map<string,Promise<EditorProject>>()
+/** Uma tentativa por sessão: se o desenho falhar, a marca antiga fica e o próximo uso do app tenta de novo. */
+const renewed=new Set<string>()
+const needsRenewal=(project:EditorProject)=>!renewed.has(project.id)&&Boolean(legacyWatermark(project))
 /** A marca ainda vai ser desenhada para este vídeo (alguns segundos): quem abre o projeto não precisa esperar. */
 export function needsDesignedWatermark(project:EditorProject):boolean{
+  if(needsRenewal(project))return true
   return project.timeline.watermarks.length===0&&hasVideoOnTimeline(project.timeline)&&!setting(USED_PREFIX+project.id)
-    &&!watermarkFolderForChannel(editorDeliveryChannel(project)).count
 }
-/** Todo vídeo recebe marca d’água sozinho: a da pasta do cantor, se houver, ou uma desenhada para ele. Uma marca removida à mão não volta. */
+/** Todo vídeo recebe sozinho o logotipo do artista com o nome da música. Uma marca removida à mão não volta. */
 export async function ensureEditorWatermark(project:EditorProject):Promise<EditorProject> {
   const pending=inFlight.get(project.id)
   if(pending)return pending
   const channelId=editorDeliveryChannel(project)
+  if(needsRenewal(project)){
+    renewed.add(project.id)
+    const renewal=renewLegacyWatermark(project).catch(error=>{
+      logger.warn('editor.watermark.renew_failed',{projectId:project.id,error:String(error)})
+      return project
+    })
+    inFlight.set(project.id,renewal)
+    try{return await renewal}finally{inFlight.delete(project.id)}
+  }
   if(setting(USED_PREFIX+project.id))return project
   if(project.timeline.watermarks.length){recordEditorWatermarkChoice(project.id);return project}
-  const chosen=randomWatermarkForChannel(channelId)
-  if(!chosen&&!hasVideoOnTimeline(project.timeline))return project
+  if(!hasVideoOnTimeline(project.timeline))return project
   const operation=(async()=>{
+    // Pasta cadastrada só com imagens que não viram silhueta (brasões coloridos): entra a imagem como ela é.
+    const chosen=(await artistLogosFor(project)).length?null:randomWatermarkForChannel(channelId)
     if(!chosen){
       const {watermark}=await buildVideoWatermark(project)
       if(setting(USED_PREFIX+project.id))return editorRepository.getProject(project.id)??project

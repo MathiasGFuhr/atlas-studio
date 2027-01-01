@@ -10,7 +10,7 @@ import { resolveCompositionRole } from './titleOverlayQuality'
 import fs from 'node:fs'
 import { resolveProductionCreativeWorkspace } from './runtimePaths'
 import { applyDesignedWatermark } from '../editor/videoWatermark'
-import { WATERMARK_LAYOUTS, WATERMARK_TYPEFACE_IDS } from '../../../shared/editor/watermarkDesign'
+import { WATERMARK_LAYOUTS } from '../../../shared/editor/watermarkDesign'
 import { EDITOR_WATERMARK_CORNERS } from '../../../shared/editor/types'
 import os from 'node:os'
 import path from 'node:path'
@@ -454,7 +454,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'create_video_watermark',
     description:
-      "Desenha e aplica a marca d'água profissional deste vídeo (artista + nome da música, PNG transparente). O Atlas já cria uma sozinho quando o vídeo chega; use para alinhar o desenho à direção do clipe. Sem escolher, sai um desenho ainda não usado em outro vídeo. Substitui a marca atual e guarda um ponto de retorno.",
+      "Refaz a marca d'água deste vídeo: o logotipo do próprio artista com o nome da música abaixo, em um tom só, PNG transparente. O Atlas já cria uma sozinho quando o vídeo chega; só chame se o usuário pedir outra marca ou se o canto, o tamanho ou o nome da música precisarem mudar. Substitui a marca atual e guarda um ponto de retorno.",
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {
@@ -462,11 +462,12 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
       required: ['editorProjectId'],
       properties: {
         editorProjectId: { type: 'string' },
-        layout: { type: 'string', enum: [...WATERMARK_LAYOUTS] },
-        typeface: { type: 'string', enum: [...WATERMARK_TYPEFACE_IDS] },
-        accent: { type: 'string', description: 'Cor de detalhe em #RRGGBB, tirada da paleta do clipe.' },
+        layout: {
+          type: 'string', enum: [...WATERMARK_LAYOUTS],
+          description: 'Omita para usar o logotipo do artista. As demais são composições só de letra: cinema (maiúsculas largas), serif (serifa fina), poster (condensada forte), masthead (serifa em duas linhas).',
+        },
         artistName: { type: 'string', description: 'Só se o nome do cantor cadastrado não servir.' },
-        songTitle: { type: 'string', description: 'Padrão: nome da música. Texto vazio deixa só o artista.' },
+        songTitle: { type: 'string', description: 'Só o nome da música, sem código, versão ou nome de projeto. Padrão: o nome cadastrado. Texto vazio deixa só o artista.' },
         corner: { type: 'string', enum: [...EDITOR_WATERMARK_CORNERS] },
         scale: { type: 'number', description: 'Fração da largura do quadro, de 0.05 a 0.45.' },
         opacity: { type: 'number', description: 'De 0.2 a 1.' },
@@ -1518,11 +1519,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
               typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : undefined
             const applied = await applyDesignedWatermark(editorProjectId, {
               requestId,
-              choice: {
-                layout: oneOf(input.layout, WATERMARK_LAYOUTS),
-                typeface: oneOf(input.typeface, WATERMARK_TYPEFACE_IDS),
-                accent: typeof input.accent === 'string' ? input.accent : undefined,
-              },
+              layout: oneOf(input.layout, WATERMARK_LAYOUTS),
               artistName: typeof input.artistName === 'string' ? input.artistName : undefined,
               songTitle: typeof input.songTitle === 'string' ? input.songTitle.trim() || null : undefined,
               corner: oneOf(input.corner, EDITOR_WATERMARK_CORNERS),
