@@ -924,6 +924,70 @@ function __atlasRecordVideoStatus(page, rawText) {
     }
     while (records.size > 128) records.delete(records.keys().next().value);
 }
+function __atlasProjectClaimedSet(ctx, request) {
+    const projectId = String(request?.project || ctx?.lane?.projectId || "").trim();
+    if (!ctx?.driver || !projectId) return null;
+    const map = ctx.driver.__atlasClaimedMediaByProject ?? (ctx.driver.__atlasClaimedMediaByProject = new Map());
+    let set = map.get(projectId);
+    if (!set) {
+        set = new Set();
+        map.set(projectId, set);
+    }
+    return set;
+}
+function __atlasSeedBeforeIdsWithClaimed(before, ctx, request) {
+    if (typeof before?.ids?.add !== "function") return;
+    const addAll = (set) => {
+        if (typeof set?.forEach !== "function") return;
+        set.forEach((id) => {
+            const raw = String(id || "").trim();
+            if (!raw) return;
+            before.ids.add(raw);
+            before.ids.add(raw.toLowerCase());
+        });
+    };
+    addAll(ctx?.lane?.claimedMediaIds);
+    addAll(__atlasProjectClaimedSet(ctx, request));
+}
+function __atlasRememberClaimedMedia(ctx, request, values) {
+    const laneSet = typeof ctx?.lane?.claimedMediaIds?.add === "function" ? ctx.lane.claimedMediaIds : null;
+    const projSet = __atlasProjectClaimedSet(ctx, request);
+    for (const val of values || []) {
+        const norm = String(val || "").trim().toLowerCase();
+        if (!norm) continue;
+        laneSet?.add(norm);
+        projSet?.add(norm);
+    }
+    if (projSet && projSet.size > 512) {
+        const excess = projSet.size - 512;
+        let removed = 0;
+        for (const k of projSet) {
+            projSet.delete(k);
+            if (++removed >= excess) break;
+        }
+    }
+}
+async function __atlasSafeVideoFallbackWaitForResults(page, request, before, fallbackWaitForResults) {
+    const ctx = __atlasAls.getStore();
+    __atlasSeedBeforeIdsWithClaimed(before, ctx, request);
+    let items;
+    try {
+        items = await fallbackWaitForResults();
+    } catch (err) {
+        if (ctx && typeof __atlasNoMediaRejections !== "undefined" && __atlasNoMediaRejections.has(err?.code)) {
+            ctx.explicitProviderReject = true;
+        }
+        throw err;
+    }
+    if (Array.isArray(items)) {
+        __atlasRememberClaimedMedia(
+            ctx,
+            request,
+            items.flatMap((item) => [item?.id, item?.mediaId]),
+        );
+    }
+    return items;
+}
 function __atlasVideoFallback(ctx) {
     const lane = ctx?.lane;
     if (lane) lane.videoPipelineCapable = false;
@@ -945,11 +1009,13 @@ async function __atlasResolveCorrelatedVideoResults(page, request, before, captu
     let timer;
     let heartbeat;
     const fallback = async () => {
-        __atlasVideoFallback(ctx);
+        if (lane?.videoPipelineCapable !== false) {
+            __atlasVideoFallback(ctx);
+        }
         // The original grid detector is only safe if we are the sole submitted
         // generation in this project. Never use it beside an unverified job.
         if (lane?.videoCorrelationProven || (lane?.inFlightGenerations ?? 0) > 1) throw __atlasUncertainVideo();
-        return await fallbackWaitForResults();
+        return await __atlasSafeVideoFallbackWaitForResults(page, request, before, fallbackWaitForResults);
     };
     try {
         if (!capture?.isCorrelated?.() || lane?.videoPipelineCapable === false) return await fallback();
@@ -983,7 +1049,7 @@ async function __atlasResolveCorrelatedVideoResults(page, request, before, captu
             if (current.done && current.mediaId) {
                 if (lane?.claimedMediaIds?.has(current.mediaId.toLowerCase()) ||
                     Array.from(before?.ids ?? []).some(id => String(id).toLowerCase() === current.mediaId.toLowerCase())) throw __atlasUncertainVideo();
-                lane?.claimedMediaIds?.add(current.mediaId.toLowerCase());
+                __atlasRememberClaimedMedia(ctx, request, [current.mediaId]);
                 if (lane) lane.videoCorrelationProven = true;
                 __atlasStats.sameProjectVideoCorrelated += 1;
                 ctx?.releaseSameProjectSubmitLock?.();
@@ -2205,7 +2271,13 @@ globalThis.__atlasFlowPilotSubmitGate = {
     },
     armNetworkCapture(page, request, before, jobId) {
         const ctx = __atlasAls.getStore();
-        const video = request?.type === "video" && ctx?.pipelinedVideo && ctx?.lane?.videoPipelineCapable !== false;
+        const videoEndpointUnsupportedInSession =
+            __atlasStats.sameProjectVideoCorrelated === 0 && __atlasStats.sameProjectVideoFallbacks >= 2;
+        const video =
+            request?.type === "video" &&
+            ctx?.pipelinedVideo &&
+            ctx?.lane?.videoPipelineCapable !== false &&
+            !videoEndpointUnsupportedInSession;
         const image = request?.type === "image" && ctx?.pipelinedImage && ctx?.lane?.pipelineCapable !== false;
         if (!ctx || (!video && !image) || (request?.outputs != null && Number(request.outputs) !== 1)) return null;
         if (!page || typeof page.on !== "function" || (typeof page.off !== "function" && typeof page.removeListener !== "function")) {
@@ -3801,6 +3873,8 @@ ${GATE_RELEASE_SNIPPET}        const __atlasSubOutcome = __atlasPreSubCtx?.submi
         WAIT_FOR_RESULTS_CALL_SNIPPET,
         () => `            items = request.type === "video" && __atlasAls.getStore()?.pipelinedVideo
                 ? await __atlasResolveCorrelatedVideoResults(page, request, before, __atlasSubmitCapture, () => waitForResults(page, request.type, before, request.outputs))
+                : request.type === "video"
+                ? await __atlasSafeVideoFallbackWaitForResults(page, request, before, () => waitForResults(page, request.type, before, request.outputs))
                 : __atlasSubmitCapture?.isCorrelated?.()
                 ? await __atlasResolveCorrelatedImageResults(page, request, before, __atlasSubmitCapture, () => waitForResults(page, request.type, before, request.outputs))
                 : request.type === "image"
@@ -3852,7 +3926,8 @@ ${GATE_RELEASE_SNIPPET}        const __atlasSubOutcome = __atlasPreSubCtx?.submi
                 }
                 if (!file.mediaId && receipt?.mediaIds?.[i]) {
                     file = { ...file, mediaId: receipt.mediaIds[i] };
-                }`,
+                }
+                __atlasRememberClaimedMedia(__atlasAls.getStore(), request, [item?.id, item?.mediaId, file?.mediaId]);`,
       )
     }
     const downloadOpenExistingSnippet = `        const project = await this.openExistingProject(page, request.project);`
@@ -3871,7 +3946,8 @@ ${GATE_RELEASE_SNIPPET}        const __atlasSubOutcome = __atlasPreSubCtx?.submi
         `        const file = await __atlasWithViewerFocus(page, () => downloadMedia(page, project, request.mediaId, {
             upscale: request.upscale,
             outDir: request.outDir ?? loadConfig().outputDir,
-        }));`,
+        }));
+        __atlasRememberClaimedMedia(__atlasAls.getStore(), request, [request?.mediaId, file?.mediaId]);`,
       )
     }
     if (next.includes(READ_BALANCE_AFTER_JOB_SNIPPET)) {

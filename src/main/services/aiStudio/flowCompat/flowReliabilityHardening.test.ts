@@ -72,9 +72,9 @@ function runNodeProbe(root: string, script: string, env: Record<string, string> 
   return JSON.parse(out.trim().split('\n').pop() as string)
 }
 
-describe('Hardening de confiabilidade Atlas ↔ FlowPilot (hook 6.21.2)', () => {
-  it('expõe hook version 6.21.2', () => {
-    expect(FLOWPILOT_COMPAT_HOOK_VERSION).toBe('6.21.2')
+describe('Hardening de confiabilidade Atlas ↔ FlowPilot (hook 6.21.3)', () => {
+  it('expõe hook version 6.21.3', () => {
+    expect(FLOWPILOT_COMPAT_HOOK_VERSION).toBe('6.21.3')
   })
 
   it.runIf(hasFlowPilot)(

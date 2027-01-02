@@ -2722,14 +2722,53 @@ export async function waitForResults(page, type, before, count, timeoutMs = DEFA
 
 const RESULTS_SNAPSHOT_AND_WAIT_PATCHED = `async function readGridLiveness(page) {
     try {
-        return await page.evaluate(() => {
+        const beforeIdsArg = arguments[1];
+        const knownIds = Array.isArray(beforeIdsArg) ? beforeIdsArg : [...(beforeIdsArg || [])];
+        return await page.evaluate((knownIdArr) => {
             const viewportH = window.innerHeight || 1080;
-            const containers = [...document.querySelectorAll("flow-grid-tile-container, flow-tile-container")];
+            const knownSet = new Set(
+                (Array.isArray(knownIdArr) ? knownIdArr : [])
+                    .map((id) => String(id || "").trim().toLowerCase())
+                    .filter(Boolean),
+            );
+            const rawContainers = [...document.querySelectorAll("flow-grid-tile-container, flow-tile-container, flow-video-tile, flow-media-tile")];
+            const containers = rawContainers.filter(
+                (el) => !rawContainers.some((other) => other !== el && typeof other.contains === "function" && other.contains(el)),
+            );
             let inProgressCount = 0;
             let failedTileCount = 0;
             let visibleTiles = 0;
             const failRe = /generation\\s+failed|couldn.?t\\s+generate|could\\s+not\\s+generate|unable\\s+to\\s+generate|cannot\\s+generate|failed\\s+to\\s+generate|something\\s+went\\s+wrong|violates|content\\s+policy|prompt.{0,40}(?:too\\s+long|character\\s+limit|max(?:imum)?\\s+length)|n[aã]o\\s+foi\\s+poss[ií]vel\\s+gerar|falha\\s+ao\\s+gerar|algo\\s+deu\\s+errado/i;
-            const progressRe = /\\b\\d{1,3}%\\b|\\bgenerating\\b|\\bin\\s+queue\\b|\\bqueued\\b|\\brendering\\b|\\bcreating\\b|\\bgerando\\b|\\bna\\s+fila\\b/i;
+            const progressRe = /\\b\\d{1,3}%\\b|\\bgenerating\\b|\\bin\\s+queue\\b|\\bqueued\\b|\\brendering\\b|\\bcreating\\b|\\bprocessing\\b|\\bpending\\b|\\bgerando\\b|\\bna\\s+fila\\b|\\bprocessando\\b/i;
+            const statusProgressRe = /^(?:\\d{1,3}%|(?:generating|in\\s+queue|queued|rendering|creating|processing|pending|starting|gerando|na\\s+fila|processando)(?:\\s*[.\\u2026]+|\\s+\\d{1,3}%)?)$/i;
+            const statusExcludedCss = "figcaption, [contenteditable], [class*='prompt' i], [class*='caption' i]";
+            const extractImgIds = (tileEl) => {
+                const ids = [];
+                const imgs = typeof tileEl.querySelectorAll === "function" ? [...tileEl.querySelectorAll("img")] : [];
+                for (const img of imgs) {
+                    const attrId = typeof img.getAttribute === "function" ? String(img.getAttribute("data-media-id") || "").trim() : "";
+                    const src = String(img.src || "");
+                    const urlId = /flow-content\\.google\\/image\\/([0-9a-f-]+)/i.exec(src)?.[1]
+                        || /[?&]name=([0-9a-f-]+)/i.exec(src)?.[1]
+                        || "";
+                    if (attrId) ids.push(attrId.toLowerCase());
+                    if (urlId) ids.push(urlId.toLowerCase());
+                }
+                return ids;
+            };
+            const readStatusTexts = (tileEl) => {
+                const out = [];
+                if (typeof document.createTreeWalker !== "function") return out;
+                const walker = document.createTreeWalker(tileEl, NodeFilter.SHOW_TEXT);
+                for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                    const txt = String(node.textContent || "").trim();
+                    if (!txt || txt.length > 64) continue;
+                    const parent = node.parentElement;
+                    if (parent && typeof parent.closest === "function" && parent.closest(statusExcludedCss)) continue;
+                    out.push(txt);
+                }
+                return out;
+            };
             const candidateTiles = [];
             for (const el of containers) {
                 if (el.closest("flow-prompt-box, [role='dialog'], [role='menu']")) continue;
@@ -2743,16 +2782,22 @@ const RESULTS_SNAPSHOT_AND_WAIT_PATCHED = `async function readGridLiveness(page)
             visibleTiles = topTiles.length;
             for (const { el } of topTiles) {
                 const hasResultImg = el.querySelector("img[src^='http'], video") !== null;
-                const hasProgressEl = el.querySelector("[role='progressbar'], mat-spinner, mat-progress-spinner, mat-progress-bar") !== null;
+                const hasReadyVideo = el.querySelector("video") !== null;
+                const hasProgressEl = el.querySelector("[role='progressbar'], progress, mat-spinner, mat-progress-spinner, mat-progress-bar, [aria-busy='true'], [class*='spinner' i], [class*='progress-ring' i], [class*='progress-bar' i]") !== null;
                 const text = (el.innerText || "").trim();
-                const hasProgressText = !hasResultImg && progressRe.test(text);
-                if (!hasResultImg && !hasProgressEl && failRe.test(text)) {
+                const tileIds = extractImgIds(el);
+                const isKnownCompletedTile = tileIds.some((id) => knownSet.has(id));
+                const statusTexts = readStatusTexts(el);
+                const hasStatusProgress = !hasReadyVideo && !isKnownCompletedTile && statusTexts.some((t) => statusProgressRe.test(t));
+                const hasStatusFailure = !hasReadyVideo && !hasProgressEl && !hasStatusProgress && statusTexts.some((t) => failRe.test(t));
+                const hasProgressText = (!hasResultImg && progressRe.test(text)) || hasStatusProgress;
+                if ((!hasResultImg && !hasProgressEl && failRe.test(text)) || hasStatusFailure) {
                     failedTileCount += 1;
                 } else if (hasProgressEl || hasProgressText) {
                     inProgressCount += 1;
                 }
             }
-            const globalSpinners = [...document.querySelectorAll("[role='progressbar'], mat-spinner, mat-progress-spinner, mat-progress-bar")];
+            const globalSpinners = [...document.querySelectorAll("[role='progressbar'], progress, mat-spinner, mat-progress-spinner, mat-progress-bar, [aria-busy='true']")];
             for (const sp of globalSpinners) {
                 if (sp.closest("flow-prompt-box, [role='dialog'], [role='menu']")) continue;
                 const rect = sp.getBoundingClientRect();
@@ -2762,7 +2807,7 @@ const RESULTS_SNAPSHOT_AND_WAIT_PATCHED = `async function readGridLiveness(page)
                 }
             }
             return { inProgressCount, failedTileCount, visibleTiles };
-        });
+        }, knownIds);
     } catch {
         return null;
     }
@@ -2770,9 +2815,10 @@ const RESULTS_SNAPSHOT_AND_WAIT_PATCHED = `async function readGridLiveness(page)
 /** Records what is on the page before submitting, so only new results and banners count. */
 export async function snapshotResults(page, type) {
     const failure = await readFailure(page);
-    const liveness = await readGridLiveness(page);
+    const ids = new Set((await readResults(page, type)).map((r) => r.id));
+    const liveness = await readGridLiveness(page, ids);
     return {
-        ids: new Set((await readResults(page, type)).map((r) => r.id)),
+        ids,
         failures: new Set(failure ? [failure.code] : []),
         failedTiles: liveness?.failedTileCount ?? 0,
         visibleTiles: liveness?.visibleTiles ?? 0,
@@ -2785,15 +2831,33 @@ export async function snapshotResults(page, type) {
  */
 export async function waitForResults(page, type, before, count, timeoutMs = DEFAULT_TIMEOUT_MS[type]) {
     let deadline = Date.now() + timeoutMs;
-    const noStartGraceMs = Math.max(30_000, Number(process.env.ATLAS_FLOWPILOT_NO_START_GRACE_MS ?? "150000") || 150_000);
-    const disappearedGraceMs = Math.max(60_000, Number(process.env.ATLAS_FLOWPILOT_DISAPPEARED_GRACE_MS ?? "240000") || 240_000);
+    const isVideo = type === "video";
+    const defaultNoStartMs = isVideo ? 15 * 60_000 : 150_000;
+    const defaultDisappearedMs = isVideo ? 20 * 60_000 : 240_000;
+    const envNoStartRaw = isVideo
+        ? (process.env.ATLAS_FLOWPILOT_VIDEO_NO_START_GRACE_MS ?? process.env.ATLAS_FLOWPILOT_NO_START_GRACE_MS)
+        : process.env.ATLAS_FLOWPILOT_NO_START_GRACE_MS;
+    const envDisappearedRaw = isVideo
+        ? (process.env.ATLAS_FLOWPILOT_VIDEO_DISAPPEARED_GRACE_MS ?? process.env.ATLAS_FLOWPILOT_DISAPPEARED_GRACE_MS)
+        : process.env.ATLAS_FLOWPILOT_DISAPPEARED_GRACE_MS;
+    const minNoStartMs = process.env.VITEST === "true" ? 100 : (isVideo ? 60_000 : 30_000);
+    const minDisappearedMs = process.env.VITEST === "true" ? 100 : (isVideo ? 120_000 : 60_000);
+    const noStartGraceMs = Math.max(minNoStartMs, Number(envNoStartRaw ?? String(defaultNoStartMs)) || defaultNoStartMs);
+    const disappearedGraceMs = Math.max(minDisappearedMs, Number(envDisappearedRaw ?? String(defaultDisappearedMs)) || defaultDisappearedMs);
     const activeExtendMs = Math.max(disappearedGraceMs, 180_000);
+    const isFreshResult = (r) => {
+        const id = String(r?.id || "");
+        const mid = String(r?.mediaId || "");
+        if (id && (before.ids.has(id) || before.ids.has(id.toLowerCase()))) return false;
+        if (mid && (before.ids.has(mid) || before.ids.has(mid.toLowerCase()))) return false;
+        return true;
+    };
     let sawActiveGeneration = false;
     let idleSinceMs = null;
     let pollIdx = 0;
     while (Date.now() < deadline) {
         const top = (await readResults(page, type)).slice(0, count);
-        if (top.length === count && top.every((r) => !before.ids.has(r.id) && !before.ids.has(String(r.id || "").toLowerCase())))
+        if (top.length === count && top.every(isFreshResult))
             return top;
         const failure = await readFailure(page);
         if (failure && !before.failures.has(failure.code)) {
@@ -2801,7 +2865,7 @@ export async function waitForResults(page, type, before, count, timeoutMs = DEFA
         }
         pollIdx += 1;
         if (pollIdx === 1 || pollIdx % 4 === 0) {
-            const liveness = await readGridLiveness(page);
+            const liveness = await readGridLiveness(page, before?.ids);
             if (liveness) {
                 if (liveness.failedTileCount > (before.failedTiles ?? 0)) {
                     throw new FlowPilotError("generation_failed", "flow.gen.failed");
@@ -2820,13 +2884,15 @@ export async function waitForResults(page, type, before, count, timeoutMs = DEFA
                     const limitMs = sawActiveGeneration ? disappearedGraceMs : noStartGraceMs;
                     if (idleMs >= limitMs) {
                         const finalTop = (await readResults(page, type)).slice(0, count);
-                        if (finalTop.length === count && finalTop.every((r) => !before.ids.has(r.id) && !before.ids.has(String(r.id || "").toLowerCase())))
+                        if (finalTop.length === count && finalTop.every(isFreshResult))
                             return finalTop;
                         const finalFailure = await readFailure(page);
                         if (finalFailure && !before.failures.has(finalFailure.code)) {
                             throw new FlowPilotError(finalFailure.code, finalFailure.key);
                         }
-                        throw new FlowPilotError("generation_failed", "flow.gen.failed");
+                        throw new FlowPilotError("generation_timeout", "flow.gen.timeout", {
+                            minutes: Math.max(1, Math.round(limitMs / 60_000)),
+                        });
                     }
                 }
             } else {
