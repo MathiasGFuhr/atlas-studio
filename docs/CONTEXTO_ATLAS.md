@@ -8,6 +8,8 @@
 
 - **Seedance Director removido (26/12/2026, desenvolvimento local):** tela, rota `/seedance`, canais `seedance:*`, serviço e regra de mídia saíram do código. As notas de versão abaixo que o citam são históricas. As produções já gravadas (`<pasta da música>/Seedance/` e `%userData%/seedance-director/`) não são apagadas. O Editor continua sincronizando vídeos feitos no Seedance fora do Atlas.
 
+- **Candidata 2.0.192 (01/01/2027):** construída sobre a base oficial 2.0.191 (`90ad2202`). **Google Flow — estabilidade na geração de vídeos (hook `6.21.3`):** elimina o corte falso de 150 s (`generation_failed`) em vídeos na fila do Flow (`Veo 3.1 - Lite` e `Lower Priority`) adotando prazos próprios de 15/20 min com `generation_timeout` honesto, corrige a detecção de progresso/falha em cards I2V com `startFrame` e impede a duplicação/reuso de `mediaId` da cena anterior após o retorno do viewer (`flowPilotSelectorCompatHooks.ts`, `flowPilotConcurrencyPatch.ts`, `flowCompatRegistry.ts`, `flowVideoLivenessAndDedup.test.ts`). Publicação condicionada à validação Windows e aos artefatos do atualizador.
+
 - **Candidata 2.0.191 (01/01/2027):** construída sobre a base oficial 2.0.190 (`4370be66`). **Marca d’água** refeita: logotipo do artista e nome da música (detalhes na seção 2). Publicação condicionada à validação Windows e aos artefatos do atualizador.
 
 - **Candidata 2.0.190 (31/12/2026):** construída sobre a base oficial 2.0.189 (`bbb41b12`). No **Atlas Preview**, "IA escolhe" cria um formato livre com até quatro lugares (`storyPlaces.ts`; detalhes em "Tipo de clipe do Atlas Preview"). Publicação condicionada à validação Windows e aos artefatos do atualizador.
