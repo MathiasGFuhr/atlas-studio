@@ -32,10 +32,15 @@ import {
   type RemotionStagedMediaInfo,
 } from '../../../shared/creativeRuntime/remotion'
 import { buildSanitizedChildEnv } from '../../../shared/creativeRuntime/sandboxAndDeps'
+import {
+  findForbiddenAtlasBrandingInValue,
+  formatAtlasBrandingForbiddenMessage,
+  isAtlasBrandingForbiddenError,
+} from '../../../shared/editor/brandPolicy'
 import { editorRepository } from '../../repositories/editorRepository'
 import { logger } from '../logging/logger'
 import { runFfmpegResult } from '../audio/ffmpeg'
-import { localImageUrl } from '../media/localImageUrl'
+import { localImageThumbUrl, localImageUrl } from '../media/localImageUrl'
 import { validateContainedPath } from '../security/networkAndPathGuards'
 import {
   CreativeRuntimeService,
@@ -638,7 +643,12 @@ export class RemotionCompositionEngine {
     // 1. Auditoria estática estrita do código TSX antes de qualquer escrita/bundling
     const audit = auditRemotionTsxSafety(req.tsxSource, req.extraFiles)
     if (!audit.safe) {
-      return fail(`REMOTION_SANDBOX_BLOCKED: ${audit.violations.join(' ')}`)
+      const joined = audit.violations.join(' ')
+      return fail(isAtlasBrandingForbiddenError(joined) ? joined : `REMOTION_SANDBOX_BLOCKED: ${joined}`)
+    }
+    const forbiddenInProps = findForbiddenAtlasBrandingInValue(req.inputProps)
+    if (forbiddenInProps) {
+      return fail(formatAtlasBrandingForbiddenMessage(forbiddenInProps, 'inputProps'))
     }
 
     // 2. Validação de papel e regra de transparência para títulos sobre vídeo
@@ -1221,6 +1231,7 @@ export class RemotionCompositionEngine {
     projectId: string
     runId?: string
     runtimeHomeOverride?: string | null
+    includePreviewUrl?: boolean
   }): RemotionCompositionSummary[] {
     const remotionDir = this.resolveRemotionDir(input.projectId, input.runId, input.runtimeHomeOverride)
     if (!fs.existsSync(remotionDir)) return []
@@ -1273,7 +1284,10 @@ export class RemotionCompositionEngine {
         outputPath: latest.outputPath,
         outputExists: Boolean(latest.outputPath && fs.existsSync(latest.outputPath)),
         previewFramePath: previewFile,
-        previewUrl: previewFile ? localImageUrl(previewFile) : null,
+        previewUrl:
+          input.includePreviewUrl === false || !previewFile
+            ? null
+            : localImageThumbUrl(previewFile, 360) ?? localImageUrl(previewFile),
         editorAssetId: latest.editorAssetId ?? null,
         renderedAt: latest.renderedAt,
         renderElapsedMs: latest.renderElapsedMs,
@@ -1291,6 +1305,7 @@ export class RemotionCompositionEngine {
     compositionId: string
     version?: number
     runtimeHomeOverride?: string | null
+    includePreviewUrl?: boolean
   }): RemotionCompositionDetail | null {
     const remotionDir = this.resolveRemotionDir(input.projectId, input.runId, input.runtimeHomeOverride)
     if (!fs.existsSync(remotionDir)) return null
@@ -1339,7 +1354,10 @@ export class RemotionCompositionEngine {
         tsxSource,
         extraFiles,
         inputProps,
-        previewUrl: previewFile ? localImageUrl(previewFile) : null,
+        previewUrl:
+          input.includePreviewUrl === false || !previewFile
+            ? null
+            : localImageThumbUrl(previewFile, 640) ?? localImageUrl(previewFile),
         versions,
       }
     } catch {

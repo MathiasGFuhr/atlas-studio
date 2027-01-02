@@ -1,4 +1,5 @@
 import { LIPSYNC_TOLERANCE_SEC } from '../editor/lipSyncAnchor'
+import { assertNoAtlasVideoBranding, findForbiddenAtlasVideoBranding } from '../editor/brandPolicy'
 import { applyCinematicBookends, type CinematicTitleIdentity } from '../creativeEngine/cinematicBookends'
 import {
   EDITOR_DEFAULT_CLIP_ANIMATION,
@@ -684,6 +685,8 @@ export function applyTimelinePatchOperations(input: {
     }
 
     if (op.op === 'add_text_overlay') {
+      assertNoAtlasVideoBranding(op.title, 'title')
+      assertNoAtlasVideoBranding(op.subtitle, 'subtitle')
       let trackId = op.trackId
       if (trackId) {
         const track = findTrack(next, trackId)
@@ -751,6 +754,8 @@ export function applyTimelinePatchOperations(input: {
     }
 
     if (op.op === 'update_text_clip') {
+      assertNoAtlasVideoBranding(op.title, 'title')
+      assertNoAtlasVideoBranding(op.subtitle, 'subtitle')
       const target = findClip(next, op.clipId)
       if (!target || !isTextClip(target) || !target.text) {
         throw new Error(`Clipe de texto "${op.clipId}" não encontrado na timeline.`)
@@ -899,7 +904,23 @@ export function validateTimelineAgainstMaster(input: {
   let needsCorrectionCount = 0
 
   for (const clip of input.timeline.clips) {
-    if (isEffectClip(clip) || isTextClip(clip)) continue
+    if (isTextClip(clip) && clip.text) {
+      const forbidden =
+        findForbiddenAtlasVideoBranding(clip.text.title) ??
+        findForbiddenAtlasVideoBranding(clip.text.subtitle) ??
+        findForbiddenAtlasVideoBranding(clip.text.motion?.title) ??
+        findForbiddenAtlasVideoBranding(clip.text.motion?.artist) ??
+        findForbiddenAtlasVideoBranding(clip.text.motion?.credit)
+      if (forbidden) {
+        issues.push({
+          severity: 'error',
+          code: 'TIMELINE_FORBIDDEN_ATLAS_BRANDING',
+          message: `Clipe de texto "${clip.id}" contém marca proibida do Atlas ("${forbidden}"). Remova qualquer referência a Atlas / Atlas IA / Atlas Studio do vídeo.`,
+        })
+      }
+      continue
+    }
+    if (isEffectClip(clip)) continue
     if (isPlaceholderClip(clip)) {
       placeholderClipsCount += 1
       continue

@@ -43,7 +43,7 @@ describe('artistOutroCreditsGenerator (encerramento cinematográfico, mensagem f
         { name: 'Lucas Ribeiro', instrument: 'Violão acústico preto' },
         { name: 'Marcelo Alves', instrument: 'Baixo elétrico preto' },
       ],
-      productionCredit: 'Atlas Studio',
+      productionCredit: 'Selo Luz',
     })
 
     expect(credits).toEqual([
@@ -52,7 +52,17 @@ describe('artistOutroCreditsGenerator (encerramento cinematográfico, mensagem f
       { role: 'Violões', names: 'Caio Moreira · Lucas Ribeiro' },
       { role: 'Bateria', names: 'Felipe Rocha' },
       { role: 'Baixo', names: 'Marcelo Alves' },
-      { role: 'Direção & Produção', names: 'Atlas Studio' },
+      { role: 'Direção & Produção', names: 'Selo Luz' },
+    ])
+
+    const withoutAtlasCredit = buildProductionCreditsList({
+      artistName: 'Daniel de Jesus',
+      bandMembers: [{ name: 'Rodrigo Lima', instrument: 'Guitarra' }],
+      productionCredit: 'Atlas Studio',
+    })
+    expect(withoutAtlasCredit).toEqual([
+      { role: 'Voz Principal', names: 'Daniel de Jesus' },
+      { role: 'Guitarra', names: 'Rodrigo Lima' },
     ])
   })
 

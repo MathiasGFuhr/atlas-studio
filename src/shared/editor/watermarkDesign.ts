@@ -47,7 +47,7 @@ export function pickWatermarkDesign(
  * versão ("Atlas Preview · Look Who Made It · d4cb7827 R53 V1"); nada disso pode aparecer no vídeo.
  */
 export function watermarkSongTitle(raw: string | null | undefined): string | null {
-  const internal = /^(atlas preview|atlas flow|ai studio|lançamento|montagem progressiva|ai studio revisão|(?=[a-f]*\d)[0-9a-f]{6,8}|(?:[0-9a-f]{6,8}\s+)?r\d+\s*v\d+|v\d+)$/i
+  const internal = /^(atlas preview|atlas flow|atlas ia|atlas ai|atlas studio|atlas ai studio|ai studio|lançamento|montagem progressiva|ai studio revisão|(?=[a-f]*\d)[0-9a-f]{6,8}|(?:[0-9a-f]{6,8}\s+)?r\d+\s*v\d+|v\d+)$/i
   const parts = (raw ?? '').replace(/\s+/g, ' ').split('·').map((part) => part.trim()).filter((part) => part && !internal.test(part))
   const unique = parts.filter((part, i) => parts.findIndex((other) => other.toLowerCase() === part.toLowerCase()) === i)
   return unique.join(' · ').slice(0, 80).trim() || null
@@ -82,7 +82,7 @@ export function buildVideoWatermarkHtml(input: {
   /** Logotipo já recortado, em `data:`. Sem ele, `logo` vira composição de letra. */
   logoUrl?: string | null
 }): string {
-  const artist = tidy(input.artistName, 48) || 'Atlas Studio'
+  const artist = tidy(input.artistName, 48)
   const song = tidy(input.songTitle ?? '', 80)
   const layout = input.design.layout === 'logo' && !input.logoUrl ? 'serif' : input.design.layout
   const [first, rest] = splitArtistName(artist)

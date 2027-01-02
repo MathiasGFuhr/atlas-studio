@@ -78,6 +78,7 @@ import {
   applyTimelinePatchOperations,
   validateTimelineAgainstMaster,
 } from '../../../shared/aiStudio/timelinePatchOps'
+import { ATLAS_BRANDING_FORBIDDEN_CODE, isAtlasBrandingForbiddenError } from '../../../shared/editor/brandPolicy'
 import {
   EDITOR_DEFAULT_CLIP_ANIMATION,
   type EditorClip,
@@ -494,6 +495,16 @@ export class AtlasToolsExecutor {
         }
       }
       const message = error instanceof Error ? error.message : String(error)
+      if (isAtlasBrandingForbiddenError(message)) {
+        return {
+          status: 'retryable_error',
+          requestId,
+          error: {
+            code: ATLAS_BRANDING_FORBIDDEN_CODE,
+            message,
+          },
+        }
+      }
       return {
         status: 'fatal_error',
         requestId,

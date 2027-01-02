@@ -7,6 +7,8 @@
  * Renderer e testes Vitest.
  */
 
+import { findForbiddenAtlasBrandingInCode, formatAtlasBrandingForbiddenMessage } from '../editor/brandPolicy'
+
 export const REMOTION_PINNED_VERSION = '4.0.552'
 
 export const REMOTION_CORE_PACKAGES = [
@@ -382,6 +384,10 @@ export function auditRemotionTsxSafety(
         violations.push(`[${file.name}] ${rule.reason}`)
       }
     }
+    const atlasBrand = findForbiddenAtlasBrandingInCode(file.code, 'tsx')
+    if (atlasBrand) {
+      violations.push(`[${file.name}] ${formatAtlasBrandingForbiddenMessage(atlasBrand)}`)
+    }
     if (file.name.endsWith('.ts') || file.name.endsWith('.tsx')) {
       IMPORT_SPECIFIER_RE.lastIndex = 0
       let match: RegExpExecArray | null
@@ -409,8 +415,8 @@ type Props = {
 }
 
 export default function Main({
-  headline = 'Atlas Studio',
-  subtitle = 'Composição criada com Remotion',
+  headline = 'Título da Música',
+  subtitle = 'Nome do Artista',
   accentColor = '#ff5a36',
 }: Props) {
   const frame = useCurrentFrame()

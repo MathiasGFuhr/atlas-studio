@@ -69,6 +69,7 @@ import { defaultCreativeJobQueueService, type CreativeJobQueueService } from './
 import { defaultFfmpegCompositionEngine, type FfmpegCompositionEngine } from './FfmpegCompositionEngine'
 import { validateContainedPath } from '../security/networkAndPathGuards'
 import { EDITOR_ATLAS_FLOW_TOOLS, executeEditorAtlasFlowTool } from '../editor/EditorAtlasFlowService'
+import { ATLAS_BRANDING_FORBIDDEN_CODE, isAtlasBrandingForbiddenError } from '../../../shared/editor/brandPolicy'
 
 /** Campos de `DirectorProposedExpansionScene` que o modelo precisa conhecer para propor cenas. */
 const EXPANSION_PROPOSALS_SCHEMA = {
@@ -292,7 +293,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'execute_creative_code',
     description:
-      'Executa e renderiza uma composição criativa programável versionada (HTML/CSS/SVG/GSAP/Three.js/GLSL) em Chromium headless isolado frame-a-frame. O motor avança cada quadro chamando `window.__ATLAS_SEEK__(frame, timeSec, progress)` (onde `frame` é 0..frameCount-1, `timeSec` é segundos e `progress` é 0..1) e também avança automaticamente animações CSS/Web Animations e GSAP. Para títulos sobre vídeo use compositionRole=title_overlay, fundo totalmente transparente fora das letras/elementos pequenos; sem placas grandes, manchas ou gradientes de tela e com sombras discretas. Se o controle alfa reprovar, corrija e renderize outra versão antes de importar. Cartela de fundo intencional: full_frame; efeitos independentes: effect_overlay. Preserva v1/v2 editáveis, importa automaticamente em editor_assets (retornando `editorAssetId`) e devolve prévia visual do quadro central em bloco MCP { type: "image" } (G6 / T50).',
+      'Executa e renderiza uma composição criativa programável versionada (HTML/CSS/SVG/GSAP/Three.js/GLSL) em Chromium headless isolado frame-a-frame. O motor avança cada quadro chamando `window.__ATLAS_SEEK__(frame, timeSec, progress)` (onde `frame` é 0..frameCount-1, `timeSec` é segundos e `progress` é 0..1) e também avança automaticamente animações CSS/Web Animations e GSAP. Para títulos sobre vídeo use compositionRole=title_overlay, fundo totalmente transparente fora das letras/elementos pequenos; sem placas grandes, manchas ou gradientes de tela e com sombras discretas. Se o controle alfa reprovar, corrija e renderize outra versão antes de importar. Cartela de fundo intencional: full_frame; efeitos independentes: effect_overlay. PROIBIDO inserir "Atlas", "Atlas IA", "Atlas AI" ou "Atlas Studio" em textos visíveis do vídeo. Preserva v1/v2 editáveis, importa automaticamente em editor_assets (retornando `editorAssetId`) e devolve prévia visual do quadro central em bloco MCP { type: "image" } (G6 / T50).',
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {
@@ -334,7 +335,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'render_remotion_video',
     description:
-      'Compila e renderiza uma composição React/TSX com o motor oficial Remotion (remotion, @remotion/transitions, @remotion/shapes, @remotion/paths, @remotion/noise, @remotion/motion-blur, @remotion/media-utils, @remotion/captions, @remotion/layout-utils) em processo Node isolado local. Pode combinar mídias reais do projeto via `mediaBindings` (acessadas com `staticFile(props.atlas.media.<alias>)` em `<OffthreadVideo>`, `<Img>`, `<Audio>`), usar legendas/batidas do projeto injetadas em `props.atlas.captions` e `props.atlas.beats`, gerar MP4 H.264 completo ou WebM VP9 com canal alfa real (`transparentBackground: true`), validar qualidade alfa de títulos, importar automaticamente no Editor (`editorAssetId`), posicionar na timeline (`placeOnTimeline`) e retornar prévia visual em `mcpImages`.',
+      'Compila e renderiza uma composição React/TSX com o motor oficial Remotion (remotion, @remotion/transitions, @remotion/shapes, @remotion/paths, @remotion/noise, @remotion/motion-blur, @remotion/media-utils, @remotion/captions, @remotion/layout-utils) em processo Node isolado local. Pode combinar mídias reais do projeto via `mediaBindings` (acessadas com `staticFile(props.atlas.media.<alias>)` em `<OffthreadVideo>`, `<Img>`, `<Audio>`), usar legendas/batidas do projeto injetadas em `props.atlas.captions` e `props.atlas.beats`, gerar MP4 H.264 completo ou WebM VP9 com canal alfa real (`transparentBackground: true`), validar qualidade alfa de títulos, importar automaticamente no Editor (`editorAssetId`), posicionar na timeline (`placeOnTimeline`) e retornar prévia visual em `mcpImages`. PROIBIDO inserir "Atlas", "Atlas IA", "Atlas AI" ou "Atlas Studio" em textos visíveis do vídeo.',
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {
@@ -454,7 +455,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'create_video_watermark',
     description:
-      "Refaz a marca d'água deste vídeo: o logotipo do próprio artista com o nome da música abaixo, em um tom só, PNG transparente. O Atlas já cria uma sozinho quando o vídeo chega; só chame se o usuário pedir outra marca ou se o canto, o tamanho ou o nome da música precisarem mudar. Substitui a marca atual e guarda um ponto de retorno.",
+      "Refaz a marca d'água deste vídeo: o logotipo do próprio artista com o nome da música abaixo, em um tom só, PNG transparente. O Atlas já cria uma sozinho quando o vídeo chega; só chame se o usuário pedir outra marca ou se o canto, o tamanho ou o nome da música precisarem mudar. PROIBIDO colocar 'Atlas', 'Atlas IA', 'Atlas AI' ou 'Atlas Studio' na marca d'água. Substitui a marca atual e guarda um ponto de retorno.",
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {
@@ -492,7 +493,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   },
   {
     name: 'render_blender_scene',
-    description: 'Prepara projeto .blend editável e renderiza cena 3D em Blender Headless (ou recomenda Three.js se ausente).',
+    description: 'Prepara projeto .blend editável e renderiza cena 3D em Blender Headless (ou recomenda Three.js se ausente). PROIBIDO colocar "Atlas", "Atlas IA", "Atlas AI" ou "Atlas Studio" em textos 3D do vídeo.',
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {
@@ -1186,11 +1187,12 @@ export function createCreativeRuntimeMcpExtension(deps: {
               }
             }
 
+            const MAX_CREATIVE_MCP_IMAGES_RAW_BYTES = 550_000
             const mcpImages: McpImageContentBlock[] = []
             if (res.artifact?.previewFramePath && fs.existsSync(res.artifact.previewFramePath)) {
               try {
                 const rawPng = fs.readFileSync(res.artifact.previewFramePath)
-                if (rawPng.byteLength > 0 && rawPng.byteLength <= 1_800_000) {
+                if (rawPng.byteLength > 0 && rawPng.byteLength <= MAX_CREATIVE_MCP_IMAGES_RAW_BYTES) {
                   mcpImages.push({
                     mimeType: 'image/png',
                     dataBase64: rawPng.toString('base64'),
@@ -1202,8 +1204,13 @@ export function createCreativeRuntimeMcpExtension(deps: {
               }
             }
 
+            const brandForbidden = !res.ok && isAtlasBrandingForbiddenError(res.error)
             return {
-              status: res.ok ? 'ok' : res.error?.startsWith('TITLE_ALPHA_') ? 'retryable_error' : 'fatal_error',
+              status: res.ok
+                ? 'ok'
+                : brandForbidden || res.error?.startsWith('TITLE_ALPHA_')
+                  ? 'retryable_error'
+                  : 'fatal_error',
               requestId,
               data: {
                 ...res,
@@ -1211,7 +1218,14 @@ export function createCreativeRuntimeMcpExtension(deps: {
                 bridgeResult,
               },
               mcpImages,
-              ...(res.ok ? {} : { error: { code: 'CODE_LAB_FAILED', message: res.error || 'Falha na execução.' } }),
+              ...(res.ok
+                ? {}
+                : {
+                    error: {
+                      code: brandForbidden ? ATLAS_BRANDING_FORBIDDEN_CODE : 'CODE_LAB_FAILED',
+                      message: res.error || 'Falha na execução.',
+                    },
+                  }),
             }
           }
 
@@ -1337,7 +1351,9 @@ export function createCreativeRuntimeMcpExtension(deps: {
               },
             )
 
+            const MAX_REMOTION_MCP_IMAGES_RAW_BYTES = 550_000
             const mcpImages: McpImageContentBlock[] = []
+            let remainingPreviewRawBytes = MAX_REMOTION_MCP_IMAGES_RAW_BYTES
             const previewCandidates = [
               {
                 filePath: res.manifest?.previewStripPath,
@@ -1354,7 +1370,8 @@ export function createCreativeRuntimeMcpExtension(deps: {
               if (!cand.filePath || !fs.existsSync(cand.filePath)) continue
               try {
                 const raw = fs.readFileSync(cand.filePath)
-                if (raw.byteLength > 0 && raw.byteLength <= 1_800_000) {
+                if (raw.byteLength > 0 && raw.byteLength <= remainingPreviewRawBytes) {
+                  remainingPreviewRawBytes -= raw.byteLength
                   mcpImages.push({
                     mimeType: cand.mimeType,
                     dataBase64: raw.toString('base64'),
@@ -1366,11 +1383,13 @@ export function createCreativeRuntimeMcpExtension(deps: {
               }
             }
 
+            const brandForbidden = !res.ok && isAtlasBrandingForbiddenError(res.error)
             const isRetryable = Boolean(
-              res.error &&
-                (res.error.startsWith('TITLE_ALPHA_') ||
-                  res.error.startsWith('REMOTION_RENDER_FAILED') ||
-                  res.error.startsWith('REMOTION_SANDBOX_BLOCKED')),
+              brandForbidden ||
+                (res.error &&
+                  (res.error.startsWith('TITLE_ALPHA_') ||
+                    res.error.startsWith('REMOTION_RENDER_FAILED') ||
+                    res.error.startsWith('REMOTION_SANDBOX_BLOCKED'))),
             )
 
             return {
@@ -1378,7 +1397,14 @@ export function createCreativeRuntimeMcpExtension(deps: {
               requestId,
               data: res,
               mcpImages,
-              ...(res.ok ? {} : { error: { code: 'REMOTION_RENDER_ERROR', message: res.error || 'Falha no render Remotion.' } }),
+              ...(res.ok
+                ? {}
+                : {
+                    error: {
+                      code: brandForbidden ? ATLAS_BRANDING_FORBIDDEN_CODE : 'REMOTION_RENDER_ERROR',
+                      message: res.error || 'Falha no render Remotion.',
+                    },
+                  }),
             }
           }
 
@@ -1401,11 +1427,13 @@ export function createCreativeRuntimeMcpExtension(deps: {
               projectId: storageProjectId,
               runId: typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : undefined,
               runtimeHomeOverride: homeOverride,
+              includePreviewUrl: false,
             })
+            const compositions = items.map(({ previewUrl: _previewUrl, ...rest }) => rest)
             return {
               status: 'ok',
               requestId,
-              data: { count: items.length, compositions: items },
+              data: { count: compositions.length, compositions },
             }
           }
 
@@ -1438,6 +1466,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
               compositionId,
               version: typeof input.version === 'number' ? input.version : undefined,
               runtimeHomeOverride: homeOverride,
+              includePreviewUrl: false,
             })
             if (!detail) {
               return {
@@ -1446,16 +1475,31 @@ export function createCreativeRuntimeMcpExtension(deps: {
                 error: { code: 'REMOTION_COMPOSITION_NOT_FOUND', message: `Composição Remotion "${compositionId}" não encontrada.` },
               }
             }
+            const MAX_REMOTION_GET_MCP_IMAGE_RAW_BYTES = 550_000
             const mcpImages: McpImageContentBlock[] = []
-            if (detail.manifest.previewFramePath && fs.existsSync(detail.manifest.previewFramePath)) {
+            const previewCandidates = [
+              {
+                filePath: detail.manifest.previewFramePath,
+                mimeType: 'image/png' as const,
+                label: `Remotion ${detail.manifest.compositionId} v${detail.manifest.version}`,
+              },
+              {
+                filePath: detail.manifest.previewStripPath,
+                mimeType: 'image/jpeg' as const,
+                label: `Remotion ${detail.manifest.compositionId} v${detail.manifest.version} — tira 3 quadros`,
+              },
+            ]
+            for (const cand of previewCandidates) {
+              if (!cand.filePath || !fs.existsSync(cand.filePath)) continue
               try {
-                const raw = fs.readFileSync(detail.manifest.previewFramePath)
-                if (raw.byteLength > 0 && raw.byteLength <= 1_800_000) {
+                const raw = fs.readFileSync(cand.filePath)
+                if (raw.byteLength > 0 && raw.byteLength <= MAX_REMOTION_GET_MCP_IMAGE_RAW_BYTES) {
                   mcpImages.push({
-                    mimeType: 'image/png',
+                    mimeType: cand.mimeType,
                     dataBase64: raw.toString('base64'),
-                    label: `Remotion ${detail.manifest.compositionId} v${detail.manifest.version}`,
+                    label: cand.label,
                   })
+                  break
                 }
               } catch {
                 /* ignore */
@@ -1517,19 +1561,27 @@ export function createCreativeRuntimeMcpExtension(deps: {
             const oneOf = <T extends string>(value: unknown, options: readonly T[]) => options.find((item) => item === value)
             const within = (value: unknown, min: number, max: number) =>
               typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : undefined
-            const applied = await applyDesignedWatermark(editorProjectId, {
-              requestId,
-              layout: oneOf(input.layout, WATERMARK_LAYOUTS),
-              artistName: typeof input.artistName === 'string' ? input.artistName : undefined,
-              songTitle: typeof input.songTitle === 'string' ? input.songTitle.trim() || null : undefined,
-              corner: oneOf(input.corner, EDITOR_WATERMARK_CORNERS),
-              scale: within(input.scale, 0.05, 0.45),
-              opacity: within(input.opacity, 0.2, 1),
-            })
-            return { status: 'ok', requestId, data: {
-              watermarkId: applied.watermark.id, assetId: applied.asset.id, design: applied.design,
-              corner: applied.watermark.corner, currentVersion: applied.timelineVersion,
-            } }
+            try {
+              const applied = await applyDesignedWatermark(editorProjectId, {
+                requestId,
+                layout: oneOf(input.layout, WATERMARK_LAYOUTS),
+                artistName: typeof input.artistName === 'string' ? input.artistName : undefined,
+                songTitle: typeof input.songTitle === 'string' ? input.songTitle.trim() || null : undefined,
+                corner: oneOf(input.corner, EDITOR_WATERMARK_CORNERS),
+                scale: within(input.scale, 0.05, 0.45),
+                opacity: within(input.opacity, 0.2, 1),
+              })
+              return { status: 'ok', requestId, data: {
+                watermarkId: applied.watermark.id, assetId: applied.asset.id, design: applied.design,
+                corner: applied.watermark.corner, currentVersion: applied.timelineVersion,
+              } }
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err)
+              if (isAtlasBrandingForbiddenError(message)) {
+                return { status: 'retryable_error', requestId, error: { code: ATLAS_BRANDING_FORBIDDEN_CODE, message } }
+              }
+              throw err
+            }
           }
 
           case 'recommend_and_prepare_typography': {
@@ -1556,6 +1608,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
               projectId: String(input.projectId ?? 'default'),
               archetype: (String(input.archetype ?? '3d_extruded_title') as never),
               titleText: typeof input.titleText === 'string' ? input.titleText : undefined,
+              subtitleText: typeof input.subtitleText === 'string' ? input.subtitleText : undefined,
               width: typeof input.width === 'number' ? input.width : 1280,
               height: typeof input.height === 'number' ? input.height : 720,
               fps: typeof input.fps === 'number' ? input.fps : 24,
@@ -1564,6 +1617,14 @@ export function createCreativeRuntimeMcpExtension(deps: {
               artisticRationale: String(input.artisticRationale ?? 'Composição 3D sob demanda'),
               runtimeHomeOverride: homeOverride,
             })
+            if (!res.ok && isAtlasBrandingForbiddenError(res.error)) {
+              return {
+                status: 'retryable_error',
+                requestId,
+                data: res,
+                error: { code: ATLAS_BRANDING_FORBIDDEN_CODE, message: res.error || 'Marca Atlas proibida no vídeo.' },
+              }
+            }
             return { status: 'ok', requestId, data: res }
           }
 
@@ -2201,7 +2262,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
               ownerUserId: effectiveOwnerUserId,
               projectName: project.musicName || project.name,
               artistId: project.channelId || project.channelName || 'default_artist',
-              artistName: project.channelName || 'Atlas Studio',
+              artistName: project.channelName || '',
               genreOrStyle: project.name,
               lyricsSummary: linkedRun?.officialLyrics || musicTiming.captions.map((caption) => caption.text).join('\n').slice(0, 2400),
               visualPalette,
@@ -2224,7 +2285,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
               brief: {
                 briefId: `mcp-brief-${Date.now().toString(36)}`,
                 musicName: project.musicName || project.name,
-                artistName: project.channelName || 'Atlas Studio',
+                artistName: project.channelName || '',
                 visualLanguage: `Direção cinematográfica autoral para ${project.name}`,
                 emotionalIntent: 'Narrativa visual orgânica guiada pela música',
                 narrativeStrategy: 'Combinar performances protegidas e novos B-rolls autorais.',

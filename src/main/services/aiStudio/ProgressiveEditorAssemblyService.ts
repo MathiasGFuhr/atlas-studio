@@ -1555,7 +1555,7 @@ export class ProgressiveEditorAssemblyService {
           name: m.name,
           instrument: m.instrument,
         })),
-        productionCredit: 'Atlas Studio',
+        productionCredit: null,
       })
       // A cena final própria do clipe (criada pela IA no storyboard) traz a frase escrita para esta
       // música; os créditos entram por cima dela, sem emblema nem fundo preto fixos.

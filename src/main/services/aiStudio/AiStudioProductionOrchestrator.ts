@@ -10806,7 +10806,7 @@ export class AiStudioProductionOrchestrator {
               ownerUserId,
               projectName,
               artistId: ep.channelId || ep.channelName || 'default_artist',
-              artistName: ep.channelName || 'Atlas Studio',
+              artistName: ep.channelName || '',
               genreOrStyle: run.sunoStyle || run.requestedFormat || projectName,
               lyricsSummary: run.officialLyrics?.slice(0, 800),
               conceptSummary: visualBible?.visualConceptSummary ?? undefined,
@@ -10836,7 +10836,7 @@ export class AiStudioProductionOrchestrator {
               brief: {
                 briefId: `auto-exp-${run.id.slice(0, 8)}`,
                 musicName: projectName,
-                artistName: ep.channelName || 'Atlas Studio',
+                artistName: ep.channelName || '',
                 visualLanguage: visualBible?.visualConceptSummary || `Direção cinematográfica autônoma para ${projectName}`,
                 emotionalIntent: run.sunoStyle || 'Arco emocional cinematográfico',
                 narrativeStrategy: 'Expandir visualmente a narrativa respeitando integralmente performances e master.',

@@ -427,8 +427,8 @@ export function mapHyperFramesSlotToTemplateInvocation(
         variables: {
           songTitle: slot.title || 'Sem título',
           artistName: slot.artistName || slot.subtitle || '',
-          kicker: 'ATLAS STUDIO · VIDEOCLIPE OFICIAL',
-          edition: slot.styleProfile || 'ATLAS NOIR',
+          kicker: 'VIDEOCLIPE OFICIAL',
+          edition: slot.styleProfile && !/atlas/i.test(slot.styleProfile) ? slot.styleProfile : 'CINEMA',
           accentColor,
           bgMode: 'transparent',
         },
@@ -493,7 +493,7 @@ export function mapHyperFramesSlotToTemplateInvocation(
         requiresAlpha: false,
         variables: {
           songTitle: slot.title || 'Sem título',
-          artistName: slot.artistName || 'Atlas Studio',
+          artistName: slot.artistName || '',
           tagline: 'Toda música merece um filme.',
           accentColor,
         },

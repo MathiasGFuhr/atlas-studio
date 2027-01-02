@@ -195,7 +195,7 @@ function buildRunningStubSnapshot(
     runId: state.runId ?? normalizedPrev?.runId ?? null,
     projectName: state.projectName || normalizedPrev?.projectName || state.projectId,
     artistId: normalizedPrev?.artistId || 'default_artist',
-    artistName: normalizedPrev?.artistName || 'Atlas Studio',
+    artistName: normalizedPrev?.artistName || '',
     providerUsed: state.providerUsed,
     modelUsed: state.modelUsed,
     canonicalModelUsed: null,
@@ -221,7 +221,7 @@ function buildRunningStubSnapshot(
     brief: {
       briefId: `running_${state.sessionId}`,
       musicName: state.projectName || normalizedPrev?.projectName || state.projectId,
-      artistName: normalizedPrev?.artistName || 'Atlas Studio',
+      artistName: normalizedPrev?.artistName || '',
       visualLanguage: 'Sessão de direção em andamento no processo principal.',
       emotionalIntent: '',
       narrativeStrategy: '',

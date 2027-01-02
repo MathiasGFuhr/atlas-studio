@@ -473,7 +473,7 @@ export function normalizeCreativeDirectorSessionSnapshot(
     brief: {
       briefId: rawBrief?.briefId ?? `brief_${raw.sessionId}`,
       musicName: rawBrief?.musicName ?? raw.projectName ?? '',
-      artistName: rawBrief?.artistName ?? raw.artistName ?? 'Atlas Studio',
+      artistName: rawBrief?.artistName ?? raw.artistName ?? '',
       visualLanguage: rawBrief?.visualLanguage ?? '',
       emotionalIntent: rawBrief?.emotionalIntent ?? '',
       narrativeStrategy: rawBrief?.narrativeStrategy ?? '',

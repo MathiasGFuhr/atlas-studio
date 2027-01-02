@@ -6,6 +6,7 @@ import { editorRepository } from '../../repositories/editorRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import type { EditorAsset, EditorProject, EditorTimeline, EditorWatermark, EditorWatermarkCorner } from '../../../shared/editor/types'
 import { isPlaceholderClip } from '../../../shared/editor/timelineOps'
+import { assertNoAtlasVideoBranding } from '../../../shared/editor/brandPolicy'
 import {
   pickWatermarkDesign, watermarkDesignKey, watermarkScaleFor, watermarkSongTitle, type WatermarkDesign, type WatermarkLayout,
 } from '../../../shared/editor/watermarkDesign'
@@ -81,6 +82,8 @@ export async function buildVideoWatermark(project: EditorProject, input: {
   opacity?: number
   outputDir?: string
 } = {}): Promise<{ asset: EditorAsset; watermark: EditorWatermark; design: WatermarkDesign }> {
+  if (input.artistName !== undefined) assertNoAtlasVideoBranding(input.artistName, 'artistName')
+  if (typeof input.songTitle === 'string') assertNoAtlasVideoBranding(input.songTitle, 'songTitle')
   const labels = watermarkLabels(project)
   const artistName = input.artistName?.trim() || labels.artistName
   const logos = await artistLogosFor(project)

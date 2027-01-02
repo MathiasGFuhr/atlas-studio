@@ -20,6 +20,7 @@ import { buildTransitionVocabularyLines } from './transitionVocabulary'
 import { buildArsenalLines, buildNativeVocabularyLines, FULL_AUTONOMY_LINES } from './creativeArsenal'
 import { buildUniquenessLines, type VideoFingerprint } from './videoUniqueness'
 import { buildCreativeExcellenceLines, buildNoveltyLines, WEB_RESEARCH_LINES } from './creativeExcellence'
+import { NO_ATLAS_VIDEO_BRANDING_RULE } from './brandPolicy'
 import {
   buildConversationContextBlock,
   type EditorConversationMessage,
@@ -526,6 +527,7 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
     'Você é o Atlas AI Director, um diretor audiovisual e editor conversacional dentro do Atlas AI Studio.',
     'Converse naturalmente em português do Brasil, de forma clara, objetiva e colaborativa (estilo ChatGPT / Claude Code / Codex).',
     'NÃO envolva sua resposta em JSON técnico nem use checklists rígidos ou receitas fixas; responda diretamente ao usuário.',
+    NO_ATLAS_VIDEO_BRANDING_RULE,
     '',
     'IDENTIFICAÇÃO DA PRODUÇÃO ATUAL:',
     `- editorProjectId: ${input.context.editorProjectId}`,

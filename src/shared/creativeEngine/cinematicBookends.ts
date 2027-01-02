@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { assertNoAtlasVideoBranding } from '../editor/brandPolicy'
 import { clipEnd, createEditorId, insertTextClip, isPlaceholderClip } from '../editor/timelineOps'
 import type { EditorTimeline } from '../editor/types'
 import type { RichMusicalEditingMap } from './mediaAndMusicIntelligence'
@@ -168,6 +169,7 @@ export function applyCinematicBookends(timeline: EditorTimeline, input: Cinemati
     if (layer.part === 'credits' && content.kind === 'artwork') throw new Error('Os créditos precisam apontar para um dado confirmado no cadastro.')
     const text = content.kind === 'fact' ? known.facts[content.key] : content.kind === 'credit' ? byCreditId.get(content.id)?.[content.field] : content.text
     if (!text) throw new Error('A composição menciona um dado artístico ausente. Preencha-o no cadastro ou omita a camada.')
+    assertNoAtlasVideoBranding(text, 'cinematicBookends')
     return { layer, text, duration }
   })
   const previous = new Set(timeline.cinematicBookends?.layerIds ?? [])

@@ -107,6 +107,24 @@ describe('localImageUrl', () => {
     expect(parseThumbWidth('abc')).toBeNull()
   })
 
+  it('permite imagens dentro de workspaces do Creative Runtime via atlas-media e rejeita não-imagens', () => {
+    const prevRuntimeHome = process.env.ATLAS_CREATIVE_RUNTIME_HOME
+    const runtimeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-cr-home-'))
+    process.env.ATLAS_CREATIVE_RUNTIME_HOME = runtimeHome
+    try {
+      const preview = writeImage(runtimeHome, 'workspaces', 'proj-1', 'default', 'remotion', 'intro_v1', 'preview_frame.png')
+      expect(isAllowedImagePath(preview)).toBe(true)
+      expect(localImageUrl(preview)).toMatch(/^atlas-media:\/\/local\/\?p=.*&v=\d+-\d+$/)
+      expect(localImageThumbUrl(preview, 360)).toMatch(/^atlas-media:\/\/local\/\?p=.*&v=\d+-\d+&w=360$/)
+      expect(isAllowedImagePath(path.join(runtimeHome, 'workspaces', 'proj-1', 'default', 'remotion', 'intro_v1', 'remotion.manifest.json'))).toBe(false)
+      expect(isAllowedImagePath(path.join(runtimeHome, 'cache', 'leak.png'))).toBe(false)
+    } finally {
+      if (prevRuntimeHome === undefined) delete process.env.ATLAS_CREATIVE_RUNTIME_HOME
+      else process.env.ATLAS_CREATIVE_RUNTIME_HOME = prevRuntimeHome
+      fs.rmSync(runtimeHome, { recursive: true, force: true })
+    }
+  })
+
   it('não libera arquivos fora das pastas de imagem nem extensões não-imagem', () => {
     expect(isAllowedImagePath(path.join(userData, 'atlas-studio.db'))).toBe(false)
     expect(isAllowedImagePath(path.join(userData, 'channels', 'segredo.txt'))).toBe(false)

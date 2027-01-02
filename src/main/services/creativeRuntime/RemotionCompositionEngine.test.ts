@@ -131,6 +131,115 @@ describe('RemotionCompositionEngine — contratos, segurança e política MCP', 
     expect(res.ok).toBe(false)
     expect(res.error).toContain('TITLE_ALPHA_REQUIRED')
   })
+
+  it('omite previewUrl Base64 em list_remotion_compositions no MCP e usa fallback leve preview_strip.jpg em get_remotion_composition quando PNG 1080p é grande', async () => {
+    const home = makeTempDir('atlas-remotion-mcp-payload-')
+    const runtime = new CreativeRuntimeService({ runtimeHomeOverride: home })
+    const engine = new RemotionCompositionEngine(runtime)
+    const projectId = 'proj_heavy_previews'
+    const remotionDir = engine.resolveRemotionDir(projectId, 'default', home)
+
+    const fakeLargePng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(2 * 1024 * 1024, 0x41),
+    ])
+    const fakeSmallJpg = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+      Buffer.alloc(12 * 1024, 0x42),
+      Buffer.from([0xff, 0xd9]),
+    ])
+
+    for (const compId of ['opening_base', 'climax_cavalry', 'title_overlay', 'ending_seal']) {
+      const dir = path.join(remotionDir, `${compId}_v1`)
+      const srcDir = path.join(dir, 'src')
+      fs.mkdirSync(srcDir, { recursive: true })
+      const tsxPath = path.join(srcDir, 'Composition.tsx')
+      const inputPropsPath = path.join(dir, 'inputProps.json')
+      const manifestPath = path.join(dir, 'remotion.manifest.json')
+      const outputPath = path.join(dir, `${compId}_v1.mp4`)
+      const previewFramePath = path.join(dir, 'preview_frame.png')
+      const previewStripPath = path.join(dir, 'preview_strip.jpg')
+
+      fs.writeFileSync(tsxPath, DEFAULT_REMOTION_STARTER_TSX, 'utf8')
+      fs.writeFileSync(inputPropsPath, '{}', 'utf8')
+      fs.writeFileSync(outputPath, 'fake-mp4', 'utf8')
+      fs.writeFileSync(previewFramePath, fakeLargePng)
+      fs.writeFileSync(previewStripPath, fakeSmallJpg)
+      fs.writeFileSync(
+        manifestPath,
+        JSON.stringify(
+          {
+            compositionId: compId,
+            version: 1,
+            title: `Composição ${compId}`,
+            projectId,
+            editorProjectId: projectId,
+            runId: 'default',
+            engine: 'remotion_react_tsx',
+            outputPath,
+            sourceProjectDir: dir,
+            manifestPath,
+            tsxPath,
+            inputPropsPath,
+            previewFramePath,
+            previewStripPath,
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            frameCount: 150,
+            durationSec: 5,
+            hasAlpha: false,
+            outputFormat: 'mp4_h264',
+            compositionRole: 'full_frame',
+            fileSizeBytes: 8,
+            sha256: 'abc',
+            renderElapsedMs: 1000,
+            remotionVersion: '4.0.552',
+            mediaBindings: [],
+            extraFileNames: [],
+            artisticRationale: null,
+            editorAssetId: null,
+            renderedAt: '2027-01-02T00:00:00.000Z',
+            editable: true,
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      )
+    }
+
+    const noPreviewList = engine.listCompositions({
+      projectId,
+      runtimeHomeOverride: home,
+      includePreviewUrl: false,
+    })
+    expect(noPreviewList).toHaveLength(4)
+    expect(noPreviewList.every((item) => item.previewUrl === null)).toBe(true)
+
+    const ext = createCreativeRuntimeMcpExtension({
+      runtimeService: runtime,
+      remotionEngine: engine,
+      runtimeHomeOverride: home,
+    })
+    const mcpList = await ext.execute('list_remotion_compositions', { projectId })
+    expect(mcpList.status).toBe('ok')
+    const serializedList = JSON.stringify(mcpList)
+    expect(serializedList).not.toContain('data:image/')
+    expect(Buffer.byteLength(serializedList, 'utf8')).toBeLessThan(16 * 1024)
+    const compositions = (mcpList.data as { compositions: Array<Record<string, unknown>> }).compositions
+    expect(compositions).toHaveLength(4)
+    expect(compositions.every((item) => !('previewUrl' in item))).toBe(true)
+
+    const mcpGet = await ext.execute('get_remotion_composition', {
+      projectId,
+      compositionId: 'opening_base',
+    })
+    expect(mcpGet.status).toBe('ok')
+    expect(mcpGet.mcpImages).toHaveLength(1)
+    expect(mcpGet.mcpImages?.[0]?.mimeType).toBe('image/jpeg')
+    expect(Buffer.byteLength(JSON.stringify(mcpGet), 'utf8')).toBeLessThan(100 * 1024)
+  })
 })
 
 const sharedRuntime = new CreativeRuntimeService()

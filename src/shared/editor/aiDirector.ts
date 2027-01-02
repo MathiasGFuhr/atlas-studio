@@ -5,6 +5,7 @@ import type {
 import { EDITOR_ANIMATIONS, editorAnimationById, type EditorAnimationKind } from './animationsCatalog'
 import { isAtlasMotionTemplateId, motionCatalog, motionModelMetaById, type AtlasMotionGenre } from './atlasMotion'
 import { autoUpgradeImageClipsToVideos, countUpgradeableImageClips, type SceneUpgradeHint } from './autoVideoUpgrade'
+import { findForbiddenAtlasVideoBranding, NO_ATLAS_VIDEO_BRANDING_RULE } from './brandPolicy'
 import { editorEffectById } from './effectsCatalog'
 import { normalizeTextMotionId } from './textMotionsCatalog'
 import { editorTextTemplateById } from './textTemplatesCatalog'
@@ -720,6 +721,7 @@ export function buildEditorAiDirectorPrompt(input: {
     'CRITÉRIO EDITORIAL: monte o clipe inteiro, da abertura ao encerramento. Mude de plano pela frase musical e pela intenção da cena (use `cuts`), não a cada batida. Versos costumam sustentar o plano; refrões, solos e clímax aceitam mais troca. B-roll entra com motivo, e o canto visível permanece em sincronia.',
     ...buildTransitionVocabularyLines(),
     '6. Escreva `summary`, `editorialNotes` (4 a 8 notas ricas de direção) e cada `reason` em português do Brasil.',
+    `7. ${NO_ATLAS_VIDEO_BRANDING_RULE}`,
     '',
     'OPERAÇÕES JSON PERMITIDAS:',
     '{"summary":"...","editorialNotes":["..."],"operations":[',
@@ -1779,6 +1781,10 @@ export function applyEditorAiDirectorPlan(
       }
 
       case 'add_motion_title': {
+        if (findForbiddenAtlasVideoBranding(op.title) || findForbiddenAtlasVideoBranding(op.subtitle)) {
+          ignoredOperationsCount += 1
+          break
+        }
         const resolvedId = motionModelMetaById(op.templateId)
           ? op.templateId
           : isAtlasMotionTemplateId('001')
@@ -1806,6 +1812,10 @@ export function applyEditorAiDirectorPlan(
       }
 
       case 'add_text_overlay': {
+        if (findForbiddenAtlasVideoBranding(op.title) || findForbiddenAtlasVideoBranding(op.subtitle)) {
+          ignoredOperationsCount += 1
+          break
+        }
         // Evita sobreposição duplicada de títulos de abertura já existentes na faixa de Títulos
         if (op.start < 8) {
           const opEnd = op.start + (op.duration ?? 3.5)
@@ -1877,6 +1887,10 @@ export function applyEditorAiDirectorPlan(
       }
 
       case 'update_text_clip': {
+        if (findForbiddenAtlasVideoBranding(op.title) || findForbiddenAtlasVideoBranding(op.subtitle)) {
+          ignoredOperationsCount += 1
+          break
+        }
         const clip = isMutableTextClip(next, op.clipId)
         if (!clip || !clip.text) {
           ignoredOperationsCount += 1
@@ -1901,6 +1915,10 @@ export function applyEditorAiDirectorPlan(
       }
 
       case 'add_opening_title': {
+        if (findForbiddenAtlasVideoBranding(op.title) || findForbiddenAtlasVideoBranding(op.subtitle)) {
+          ignoredOperationsCount += 1
+          break
+        }
         const startAt = op.start ?? 0.4
         const targetDur = clamp(op.duration ?? 4.0, 1.5, 9)
         const overlappingOpeningIds = next.clips

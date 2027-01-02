@@ -5,6 +5,7 @@ import { editorRepository } from '../../repositories/editorRepository'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import { defaultMotionCompositionEngine } from '../creativeRuntime/MotionCompositionEngine'
 import { logger } from '../logging/logger'
+import { findForbiddenAtlasVideoBranding } from '../../../shared/editor/brandPolicy'
 import { computeArtistInitials } from './artistWatermarkGenerator'
 import {
   EDITOR_DEFAULT_CLIP_ANIMATION,
@@ -129,7 +130,8 @@ export function buildProductionCreditsList(input: {
   productionCredit?: string | null
 }): ClosingCreditEntry[] {
   const artist = input.artistName.trim() || 'Artista'
-  const production = (input.productionCredit ?? 'Atlas Studio').trim() || 'Atlas Studio'
+  const rawProduction = (input.productionCredit ?? '').trim()
+  const production = rawProduction && !findForbiddenAtlasVideoBranding(rawProduction) ? rawProduction : ''
   const entries: ClosingCreditEntry[] = [{ role: 'Voz Principal', names: artist }]
 
   const grouped = new Map<string, string[]>()
@@ -151,10 +153,11 @@ export function buildProductionCreditsList(input: {
   }
 
   if (entries.length === 1) {
-    entries.push({ role: 'Direção Audiovisual', names: production })
     entries.push({ role: 'Produção Musical', names: artist })
-    entries.push({ role: 'Realização', names: production })
-  } else {
+    if (production) {
+      entries.push({ role: 'Direção Audiovisual', names: production })
+    }
+  } else if (production) {
     entries.push({ role: 'Direção & Produção', names: production })
   }
 
@@ -210,13 +213,14 @@ export function buildClosingCreditsPlatesHtml(input: {
 }): ClosingCreditsPlatesHtml {
   const width = Math.max(640, Math.round(input.width ?? 1920))
   const height = Math.max(360, Math.round(input.height ?? 1080))
-  const artistLabel = input.artistName.trim().replace(/\s+/g, ' ').slice(0, 48) || 'Atlas Studio'
+  const artistLabel = input.artistName.trim().replace(/\s+/g, ' ').slice(0, 48) || 'Artista'
   const songLabel = input.songTitle.trim().replace(/\s+/g, ' ').slice(0, 64) || 'Produção Original'
   const initials = computeArtistInitials(artistLabel)
   const mainQuote = input.finalMessage.trim().replace(/\s+/g, ' ').slice(0, 140)
   const subQuote = (input.finalSubMessage ?? '').trim().replace(/\s+/g, ' ').slice(0, 140)
   const year = input.year ?? new Date().getFullYear()
-  const productionLabel = (input.productionLabel ?? 'Atlas Studio').trim().slice(0, 40) || 'Atlas Studio'
+  const rawProductionLabel = (input.productionLabel ?? '').trim().slice(0, 40)
+  const productionLabel = rawProductionLabel && !findForbiddenAtlasVideoBranding(rawProductionLabel) ? rawProductionLabel : ''
   const credits = (
     input.credits.length > 0 ? input.credits : buildProductionCreditsList({ artistName: artistLabel })
   ).slice(0, 6)
@@ -444,7 +448,7 @@ ${readyScript}
   <div class="final-artist">${escapeHtml(artistLabel)}</div>
   <div class="gold-rule rule-3"></div>
   <div class="final-meta">${escapeHtml(songLabel.toUpperCase())} · ${year}</div>
-  <div class="final-studio">PRODUÇÃO ORIGINAL · ${escapeHtml(productionLabel.toUpperCase())}</div>
+  <div class="final-studio">${productionLabel ? `PRODUÇÃO ORIGINAL · ${escapeHtml(productionLabel.toUpperCase())}` : 'PRODUÇÃO ORIGINAL'}</div>
 </div>
 ${readyScript}
 `.trim()
@@ -714,7 +718,8 @@ export async function generateClosingCreditsWebm(
     Math.min(18, Number((opts.durationSec ?? CLOSING_CREDITS_DEFAULT_DURATION_SEC).toFixed(2))),
   )
   const year = opts.year ?? new Date().getFullYear()
-  const productionLabel = (opts.productionLabel ?? 'Atlas Studio').trim() || 'Atlas Studio'
+  const rawProd = (opts.productionLabel ?? '').trim()
+  const productionLabel = rawProd && !findForbiddenAtlasVideoBranding(rawProd) ? rawProd : null
 
   const plates = buildClosingCreditsPlatesHtml({
     artistName: opts.artistName,

@@ -11,6 +11,7 @@
  */
 
 import { CREATIVE_SCORE_AXES, CREATIVE_TARGET_SCORE } from './creativeExcellence'
+import { NO_ATLAS_VIDEO_BRANDING_RULE } from './brandPolicy'
 import type { DirectorToolExecutionRecord } from '../creativeEngine/sessionContracts'
 import type { DirectorTemporalReview } from '../creativeEngine/directorTemporalReview'
 
@@ -279,6 +280,7 @@ export function buildStagedPlanningBriefing(durationSec: number): string {
     '- Defina uma direção artística única (ritmo, cor, tipografia, transições e o que evitar) para que as etapas formem um só clipe.',
     '- Diga em `direction` o que torna este clipe diferente dos outros vídeos do Atlas e qual peça sob medida entra na abertura, no clímax e no encerramento, com a ferramenta de cada uma (Remotion, HyperFrames, GSAP, Three.js, Blender ou timeline).',
     '- Em cada etapa, descreva o que fazer naquele trecho. "Preservar como está" é uma decisão válida.',
+    `- ${NO_ATLAS_VIDEO_BRANDING_RULE}`,
     'Responda SOMENTE com um bloco JSON neste formato:',
     '```json',
     '{"direction":"...","stages":[{"title":"Introdução","startSec":0,"endSec":22.5,"objective":"..."}]}',
@@ -297,6 +299,7 @@ export function buildStageBriefing(
     `EDIÇÃO DO CLIPE INTEIRO EM ETAPAS — ${stageLabel(job, stage).toUpperCase()}: "${stage.title}" (${stageRange(stage)}, de ${stage.startSec.toFixed(1)} s a ${stage.endSec.toFixed(1)} s)`,
     'A mensagem do usuário abaixo é o pedido do clipe inteiro. Nesta sessão, faça somente a etapa atual; o Atlas chama as próximas automaticamente.',
     ...(job.direction ? [`Direção artística do clipe: ${job.direction}`] : []),
+    `- ${NO_ATLAS_VIDEO_BRANDING_RULE}`,
     ...(job.notes.length > 0 ? [`Orientações do usuário ao retomar: ${job.notes.join(' | ')}`] : []),
     'Mapa das etapas (resumos detalhados apenas das duas últimas concluídas):',
     ...job.stages.map(

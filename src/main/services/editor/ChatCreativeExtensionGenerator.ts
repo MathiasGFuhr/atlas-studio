@@ -19,6 +19,11 @@
 
 import crypto from 'node:crypto'
 import { auditSandboxScriptSafety } from '../../../shared/creativeRuntime/sandboxAndDeps'
+import {
+  findForbiddenAtlasBrandingInCode,
+  findForbiddenAtlasBrandingInValue,
+  formatAtlasBrandingForbiddenMessage,
+} from '../../../shared/editor/brandPolicy'
 import { defaultCreativeCodeLabRuntimeService } from '../creativeRuntime/CreativeCodeLabRuntimeService'
 import { defaultUniversalAssetBridgeService } from '../creativeRuntime/UniversalAssetBridgeService'
 import { editorRepository } from '../../repositories/editorRepository'
@@ -114,6 +119,23 @@ export async function createCreativeExtensionFromChat(input: {
       placedClipId: null,
       recipeId: null,
       error: `CREATIVE_CODE_LAB_SANDBOX_BLOCKED: ${audit.violations.join(' ')}`,
+    }
+  }
+
+  const forbiddenBrand =
+    findForbiddenAtlasBrandingInCode(req.htmlSource, 'html') ??
+    findForbiddenAtlasBrandingInValue(req.parameters)
+  if (forbiddenBrand) {
+    return {
+      ok: false,
+      compositionId: null,
+      version: null,
+      artifactPath: null,
+      hasAlpha: null,
+      assetId: null,
+      placedClipId: null,
+      recipeId: null,
+      error: formatAtlasBrandingForbiddenMessage(forbiddenBrand),
     }
   }
 

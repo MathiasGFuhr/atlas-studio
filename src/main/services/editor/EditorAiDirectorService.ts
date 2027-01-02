@@ -3711,7 +3711,7 @@ export class EditorAiDirectorService {
         artisticMetadata,
         bookendArtistName: resolvedArtistStageName || musicContext.artistName || project.channelName || null,
         artistId: project.channelId || project.channelName || 'default_artist',
-        artistName: resolvedArtistStageName || musicContext.artistName || project.channelName || 'Atlas Studio',
+        artistName: resolvedArtistStageName || musicContext.artistName || project.channelName || '',
         genreOrStyle: musicContext.genreOrStyle || '',
         audiovisualSelection: musicContext.audiovisualSelection,
         onAudiovisualFormatResolved: (format) => { activeAudiovisualFormat = format },

@@ -12,6 +12,7 @@
  */
 
 import type { EditorConversationMessage } from './editorConversation'
+import { NO_ATLAS_VIDEO_BRANDING_RULE } from './brandPolicy'
 import type { EditorTimeline } from './types'
 import type { VoiceAudioMeta } from '../voice/voiceInput'
 
@@ -235,6 +236,7 @@ export function buildLightweightConversationPrompt(input: {
     'Responda em português do Brasil, de forma natural, direta e útil, como numa conversa.',
     'Este turno é uma CONVERSA: não altere nada e não chame ferramentas. Se o usuário quiser',
     'uma alteração, explique o que faria e diga que basta pedir para executar.',
+    NO_ATLAS_VIDEO_BRANDING_RULE,
     '',
     `Projeto: ${input.projectName}${input.musicName ? ` · Música: ${input.musicName}` : ''}${input.artistName ? ` · Artista: ${input.artistName}` : ''}`,
     'Resumo da timeline atual:',

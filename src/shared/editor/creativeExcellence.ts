@@ -5,6 +5,7 @@
  * identidade do artista ou alteração fora do escopo. Autonomia e ferramentas ficam em `creativeArsenal.ts`.
  */
 import type { ArtistRepetitionDiagnosis } from '../creativeEngine/cinematicMemory'
+import { NO_ATLAS_VIDEO_BRANDING_RULE } from './brandPolicy'
 
 export const CREATIVE_SCORE_AXES = [
   'primeiros 5 segundos', 'ritmo e respiração', 'sincronia com voz e batida', 'emoção',
@@ -32,6 +33,7 @@ const EDIT_LINES = [
   '- Corte por motivo: respiração, olhar, gesto, palavra ou ataque de instrumento. Não corte em toda batida nem use a mesma duração de plano em sequência.',
   '- Varie tamanho de plano, direção do movimento e distância emocional. Faça o segundo refrão crescer em relação ao primeiro.',
   '- Prefira corte seco, corte por movimento, som que antecipa a imagem e continuidade de gesto. Efeito e transição pronta só com função clara.',
+  `- ${NO_ATLAS_VIDEO_BRANDING_RULE}`,
 ]
 
 const REALISM_LINES = [

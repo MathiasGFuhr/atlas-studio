@@ -11,6 +11,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { auditSandboxScriptSafety } from '../../../shared/creativeRuntime/sandboxAndDeps'
+import {
+  findForbiddenAtlasBrandingInCode,
+  findForbiddenAtlasVideoBranding,
+  formatAtlasBrandingForbiddenMessage,
+} from '../../../shared/editor/brandPolicy'
 import { CreativeRuntimeService, defaultCreativeRuntimeService } from './CreativeRuntimeService'
 import { CreativeSandboxService, defaultCreativeSandboxService } from './CreativeSandboxService'
 import { resolveProductionCreativeWorkspace, sanitizeRuntimeSegment, writeAtomicJsonFile } from './runtimePaths'
@@ -84,7 +89,7 @@ export function buildSafeBlenderPythonScript(input: {
   const scalePct = req.previewOnly ? 50 : 100
   const samples = req.previewOnly ? 16 : 48
   const accent = req.accentColorRgb ?? [0.85, 0.65, 0.29]
-  const titleText = JSON.stringify(req.titleText || 'ATLAS STUDIO')
+  const titleText = JSON.stringify(req.titleText || 'TÍTULO')
   const subtitleText = JSON.stringify(req.subtitleText || '')
   const blendEscaped = JSON.stringify(path.resolve(blendFilePath))
   const framesEscaped = JSON.stringify(path.resolve(framesOutputPrefix))
@@ -246,6 +251,28 @@ export class BlenderHeadlessService {
     const blendFilePath = path.join(projectDir, `${sceneSeg}.blend`)
     const scriptPath = path.join(projectDir, 'scene.py')
     const manifestPath = path.join(projectDir, 'blender.manifest.json')
+
+    const forbiddenBrand =
+      findForbiddenAtlasVideoBranding(req.titleText) ??
+      findForbiddenAtlasVideoBranding(req.subtitleText) ??
+      (req.customBpyScript ? findForbiddenAtlasBrandingInCode(req.customBpyScript, 'python') : null)
+    if (forbiddenBrand) {
+      return {
+        ok: false,
+        status: 'sandbox_rejected',
+        projectDir,
+        blendFilePath,
+        scriptPath,
+        manifestPath,
+        outputFramesDir,
+        outputVideoPath: null,
+        previewFramePath: null,
+        editableBlendPreserved: false,
+        fallbackEngineSuggested: null,
+        elapsedMs: Date.now() - startedAt,
+        error: formatAtlasBrandingForbiddenMessage(forbiddenBrand, 'render_blender_scene'),
+      }
+    }
 
     const scriptContent = buildSafeBlenderPythonScript({
       req,

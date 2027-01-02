@@ -125,7 +125,7 @@ export function buildArtistWatermarkHtml(input: {
   artistName: string
   subtitle?: string | null
 }): { html: string; artistLabel: string; initials: string } {
-  const artistLabel = input.artistName.trim().replace(/\s+/g, ' ').slice(0, 48) || 'Atlas Studio'
+  const artistLabel = input.artistName.trim().replace(/\s+/g, ' ').slice(0, 48)
   const initials = computeArtistInitials(artistLabel)
   const subtitleLabel = (input.subtitle ?? 'OFICIAL').trim().slice(0, 28)
 
@@ -328,7 +328,7 @@ async function renderFallbackWatermarkViaFfmpeg(input: {
 export async function generateArtistSignatureWatermarkPng(
   options: GenerateArtistWatermarkOptions,
 ): Promise<GeneratedArtistWatermarkResult> {
-  const artistName = options.artistName.trim().replace(/\s+/g, ' ') || 'Atlas Studio'
+  const artistName = options.artistName.trim().replace(/\s+/g, ' ')
   const subtitle = options.subtitle === undefined ? 'OFICIAL' : options.subtitle
   const classic = buildArtistWatermarkHtml({ artistName, subtitle })
   const { artistLabel, initials } = classic

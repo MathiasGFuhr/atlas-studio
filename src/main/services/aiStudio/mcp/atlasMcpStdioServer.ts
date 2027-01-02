@@ -5,6 +5,39 @@ import {
   type CreativeMcpExtensionProvider,
 } from '../../creativeEngine/CreativeToolkitService'
 import { createCreativeRuntimeMcpExtension } from '../../creativeRuntime/CreativeRuntimeMcpExtension'
+import { serializeBoundedStdioJsonRpcLine } from './stdioProxy'
+
+const INLINE_IMAGE_DATA_URL_RX = /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g
+const OMITTED_INLINE_IMAGE_NOTE = '[omitted inline image data URL; inspect previewFramePath or mcpImages]'
+
+function stripInlineImageDataUrls<T>(value: T, depth = 0): T {
+  if (depth > 16 || value === null || value === undefined) return value
+  if (typeof value === 'string') {
+    if (value.length < 280 || !value.includes('data:image/')) return value
+    return value.replace(INLINE_IMAGE_DATA_URL_RX, OMITTED_INLINE_IMAGE_NOTE) as T
+  }
+  if (Array.isArray(value)) {
+    let changed = false
+    const next = value.map((item) => {
+      const sanitized = stripInlineImageDataUrls(item, depth + 1)
+      if (sanitized !== item) changed = true
+      return sanitized
+    })
+    return (changed ? next : value) as T
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>
+    let changed = false
+    const next: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(obj)) {
+      const sanitized = stripInlineImageDataUrls(v, depth + 1)
+      if (sanitized !== v) changed = true
+      next[k] = sanitized
+    }
+    return (changed ? next : value) as T
+  }
+  return value
+}
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0'
@@ -148,7 +181,7 @@ export class AtlasMcpStdioServer {
             envelope.status === 'needs_approval' ||
             envelope.status === 'auth_expired'
           const mcpImages = Array.isArray(envelope.mcpImages) ? envelope.mcpImages : []
-          const sanitizedEnvelope =
+          const rawSanitizedEnvelope =
             mcpImages.length > 0
               ? {
                   ...envelope,
@@ -156,6 +189,7 @@ export class AtlasMcpStdioServer {
                   imageAttachmentsCount: mcpImages.length,
                 }
               : envelope
+          const sanitizedEnvelope = stripInlineImageDataUrls(rawSanitizedEnvelope)
           const contentBlocks: Array<
             | { type: 'text'; text: string }
             | { type: 'image'; data: string; mimeType: string }
@@ -230,7 +264,7 @@ export class AtlasMcpStdioServer {
             const parsed = JSON.parse(line) as JsonRpcRequest
             const response = await this.handleMessage(parsed)
             if (response) {
-              output.write(`${JSON.stringify(response)}\n`)
+              output.write(`${serializeBoundedStdioJsonRpcLine(response)}\n`)
             }
           } catch {
             output.write(

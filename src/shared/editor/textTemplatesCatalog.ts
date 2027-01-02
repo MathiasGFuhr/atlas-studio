@@ -257,7 +257,7 @@ const BASE_TEXT_TEMPLATES: EditorTextTemplateDef[] = [
     category: 'title',
     label: 'Cinemático',
     description: 'Abertura de filme',
-    defaultTitle: 'ATLAS STUDIO',
+    defaultTitle: 'TÍTULO',
     defaultSubtitle: 'Apresenta',
     titleStyle: {
       fontFamily: '"Segoe UI", sans-serif',
@@ -309,7 +309,7 @@ const BASE_TEXT_TEMPLATES: EditorTextTemplateDef[] = [
     label: 'Citação',
     description: 'Frase + autor',
     defaultTitle: '"A arte imita a vida."',
-    defaultSubtitle: '— Atlas',
+    defaultSubtitle: '— Autor',
     titleStyle: {
       fontFamily: 'Georgia, serif',
       fontSize: '5%',
@@ -459,7 +459,7 @@ const BASE_TEXT_TEMPLATES: EditorTextTemplateDef[] = [
     label: 'Faixa accent',
     description: 'Barra colorida',
     defaultTitle: 'LIVE',
-    defaultSubtitle: 'Atlas Studio',
+    defaultSubtitle: 'Ao vivo',
     titleStyle: {
       fontFamily: '"Segoe UI", sans-serif',
       fontSize: '3.2%',
@@ -490,7 +490,7 @@ const BASE_TEXT_TEMPLATES: EditorTextTemplateDef[] = [
     category: 'lower-third',
     label: 'Pill',
     description: 'Cápsula',
-    defaultTitle: '@atlasstudio',
+    defaultTitle: '@seucanal',
     defaultSubtitle: '',
     titleStyle: {
       fontFamily: '"Segoe UI", sans-serif',
@@ -709,7 +709,7 @@ const BASE_TEXT_TEMPLATES: EditorTextTemplateDef[] = [
     category: 'social',
     label: 'Handle',
     description: 'Arroba no canto',
-    defaultTitle: '@atlas',
+    defaultTitle: '@artista',
     defaultSubtitle: '',
     titleStyle: {
       fontFamily: '"Segoe UI", sans-serif',
@@ -824,7 +824,7 @@ const BASE_TEXT_TEMPLATES: EditorTextTemplateDef[] = [
     label: 'Créditos',
     description: 'Produzido por',
     defaultTitle: 'Produzido por',
-    defaultSubtitle: 'Atlas Studio',
+    defaultSubtitle: 'Nome do Artista',
     titleStyle: {
       fontFamily: '"Segoe UI", sans-serif',
       fontSize: '2.8%',
@@ -1117,8 +1117,8 @@ const BASE_TEXT_TEMPLATES: EditorTextTemplateDef[] = [
     category: 'title',
     label: 'Barra',
     description: 'Título com faixa inferior',
-    defaultTitle: 'ATLAS',
-    defaultSubtitle: 'Studio',
+    defaultTitle: 'TÍTULO',
+    defaultSubtitle: 'Subtítulo',
     titleStyle: {
       fontFamily: '"Arial Black", sans-serif',
       fontSize: '8%',
@@ -1401,8 +1401,8 @@ const BASE_TEXT_TEMPLATES: EditorTextTemplateDef[] = [
     category: 'outro',
     label: 'Marca',
     description: 'Nome da marca no fim',
-    defaultTitle: 'ATLAS',
-    defaultSubtitle: 'STUDIO',
+    defaultTitle: 'ARTISTA',
+    defaultSubtitle: 'OFICIAL',
     titleStyle: {
       fontFamily: '"Arial Black", sans-serif',
       fontSize: '9%',
@@ -1820,7 +1820,7 @@ function buildExpandedTextPack(): EditorTextTemplateDef[] {
     ['outro-x4', 'Comenta', 'o que achou'],
     ['outro-x5', 'Playlist', 'completa no canal'],
     ['outro-x6', 'Episódio', 'completo'],
-    ['outro-x7', 'Créditos', 'equipe Atlas'],
+    ['outro-x7', 'Créditos', 'ficha técnica'],
     ['outro-x8', 'Te vejo', 'no próximo'],
   ] as const
   for (const [i, [id, title, sub]] of outros.entries()) {
@@ -1939,7 +1939,7 @@ function buildExpandedTextPack(): EditorTextTemplateDef[] {
     ['promo-x1', '50% OFF', 'só hoje'],
     ['promo-x2', 'FRETE GRÁTIS', 'acima de R$99'],
     ['promo-x3', 'NOVIDADE', 'lançamento'],
-    ['promo-x4', 'CUPOM', 'ATLAS10'],
+    ['promo-x4', 'CUPOM', 'DESCONTO10'],
     ['promo-x5', 'BLACK', 'descontos'],
     ['promo-x6', 'OFERTA', 'relâmpago'],
     ['promo-x7', 'KIT', 'completo'],
@@ -3027,7 +3027,7 @@ function buildMotionArrayTextPack(): EditorTextTemplateDef[] {
 function buildEnvatoTitlesPack(): EditorTextTemplateDef[] {
   const pack: EditorTextTemplateDef[] = []
   const cinema = [
-    ['env-cin-1', 'A FILM BY', 'ATLAS STUDIO'],
+    ['env-cin-1', 'A FILM BY', 'ARTIST NAME'],
     ['env-cin-2', 'PRESENTING', 'THE FEATURE'],
     ['env-cin-3', 'STARRING', 'YOUR NAME'],
     ['env-cin-4', 'DIRECTED BY', 'CREATIVE DEPT'],
@@ -3382,7 +3382,7 @@ function buildMisterHorseTextPack(): EditorTextTemplateDef[] {
 
   // Social media
   const social = [
-    ['mh-soc-1', 'FOLLOW', '@atlas'],
+    ['mh-soc-1', 'FOLLOW', '@artista'],
     ['mh-soc-2', 'LIKE & SHARE', 'this video'],
     ['mh-soc-3', 'SUBSCRIBE', 'for more'],
     ['mh-soc-4', 'COMMENT', 'below'],

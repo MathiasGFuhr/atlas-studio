@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { getUserDataPath } from '../../paths'
+import { resolveCreativeRuntimePaths } from '../creativeRuntime/runtimePaths'
 import { readImageDataUrl } from '../storage/profilePhoto'
 
 export const ATLAS_MEDIA_SCHEME = 'atlas-media'
@@ -23,7 +24,11 @@ export function isAllowedImagePath(resolved: string): boolean {
   if (!IMAGE_EXT.has(path.extname(resolved).toLowerCase())) return false
   const target = resolved.toLowerCase()
   const userData = getUserDataPath()
-  return IMAGE_ROOTS.some((dir) => isInside(path.join(userData, dir).toLowerCase(), target))
+  if (IMAGE_ROOTS.some((dir) => isInside(path.join(userData, dir).toLowerCase(), target))) {
+    return true
+  }
+  const creativeWorkspaces = resolveCreativeRuntimePaths().workspacesDir
+  return isInside(creativeWorkspaces.toLowerCase(), target)
 }
 
 /**

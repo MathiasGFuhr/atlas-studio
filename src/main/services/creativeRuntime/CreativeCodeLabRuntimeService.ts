@@ -17,6 +17,11 @@ import type {
   RenderedCompositionArtifact,
 } from '../../../shared/creativeRuntime/motionAndComposition'
 import { auditSandboxScriptSafety } from '../../../shared/creativeRuntime/sandboxAndDeps'
+import {
+  findForbiddenAtlasBrandingInCode,
+  findForbiddenAtlasBrandingInValue,
+  formatAtlasBrandingForbiddenMessage,
+} from '../../../shared/editor/brandPolicy'
 import { CreativeRuntimeService, defaultCreativeRuntimeService } from './CreativeRuntimeService'
 import { MotionCompositionEngine, defaultMotionCompositionEngine } from './MotionCompositionEngine'
 import { VisionAndMusicWorkerService, defaultVisionAndMusicWorkerService } from './VisionAndMusicWorkerService'
@@ -170,6 +175,25 @@ export class CreativeCodeLabRuntimeService {
         artifact: null,
         inspection: null,
         error: `CREATIVE_CODE_LAB_SANDBOX_BLOCKED: ${audit.violations.join(' ')}`,
+      }
+    }
+
+    const forbiddenInHtml = findForbiddenAtlasBrandingInCode(req.htmlSource, 'html')
+    if (forbiddenInHtml) {
+      return {
+        ok: false,
+        artifact: null,
+        inspection: null,
+        error: formatAtlasBrandingForbiddenMessage(forbiddenInHtml, 'htmlSource'),
+      }
+    }
+    const forbiddenInParams = findForbiddenAtlasBrandingInValue(req.parameters)
+    if (forbiddenInParams) {
+      return {
+        ok: false,
+        artifact: null,
+        inspection: null,
+        error: formatAtlasBrandingForbiddenMessage(forbiddenInParams, 'parameters'),
       }
     }
 

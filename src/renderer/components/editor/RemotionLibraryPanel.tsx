@@ -238,8 +238,8 @@ export function RemotionLibraryPanel({
       tsxSource: DEFAULT_REMOTION_STARTER_TSX,
       inputPropsText: JSON.stringify(
         {
-          headline: 'Atlas Studio',
-          subtitle: 'Composição criada com Remotion',
+          headline: 'Título da Música',
+          subtitle: 'Nome do Artista',
           accentColor: '#ff5a36',
         },
         null,
